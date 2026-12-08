@@ -11,7 +11,7 @@ import {
   checkHttpCookieUserProfile,
   prepareHttpUserProfileCatalog,
 } from "./http-auth-user-profile.js";
-import { getBearerToken } from "./http-header-value.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import {
   bindHttpOperatorAccessAuthority,
   sendGatewayHttpAuthFailure,
@@ -48,7 +48,8 @@ function readControlUiPluginCookieRequest(
   // checkGatewayHttpRequestAuth directly in attachGatewayUpgradeHandler.
   // Explicit owner/staff credentials retain their own authority even when an
   // unrelated visitor cookie remains in the browser.
-  if (getBearerToken(req) || (req.method !== "GET" && req.method !== "HEAD")) {
+  const selected = selectGatewayHttpAuthorization(req);
+  if (!selected.ok || selected.token || (req.method !== "GET" && req.method !== "HEAD")) {
     return null;
   }
   // Native plugins and the UI they serve share the Gateway's trusted in-process

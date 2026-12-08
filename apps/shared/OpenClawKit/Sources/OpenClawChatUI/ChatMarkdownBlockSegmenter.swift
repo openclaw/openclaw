@@ -206,10 +206,84 @@ enum ChatMarkdownBlockSegmenter {
     static let maxDisclosureDepth = 32
     static let maxQuoteDepth = 6
 
+    /// Retains only the prefix through a parser-confirmed top-level ATX heading.
+    struct Streaming {
+        private var checkpoint: (source: Substring, blocks: [ChatMarkdownBlock])?
+
+        mutating func segments(markdown: String, isComplete: Bool) -> [ChatMarkdownBlock] {
+            if isComplete {
+                self.checkpoint = nil
+                return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
+            }
+
+            var prefix: [ChatMarkdownBlock] = []
+            var tail = markdown[...]
+            if let checkpoint = self.checkpoint,
+               markdown.utf8.starts(with: checkpoint.source.utf8),
+               let start = String.Index(
+                   markdown.utf8.index(markdown.utf8.startIndex, offsetBy: checkpoint.source.utf8.count),
+                   within: markdown)
+            {
+                prefix = checkpoint.blocks
+                tail = markdown[start...]
+            } else {
+                self.checkpoint = nil
+            }
+
+            if !prefix.isEmpty, !Self.canSplit(tail) || tail.utf8.starts(with: [0xEF, 0xBB, 0xBF]) {
+                // cmark ignores a BOM at the start of a standalone document.
+                self.checkpoint = nil
+                return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
+            }
+
+            var boundary: CheckpointBoundary?
+            let blocks = ChatMarkdownBlockSegmenter.segments(
+                markdown: prefix.isEmpty ? markdown : String(tail),
+                isComplete: false,
+                findingCheckpoint: true,
+                boundary: &boundary)
+            if let boundary, !prefix.isEmpty || Self.canSplit(tail),
+               let newline = tail.utf8.indices.lazy.filter({ tail.utf8[$0] == 0x0A })
+                   .dropFirst(boundary.lineEnd - 1).first
+            {
+                let end = tail.utf8.index(after: newline)
+                self.checkpoint = (markdown[..<end], prefix + blocks.prefix(boundary.blockCount))
+            }
+            return prefix.isEmpty ? blocks : prefix + blocks
+        }
+
+        private static func canSplit(_ tail: Substring) -> Bool {
+            // References affect the whole document; disclosures and math have state
+            // outside the AST. CR invalidates the line offsets used by checkpoints.
+            !tail.utf8.contains { $0 == 0x5B || $0 == 0x3C || $0 == 0x24 || $0 == 0x0D }
+        }
+    }
+
+    private struct CheckpointBoundary {
+        let lineEnd: Int
+        let blockCount: Int
+    }
+
     /// Extracts top-level structural blocks. The parser owns CommonMark
     /// container and reference semantics; nested list content stays attached
     /// to its owning list item.
     static func segments(markdown: String, isComplete: Bool, quoteDepth: Int = 0) -> [ChatMarkdownBlock] {
+        var boundary: CheckpointBoundary?
+        return self.segments(
+            markdown: markdown,
+            isComplete: isComplete,
+            quoteDepth: quoteDepth,
+            findingCheckpoint: false,
+            boundary: &boundary)
+    }
+
+    private static func segments(
+        markdown: String,
+        isComplete: Bool,
+        quoteDepth: Int = 0,
+        findingCheckpoint: Bool,
+        boundary: inout CheckpointBoundary?) -> [ChatMarkdownBlock]
+    {
         let (source, document) = self.parsedSourcePreservingDisclosureReferences(markdown)
         let mathResult = self.mathExtractions(
             source: source,
@@ -316,7 +390,13 @@ enum ChatMarkdownBlockSegmenter {
             return left.lineRange.upperBound > right.lineRange.upperBound
         }
 
-        let unfolded = self.unfold(extractions, source: source, proseEnd: proseEnd, isComplete: isComplete)
+        let unfolded = self.unfold(
+            extractions,
+            source: source,
+            proseEnd: proseEnd,
+            isComplete: isComplete,
+            findingCheckpoint: findingCheckpoint,
+            boundary: &boundary)
         let blocks = self.foldDisclosures(unfolded)
         let reparsesListContent = blocks.contains { block in
             switch block {
@@ -1147,11 +1227,13 @@ enum ChatMarkdownBlockSegmenter {
 }
 
 extension ChatMarkdownBlockSegmenter {
-    fileprivate static func unfold(
+    private static func unfold(
         _ extractions: [Extraction],
         source: SourceBuffer,
         proseEnd: Int,
-        isComplete: Bool) -> [UnfoldedBlock]
+        isComplete: Bool,
+        findingCheckpoint: Bool,
+        boundary: inout CheckpointBoundary?) -> [UnfoldedBlock]
     {
         var unfolded: [UnfoldedBlock] = []
         var disclosureTokenizer = DisclosureTokenizer()
@@ -1172,6 +1254,14 @@ extension ChatMarkdownBlockSegmenter {
             switch extraction.content {
             case let .block(block):
                 unfolded.append(.block(block))
+                if findingCheckpoint, case .heading = block, extraction.lineRange.count == 1,
+                   extraction.lineRange.upperBound < source.lines.count
+                {
+                    // Setext source ranges can absorb the next line in cmark. Only a
+                    // single-line heading with a terminator is a stable cut.
+                    boundary = CheckpointBoundary(
+                        lineEnd: extraction.lineRange.upperBound, blockCount: unfolded.count)
+                }
             case let .html(html):
                 unfolded.append(contentsOf: disclosureTokenizer.tokenize(
                     html,

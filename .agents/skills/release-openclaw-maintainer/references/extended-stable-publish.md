@@ -48,7 +48,9 @@ or candidate backport, never a moving-main fallback.
    trusted-main preflight described in `release-openclaw-ci`; that validation-only
    run does not replace the integrated publication artifact. Any candidate
    branch change invalidates both gates.
-4. Require the tip still equals the frozen SHA, then create signed `vYYYY.M.P`.
+4. Require the tip still equals the frozen SHA and run
+   `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
+   before creating signed `vYYYY.M.P`.
    Never move or delete a final tag; later source changes need a new patch.
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical

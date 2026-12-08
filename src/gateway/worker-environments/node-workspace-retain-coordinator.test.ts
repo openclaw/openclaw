@@ -147,7 +147,7 @@ function boundedInventory(
 }
 
 function createHarness(params: {
-  environments?: unknown[];
+  environments?: ReturnType<typeof environment>[];
   placements?: unknown[];
   pendingResults?: Awaited<ReturnType<PlacementStore["listPendingWorkspaceResultsAsync"]>>;
   prepareResultAuthority?: () => () => void;
@@ -234,7 +234,10 @@ function createHarness(params: {
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
-      list: () => (params.environments ?? [environment()]) as never,
+      listForNode: (nodeId) =>
+        (params.environments ?? [environment()]).filter(
+          (entry) => entry.nodeDeviceId === nodeId,
+        ) as never,
     },
     placements,
     bundleRetention: params.bundleRetention,

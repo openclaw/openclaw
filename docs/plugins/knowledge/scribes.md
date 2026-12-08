@@ -51,8 +51,14 @@ which can be started again.
   sessions daily at 4:00 AM in your time zone. Sessions already learned from
   are skipped. If a listed session disappears before its history can be read,
   the scribe skips it without advancing its checkpoint and continues with the
-  remaining sessions. Each readable window publishes its lessons and checkpoint
-  together. The checkpoint records the last message read and the activity time
+  remaining sessions. A page narrowed to the history tool's byte budget is
+  continued with its returned offset. Clipped text gets one same-offset retry
+  with a one-message window and the supported larger text cap. If it is still
+  incomplete, that conversation stays pending with its checkpoint unchanged;
+  the scribe processes the other conversations and reports **Needs attention**,
+  including how many remain incomplete. A later run can retry them. Only a
+  completely read window publishes its lessons and checkpoint together. The
+  checkpoint records the last message read and the activity time
   from the session list. An unchanged listing is already covered. Replaying a
   published window returns its original receipt and adds zero claims. When only
   the activity time changes, a reread refreshes that time on the checkpoint.
@@ -81,7 +87,9 @@ which can be started again.
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also
-  start it again with the same files selected. Your original Memory files stay intact.
+  start it again with the same files selected. In an OpenClaw model session, the
+  reply reports what this run checked and processed, not earlier import counts.
+  Your original Memory files stay intact.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects

@@ -13,7 +13,7 @@ import {
 } from "../../cron/stream-exec-authority.js";
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { GatewayClientRequestError } from "../../gateway/client.js";
+import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -27,7 +27,7 @@ import {
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
-import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationEditAction } from "./automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationAction } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
   jsonResult,
@@ -184,8 +184,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (
-        !isPersonalAutomationEditAction(action) &&
-        (personal?.editsOnly || (personalTask && action !== "plan" && action !== "add"))
+        (personal?.editsOnly || personalTask) &&
+        !isPersonalAutomationAction(
+          action,
+          !personal?.editsOnly || personal.callerScopedCreation === true,
+        )
       ) {
         throw new Error(
           operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
@@ -547,7 +550,17 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               }
               return mutationResult(
                 await withCreatorAuthorityProvenance(resolvedAuthority, () =>
-                  callGateway("cron.add", gatewayOpts, job),
+                  callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
+                    if (
+                      isGatewayProtocolResponseError(error) &&
+                      error.gatewayCode === "INVALID_REQUEST" &&
+                      isRecord(error.details) &&
+                      error.details.mutationAccepted === false
+                    ) {
+                      slot?.release();
+                    }
+                    throw error;
+                  }),
                 ),
               );
             }

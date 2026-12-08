@@ -26,6 +26,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -289,6 +290,9 @@ describe("Doctor canonical pending-input repair", () => {
       });
       {
         using old = new DatabaseSync(filename);
+        if (tableHasColumn(old, "schema_meta", "min_reader")) {
+          old.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
+        }
         old.exec(`
           ALTER TABLE session_members DROP COLUMN access;
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;

@@ -53,9 +53,11 @@ it.each([false, true])(
   },
 );
 
-it("retains scheduled execution provenance without projecting the prompt as a result", () => {
+it("retains an existing in-session Scribe's binding and scheduled execution provenance", () => {
   const sessionKey = "agent:main:scheduled-review";
   const job = makeCronJob({
+    declarationKey: "knowledge:scribe:conversations",
+    payload: { kind: "agentTurn", message: "Learn from conversations" },
     sessionTarget: `session:${sessionKey}`,
     state: { runningAtMs: 1_000 },
   });
@@ -83,6 +85,7 @@ it("retains scheduled execution provenance without projecting the prompt as a re
     { resolveCronJobName: () => "Review watcher" },
   );
   expect(messages).toEqual([]);
+  expect(ctx.GatewayRunToolBindings).toEqual({ knowledge_scribe: "conversations" });
   expect(ctx.InputProvenance).toEqual({
     kind: "internal_system",
     sourceTool: "cron_execution",

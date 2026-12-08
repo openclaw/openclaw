@@ -10,6 +10,7 @@ import {
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { applyTranscriptEventUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
@@ -25,8 +26,11 @@ import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlit
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
   createTranscriptIdentityReader,
   readEventTimestamp,
+  type SqliteTranscriptSnapshotDigest,
 } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -61,6 +65,10 @@ import {
   writableSessionActorNavigation,
 } from "./session-actor-transaction.js";
 import type { PriorWorkspaceRewriteRows } from "./session-prior-workspace-boundary.js";
+import {
+  publishForwardTranscriptAppendFromActor,
+  publishIndeterminateTranscriptAppend,
+} from "./session-transcript-authority.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { TranscriptWindowUpdate } from "./session-transcript-index-postgres.js";
 import {
@@ -318,6 +326,14 @@ export function appendTranscriptEventInTransaction(
         touchWindow(deferWindowTouch);
         return false;
       }
+      applyTranscriptEventUsageInTransaction(
+        database.db,
+        scope,
+        seq,
+        persistedEvent,
+        (cursor.usage ??= {}),
+        () => readTranscriptGenerationInTransaction(database, scope.sessionId),
+      );
       if (projectionNeedsRebuild) {
         withoutSqliteDatabaseWriteScope(database.db, () => options.onProjectionReconcileNeeded?.());
       }
@@ -414,8 +430,15 @@ export function appendTranscriptEventInTransaction(
             persistActorMutation: options.persistActorMutation,
             writeActorMutation: flushProjectionWithMutation,
             projectionReady: !projectionNeedsRebuild,
+            forwardSearchAppend: !projectionNeedsRebuild,
           });
         });
+      } else if (projectionNeedsRebuild && !batch) {
+        publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+      } else if (actor && !batch) {
+        // A turn suppresses the mutation touch because it advances its own watermark, but the
+        // projection still has to learn that this commit only appended to the searched rows.
+        publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);
       }
       scheduleTranscriptProjectionReconcile(
         database,
@@ -481,8 +504,23 @@ export function replaceSqliteTranscriptEventsInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   events: readonly TranscriptEvent[],
+  options: TranscriptReplacementOptions & { captureSnapshotDigest: true },
+): SqliteTranscriptSnapshotDigest;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
+  options?: TranscriptReplacementOptions,
+): void;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
   options: TranscriptReplacementOptions = {},
-): void {
+): SqliteTranscriptSnapshotDigest | void {
+  let replacementDigest = options.captureSnapshotDigest
+    ? createEmptySqliteTranscriptSnapshotDigest()
+    : undefined;
   return withSqliteDatabaseWriteScope(
     database.db,
     [resolved.sessionKey, sqliteSessionIdWriteScope(resolved.sessionId)],
@@ -528,10 +566,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
             database,
             resolved.sessionId,
             preservedTranscriptUpdatedAt,
-            true,
+            {
+              projectionReady: true,
+              destructiveRewrite: deleted,
+            },
           );
         }
-        return;
+        return replacementDigest;
       }
       if (!deleted || options.preserveSessionWindowRecency !== true) {
         ensureTranscriptSessionRoot(
@@ -597,6 +638,12 @@ export function replaceSqliteTranscriptEventsInTransaction(
             });
           }
           options.writtenRows?.push({ seq, eventJson });
+          if (replacementDigest) {
+            replacementDigest = appendSqliteTranscriptSnapshotDigestRow(replacementDigest, {
+              seq,
+              eventJson,
+            });
+          }
           appendToIndex.append({
             preparedPayload: payload,
             serializedBytes: transcriptSerializedBytes(database.db, eventJson),
@@ -640,9 +687,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
           database,
           resolved.sessionId,
           preservedTranscriptUpdatedAt,
-          rebuildSynchronously,
+          {
+            projectionReady: rebuildSynchronously,
+            destructiveRewrite: deleted,
+          },
         );
       }
+      return replacementDigest;
     },
   );
 }

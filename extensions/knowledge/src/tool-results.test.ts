@@ -16,6 +16,48 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
+  const t = await registered();
+  const mode = (name: string) =>
+    t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
+  expect(mode("knowledge_status")).toBeUndefined();
+  for (const [scribe, checkpoint] of [
+    ["memory", "knowledge_memory_import_progress"],
+    ["conversations", "knowledge_finish_conversation"],
+  ] as const) {
+    t.context.toolBindings = { knowledge_scribe: scribe };
+    expect(mode("knowledge_status")).toBe("direct-only");
+    expect(mode(checkpoint)).toBe("direct-only");
+  }
+  t.context.toolBindings = {};
+  expect(mode("knowledge_status")).toBeUndefined();
+});
+
+it("reports the resolved scope before a store is provisioned", async () => {
+  const { f, context, tool } = await registered();
+  f.host.config.agents.list.push({ id: "research" });
+  context.agentId = "research";
+  context.memoryAudience = { kind: "owner-private", agentId: "research" };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "private",
+    writesEnabled: true,
+  });
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "research",
+    sessionKey: "agent:research:discord:channel:test",
+    sessionId: "test-session",
+  };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "conversation:test-session",
+    writesEnabled: true,
+  });
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
@@ -257,6 +299,7 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
     vault: expect.any(String),
     agent: "main",
     store: "ready",
+    scope: "private",
     writesEnabled: true,
     records: expect.any(Number),
     ontologyFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -274,6 +317,17 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
   }
   // The targeted recovery tool keeps the complete receipt.
   const full = await s.tool("knowledge_history", { id: s.person.id });
+  const snapshot = await s.tool("knowledge_history", { sequence: full.entries[0].sequence });
+  expect(snapshot.raw).toContain("Authored text about option B");
+  await expect(
+    s.tool("knowledge_history", { id: s.person.id, sequence: full.entries[0].sequence }),
+  ).rejects.toThrow(/sequence/);
+  const { issues, total, mergeCandidates } = await s.ui("diagnostics", {});
+  expect(await s.tool("knowledge_status", { view: "diagnostics" })).toMatchObject({
+    issues,
+    total,
+    ...(mergeCandidates ? { mergeCandidates } : {}),
+  });
   expect(full.mutations[0]).toMatchObject({
     state: "published",
     indexed: false,
@@ -463,7 +517,20 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     ],
     total: 1,
   });
-  expect(await s.tool("knowledge_chronicle_last_seen", { entity: s.project.id })).toEqual({
+  const dates = (args: Record<string, unknown>) =>
+    s.tool("knowledge_timeline", { entity: s.project.id, ...args });
+  expect(
+    await dates({ mode: "day", date: "2026-09-21", week: true, timezone: "America/Los_Angeles" }),
+  ).toEqual(timeline);
+  expect(await dates({ since: "2026-09-23", until: "2026-09-23", order: "asc" })).toEqual(timeline);
+  expect(await dates({ mode: "last_seen", occurredOnOrBefore: "2026-09-22" })).toMatchObject({
+    last: null,
+    message: expect.stringMatching(/no match|absence|no eligible/i),
+  });
+  await expect(dates({ mode: "last_seen", limit: 2 })).rejects.toThrow(
+    /limit|additional properties/,
+  );
+  expect(await dates({ mode: "last_seen" })).toEqual({
     entity: s.project.id,
     last: timeline.items[0],
   });
@@ -633,6 +700,41 @@ it("maxChars bounds claim text too, continuing over the stored text", async () =
     offset = page.value.nextOffset;
   }
   expect(read).toBe(body);
+});
+
+it("undoing an identity merge restores separate pages and preserves later edits", async () => {
+  const s = await registered();
+  const save = (title: string) =>
+    s.write("knowledge_save_page", { title, type: "person", body: title });
+  const a = await save("Alex Rivera"),
+    b = await save("Alex R.");
+  const page = async (id: string) => (await s.tool("knowledge_record", { id })).record;
+  const pair = async () => ({
+    survivor: fence(await page(a.id)),
+    absorbed: fence(await page(b.id)),
+    reason: "Reviewed identities",
+  });
+  await s.write("knowledge_merge", await pair());
+  const stale = await pair();
+  await s.write("knowledge_save_page", {
+    ...fence(await page(a.id)),
+    title: "Alex Rivera",
+    type: "person",
+    body: "Edited after the merge",
+  });
+  await expect(s.write("knowledge_merge", { ...stale, undo: true })).rejects.toThrow(/changed/);
+  const undo = { ...(await pair()), undo: true, requestId: randomUUID() };
+  await expect(s.tool("knowledge_merge", { ...undo, title: "Changed" })).rejects.toThrow(
+    /title|additional properties/,
+  );
+  const receipt = await s.tool("knowledge_merge", undo);
+  expect(await s.tool("knowledge_merge", undo)).toEqual(receipt);
+  expect(await page(a.id)).toMatchObject({ body: "Edited after the merge" });
+  expect(
+    (await s.tool("knowledge_lookup", { query: "Alex R." })).hits.map(
+      (hit: { id: string }) => hit.id,
+    ),
+  ).toEqual([b.id]);
 });
 
 it("authored IDs of merged pages count once, as the page they resolve to", async () => {

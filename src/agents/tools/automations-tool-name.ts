@@ -5,9 +5,12 @@
  */
 export const AUTOMATIONS_TOOL_NAME = "automations";
 
-/** Operations needed to find and change an existing definition, not to run new work. */
-export const isPersonalAutomationEditAction = (action: string) =>
-  action === "list" || action === "get" || action === "update";
+/** Editing personal definitions and creating a bounded job are independent of managing jobs. */
+export const isPersonalAutomationAction = (action: string, allowCreation: boolean) =>
+  action === "list" ||
+  action === "get" ||
+  action === "update" ||
+  (allowCreation && (action === "plan" || action === "add"));
 
 /** Scheduler status exposes global metadata; caller-scoped inspection reads only caller-visible records. */
 export const CRON_SCOPED_READ_ACTIONS: readonly string[] = ["list", "get", "runs"];

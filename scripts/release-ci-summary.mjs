@@ -4011,7 +4011,7 @@ async function validateReleaseEvidenceGraph(
     if (reuse || qualificationReuse || reuseRequest) {
       throw new Error("Fast-track binds the original direct FRV, not reused qualification.");
     }
-    const { authenticateFastTrackPolicy, parseFastTrackPacket } =
+    const { authenticateFastTrackPolicy } =
       await import("./lib/release-fast-track-publication.mts");
     const executionPlan = sourcePlans.get(currentEvidence.manifest.runId);
     const jobs = [];
@@ -4100,37 +4100,17 @@ async function validateReleaseEvidenceGraph(
       });
       await collect(run, child.runId, boundAttempt, child.runAttempt);
     }
-    const packet = parseFastTrackPacket(fastTrackRequest);
     const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-    // Beta-prerelease fast-tracks carry no reference and skip delta measurement.
-    if (packet.request.policy === "approved-fast-track-v1" && packet.request.reference) {
-      if (
-        execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--is-shallow-repository"], {
-          encoding: "utf8",
-        }).trim() === "true"
-      ) {
-        execFileSync("git", ["-C", repositoryRoot, "fetch", "--unshallow", "--no-tags", "origin"], {
-          stdio: "pipe",
-        });
-      }
-      for (const commit of [packet.request.candidateSha, packet.request.reference.targetSha]) {
-        try {
-          execFileSync("git", ["-C", repositoryRoot, "cat-file", "-e", commit + "^{commit}"], {
-            stdio: "ignore",
-          });
-        } catch {
-          execFileSync("git", ["-C", repositoryRoot, "fetch", "--no-tags", "origin", commit], {
-            stdio: "pipe",
-          });
-        }
-      }
-    }
     const fastTrack = await authenticateFastTrackPolicy({
       packet: fastTrackRequest,
       publication: fastTrackPublication,
       manifest: currentEvidence.manifestJson,
       jobs,
       repositoryRoot,
+      readComparison: (reference, candidate) =>
+        evidenceClient.readWorkloadIdentity(
+          "compare/" + reference + "..." + candidate + "?per_page=1&page=2",
+        ),
       readPublishedRelease: (tag) => {
         const release = evidenceClient.readWorkloadIdentity(
           "releases/tags/" + encodeURIComponent(tag),

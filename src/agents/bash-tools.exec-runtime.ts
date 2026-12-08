@@ -30,6 +30,7 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { createDeferredCore } from "../shared/deferred.js";
 /**
  * Spawns host/sandbox processes, manages session updates/backgrounding,
  * approval messaging constants, environment safety, and exit outcome shaping.
@@ -75,6 +76,7 @@ import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
+import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
@@ -243,6 +245,8 @@ export async function runExecProcess({
   requestOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
+  startedByRunId?: string;
+  runtimePolicySessionKey?: string;
   agentId?: string;
   /** Start-time routing policy for detached exec system events. */
   eventRouting?: EventSessionRoutingPolicy;
@@ -302,6 +306,7 @@ export async function runExecProcess({
         title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
+        startedByRunId: opts.startedByRunId,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -324,19 +329,24 @@ export async function runExecProcess({
         ...(opts.independentService ? { independentService: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
+        bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
       opts.requestOwners,
     ),
   );
   withoutGatewayToolCallerIdentity(() => addSession(session));
+  const settled = waitForExecSession(session);
+  // A restart joins an ordinary process's exit; a saved durable launch belongs to the next Gateway.
+  const restartSettled = opts.durable && processOwners?.length ? createDeferredCore() : undefined;
   if (processOwners?.length) {
-    retainExecRequestProcess(processOwners, waitForExecSession(session));
+    retainExecRequestProcess(processOwners, settled, restartSettled?.promise);
   }
 
   const notificationTarget = prepareExecExitNotification(
     session,
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
+    opts.runtimePolicySessionKey,
   );
   if (notificationTarget) {
     await notificationTarget;
@@ -387,11 +397,16 @@ export async function runExecProcess({
 
   // One parser per stream so ESC sequences split across chunks are not mangled.
   const sanitizeStdout = createStreamingBinaryOutputSanitizer((sequence) => {
-    if (sequence === "?1h" || sequence === "?1l") {
+    if (sequence === "\x1bc") {
+      session.cursorKeyMode = "normal";
+      if (session.bracketedPasteEnabled !== undefined) {
+        session.bracketedPasteEnabled = false;
+      }
+    } else if (sequence === "?1h" || sequence === "?1l") {
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
     } else if (
-      (usingPty || (opts.sandbox && opts.usePty)) &&
-      (sequence === "\x1bc" || /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence))
+      session.bracketedPasteEnabled !== undefined &&
+      /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence)
     ) {
       session.bracketedPasteEnabled = sequence.endsWith("h");
     } else if (usingPty && (sequence === "6n" || sequence === "?6n")) {
@@ -544,9 +559,14 @@ export async function runExecProcess({
     return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
   };
 
+  // Set once the host service manager accepts this service; otherwise it runs ordinary.
+  let durable: DurableExecOptions | undefined;
   let managedRun: ManagedRun | null = null;
   let cancelReason: TerminationReason | undefined;
   const onRequestCancelled = () => {
+    if (durable && isAgentRunRestartAbortReason(requestSignal?.reason)) {
+      return;
+    }
     session.requestCancelled = true;
     markCancellationRequested(session);
     onUpdate = undefined;
@@ -591,17 +611,12 @@ export async function runExecProcess({
     // Source authority covers construction; approval policy ends at native launch.
     assertCurrent();
     assertHostPolicyCurrent?.();
-    if (opts.durable && (opts.sandbox || opts.usePty || opts.secretEgressBindings?.length)) {
-      throw new Error(
-        "Durable exec requires noninteractive Gateway-host execution without secret-egress proxy grants. Use non-durable background exec or a directly provided credential.",
-      );
-    }
     const grant = opts.secretEgressBindings
       ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
       : undefined;
     secretEgressGrant = grant;
     try {
-      if (opts.durable) {
+      if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
         return await startDurableExecProcess(
           session,
@@ -612,7 +627,7 @@ export async function runExecProcess({
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
           },
-          opts.durable,
+          durable,
           opts.spillOwner,
         );
       }
@@ -641,8 +656,15 @@ export async function runExecProcess({
 
   try {
     releaseOperatorAuthority = operatorAuthority?.retain?.();
+    if (opts.durable) {
+      // Lazy, like the launch below: ordinary exec never loads the durable supervisors.
+      const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
+      durable = (await canStartDurableExecProcess(session, shellRuntimeEnv))
+        ? opts.durable
+        : undefined;
+    }
     // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
-    if (!opts.sandbox && !opts.durable) {
+    if (!opts.sandbox && !durable) {
       session.outputFile = await openPrivateTempFileStream(
         "openclaw-exec",
         EXEC_OUTPUT_FILE_MAX_BYTES,
@@ -689,6 +711,7 @@ export async function runExecProcess({
         );
         opts.warnings.push(warning);
         usingPty = false;
+        session.bracketedPasteEnabled = undefined;
         await launchLifecycle.prepare(beforeSpawn);
       }
     }
@@ -702,8 +725,8 @@ export async function runExecProcess({
         ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
       });
     }
-    if (opts.durable && requestSignal?.aborted) {
-      managedRun.cancel("manual-cancel");
+    if (durable && requestSignal?.aborted) {
+      onRequestCancelled();
     }
     // Background execution outlives the turn, but never its original access grant.
     operatorSignal?.addEventListener("abort", onOperatorRevoked, { once: true });
@@ -719,6 +742,8 @@ export async function runExecProcess({
     emitCompleted(outcome);
     throw error;
   } finally {
+    // Settled at launch once the host service manager owns it; otherwise at exit.
+    void (durable ? Promise.resolve() : settled).then(restartSettled?.resolve);
     launchLifecycle.dispose();
     assertPolicyCurrent = undefined;
     assertSandboxCurrent = undefined;

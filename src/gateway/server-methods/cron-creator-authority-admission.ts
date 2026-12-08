@@ -86,12 +86,13 @@ function resolveDirectOperatorAuthority(
   const parent = params.child && parentRunId ? readPersonalCronGrant(parentRunId) : undefined;
   const personalProfileId =
     !params.child || parent?.profileId === requesterProfileId ? requesterProfileId : undefined;
-  const editsOnly =
+  const ceiling = params.operatorAuthority?.participationCeiling;
+  const withoutCreation =
     params.personalEditsOnly ||
     isIncognitoSessionKey(params.resolvedSessionKey) ||
-    parent?.editsOnly ||
-    params.operatorAuthority?.participationCeiling?.personalAutomationEdits;
-  if (editsOnly && !personalProfileId) {
+    ceiling?.personalAutomationEdits;
+  const personalOnly = withoutCreation || Boolean(ceiling || parent?.editsOnly);
+  if (personalOnly && !personalProfileId) {
     return undefined;
   }
   const isDirectTurn = isDirectGatewayUserTurn(params);
@@ -110,23 +111,22 @@ function resolveDirectOperatorAuthority(
     ((isDirectTurn || personalFollowup || params.child) && params.grant?.automations) || "none";
   const personalTask = personalProfileId && isSubagentSessionKey(params.resolvedSessionKey);
   const manage =
-    !editsOnly &&
+    !personalOnly &&
     !callerScopedOnly &&
     !personalFollowup &&
     !personalTask &&
     automations === "manage";
   // Local-host provenance is recorded on the jobs this turn creates; it grants nothing more.
   const local = manage && !params.child && params.client?.internal?.isLocalClient === true;
+  const create =
+    !withoutCreation && !local && (!params.child || !personalOnly || parent?.callerScopedCreation);
   return automations !== "none"
     ? Object.freeze({
         runId: params.runId.trim(),
         callerOrigin: local ? { kind: "local" as const } : { kind: "unknown" as const },
         ...(manage ? { managementEntitlement: { source: "operator" as const } } : {}),
-        ...(editsOnly
-          ? { personalEditsOnly: true as const }
-          : !local
-            ? { callerScopedCreation: true as const }
-            : {}),
+        ...(personalOnly ? { personalEditsOnly: true as const } : {}),
+        ...(create ? { callerScopedCreation: true as const } : {}),
         ...(personalProfileId ? { personalProfileId } : {}),
       })
     : undefined;
@@ -277,10 +277,7 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
     {
       ...source,
       // A fresh human message is not the scheduled run whose history is in this chat.
-      personalEditsOnly:
-        params.isIncognito ||
-        params.hasRestoredCronContinuation ||
-        Boolean(params.operatorAuthority?.participationCeiling),
+      personalEditsOnly: params.isIncognito || params.hasRestoredCronContinuation,
     },
     // Restoring direct input never gives a handed-off chat global cron management.
     params.isUncontrolledDashboardChild === true,

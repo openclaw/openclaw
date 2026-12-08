@@ -139,6 +139,8 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  /** WhatsApp: the last direct message the agent finished handling. */
+  lastDirectDispatchAt?: number | null;
   stateReason?: string;
   /**
    * Legacy channel-authored health label; channel plugins should publish `lifecycle` instead.
@@ -358,6 +360,7 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  /** Effective conversation for an outbound target with attached thread metadata. */
   resolveCurrentChannelId?: (params: {
     to: string;
     threadId?: string | number | null;
@@ -365,6 +368,9 @@ export type ChannelThreadingAdapter = {
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    /** Original destination and session when routing a reply back to its source. */
+    to?: string;
+    sessionKey?: string;
     /** Originating inbound message in this routed channel; not an explicit reply target. */
     currentMessageId?: string;
     threadId?: string | number | null;

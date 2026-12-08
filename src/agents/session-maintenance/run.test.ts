@@ -77,9 +77,6 @@ it.each([false, true])(
       const record = (event: string) => events.push(event);
       let scheduler: ReplyOperation | undefined;
       const flush = blockFlush(() => record("flush"));
-      memory.runSessionCompactionIfNeeded.mockImplementationOnce(
-        async () => void record("compaction"),
-      );
       try {
         await withSessionTurn(scope, async (operation) => {
           scheduler = operation;
@@ -103,7 +100,7 @@ it.each([false, true])(
         expect(events).toEqual(["read", "flush"]);
         flush.release();
         await drained;
-        expect(events).toEqual(["read", "flush", "compaction", "drained"]);
+        expect(events).toEqual(["read", "flush", "drained"]);
         expectEffects(1);
       } finally {
         flush.release();
@@ -127,9 +124,10 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
     const effects: string[] = [];
     const callable = instance.wrap(() => effects.push("maintenance"));
     let selected: ReturnType<typeof getPluginRegistryForContext> = null;
-    memory.runSessionCompactionIfNeeded.mockImplementationOnce(async () => {
+    memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
       selected = getPluginRegistryForContext();
       callable();
+      return {};
     });
     setActivePluginRegistry(previous);
     const owner = createPluginRegistryOwner(previous);

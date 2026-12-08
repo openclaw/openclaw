@@ -5,6 +5,7 @@
  */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
@@ -26,6 +27,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
@@ -160,6 +162,7 @@ export interface ProcessSession {
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  /** Undefined for pipes; a terminal starts with bracketed paste disabled. */
   bracketedPasteEnabled?: boolean;
 }
 
@@ -187,7 +190,8 @@ const finishedSessions = new Map<string, ProcessSession & { endedAt: number; exp
 // Display uses start chronology; retained records are evicted in completion order.
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
-const processInstanceIds = new WeakMap<ProcessSession, string>();
+// The digest can match a terminal reader, but cannot be used as the notification destination.
+const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
 // Promotion stays live when process removal clears its presentation state.
 const activeExecSessions = new Map<
   string,
@@ -208,12 +212,56 @@ export function setDurableProcessObserver(observer: (() => Promise<void>) | unde
 type ExitWakeRecorder = {
   backgrounded: (session: ProcessSession) => void;
   exited: (session: ProcessSession) => void;
+  hasPendingWake?: (chat: { agentId: string; sessionKey: string }) => boolean;
 };
 let exitWakeRecorder: ExitWakeRecorder | undefined;
 
 /** The Gateway's durable store records wake-armed ordinary processes so a restart can report them. */
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+
+/** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+  return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+/** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
+type ExecChat = { agentId: string; sessionKey: string };
+const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
+const processChat = (session: ProcessSession) =>
+  session.sessionKey && session.agentId
+    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
+    : undefined;
+
+/** Running commands this chat started, from any of its runs. */
+export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
+  const key = execChatKey(chat);
+  return listRunningSessions().filter((session) => processChat(session) === key);
+}
+
+/**
+ * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
+ * owns its commands, so a later run awaits commands an earlier run started.
+ */
+export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
+  if (!chat?.sessionKey) {
+    return [];
+  }
+  return listChatRunningSessions(chat).filter(
+    (session) => !session.cancellationRequested && hasExitWake(session),
+  );
+}
+
+/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
+export function hasExecYieldWake(chat: ExecChat): boolean {
+  if (hasPendingExitWake(chat) || listYieldAwaitableExecs(chat).length > 0) {
+    return true;
+  }
+  const key = execChatKey(chat);
+  return listFinishedSessions().some(
+    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
+  );
 }
 type ProcessChange = { sessionKey: string; agentId?: string };
 const changeListeners = new Set<(target: ProcessChange) => void>();
@@ -260,6 +308,14 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+/** Mark the command as a continuation of a yielded chat, not just detached work. */
+export function markProcessAwaitedByYield(session: ProcessSession) {
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
+}
+
 /** Return whether a process session id is live, retained, or reserved for notification. */
 export function isProcessSessionIdTaken(id: string): boolean {
   return runningSessions.has(id) || finishedSessions.has(id) || activeExecSessions.has(id);
@@ -268,7 +324,10 @@ export function isProcessSessionIdTaken(id: string): boolean {
 /** Adds a running session; retention starts only after background completion. */
 export function addSession(session: ProcessSession) {
   processSessionStartOrders.set(session, nextProcessSessionStartOrder++);
-  processInstanceIds.set(session, randomUUID());
+  processInstances.set(session, {
+    id: randomUUID(),
+    ownerDigest: session.sessionKey ? sha256Hex(session.sessionKey) : undefined,
+  });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
   if (session.backgrounded) {
@@ -292,7 +351,7 @@ export function compareProcessSessionStartOrder(
 
 /** Stable while this exact process is retained, including after its friendly ID is reused. */
 export function processSessionInstanceId(session: ProcessSession): string {
-  const id = processInstanceIds.get(session);
+  const id = processInstances.get(session)?.id;
   if (!id) {
     throw new Error("Process is not registered");
   }
@@ -589,13 +648,20 @@ export function recordNotifyOnExitRemoval(
   session.notifyOnExitRemoval = remove;
 }
 
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
-  record.terminalPollObserved = true;
-  removeNotifyOnExit(record);
+/** Shared process visibility is not delivery to the chat that launched the command. */
+export function acknowledgeNotifyOnExitFrom(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): void {
+  const instance = processInstances.get(session);
+  if (
+    instance &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  ) {
+    session.terminalPollObserved = true;
+    removeNotifyOnExit(session);
+  }
 }
 
 /** Retire notification custody without claiming that retained output was observed. */

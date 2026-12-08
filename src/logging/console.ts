@@ -1,6 +1,6 @@
 import util from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { exitAfterSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { isVerbose } from "../global-state.js";

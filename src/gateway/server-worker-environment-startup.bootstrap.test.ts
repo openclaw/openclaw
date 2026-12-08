@@ -82,6 +82,7 @@ async function provision(
   startup: Awaited<ReturnType<typeof loadGatewayWorkerEnvironmentStartupState>>,
   environmentId: string,
   install: "bundle" | "npm" = "bundle",
+  executionMode: "remote-exec" | "worker-turn" = "remote-exec",
 ) {
   return provisionStartupWorker(
     startup,
@@ -89,7 +90,7 @@ async function provision(
       environmentId,
       providerId: "fake-provider",
       profileId: "test-profile",
-      profileSnapshot: { executionMode: "remote-exec", install, settings: {} },
+      profileSnapshot: { executionMode, install, settings: {} },
     },
     { nodeDeviceId: `${environmentId}-node` },
   );
@@ -271,8 +272,12 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
       "worker environment runtime was not created",
     );
     const manager = enrollmentResult.value;
-    const begin = async (id: string, install: "bundle" | "npm" = "bundle") => {
-      const record = await provision(startup, id, install);
+    const begin = async (
+      id: string,
+      install: "bundle" | "npm" = "bundle",
+      executionMode: "remote-exec" | "worker-turn" = "remote-exec",
+    ) => {
+      const record = await provision(startup, id, install, executionMode);
       return await manager.begin(record);
     };
     let stopping: Promise<void> | undefined;
@@ -311,6 +316,15 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
       expect(npm.nodeBootstrap.sha256).not.toBe(refreshed.nodeBootstrap.sha256);
       expect(npmAgain.nodeBootstrap.sha256).toBe(npm.nodeBootstrap.sha256);
       expect(bundleAgain.nodeBootstrap.sha256).toBe(refreshed.nodeBootstrap.sha256);
+
+      const core = await begin("core-runtime", "bundle", "worker-turn");
+      expect(core.nodeBootstrap.enabledPluginIds).toEqual([]);
+      registry = makeRegistry(metadata, "runtime-a");
+      metadataSnapshot.mockReturnValue({ ...metadata });
+      const coreAfterReload = await begin("core-after-reload", "bundle", "worker-turn");
+      expect(coreAfterReload.nodeBootstrap.sha256).toBe(core.nodeBootstrap.sha256);
+      expect(producers).toHaveLength(5);
+      expect(producers[4]!.close).not.toHaveBeenCalled();
 
       manager.close(first);
       producers[0]!.release();

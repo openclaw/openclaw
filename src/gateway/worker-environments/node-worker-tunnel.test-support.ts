@@ -176,6 +176,7 @@ export function workspaceTransfer(
   };
   return {
     initialize: unconfigured,
+    getBaseCommit: unconfigured,
     prepareAttachments: unconfigured,
     prepareRepository: unconfigured,
     prepareSync: unconfigured,
