@@ -17,7 +17,6 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../test/helpers/openclaw-test-instance.ts";
-import type { SessionsListResult } from "../ui/src/api/types.ts";
 import { waitForControlUiGatewayReady } from "../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
 import { createControlUiPaneRuntimeTestAdapterScript } from "../ui/src/test-helpers/control-ui-pane-runtime.test-support.ts";
@@ -30,27 +29,18 @@ import {
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement } from "./lib/control-ui-engine-metrics.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
-import {
-  runSidebarPagingSample,
-  seedSidebarPagingSessions,
-  sidebarPagingKeys,
-} from "./lib/control-ui-sidebar-paging.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
 const { values } = parseArgs({
   options: {
     "bundle-dir": { type: "string", default: "dist/control-ui" },
     "compare-bundle-dir": { type: "string" },
-    "control-bundle-dir": { type: "string" },
     pairs: { type: "string", default: "1" },
     messages: { type: "string", default: "30000" },
     pages: { type: "string", default: "0" },
     "early-pages": { type: "string", default: "5" },
     skills: { type: "string", default: "0" },
     "other-sessions": { type: "string", default: "0" },
-    "sidebar-sessions": { type: "string", default: "0" },
-    "sidebar-section": { type: "string", default: "category:Inbox" },
-    "sidebar-width": { type: "string", default: "1440" },
     "inject-interval-ms": { type: "string", default: "1000" },
     "cpu-throttle": { type: "string", default: "1" },
     "profile-pages": { type: "string", default: "" },
@@ -64,7 +54,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --control-bundle-dir <base UI> --pairs N] [--sidebar-sessions N --sidebar-section ungrouped] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
@@ -77,7 +67,6 @@ const options = {
   earlyPages: integer("early-pages", 1, 100),
   skills: integer("skills", 0, 10_000),
   otherSessions: integer("other-sessions", 0, 1_000),
-  sidebarSessions: integer("sidebar-sessions", 0, 100_000),
   injectIntervalMs: integer("inject-interval-ms", 10, 600_000),
   cpuThrottle: integer("cpu-throttle", 1, 20),
   profilePages: new Set(
@@ -98,9 +87,6 @@ const bundles = [
   },
   ...(values["compare-bundle-dir"]
     ? [{ label: "head", dir: path.resolve(values["compare-bundle-dir"]) }]
-    : []),
-  ...(values["control-bundle-dir"]
-    ? [{ label: "control", dir: path.resolve(values["control-bundle-dir"]) }]
     : []),
 ];
 const output = path.resolve(
@@ -868,13 +854,7 @@ try {
   };
   await owner.state.writeConfig(config);
   // Seed the shared-secret owner before any client could adopt this machine's account name.
-  const viewer = ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
-  const sidebarFixture = options.sidebarSessions
-    ? await seedSidebarPagingSessions(owner, options.sidebarSessions, viewer.id)
-    : undefined;
-  if (sidebarFixture) {
-    gateway.sidebar = sidebarFixture;
-  }
+  ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
   const gatewayStarted = Date.now();
   await owner.startGateway();
   gateway.startMs = Date.now() - gatewayStarted;
@@ -911,101 +891,26 @@ try {
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
   for (const [key, count] of [
-    ...(options.sidebarSessions
-      ? [sidebarPagingKeys.first, sidebarPagingKeys.second].map(
-          (targetKey) => [targetKey, options.messages] as const,
-        )
-      : [[sessionKey, options.messages] as const]),
+    [sessionKey, options.messages] as const,
     ...otherKeys.map((other) => [other, otherSessionMessages] as const),
   ]) {
     const created = await client.request("sessions.create", {
       key,
       agentId: "main",
-      label:
-        key === sidebarPagingKeys.first
-          ? "Inbox current"
-          : key === sidebarPagingKeys.second
-            ? "Design current"
-            : key === sessionKey
-              ? "History depth proof"
-              : key.split(":").at(-1),
+      label: key === sessionKey ? "History depth proof" : key.split(":").at(-1),
     });
     if (created.ok !== true) {
       throw new Error(`sessions.create failed for ${key}`);
     }
-    const expectedId =
-      key === sidebarPagingKeys.first
-        ? sidebarFixture?.firstSessionId
-        : key === sidebarPagingKeys.second
-          ? sidebarFixture?.secondSessionId
-          : undefined;
-    if (expectedId && created.sessionId !== expectedId) {
-      throw new Error(`Transcript setup replaced the seeded generation for ${key}`);
-    }
     const messages = seedTranscript(
       count,
-      key === sidebarPagingKeys.first
-        ? "Alpha"
-        : key === sidebarPagingKeys.second
-          ? "Bravo"
-          : key === sessionKey
-            ? "Depth"
-            : "Other",
+      key === sessionKey ? "Depth" : "Other",
       1_780_000_000_000,
     );
     for (let offset = 0; offset < messages.length; offset += 2_000) {
       await appendTranscriptMessages(
         { agentId: "main", sessionKey: key, sessionId: String(created.sessionId), env: owner.env },
         { config, messages: messages.slice(offset, offset + 2_000) },
-      );
-    }
-  }
-  if (sidebarFixture) {
-    const listed = await client.request<SessionsListResult>("sessions.list", {
-      agentId: "main",
-      source: "sidebar",
-      rowMode: "sidebar",
-      limit: 1,
-      includeGlobal: true,
-      includeUnknown: true,
-      configuredAgentsOnly: true,
-      excludeDock: true,
-    });
-    const pinChildren = await client.request<SessionsListResult>("sessions.list", {
-      agentId: "main",
-      source: "sidebar",
-      rowMode: "compact",
-      limit: 1,
-      spawnedBy: sidebarPagingKeys.pinned,
-      includeGlobal: false,
-      includeUnknown: false,
-    });
-    const owned = await client.request<SessionsListResult>("sessions.list", {
-      agentId: "main",
-      source: "sidebar",
-      rowMode: "sidebar",
-      limit: 1,
-      includeGlobal: true,
-      includeUnknown: true,
-      configuredAgentsOnly: true,
-      excludeDock: true,
-      ownerId: viewer.id,
-    });
-    const observed = {
-      totalRows: listed.totalCount,
-      viewerRows: owned.totalCount,
-      ownerIdentities: listed.owners?.length,
-      pinWorkers: pinChildren.totalCount,
-    };
-    Object.assign(sidebarFixture, { observed });
-    if (
-      observed.totalRows !== options.sidebarSessions + otherKeys.length ||
-      observed.viewerRows !== sidebarFixture.viewerOwned + otherKeys.length ||
-      (observed.ownerIdentities ?? 0) < 2 ||
-      observed.pinWorkers !== sidebarFixture.offPagePinWorkers
-    ) {
-      throw new Error(
-        `Sidebar fixture did not match its persisted workload: ${JSON.stringify(observed)}`,
       );
     }
   }
@@ -1053,19 +958,8 @@ try {
   }
 
   for (let pair = 0; pair < options.pairs; pair += 1) {
-    const rotated = [
-      ...bundles.slice(pair % bundles.length),
-      ...bundles.slice(0, pair % bundles.length),
-    ];
-    const order =
-      bundles.length === 3
-        ? Math.floor(pair / bundles.length) % 2 === 0
-          ? rotated
-          : rotated.toReversed()
-        : pair % 2 === 0
-          ? bundles
-          : bundles.toReversed();
-    for (const bundle of order) {
+    // Alternate the order each pair so drift on a shared host does not favor one bundle.
+    for (const bundle of pair % 2 === 0 ? bundles : bundles.toReversed()) {
       if (served !== bundle.label) {
         await rename(servedRoot, stagedRoot(served));
         await rename(stagedRoot(bundle.label), servedRoot);
@@ -1074,17 +968,7 @@ try {
       const sampleDir = path.join(output, `pair-${pair + 1}-${bundle.label}`);
       const loadBefore = loadavg();
       try {
-        await mkdir(sampleDir, { recursive: true });
-        const result = options.sidebarSessions
-          ? await runSidebarPagingSample({
-              owner,
-              sampleDir,
-              section: values["sidebar-section"],
-              width: integer("sidebar-width", 390, 2560),
-              cpuThrottle: options.cpuThrottle,
-              profile: options.profilePages.size > 0,
-            })
-          : await runSample({ owner, bundle, sampleDir });
+        const result = await runSample({ owner, bundle, sampleDir });
         samples.push({
           label: bundle.label,
           pair: pair + 1,
@@ -1092,10 +976,7 @@ try {
           loadAfter: loadavg(),
           ...result,
         });
-        if (
-          "verification" in result &&
-          (!result.verification.ok || !result.verification.complete)
-        ) {
+        if (!result.verification.ok || !result.verification.complete) {
           console.warn(
             `[history-depth] ${bundle.label} verification: ${JSON.stringify(result.verification)}`,
           );
@@ -1110,9 +991,6 @@ try {
         console.error(
           `[history-depth] ${bundle.label} pair ${pair + 1} failed: ${formatErrorMessage(error)}`,
         );
-        if (options.sidebarSessions) {
-          process.exitCode = 1;
-        }
       }
       await save();
     }
