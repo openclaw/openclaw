@@ -151,10 +151,10 @@ function createHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {
 
 // Drives the shipped microphone button, whose click routing differs from the
 // controller-only harness above once dictation is active.
-function createButtonHarness() {
+function createButtonHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
   const container = document.createElement("div");
   document.body.append(container);
-  const harness = controllerFixture();
+  const harness = controllerFixture(overrides);
   const { controller } = harness;
   mountSolid(
     () => {
@@ -251,15 +251,13 @@ afterEach(() => {
 
 describe("ComposerDictationOwner", () => {
   it.each(["cancel", "restart", "draft switch"])(
-    "does not revive a retired lazy capture after %s",
+    "releases a retired opening capture after %s",
     async (transition) => {
-      const start = vi.spyOn(ComposerDictationSession.prototype, "start");
+      const stopTrack = captureStop();
       const { controller, options, onCommit, onError } = createHarness({ draftKey: "first" });
       expect(controller.startDirect()).toBe(true);
       expect(controller.connecting).toBe(true);
-      expect(audios).toHaveLength(1);
-      expect(getUserMedia).not.toHaveBeenCalled();
-
+      expect(getUserMedia).toHaveBeenCalledOnce();
       if (transition === "draft switch") {
         controller.update({ ...options, draftKey: "next" });
       } else {
@@ -267,23 +265,17 @@ describe("ComposerDictationOwner", () => {
       }
       if (transition === "restart") {
         expect(controller.startDirect()).toBe(true);
-      }
-      await vi.dynamicImportSettled();
-
-      if (transition === "restart") {
-        expect(start).toHaveBeenCalledOnce();
-        const started = start.mock.results[0];
-        assert.isDefined(started);
-        await started.value;
-        expect(getUserMedia).toHaveBeenCalledOnce();
+        await waitForFast(() => expect(processors).toHaveLength(1));
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
         expect(request).toHaveBeenCalledExactlyOnceWith("talk.session.create", expect.anything());
         expect(controller.active).toBe(true);
       } else {
-        expect(start).not.toHaveBeenCalled();
-        expect(getUserMedia).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(processors).toHaveLength(0);
         expect(request).not.toHaveBeenCalled();
         expect(controller.locksComposer).toBe(false);
       }
+      expect(stopTrack).toHaveBeenCalledOnce();
       expect(onCommit).not.toHaveBeenCalled();
       expect(onError).not.toHaveBeenCalled();
     },
@@ -380,44 +372,32 @@ describe("ComposerDictationOwner", () => {
     await waitForFast(() => expectClosed());
   });
 
-  it("Escape discards startup finalization after Stop during session creation", async () => {
-    const createStarted = createDeferred();
-    const releaseCreate = createDeferred();
-    const closeStarted = createDeferred();
-    const release = createDeferred();
-    const implementation = request.getMockImplementation();
-    request.mockImplementation(async (method, params) => {
-      if (method === "talk.session.create") {
-        createStarted.resolve();
-        await releaseCreate.promise;
+  it.each([false, true])(
+    "Escape discards opening audio, including after Stop: %s",
+    async (stopped) => {
+      const created = createDeferred<ReturnType<typeof sessionResult>>();
+      recordRequests(() => created.promise);
+      const stopTrack = captureStop();
+      const { controller, onCommit, target } = createHarness();
+      await startHold(target);
+      await waitForFast(() => expect(processors).toHaveLength(1));
+      captureAudio();
+      if (stopped) {
+        void controller.finishActive();
       }
-      if (method === "talk.session.close" && !params.discard) {
-        closeStarted.resolve();
-        await release.promise;
-      }
-      return implementation?.(method, params);
-    });
-    const h = createHarness();
-    expect(h.controller.startDirect()).toBe(true);
-    await createStarted.promise;
-    const finishing = h.controller.finishActive();
-    releaseCreate.resolve();
-    await closeStarted.promise;
-    expect(getUserMedia).not.toHaveBeenCalled();
-    try {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await vi.advanceTimersByTimeAsync(0);
-      expectClosed("dictation-1", true);
-      transcript("discarded words");
-      emit({ type: "close", reason: "completed" });
-      await expect(finishing).resolves.toBe(false);
-      expect(h.onCommit).not.toHaveBeenCalled();
-    } finally {
-      releaseCreate.resolve();
-      release.resolve();
-      h.controller.dispose();
-    }
-  });
+      controller.cancel();
+      expect(controller.active).toBe(false);
+      expect(stopTrack).toHaveBeenCalledOnce();
+      expect(processors[0]?.onaudioprocess).toBeNull();
+      created.resolve(sessionResult());
+      await waitForFast(() => expectClosed("dictation-1", true));
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "talk.session.create",
+        "talk.session.close",
+      ]);
+      expect(onCommit).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["draft switch", "session switch", "client switch"])(
     "unlocks immediately and rejects a pending result after %s",
@@ -653,7 +633,7 @@ describe("ComposerDictationOwner", () => {
       brain: "none",
     });
     await waitForFast(() =>
-      expect(order.slice(0, 2)).toEqual(["talk.session.create", "microphone"]),
+      expect(order.slice(0, 2)).toEqual(["microphone", "talk.session.create"]),
     );
     captureAudio();
     await waitForFast(() => expect(controller).toMatchObject({ active: true, connecting: false }));
@@ -787,30 +767,138 @@ describe("ComposerDictationOwner", () => {
 
   it("does not start recording after a cold tap is cancelled during the availability check", async () => {
     const ready = createDeferred<boolean>();
+    const stopTrack = captureStop();
     const { controller } = createHarness({ readDictationReady: () => ready.promise });
     controller.startDirect();
     await controller.finishActive();
     ready.resolve(true);
     await vi.dynamicImportSettled();
     expect(request).not.toHaveBeenCalled();
-    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(processors.every((processor) => processor.onaudioprocess === null)).toBe(true);
   });
 
-  it("opens the microphone only after the Gateway admits the session", async () => {
+  it("retains opening audio from the microphone click until admission, once and in order", async () => {
+    const ready = createDeferred<boolean>();
     const created = createDeferred<ReturnType<typeof sessionResult>>();
     recordRequests(() => created.promise);
-    const { controller, target } = createHarness();
-    await startHold(target);
-    await vi.advanceTimersByTimeAsync(0);
+    const { controller, target } = createButtonHarness({ readDictationReady: () => ready.promise });
     expect(getUserMedia).not.toHaveBeenCalled();
-    expect(controller.connecting).toBe(true);
-
-    created.resolve(sessionResult());
-    await waitForFast(() => expect(processors).toHaveLength(1));
+    click(target);
     expect(getUserMedia).toHaveBeenCalledOnce();
+    await waitForFast(() => expect(processors).toHaveLength(1));
     captureAudio();
-    expect(controller.connecting).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    ready.resolve(true);
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+    );
+    captureAudio(new Float32Array(256).fill(1));
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["talk.session.create"]);
+    created.resolve(sessionResult());
     await waitForFast(() => expectAppended());
+    captureAudio(new Float32Array(256).fill(-1));
+    click(target);
+    await waitForFast(() => expectClosed());
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "talk.session.appendAudio")
+        .map(([, params]) => params.audioBase64),
+    ).toEqual(["/4AA", btoa("\x80".repeat(256)), btoa("\x00".repeat(256))]);
+    expect(processors[0]?.onaudioprocess).toBeNull();
+    expect(controller.active).toBe(false);
+  });
+
+  it.each([true, false])(
+    "Stop keeps opening audio subject to delayed readiness: %s",
+    async (available) => {
+      const ready = createDeferred<boolean>();
+      const created = createDeferred<ReturnType<typeof sessionResult>>();
+      recordRequests(() => created.promise);
+      const stopTrack = captureStop();
+      const { controller, target, onCommit } = createButtonHarness({
+        readDictationReady: () => ready.promise,
+        sessionKey: "agent:main:main",
+      });
+      click(target);
+      await waitForFast(() => expect(processors).toHaveLength(1));
+      captureAudio();
+      click(target);
+      expect(stopTrack).toHaveBeenCalledOnce();
+      expect(processors[0]?.onaudioprocess).toBeNull();
+      expect(controller.locksComposer).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      ready.resolve(available);
+      if (!available) {
+        await waitForFast(() => expect(controller.transcribing).toBe(false));
+        expect(request).not.toHaveBeenCalled();
+        expect(onCommit).not.toHaveBeenCalled();
+        return;
+      }
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith(
+          "talk.session.create",
+          expect.objectContaining({ sessionKey: "agent:main:main" }),
+        ),
+      );
+      created.resolve(sessionResult());
+      await waitForFast(() => expectClosed());
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "talk.session.create",
+        "talk.session.appendAudio",
+        "talk.session.close",
+      ]);
+      expectAppended();
+      transcript("Keep the opening word");
+      emit({ type: "close", reason: "completed" });
+      await waitForFast(() =>
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith("Keep the opening word", true),
+      );
+      expect(listeners.size).toBe(0);
+    },
+  );
+
+  it("discards all opening audio on overflow and closes late admission", async () => {
+    const created = createDeferred<ReturnType<typeof sessionResult>>();
+    recordRequests(() => created.promise);
+    const stopTrack = captureStop();
+    const { controller, onError, onCommit, target } = createButtonHarness();
+    click(target);
+    await waitForFast(() => expect(processors).toHaveLength(1));
+    const frame = new Float32Array(256).fill(1);
+    for (let i = 0; i < 960; i++) {
+      captureAudio(frame);
+    }
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "Dictation took too long to connect. The recording was discarded. Try again.",
+      { kind: "interrupted", preservesText: false },
+    );
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(processors[0]?.onaudioprocess).toBeNull();
+    expect(controller.active).toBe(false);
+    created.resolve(sessionResult());
+    await waitForFast(() => expectClosed("dictation-1", true));
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "talk.session.create",
+      "talk.session.close",
+    ]);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("releases permission granted after cancellation without creating a session", async () => {
+    const permission = createDeferred<ReturnType<typeof microphone>>();
+    const ready = createDeferred<boolean>();
+    getUserMedia.mockReturnValueOnce(permission.promise);
+    const { controller, target } = createButtonHarness({ readDictationReady: () => ready.promise });
+    click(target);
+    controller.cancel();
+    const stopTrack = vi.fn();
+    permission.resolve(microphone(stopTrack));
+    ready.resolve(true);
+    await waitForFast(() => expect(stopTrack).toHaveBeenCalledOnce());
+    expect(processors).toHaveLength(0);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("stops startup when the admitted session fails during the permission prompt", async () => {
@@ -834,7 +922,8 @@ describe("ComposerDictationOwner", () => {
     expect(controller.active).toBe(false);
   });
 
-  it("reports busy without opening the microphone when no Gateway session is free", async () => {
+  it("discards opening capture when no Gateway session is free", async () => {
+    const stopTrack = captureStop();
     recordRequests(async () => {
       throw new GatewayProtocolRequestError({
         code: "UNAVAILABLE",
@@ -851,24 +940,33 @@ describe("ComposerDictationOwner", () => {
         { kind: "busy", preservesText: false },
       ),
     );
-    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(request.mock.calls.some(([method]) => method === "talk.session.appendAudio")).toBe(
+      false,
+    );
     expect(controller).toMatchObject({ active: false, locksComposer: false });
   });
 
-  it("closes late session creation after the bounded Stop wait", async () => {
+  it("keeps stopped opening audio beyond the transcript grace while admission is pending", async () => {
     const created = createDeferred<ReturnType<typeof sessionResult>>();
-    request = vi.fn(async (method: string) =>
-      method === "talk.session.create" ? created.promise : { ok: true },
-    );
-    const { controller, target } = createHarness();
+    recordRequests(() => created.promise);
+    const { controller, target, onError } = createHarness();
     await startHold(target);
+    await waitForFast(() => expect(processors).toHaveLength(1));
+    captureAudio();
     const finished = controller.finishActive();
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(finished).resolves.toBe(false);
+    expect(controller.transcribing).toBe(true);
     expect(controller.locksComposer).toBe(false);
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("talk.session.close");
+    expect(onError).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["talk.session.create"]);
     created.resolve(sessionResult("late-session"));
     await waitForFast(() => expectClosed("late-session"));
+    expectAppended("late-session");
+    transcript("Keep the opening word", "late-session");
+    emit({ transcriptionSessionId: "late-session", type: "close", reason: "completed" });
+    await expect(finished).resolves.toBe(true);
   });
 
   it("commits final text promptly when the Gateway disconnects during a partial drain", async () => {
@@ -931,7 +1029,7 @@ it("placeComposerDictation spaces inserted and replaced selections", () => {
 });
 
 it.each([false, true])(
-  "waits for a prepared session before recording (cancel: %s)",
+  "waits for a prepared session before sending audio (cancel: %s)",
   async (cancel) => {
     const pending = createDeferred<string>();
     const prepareSession = vi.fn(() => pending.promise);

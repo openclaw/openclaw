@@ -1138,6 +1138,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
   </Accordion>
   <Accordion title="Voice dictation">
+    Click the microphone and start speaking once your browser grants microphone access; you do not need to wait for the connection indicator. Opening audio stays only in browser memory until the Gateway admits dictation. If connecting takes more than 30 seconds of captured audio, dictation stops and discards the recording with an error rather than dropping the first words. **Stop and keep text** stops the microphone immediately and keeps the captured opening audio while admission finishes; **Escape** discards it.
+
     Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard it. Switching away does not send a message.
 
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
