@@ -384,7 +384,6 @@ final class DashboardEmbedCompatibility {
     }
 
     func didFailAccessNavigation(_ error: (any Error)? = nil) {
-        // A failed provisional navigation can leave a usable, committed page on screen.
         guard self.documentID == nil, self.loadError == nil, (error as? URLError)?.code != .cancelled else { return }
         self.loadError = .navigation
     }

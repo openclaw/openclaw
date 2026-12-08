@@ -57,7 +57,6 @@ final class ControlUINativeGatewayAuthHandler: NSObject, WKScriptMessageHandlerW
         didReceive message: WKScriptMessage,
         replyHandler: @escaping @MainActor (Any?, String?) -> Void)
     {
-        // A current Dashboard announces the WebKit signer at startup. Released pages prove support with a challenge.
         if message.body as? String == "ready", self.isAvailable(for: message) {
             self.onNativeSignInSupport?()
             replyHandler(true, nil)

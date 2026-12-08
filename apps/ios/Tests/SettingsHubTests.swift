@@ -904,7 +904,6 @@ final class SettingsHubVisualProofTests: XCTestCase {
             if checksSignInGuidance {
                 let bar = try XCTUnwrap(sequence(first: webView as UIResponder, next: { $0.next })
                     .compactMap { ($0 as? UINavigationController)?.navigationBar }.first)
-                // This page supports embedded settings. Only sign-in guidance can displace it below the bar.
                 let displaced = { webView.convert(webView.bounds, to: bar).minY > bar.bounds.maxY + 1 }
                 try await waitForDashboardCondition(until: deadline, displaced)
                 signInGuidanceVisible = displaced
