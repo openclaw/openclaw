@@ -323,7 +323,6 @@ describeNonWin("exec shell control-byte preflight", () => {
             }),
           ).rejects.toThrow(/unsupported control characters/);
           await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-          // Inert quoted, comment, and heredoc text plus benign nesting at the limit still run.
           const out = JSON.stringify(marker);
           await tool.execute("call-ordinary-text", {
             command: [

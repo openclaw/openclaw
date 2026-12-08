@@ -299,10 +299,7 @@ export async function detectUnsafeExecControlShellCommand(
   command: string,
   context: ExecControlShellCommandContext = {},
 ): Promise<UnsafeExecControlShellCommandKind | null> {
-  // Only trim shell whitespace; CR, VT, and FF must reach the parser for inspection.
   const windows = normalizeLowercaseStringOrEmpty(context.platform).startsWith("win");
-  // Windows shells accept CRLF as a line ending. Normalize only the inspection copy;
-  // the caller still executes the original command unchanged.
   const inspectionCommand = windows ? command.replaceAll("\r\n", "\n") : command;
   const rawCommand = trimShellBoundaryWhitespace(inspectionCommand);
   let explanation: CommandExplanation;
@@ -319,13 +316,11 @@ export async function detectUnsafeExecControlShellCommand(
     if (error instanceof CommandExplanationUnsupportedControlCharacterError) {
       return "unsupported-control-character";
     }
-    // A parser exception leaves no reliable command inventory for the fallback.
     return "parser-failure";
   }
   const commands = [...explanation.topLevelCommands, ...explanation.nestedCommands];
   const argvCandidates = commands.flatMap((step) => buildCommandPayloadArgvCandidates(step.argv));
   if (!explanation.ok) {
-    // Error recovery can omit a command; approval planning still fails closed on ok:false.
     argvCandidates.push(
       ...normalizeStringEntries(rawCommand.split(/\r?\n/)).flatMap((line) => {
         const argv = splitShellArgs(line);
@@ -372,7 +367,6 @@ export async function rejectUnsafeExecControlShellCommand(
   host: "gateway" | "node" | "sandbox" | ExecControlShellCommandContext = "sandbox",
 ): Promise<void> {
   if (host === "node") {
-    // The destination platform is resolved in executeNodeHostCommand.
     return;
   }
   const unsafeKind = await detectUnsafeExecControlShellCommand(command, {

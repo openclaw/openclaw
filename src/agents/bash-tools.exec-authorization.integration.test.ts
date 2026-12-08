@@ -250,7 +250,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     boundary.spawn.mockClear();
     const marker = path.join(root, "control-byte-marker");
     for (const separator of ["\r", "\v", "\f"]) {
-      // The Bash parser read `#;touch …` as a comment; bash ran it after `true<byte>#`.
       await expect(
         exec.execute("control-byte", { command: `true${separator}#;touch ${marker}` }),
       ).rejects.toThrow(/unsupported control characters/);
@@ -271,7 +270,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       command: `${touch} 'single-${data}' "double-${data}"`,
     });
     expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
-    // The filesystem preserves the argument bytes that terminal output sanitization removes.
     expect(fs.existsSync(path.join(root, `single-${data}`))).toBe(true);
     expect(fs.existsSync(path.join(root, `double-${data}`))).toBe(true);
     expect(boundary.spawn).toHaveBeenCalledOnce();

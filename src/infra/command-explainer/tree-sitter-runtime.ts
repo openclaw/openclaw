@@ -67,7 +67,6 @@ function parseBashForCommandExplanation(
 }
 
 export function assertExplainableShellSource(source: string): void {
-  // Without a quoted argument or room to parse, these bytes cannot be verified as data.
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
     (source.length > MAX_COMMAND_EXPLANATION_SOURCE_CHARS || !/['"]/u.test(source))

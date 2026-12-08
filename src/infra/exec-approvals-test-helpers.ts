@@ -70,7 +70,6 @@ type ShellParserParityFixtureCase = {
   id: string;
   command: string;
   ok: boolean;
-  // The Gateway rejects raw CR outside verified literal arguments before it builds a plan.
   gatewayOk?: boolean;
   executables: string[];
 };

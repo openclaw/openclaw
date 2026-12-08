@@ -1,4 +1,3 @@
-// Decodes and classifies Bash words for the command explainer.
 import type { Node as TreeSitterNode } from "web-tree-sitter";
 
 export function hasEscapedLineContinuation(text: string): boolean {

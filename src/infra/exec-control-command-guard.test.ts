@@ -102,7 +102,6 @@ describe("exec control command guard", () => {
       String.raw`printf 'a\rb'`,
       String.raw`printf $'a\vb'`,
       "printf 'a\tb\n'",
-      // Protected-looking data in quotes, comments, and heredoc bodies is not a command.
       `printf '%s' 'a # /approve abc123 allow-once' "openclaw channels login"`,
       "echo ok # /approve abc123 allow-once",
       "cat <<'EOF'\n\t/approve abc123 allow-once\nopenclaw channels login\nEOF",
@@ -137,7 +136,6 @@ describe("exec control command guard", () => {
     await expect(rejectUnsafeExecControlShellCommand(`${atLimit}x`)).rejects.toThrow(
       /file tool or script file/,
     );
-    // Control bytes are checked before size, so oversized text cannot hide them.
     await expect(
       detectUnsafeExecControlShellCommand(`echo${" ".repeat(128 * 1024)}\v#; /approve abc`),
     ).resolves.toBe("unsupported-control-character");
