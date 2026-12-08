@@ -243,13 +243,13 @@ export function createModelProviderProfileActions(options: {
               return;
             }
           }
-          if (clearOptimisticOrder(provider, pending.optimisticOrder)) {
-            const warning = [...(result.billingRouteWarnings ?? []), result.warning]
-              .filter(Boolean)
-              .join(" ");
-            if (warning) {
-              showProfileActionWarning(warning);
-            }
+          // A newer queued save keeps the optimistic order, but this save's billing move still happened.
+          const cleared = clearOptimisticOrder(provider, pending.optimisticOrder);
+          const warning = [...(result.billingRouteWarnings ?? []), cleared ? result.warning : ""]
+            .filter(Boolean)
+            .join(" ");
+          if (warning) {
+            showProfileActionWarning(warning);
           }
         } catch (error) {
           if (!isCurrent()) {

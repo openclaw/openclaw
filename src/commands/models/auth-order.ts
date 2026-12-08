@@ -87,16 +87,18 @@ export async function modelsAuthOrderGetCommand(
   );
 }
 
-/** Saves an agent's profile order and reports moves between its resolved billing routes. */
+/**
+ * Saves an agent's profile order and reports every billing route it moved. Agents and
+ * agentless consumers that inherit this agent's store change billing too, so compare all.
+ */
 export async function saveModelAuthProfileOrder(params: {
   cfg: OpenClawConfig;
-  agentId: string;
   agentDir: string;
   provider: string;
   order: string[] | null;
 }): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
-  const { cfg, agentId, agentDir, provider, order } = params;
-  const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg, agentId);
+  const { cfg, agentDir, provider, order } = params;
+  const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg);
   const store = await setAuthProfileOrder({ agentDir, provider, order });
   if (!store) {
     return null;
@@ -105,7 +107,7 @@ export async function saveModelAuthProfileOrder(params: {
     ? await reportCommittedBillingRouteChanges({
         before: cfg,
         after: cfg,
-        authStoreChange: { before: previousRoutes, agentId },
+        authStoreChange: { before: previousRoutes },
       })
     : [];
   return { store, billingRouteWarnings };
@@ -149,7 +151,6 @@ export async function modelsAuthOrderUpdateCommand(
 
   const updated = await saveModelAuthProfileOrder({
     cfg,
-    agentId,
     agentDir,
     provider: providerKey,
     order: requested,

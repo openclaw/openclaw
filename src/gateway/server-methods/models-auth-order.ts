@@ -173,7 +173,6 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
         const { saveModelAuthProfileOrder } = await import("../../commands/models/auth-order.js");
         const updated = await saveModelAuthProfileOrder({
           cfg: preparedSnapshot.config,
-          agentId: scope.agentId,
           agentDir: preparedSnapshot.agentDir,
           provider: authProvider,
           order: profileIds,

@@ -32,10 +32,7 @@ function billingRouteInputs(cfg: OpenClawConfig) {
   };
 }
 
-export async function captureBillingRoutesBeforeAuthStoreWrite(
-  cfg: OpenClawConfig,
-  agentId?: string,
-) {
+export async function captureBillingRoutesBeforeAuthStoreWrite(cfg: OpenClawConfig) {
   try {
     const [{ collectModelBillingRoutes }, { getCurrentPluginMetadataSnapshot }] = await Promise.all(
       [
@@ -45,7 +42,6 @@ export async function captureBillingRoutesBeforeAuthStoreWrite(
     );
     return await collectModelBillingRoutes({
       cfg,
-      agentId,
       metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: cfg }),
     });
   } catch (error) {
@@ -67,7 +63,7 @@ type CapturedBillingRoutes = NonNullable<
 export async function reportCommittedBillingRouteChanges(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
-  authStoreChange?: { before: CapturedBillingRoutes; profileId?: string; agentId?: string };
+  authStoreChange?: { before: CapturedBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const { before, after } = params;
   try {

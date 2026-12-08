@@ -150,7 +150,6 @@ export async function collectModelBillingRoutes(params: {
   cfg: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
   authStores?: AuthStores;
-  agentId?: string;
 }): Promise<ModelBillingRoutes> {
   const { cfg, metadataSnapshot, authStores = new Map() } = params;
   const env = process.env;
@@ -195,9 +194,6 @@ export async function collectModelBillingRoutes(params: {
   const routes = new Map<string, BillingRoute>();
   for (const { path, value, consumer, agentId: consumerAgentId } of collectModelConsumers(cfg)) {
     const agentId = consumerAgentId ?? tryResolveSoleAgentId(cfg);
-    if (params.agentId !== undefined && agentId !== params.agentId) {
-      continue;
-    }
     let owner = owners.get(agentId);
     if (!owner) {
       owner = await prepareOwner(agentId);
@@ -232,15 +228,11 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
-  authStoreChange?: { before: ModelBillingRoutes; profileId?: string; agentId?: string };
+  authStoreChange?: { before: ModelBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const authStores: AuthStores = new Map();
   const { authStoreChange } = params;
-  const options = {
-    metadataSnapshot: params.metadataSnapshot,
-    authStores,
-    agentId: authStoreChange?.agentId,
-  };
+  const options = { metadataSnapshot: params.metadataSnapshot, authStores };
   const before =
     authStoreChange?.before ??
     (await collectModelBillingRoutes({ ...options, cfg: params.before }));
