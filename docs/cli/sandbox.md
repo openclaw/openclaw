@@ -35,6 +35,7 @@ Remove sandbox runtimes to force recreation with current config. Runtimes are re
 
 ```bash
 openclaw sandbox recreate --all
+openclaw sandbox recreate --runtime openclaw-sbx-shared-a4d26868
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "agent:main:main"
 openclaw sandbox recreate --browser --all      # only browser containers
@@ -44,12 +45,13 @@ openclaw sandbox recreate --all --force        # skip confirmation
 Options:
 
 - `--all`: recreate all sandbox containers
+- `--runtime <name>`: recreate only this exact registered runtime name from `sandbox list`
 - `--session <key>`: recreate the runtime with this exact scope key (as shown by `sandbox list`); no short-name expansion
 - `--agent <id>`: recreate runtimes for one agent (matches `agent:<id>` and `agent:<id>:*`)
 - `--browser`: only affect browser containers
 - `--force`: skip the confirmation prompt
 
-Pass exactly one of `--all`, `--session`, or `--agent`.
+Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
 Recreation requires exclusive offline ownership of the selected state directory.
 If its Gateway is running, the command refuses before inspecting or removing
@@ -63,7 +65,7 @@ for owner discovery, refusal states, and compatibility boundaries.
 
 Scoped recreation selects registry entries before inspecting their backends. An
 unrelated runtime on another Podman connection or an unavailable backend does not
-block `--session` or `--agent`. The selected runtime still requires its recorded
+block `--runtime`, `--session`, or `--agent`. The selected runtime still requires its recorded
 target to be active and reachable; `--force` only skips the confirmation prompt.
 Browser-only recreation does not inspect regular sandbox runtimes.
 
@@ -74,6 +76,17 @@ If you do not know the exact scope, keep the registry intact; do not guess a key
 broaden to `--all`, or rewrite its recorded target to bypass validation.
 
 For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
+
+Shared workspaces now use their own directory beside agent and session
+workspaces. Files in the old shared root stay in place for recovery. If an older
+runtime still mounts that root writable, only affected workspace preparation is
+held. Stop its owning Gateway, preserve any files needed from the runtime's
+writable layer, and use the exact `recreate --runtime` command in the error.
+If a recorded engine cannot be inspected, restore that engine before retrying
+the workspace transition.
+Other runtimes and configured sharing stay intact. Generated workspace
+directories cannot be symlinks; a configured `workspaceRoot` alias remains
+supported.
 
 ### `openclaw sandbox recover`
 

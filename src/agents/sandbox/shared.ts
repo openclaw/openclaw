@@ -119,16 +119,13 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.agentId,
     params.isolationSubject,
   );
-  const sandboxWorkspaceDir =
-    params.cfg.scope === "shared" && !params.isolationSubject
-      ? workspaceRoot
-      : resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
+  // Every managed workspace is a leaf. Mounting the namespace root for shared
+  // scope would also expose agent, session, and required-sandbox siblings.
+  const sandboxWorkspaceDir = resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
   const workspaceDir =
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
-  const materializedSkillsRoot = resolveSandboxWorkspaceDir(
-    path.join(SANDBOX_STATE_DIR, "skills-workspaces"),
-    scopeKey,
-  );
+  const skillsWorkspaceRoot = path.join(SANDBOX_STATE_DIR, "skills-workspaces");
+  const materializedSkillsRoot = resolveSandboxWorkspaceDir(skillsWorkspaceRoot, scopeKey);
   const skillsWorkspaceDir =
     params.cfg.workspaceAccess === "rw"
       ? resolveMaterializedSandboxSkillsWorkspaceDir(materializedSkillsRoot)
@@ -136,8 +133,11 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
 
   return {
     agentWorkspaceDir,
+    workspaceRoot,
     scopeKey,
     sandboxWorkspaceDir,
+    skillsWorkspaceRoot,
+    materializedSkillsRoot,
     skillsWorkspaceDir,
     workspaceDir,
     workspaceSource: params.cfg.workspaceAccess === "rw" ? "agent" : "sandbox",

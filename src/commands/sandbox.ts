@@ -103,6 +103,7 @@ export async function sandboxListCommand(
 export async function sandboxRecreateCommand(
   opts: {
     all: boolean;
+    runtime?: string;
     session?: string;
     agent?: string;
     browser: boolean;
@@ -110,15 +111,15 @@ export async function sandboxRecreateCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  if (!opts.all && !opts.session && !opts.agent) {
+  if (!opts.all && !opts.runtime && !opts.session && !opts.agent) {
     runtime.error(
-      `Choose the sandbox scope: --all, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
+      `Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
     );
     runtime.exit(1);
     return;
   }
-  if ([opts.all, opts.session, opts.agent].filter(Boolean).length > 1) {
-    runtime.error("Choose only one sandbox scope: --all, --session, or --agent.");
+  if ([opts.all, opts.runtime, opts.session, opts.agent].filter(Boolean).length > 1) {
+    runtime.error("Choose only one sandbox scope: --all, --runtime, --session, or --agent.");
     runtime.exit(1);
     return;
   }
@@ -127,16 +128,19 @@ export async function sandboxRecreateCommand(
   await runWithLocalStateOwner({
     method: "sandbox.recreate",
     params: {},
-    target: selected.session ?? selected.agent ?? "all sandbox runtimes",
+    target: selected.runtime ?? selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
     runLocal: async ({ assertCurrent }) => {
       const agentPrefix = `agent:${selected.agent}`;
-      const matches = selected.session
-        ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
-        : selected.agent
-          ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
-              item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
-          : undefined;
+      const matches = selected.runtime
+        ? (item: Pick<SandboxContainerInfo, "containerName">) =>
+            item.containerName === selected.runtime
+        : selected.session
+          ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
+          : selected.agent
+            ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
+                item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
+            : undefined;
       const selection = { matches, requireLiveStatus: true };
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)

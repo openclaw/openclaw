@@ -22,8 +22,11 @@ it.each([
   { browser: false, scope: "agent", mismatchedTarget: false },
   { browser: true, scope: "session", mismatchedTarget: false },
   { browser: true, scope: "agent", mismatchedTarget: false },
+  { browser: false, scope: "runtime", mismatchedTarget: false },
+  { browser: true, scope: "runtime", mismatchedTarget: false },
   { browser: false, scope: "session", mismatchedTarget: true },
   { browser: false, scope: "agent", mismatchedTarget: true },
+  { browser: false, scope: "runtime", mismatchedTarget: true },
 ] as const)(
   "recreates only $scope-selected runtimes (browser: $browser, mismatched target: $mismatchedTarget)",
   async ({ browser, scope, mismatchedTarget }) => {
@@ -131,7 +134,11 @@ it.each([
           sandboxRecreateCommand(
             {
               all: false,
-              ...(scope === "session" ? { session: oldEntry.sessionKey } : { agent: "old" }),
+              ...(scope === "runtime"
+                ? { runtime: browser ? "old-browser" : oldEntry.containerName }
+                : scope === "session"
+                  ? { session: oldEntry.sessionKey }
+                  : { agent: "old" }),
               browser,
               force: true,
             },

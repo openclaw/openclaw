@@ -140,7 +140,8 @@ describe("sandboxListCommand", () => {
 });
 
 describe("sandboxRecreateCommand", () => {
-  const missingScope = "Choose the sandbox scope: --all, --session <key>, or --agent <id>";
+  const missingScope =
+    "Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>";
   const scopes = [
     { browser: false, command: "sandbox list" },
     { browser: true, command: "sandbox list --browser" },
@@ -150,7 +151,7 @@ describe("sandboxRecreateCommand", () => {
     [{ browser: true }, missingScope, "sandbox list --browser to inspect active runtimes first."],
     [
       { all: true, session: "test" },
-      "Choose only one sandbox scope: --all, --session, or --agent.",
+      "Choose only one sandbox scope: --all, --runtime, --session, or --agent.",
       undefined,
     ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
