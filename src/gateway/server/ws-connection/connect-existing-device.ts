@@ -67,6 +67,7 @@ export async function authorizeExistingGatewayDevice(params: {
   const { platformMismatch, deviceFamilyMismatch } = metadataPinning;
   if (platformMismatch || deviceFamilyMismatch) {
     const allowSilentMetadataUpgrade = shouldAllowSilentLocalPairing({
+      autoApproveLocal: context.configSnapshot.gateway?.nodes?.pairing?.autoApproveLocal,
       locality: pairingLocality,
       hasBrowserOriginHeader,
       isControlUi,

@@ -480,21 +480,63 @@ describe("handshake auth helpers", () => {
       ).toBe(true);
     });
 
-    it("still requires approval for direct local Browser or Control UI metadata-upgrade", () => {
+    it.each(["isControlUi", "isWebchat"] as const)(
+      "limits %s metadata-upgrades to local-grade auth with auto-approval enabled",
+      (clientFlag) => {
+        const browser = {
+          hasBrowserOriginHeader: true,
+          [clientFlag]: true,
+          reason: "metadata-upgrade",
+        } as const;
+        for (const locality of ["direct_local", "browser_container_local"] as const) {
+          for (const authMethod of ["none", "token", "password"] as const) {
+            expect(allowSilentLocalPairing({ ...browser, locality, authMethod })).toBe(true);
+            expect(
+              allowSilentLocalPairing({
+                ...browser,
+                locality,
+                authMethod,
+                autoApproveLocal: false,
+              }),
+            ).toBe(false);
+          }
+          for (const authMethod of [
+            "device-token",
+            "tailscale",
+            "trusted-proxy",
+            "bootstrap-token",
+            undefined,
+          ] as const) {
+            expect(allowSilentLocalPairing({ ...browser, locality, authMethod })).toBe(false);
+          }
+        }
+        expect(allowSilentLocalPairing({ ...browser, locality: "remote" })).toBe(false);
+      },
+    );
+
+    it("keeps other browser-origin metadata-upgrades explicit", () => {
       expect(
         allowSilentLocalPairing({
           hasBrowserOriginHeader: true,
-          isControlUi: true,
           reason: "metadata-upgrade",
         }),
       ).toBe(false);
-      expect(
-        allowSilentLocalPairing({
-          hasBrowserOriginHeader: true,
-          isWebchat: true,
-          reason: "metadata-upgrade",
-        }),
-      ).toBe(false);
+    });
+
+    it("preserves native and non-browser local metadata refresh when auto-approval is disabled", () => {
+      for (const client of [
+        { locality: "direct_local", isNativeAppUi: true },
+        { locality: "cli_container_local" },
+        { locality: "shared_secret_loopback_local" },
+      ] as const) {
+        expect(
+          allowSilentLocalPairing({
+            ...client,
+            autoApproveLocal: false,
+            reason: "metadata-upgrade",
+          }),
+        ).toBe(true);
+      }
     });
   });
 });
