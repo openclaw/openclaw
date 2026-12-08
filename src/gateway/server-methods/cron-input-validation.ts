@@ -32,7 +32,10 @@ import {
   resolveCronRunAdmissionSource,
   resolveCronSessionWorkspaceOwnershipError,
 } from "../../cron/run-authority.js";
-import { authorizeCronScriptTools } from "../../cron/script-activation.js";
+import {
+  assertCronScriptToolScopes,
+  authorizeCronScriptTools,
+} from "../../cron/script-activation.js";
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
@@ -313,6 +316,7 @@ export async function captureCronCreatorSession(
     captureNativeStreamSource?: true;
     /** A personal timing edit may reauthorize the process without replacing its payload source. */
     retainExecutionSource?: true;
+    scriptExecutionUnchanged?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     /** Keep the saved job parent when its human edits from another conversation. */
     executionParent?: CronStoredJob["owner"];
@@ -403,6 +407,13 @@ export async function captureCronCreatorSession(
         );
       }
       authorizeCronScriptTools(operatorAuthority, job.payload.toolsAllow);
+    } else if (
+      operatorAuthority &&
+      !caller.retainExecutionSource &&
+      !caller.scriptExecutionUnchanged &&
+      (job.payload.kind === "script" || job.trigger !== undefined)
+    ) {
+      assertCronScriptToolScopes(operatorAuthority, job.payload.toolsAllow);
     }
     if (
       !caller.retainExecutionSource &&

@@ -496,6 +496,13 @@ export const cronHandlers: GatewayRequestHandlers = {
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
+            scriptExecutionUnchanged:
+              currentJob.operatorSource &&
+              !takingOwnership &&
+              resolveCronScriptCopyEditRevision(currentJob, nextJob) ===
+                resolveCronOperatorExecutionRevision(currentJob)
+                ? true
+                : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
