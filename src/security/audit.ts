@@ -43,7 +43,10 @@ import {
   type McporterRegistryReadOutcome,
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
-import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import {
+  listConfiguredOpenInboundAgentRoutes,
+  listConfiguredOpenInboundPolicyPaths,
+} from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
 import type {
   SecurityAuditFinding,
@@ -1087,8 +1090,9 @@ export async function runSecurityAuditCore(
         })
       ).length > 0;
   }
+  let channelPlugins: ChannelPlugin[] = [];
   if (shouldAuditChannelSecurity) {
-    const channelPlugins =
+    channelPlugins =
       context.plugins ??
       (await (
         await import("../channels/plugins/read-only.js")
@@ -1109,6 +1113,13 @@ export async function runSecurityAuditCore(
       })),
     );
   }
+
+  findings.push(
+    ...auditNonDeep.collectDelegatedAdministrationFindings(
+      cfg,
+      await listConfiguredOpenInboundAgentRoutes(cfg, channelMetadata, channelPlugins, env),
+    ),
+  );
 
   const deepProbeResult = context.deep
     ? await (

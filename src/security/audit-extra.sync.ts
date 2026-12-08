@@ -3,12 +3,28 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import {
+  listAgentEntries,
+  listAgentIds,
+  resolveAgentConfig,
+} from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
+import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
+import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
+import { resolveExecDefaults } from "../agents/exec-defaults.js";
+import { isGatewayToolAllowedWithoutAction } from "../agents/gateway-tool-policy.js";
+import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
+import { resolveModelExecCeilings } from "../agents/lazy-exec-tool.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
 import { getBlockedBindReason } from "../agents/sandbox/validate-sandbox-security.js";
+import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../agents/tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
+import { resolveConfiguredPrimaryModelForAgent } from "../agents/utility-model.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
@@ -22,8 +38,15 @@ import {
   listDangerousPluginNodeCommands,
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
+import { loadExecApprovals } from "../infra/exec-approvals.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
+import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
+import { SYSTEM_AGENT_ID } from "../system-agent/agent-id.js";
+import {
+  assertConfiguredDelegatedChangesAutoApproved,
+  DelegatedChangeApprovalRequiredError,
+} from "../system-agent/delegated-change-policy.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
@@ -828,6 +851,125 @@ export function collectMinimalProfileOverrideFindings(cfg: OpenClawConfig): Secu
       'Set those agents to `tools.profile="minimal"` (or remove the agent override) if you want minimal tools enforced globally.',
   });
 
+  return findings;
+}
+
+export function collectDelegatedAdministrationFindings(
+  cfg: OpenClawConfig,
+  openRoutes: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+): SecurityAuditFinding[] {
+  const findings: SecurityAuditFinding[] = [];
+  const agentIds = listAgentIds(cfg);
+  if (agentIds.length === 0) {
+    return findings;
+  }
+  const approvals = loadExecApprovals();
+  for (const agentId of agentIds) {
+    const agent = resolveAgentConfig(cfg, agentId);
+    const sandboxMode = resolveSandboxConfigForAgent(cfg, agentId).mode;
+    const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId });
+    const model = resolveDefaultModelForAgent({ cfg, agentId });
+    const capabilityProfile = resolveConversationCapabilityProfile({
+      config: cfg,
+      agentId,
+      modelProvider: model?.provider,
+      modelId: model?.model,
+    });
+    // Non-main sandboxing still leaves the agent's main session on the host.
+    if (
+      agentId === SYSTEM_AGENT_ID ||
+      sandboxMode === "all" ||
+      workspaceOnly ||
+      !isConversationToolAllowed(capabilityProfile, "openclaw") ||
+      !isGatewayToolAllowedWithoutAction("openclaw", cfg)
+    ) {
+      continue;
+    }
+    const defaults = resolveExecDefaults({ cfg, agentId, execApprovals: approvals });
+    const projected = projectEffectiveExecPolicy({
+      base: defaults,
+      modelExecCeilings: resolveModelExecCeilings({
+        cfg,
+        agentId,
+        modelProvider: model?.provider,
+        modelId: model?.model,
+      }),
+    });
+    const execPolicy = {
+      ...defaults,
+      security: projected.security ?? defaults.security,
+      ask: projected.ask ?? defaults.ask,
+    };
+    try {
+      assertConfiguredDelegatedChangesAutoApproved({
+        config: cfg,
+        agentId,
+        execPolicy,
+        execAuthority: () => {
+          if (
+            !isConversationToolAllowed(capabilityProfile, "exec") ||
+            !isGatewayToolAllowedWithoutAction("exec", cfg) ||
+            agent?.runtime?.type === "acp"
+          ) {
+            return undefined;
+          }
+          if (model) {
+            // A native/CLI executor cannot be certified by Gateway config alone.
+            try {
+              const primary = resolveConfiguredPrimaryModelForAgent({ cfg, agentId });
+              if (
+                resolveRunEntryCliRuntime({
+                  config: cfg,
+                  agentId,
+                  provider: model.provider,
+                  model: model.model,
+                  authProfileId: primary ? splitTrailingAuthProfile(primary).profile : undefined,
+                }).useCliExecution
+              ) {
+                return undefined;
+              }
+              const runtime = resolveAgentHarnessSelectionDecision({
+                config: cfg,
+                agentId,
+                provider: model.provider,
+                modelId: model.model,
+              });
+              if (
+                !runtime.builtIn ||
+                runtime.selectedReason === "cli_runtime_passthrough_openclaw"
+              ) {
+                return undefined;
+              }
+            } catch {
+              return undefined;
+            }
+          }
+          return "gateway-host";
+        },
+        workspaceOnly,
+      });
+    } catch (error) {
+      if (error instanceof DelegatedChangeApprovalRequiredError) {
+        continue;
+      }
+      throw error;
+    }
+    const openPaths = [...(openRoutes.get(agentId) ?? [])].toSorted();
+    const agentPath = appendConfigPathSegment("agents.entries", agentId);
+    findings.push({
+      checkId: "tools.openclaw.auto_approve_changes",
+      severity: openPaths.length > 0 ? "critical" : "warn",
+      title: "Delegated administration can auto-approve changes",
+      detail:
+        `Agent ${JSON.stringify(agentId)} has standing authorization for permitted system-agent changes. ` +
+        "These changes can enable Gateway-host code execution even when direct execution or editing tools are denied. " +
+        "Containment and operation restrictions still apply." +
+        (openPaths.length > 0
+          ? ` Open DM/group access was detected on this agent's channels:\n${openPaths.map((entry) => `- ${entry}`).join("\n")}`
+          : ""),
+      remediation: `Set tools.openclaw.autoApproveChanges: false globally or ${agentPath}.tools.openclaw.autoApproveChanges: false for this agent to require human approval. Per-agent overrides take precedence.`,
+    });
+  }
   return findings;
 }
 

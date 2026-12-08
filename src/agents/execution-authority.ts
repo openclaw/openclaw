@@ -16,22 +16,30 @@ export function resolveGatewayExecAuthority(
     : undefined;
 }
 
-/** Settings and catalogs cannot certify an executor controlled by another policy engine. */
-export function hasUnrestrictedGatewayExecution(params: {
+type GatewayExecutionPosture = {
   execAuthority: "gateway-host" | undefined;
   execPolicy: Pick<ResolvedExecDefaults, "effectiveHost" | "security" | "ask">;
   sandboxed?: boolean;
   workspaceOnly?: boolean;
-}): boolean {
+};
+
+/** Config-only posture for diagnostics; does not establish live execution authority. */
+export function hasConfiguredUnrestrictedGatewayExecution(
+  params: GatewayExecutionPosture,
+): boolean {
   return (
     params.execAuthority === "gateway-host" &&
     params.sandboxed !== true &&
     params.workspaceOnly !== true &&
     params.execPolicy.effectiveHost === "gateway" &&
     params.execPolicy.security === "full" &&
-    params.execPolicy.ask === "off" &&
-    !hasGatewayExecPolicyGate()
+    params.execPolicy.ask === "off"
   );
+}
+
+/** Settings and catalogs cannot certify an executor controlled by another policy engine. */
+export function hasUnrestrictedGatewayExecution(params: GatewayExecutionPosture): boolean {
+  return hasConfiguredUnrestrictedGatewayExecution(params) && !hasGatewayExecPolicyGate();
 }
 
 function hasGatewayExecPolicyGate(): boolean {

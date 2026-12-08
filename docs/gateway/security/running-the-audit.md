@@ -27,6 +27,7 @@ openclaw security audit --json
 - **Cross-agent session access** - two or more agents with default Gateway-wide session visibility and unrestricted agent-to-agent access: `info` for one operator's personas, `warn` when sandboxing, agent-level tool restrictions, or shared-user ingress suggest different trust levels. Fully sandboxed rosters under the default spawn-tree clamp produce no finding; setting `agents.defaults.sandbox.sessionToolsVisibility` to `"all"` disables that exemption.
 - **Potential tool damage** - elevated tools + open rooms: could prompt injection become shell/file/network actions?
 - **Exec filesystem drift** - mutating filesystem tools denied while `exec`/`process` stay available without sandbox constraints.
+- **Delegated administration** - per-agent standing authorization for system-agent changes, including inferred Full Access; warns even when direct execution/editing tools are denied, and escalates for open DM/group channels. Set `tools.openclaw.autoApproveChanges: false` globally or for that agent to require human approval.
 - **Exec approval drift** - `security="full"`, `autoAllowSkills`, interpreter allowlists without `strictInlineEval`. `security="full"` alone is a broad posture warning, not proof of a bug - it is the chosen default for trusted-operator setups; tighten it only when your threat model needs approval or allowlist guardrails.
 - **Network exposure** - Gateway bind/auth, Tailscale Serve/Funnel, weak/short auth tokens and passwords.
 - **Browser control exposure** - remote nodes, relay ports, remote CDP endpoints.

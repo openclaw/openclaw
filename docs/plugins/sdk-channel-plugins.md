@@ -442,6 +442,15 @@ when initialization must finish before the child runs.
     Diagnostics never invent a peer ID. Keep both callbacks pure and
     import-safe because read-only diagnostics run without channel runtime.
 
+    Channels with scoped inbound policies or routing overrides can provide
+    `config.listOpenInboundRoutes(cfg, env)` for the delegated-administration audit.
+    Return configured open DM/group witnesses as `{ agentId, sessionKey, policyPath }`.
+    Reuse the channel's account discovery, policy inheritance, and configured
+    conversation-route owners; use the supplied environment for account discovery,
+    and do not read stored sessions or contact the transport.
+    Expose the same lazy callback on setup and runtime config adapters so non-deep
+    CLI audits and running-Gateway audits attribute exposure consistently.
+
     Channel-specific security diagnostics can use `security.collectWarnings`.
     Legacy string results are warning severity. Return the structured
     `SecurityAuditFinding` shape (`checkId`, `severity`, `title`, `detail`, and

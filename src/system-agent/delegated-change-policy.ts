@@ -1,3 +1,10 @@
+import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { resolveAgentConfig } from "../agents/agent-scope-config.js";
+import type { ResolvedExecDefaults } from "../agents/exec-defaults.js";
+import {
+  hasConfiguredUnrestrictedGatewayExecution,
+  hasUnrestrictedGatewayExecution,
+} from "../agents/execution-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import {
@@ -9,6 +16,95 @@ import type { SystemAgentOperation } from "./operation-types.js";
 
 /** Only host-authored explanations may be attached to an exact approval request. */
 export class DelegatedChangeApprovalRequiredError extends Error {}
+
+type DelegatedChangeAutoApprovalParams = {
+  config?: OpenClawConfig;
+  agentId: string;
+  permissionMode?: SessionPermissionMode;
+  execPolicy: Pick<ResolvedExecDefaults, "security" | "ask">;
+  execAuthority?: () => "gateway-host" | undefined;
+  workspaceOnly?: boolean;
+  sandboxed?: boolean;
+};
+
+/** Shared grant decision; callers retain their containment and operation boundaries. */
+export function assertDelegatedChangesAutoApproved(
+  params: DelegatedChangeAutoApprovalParams & {
+    readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
+  },
+): void | Promise<void> {
+  return assertDelegatedChangesAutoApprovedWith(params, hasUnrestrictedGatewayExecution);
+}
+
+/** Security audit projection only: configured grants may still be narrowed by live hooks. */
+export function assertConfiguredDelegatedChangesAutoApproved(
+  params: Omit<DelegatedChangeAutoApprovalParams, "permissionMode" | "execPolicy"> & {
+    execPolicy: ResolvedExecDefaults;
+  },
+): void {
+  assertDelegatedChangesAutoApprovedWith(
+    { ...params, readExecPolicy: () => params.execPolicy },
+    hasConfiguredUnrestrictedGatewayExecution,
+  );
+}
+
+function assertDelegatedChangesAutoApprovedWith(
+  params: DelegatedChangeAutoApprovalParams & { readExecPolicy: () => ResolvedExecDefaults },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
+): void;
+function assertDelegatedChangesAutoApprovedWith(
+  params: DelegatedChangeAutoApprovalParams & {
+    readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
+  },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
+): void | Promise<void>;
+function assertDelegatedChangesAutoApprovedWith(
+  params: DelegatedChangeAutoApprovalParams & {
+    readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
+  },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
+): void | Promise<void> {
+  const agent = params.config && resolveAgentConfig(params.config, params.agentId);
+  const setting =
+    agent?.tools?.openclaw?.autoApproveChanges ??
+    params.config?.tools?.openclaw?.autoApproveChanges;
+  if (setting === false) {
+    throw new DelegatedChangeApprovalRequiredError(
+      "OpenClaw changes require human approval because the effective autoApproveChanges policy is false, including in Full Access. Allow once authorizes this change only. Change tools.openclaw.autoApproveChanges or this agent's override through operator settings to authorize future delegated changes.",
+    );
+  }
+  if (setting === true) {
+    return;
+  }
+  // Explicit admin-authorized Full Access is an independent delegation grant.
+  // Per-turn tightening still retires that grant; exec settings alone are not one.
+  if (
+    params.permissionMode === "full" &&
+    params.execPolicy.security === "full" &&
+    params.execPolicy.ask === "off"
+  ) {
+    return;
+  }
+  // The caller chooses the captured turn posture or the new proposal's admission policy.
+  const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
+    if (
+      !hasUnrestrictedExecution({
+        execAuthority: params.execAuthority?.(),
+        execPolicy: currentExecPolicy,
+        workspaceOnly: params.workspaceOnly,
+        sandboxed: params.sandboxed,
+      })
+    ) {
+      throw new DelegatedChangeApprovalRequiredError(
+        "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
+      );
+    }
+  };
+  const current = params.readExecPolicy();
+  return current instanceof Promise
+    ? current.then(assertUnrestricted)
+    : assertUnrestricted(current);
+}
 
 /** Permission edits cannot use the delegation grant they would broaden. */
 export function describeDelegatedChangePolicyApproval(
