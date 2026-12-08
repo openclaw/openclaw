@@ -296,9 +296,7 @@ describe("CodexAppServerEventProjector media projection", () => {
   );
 
   it.each([
-    // A scheduled report looked at 8 group photos and its own card, then attached the card.
     { reply: "**Noon operations report**\nMEDIA: /workspace/card.png", views: 9 },
-    // A text-only report looked at 8 group photos.
     { reply: "**Two returns today**", views: 8 },
   ])(
     "keeps every picture the model only looked at out of the reply: $views views",
