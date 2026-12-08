@@ -2094,14 +2094,14 @@ describe("runCliAgent reliability", () => {
           reason: "auth",
           sessionId: "warm-session",
         });
-        expect(warn.mock.calls.map(([line]) => String(line))).toEqual(
+        expect(warn.mock.calls.map(([line]) => line)).toEqual(
           expect.arrayContaining([
             expect.stringMatching(/^cli session recovery fork: provider=claude-cli reason=auth /),
           ]),
         );
-        expect(
-          warn.mock.calls.some(([line]) => String(line).startsWith("cli terminal failure")),
-        ).toBe(false);
+        expect(warn.mock.calls.some(([line]) => line.startsWith("cli terminal failure"))).toBe(
+          false,
+        );
       } finally {
         fixture.close();
       }
