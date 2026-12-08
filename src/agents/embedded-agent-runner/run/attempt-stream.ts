@@ -335,6 +335,7 @@ export function installEmbeddedAttemptStreamGuards(
       const optionsWithFirstEvent = options as FirstStreamEventInternalOptions | undefined;
       const callId = activeModelCallId;
       const timeoutMs = optionsWithFirstEvent?.firstEventTimeoutMs ?? firstEventTimeoutMs;
+      const effectiveTimeoutMs = clampTimerTimeoutMs(timeoutMs);
       return baseStreamFn(model, context, {
         ...options,
         firstEventTimeoutMs: timeoutMs,
@@ -343,11 +344,11 @@ export function installEmbeddedAttemptStreamGuards(
           ((error: Error) =>
             callbacks.onIdleTimeout(
               error,
-              callId === undefined
+              callId === undefined || effectiveTimeoutMs === undefined
                 ? undefined
                 : {
                     timeoutKind: "first_sse_event",
-                    timeoutMs: clampTimerTimeoutMs(timeoutMs),
+                    timeoutMs: effectiveTimeoutMs,
                     timeoutCallId: callId,
                   },
             )),
