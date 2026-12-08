@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { AuthProfileCredential } from "openclaw/plugin-sdk/provider-auth";
 import { describe, expect, it } from "vitest";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
@@ -28,10 +29,7 @@ const backend = buildAnthropicCliBackend();
 
 type Backend = ReturnType<typeof buildAnthropicCliBackend>;
 type PrepareContext = Parameters<NonNullable<Backend["prepareExecution"]>>[0];
-type Credential =
-  | { type: "oauth"; provider: string; access: string; refresh: string; expires: number }
-  | { type: "token"; provider: string; token: string }
-  | { type: "api_key"; provider: string; key: string };
+type Credential = AuthProfileCredential;
 const oauth = (expires = Date.now() + 60_000): Credential => ({
   type: "oauth",
   provider: "claude-cli",

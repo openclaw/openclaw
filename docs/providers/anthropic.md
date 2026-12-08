@@ -19,9 +19,20 @@ Claude handles browser approval and validates any return code; OpenClaw never
 asks for your Claude password. A different account gets a separate Claude Code
 configuration directory instead of replacing the Gateway's existing native login.
 
-Claude Code must already be installed for the Gateway OS user. The connection
-dialog cannot install it. Installing Claude Code on the computer running your
-browser does not satisfy a remote Gateway's prerequisite.
+If Claude Code is missing, the administrator-admitted connection dialog asks
+before downloading and running Anthropic's official per-user native installer
+on the named Gateway. It does not use sudo, elevate permissions, or bypass
+PowerShell execution policy. Supported installer targets are macOS, Linux/WSL,
+and Windows on x64 or ARM64; Anthropic's OS requirements still apply. Unix
+hosts need Bash and curl or wget; Windows needs PowerShell. Missing OS
+prerequisites, restricted execution policy, download failures, or unwritable
+home directories remain explicit setup errors, not API-key fallback.
+
+The dialog checks the installed executable and continues to sign-in without
+restarting the Gateway. Installing software does not connect an account or
+select a model. Cancelling stops the owned installer, but does not uninstall
+software it already installed. On a remote Gateway all installation happens
+there under its OS user, never on the computer running your browser.
 
 Choose a model from that account's native menu. **Verify only** tests it without
 changing your current model or connection. **Verify and switch** tests the exact
@@ -39,10 +50,22 @@ owns sign-in, refresh, and credential storage. Removing an OpenClaw reference is
 not a provider-side sign-out. These account references are Gateway-local; paired-node
 execution is refused rather than borrowing the node's native login.
 
-Subscription access is what Claude Code reports, not an invoice audit. Usage is
-subject to plan limits and extra-usage settings. If sign-in succeeds but model
-listing or verification fails, no model is switched; the dialog reports that no
-usable model was verified.
+Subscription access is what Claude Code reports, not a guarantee of included
+allowance or an invoice audit. Anthropic may charge third-party usage to paid
+usage credits even when subscription quota remains. OpenClaw does not enable
+paid credits, change caller identity, or retry through an API key to bypass a
+provider refusal. If sign-in succeeds but model listing or verification fails,
+no model is switched; the dialog reports that no usable model was verified.
+
+The official binary and its built-in authentication methods remain unmodified.
+End users must use their own credentials. Hosting Claude Code for others is
+subject to [Anthropic's Commercial Terms and hosting conditions](https://code.claude.com/docs/en/legal-and-compliance),
+including no resale or intermediation of end-user usage. This integration is
+not a statement of Anthropic approval or a promise of subscription billing.
+Anthropic's [plan-usage guidance](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+and [third-party authentication/billing policy](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)
+address different conditions; a successful small test does not establish how
+future full conversations will be classified or charged.
 
 ## Choose a model route
 

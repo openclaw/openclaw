@@ -10,6 +10,7 @@ import {
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
+import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 
 const CLAUDE_CLI_AUTH_TIMEOUT_MS = 10_000;
 
@@ -56,7 +57,7 @@ export async function probeClaudeCliAuthStatus(params?: {
   }
   try {
     const program = resolveWindowsSpawnProgram({
-      command: params?.command ?? "claude",
+      command: params?.command ?? resolveClaudeTerminalExecutable(env)?.executable ?? "claude",
       env,
       packageName: "@anthropic-ai/claude-code",
     });

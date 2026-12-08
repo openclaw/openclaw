@@ -184,7 +184,7 @@ it("preserves old routing and activity while a new default-source conversation u
   ).toEqual({ provider: "claude-cli", model: "new" });
 });
 
-it("leaves a replaced session and a concurrent explicit selection untouched", async () => {
+it("preserves the same chat across transcript replacement without overwriting a concurrent selection", async () => {
   const replaced = await seed("replaced");
   const selected = await seed("selected");
   const originalRead = reads.readSessionEntrySummariesInWorker;
@@ -214,7 +214,10 @@ it("leaves a replaced session and a concurrent explicit selection untouched", as
   });
   expect(await read(replaced)).toMatchObject({
     sessionId: "replacement",
-    modelOverrideSource: "default",
+    providerOverride: "anthropic",
+    modelOverride: "old",
+    modelOverrideSource: "auto",
+    authProfileOverride: "anthropic:old-account",
   });
   expect(await read(selected)).toMatchObject({
     modelOverride: "chosen",
@@ -325,10 +328,12 @@ it("undoes a config write that persisted before failing, before restoring defaul
   expect((await read(old))?.modelOverrideSource).toBe("default");
 });
 
-it("does not replace locked or channel-owned model selections", async () => {
+it("preserves channel-selected runtimes and automatic accounts while leaving locked sessions alone", async () => {
   const locked = await seed("locked", { modelSelectionLocked: true, agentHarnessId: "native" });
   const channel = await seed("channel", {
     chatType: "direct",
+    authProfileOverride: "anthropic:automatic",
+    authProfileOverrideSource: "auto",
     delivery: {
       kind: "external",
       route: { channel: "telegram" },
@@ -338,9 +343,12 @@ it("does not replace locked or channel-owned model selections", async () => {
   });
   const cfg: OpenClawConfig = {
     ...config,
-    channels: { modelByChannel: { telegram: { "*": "custom/channel" } } },
+    agents: {
+      ...config.agents,
+      defaults: { ...config.agents?.defaults, model: { primary: "anthropic/other" } },
+    },
+    channels: { modelByChannel: { telegram: { "*": "anthropic/old" } } },
   };
-  const before = await read(channel);
   await preserveSetupInferenceSessions({
     config: cfg,
     agentId: "main",
@@ -348,5 +356,34 @@ it("does not replace locked or channel-owned model selections", async () => {
     captureUndo: () => {},
   });
   expect((await read(locked))?.modelOverrideSource).toBe("default");
-  expect(await read(channel)).toEqual(before);
+  const retained = await read(channel);
+  expect(retained).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "old",
+    agentRuntimeOverride: "openclaw",
+    authProfileOverride: "anthropic:automatic",
+    authProfileOverrideSource: "user",
+  });
+  expect(
+    resolveCommandAuthProfileSelection({
+      sessionEntry: retained,
+      configuredAuthProfileId: "claude-cli:new-account",
+    }),
+  ).toEqual({ id: "anthropic:automatic", source: "user" });
+  const changed: OpenClawConfig = {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      entries: { main: { models: { "anthropic/old": { agentRuntime: { id: "claude-cli" } } } } },
+    },
+  };
+  expect(
+    resolveEffectiveAgentRuntime({
+      cfg: changed,
+      agentId: "main",
+      provider: "anthropic",
+      modelId: "old",
+      sessionEntry: retained,
+    }),
+  ).toBe("openclaw");
 });

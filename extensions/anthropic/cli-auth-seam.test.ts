@@ -158,7 +158,12 @@ it.each([
 it("reports a host without the Claude executable as not installed", () =>
   withTempDir("anthropic-cli-auth-", async (dir) => {
     runCommand.mockImplementation(actual.runUtf8CommandWithTimeout);
-    expect(await probeClaudeCliAuthStatus({ env: { PATH: dir } })).toEqual({
+    expect(
+      await probeClaudeCliAuthStatus({
+        command: path.join(dir, "missing-claude"),
+        env: { HOME: dir, PATH: dir },
+      }),
+    ).toEqual({
       status: "not-installed",
     });
   }));

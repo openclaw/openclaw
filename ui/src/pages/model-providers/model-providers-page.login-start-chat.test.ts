@@ -184,9 +184,7 @@ it.each([
       ...(verified ? { modelActivation: { modelRef: "example/best" } } : {}),
     });
     await waitForSolid(() =>
-      expect(page.querySelector(".model-setup-wizard")?.textContent).toContain(
-        "Example API key connected",
-      ),
+      expect(page.querySelector(".model-setup-wizard")?.textContent).toContain("Credential saved"),
     );
     if (delayed) {
       await waitForSolid(() =>

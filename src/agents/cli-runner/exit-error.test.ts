@@ -92,14 +92,16 @@ describe("createCliExitFailoverError Claude Code login", () => {
   });
 });
 
-it.each(["auth", "rate_limit", "unknown"] as const)(
+it.each(["auth", "billing", "rate_limit", "unknown"] as const)(
   "stops fallback for an opted-in native connection after %s failure",
   (reason) => {
     const prepared = buildPreparedCliRunContext({ provider: "claude-cli" });
     const ordinary = resolveCliRunError(new FailoverError("fixture failure", { reason }), prepared);
     expect(hasModelFallbackStop(ordinary)).toBe(false);
     prepared.preparedBackend.stopModelFallback = true;
-    const stopped = resolveCliRunError(new FailoverError("fixture failure", { reason }), prepared);
+    const message = "Third-party apps now draw from your extra usage, not your plan limits.";
+    const stopped = resolveCliRunError(new FailoverError(message, { reason }), prepared);
     expect(hasModelFallbackStop(stopped)).toBe(true);
+    expect(stopped).toMatchObject({ message });
   },
 );

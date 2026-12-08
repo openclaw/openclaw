@@ -17,10 +17,12 @@ import { probeClaudeCliAuthStatus } from "./cli-auth-seam.js";
 import { CLAUDE_CLI_CLEAR_ENV, CLAUDE_CLI_NATIVE_AUTH_MARKER } from "./cli-constants.js";
 import { discoverClaudeCliModels } from "./cli-model-discovery.js";
 import { claudeNativeAccountEnv, readClaudeNativeAccount } from "./native-account.js";
+import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
+import { installClaudeSubscriptionRuntime } from "./subscription-install.js";
 
 async function signIn(ctx: ProviderAuthContext, env: NodeJS.ProcessEnv) {
   const program = resolveWindowsSpawnProgram({
-    command: "claude",
+    command: resolveClaudeTerminalExecutable(env)?.executable ?? "claude",
     env,
     packageName: "@anthropic-ai/claude-code",
   });
@@ -138,17 +140,14 @@ export async function runClaudeSubscriptionAuth(
   } finally {
     progress.stop();
   }
-  while (status.status === "not-installed") {
-    const action = await ctx.prompter.select({
-      message: `Claude Code is needed on ${host}, for Gateway OS user ${user}. OpenClaw cannot install it through this connection. Installing it on your browser computer will not satisfy this requirement. Requirements: https://code.claude.com/docs/en/setup#system-requirements\nAsk the Gateway administrator to install it, then check again. Your current connection is unchanged.`,
-      options: [{ value: "check", label: "Check again" }],
-      initialValue: "check",
-    });
-    if (action !== "check") {
-      ctx.prompter.cancel?.("Claude setup cancelled. Your current connection is unchanged.");
-      throw new Error("Claude setup cancelled. Your current connection is unchanged.");
-    }
+  if (status.status === "not-installed") {
+    await installClaudeSubscriptionRuntime(ctx, env);
     status = await probeClaudeCliAuthStatus({ env, signal: ctx.signal });
+    if (status.status === "not-installed") {
+      throw new Error(
+        "Claude Code was not found after installation. Retry setup to check the installed software; your current connection is unchanged.",
+      );
+    }
   }
   if (status.status === "unreadable" || status.status === "timeout") {
     throw new Error(
@@ -188,7 +187,7 @@ export async function runClaudeSubscriptionAuth(
     }
   }
   const detail =
-    "Claude Code reports subscription access. Usage is subject to your plan limits and any extra-usage settings. OpenClaw has not verified your charges.";
+    "Claude Code reports subscription access. Usage is subject to your plan limits and any extra-usage settings. Anthropic may charge third-party use to paid usage credits even when plan quota remains. OpenClaw has not verified included allowance or your charges.";
   let account: {
     email: string;
     configDirectory: string;

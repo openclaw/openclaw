@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
 import { describe, expect, it, vi } from "vitest";
 import { parseAnthropicModelRef } from "./claude-model-refs.js";
+import anthropicManifest from "./openclaw.plugin.json" with { type: "json" };
 import {
   applyConfigDefaults,
   deprecatedProfileIds,
@@ -258,4 +259,21 @@ it.each([
   };
   expect(resolveProactiveCadenceMs({ config, env: {} })).toBe(cadence);
   expect(applyConfigDefaults({ config, env: {} }).agents?.defaults).not.toHaveProperty("heartbeat");
+});
+
+it("declares the shipped subscription setup and separate advanced token", () => {
+  const subscription = anthropicManifest.providerAuthChoices.find(
+    (choice) => choice.method === "subscription",
+  );
+  expect(subscription).toMatchObject({
+    provider: "anthropic",
+    choiceId: "claude-subscription",
+    appGuidedAuth: "oauth",
+  });
+  expect(subscription).not.toHaveProperty("credentialOnly", true);
+  const token = anthropicManifest.providerAuthChoices.find(
+    (choice) => choice.method === "setup-token",
+  );
+  expect(token).toMatchObject({ credentialOnly: true, appGuidedSecret: true });
+  expect(token).not.toHaveProperty("appGuidedAuth");
 });

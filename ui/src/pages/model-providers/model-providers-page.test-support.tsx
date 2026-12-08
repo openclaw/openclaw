@@ -559,9 +559,18 @@ export function appendPage(context: ApplicationContext) {
 
 export function clickLoginChoice(page: ModelProvidersPageTestElement, label: string) {
   const button = [
-    ...page.querySelectorAll<HTMLButtonElement>("[data-models-login-choice] button"),
+    ...page.querySelectorAll<HTMLButtonElement>(
+      "[data-models-login-choice] button, .model-provider-login__methods details button",
+    ),
   ].find((candidate) => candidate.querySelector("strong")?.textContent === label);
   expect(button).toBeDefined();
+  const advanced = button!.closest("details");
+  if (advanced && !advanced.open) {
+    const summary = advanced.querySelector("summary");
+    expect(summary).not.toBeNull();
+    summary!.click();
+    expect(advanced.open).toBe(true);
+  }
   button!.click();
 }
 

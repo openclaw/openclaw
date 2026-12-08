@@ -3,6 +3,7 @@ import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
 import { resolveCommandAuthProfileSelection } from "../agents/command/attempt-auth-selection.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
@@ -67,7 +68,6 @@ export async function preserveSetupInferenceSessions(params: {
   params.assertCurrent();
   const changes: {
     sessionKey: string;
-    sessionId: string;
     before: ReturnType<typeof selectionSnapshot>;
     after: ReturnType<typeof selectionSnapshot>;
   }[] = [];
@@ -76,7 +76,6 @@ export async function preserveSetupInferenceSessions(params: {
       await patchSessionEntryCore(
         { agentId, storePath, sessionKey: change.sessionKey },
         (current) =>
-          current.sessionId === change.sessionId &&
           !current.modelSelectionLocked &&
           isDeepStrictEqual(selectionSnapshot(current), change.after)
             ? change.before
@@ -93,23 +92,33 @@ export async function preserveSetupInferenceSessions(params: {
     ) {
       continue;
     }
+    let selectedModel = model;
     if (followsDefault(entry) && config.channels?.modelByChannel) {
       const origin = sessionDeliveryOrigin(entry);
       const channel = sessionDeliveryChannel(entry);
-      if (
-        channel &&
-        resolveChannelModelOverride({
+      const channelOverride = channel
+        ? resolveChannelModelOverride({
+            cfg: config,
+            channel,
+            groupId: entry.groupId,
+            groupChatType: entry.chatType ?? origin?.chatType,
+            groupChannel: entry.groupChannel,
+            groupSubject: entry.subject,
+            parentSessionKey: entry.parentSessionKey ?? sessionKey,
+            directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+          })
+        : null;
+      if (channelOverride) {
+        const resolved = resolveModelRefWithConfiguredAliases({
           cfg: config,
-          channel,
-          groupId: entry.groupId,
-          groupChatType: entry.chatType ?? origin?.chatType,
-          groupChannel: entry.groupChannel,
-          groupSubject: entry.subject,
-          parentSessionKey: entry.parentSessionKey ?? sessionKey,
-          directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
-        })
-      ) {
-        continue;
+          agentId,
+          raw: channelOverride.model,
+          defaultProvider: model.provider,
+        });
+        if (!resolved) {
+          continue;
+        }
+        selectedModel = resolved.ref;
       }
     }
     const before = selectionSnapshot(entry);
@@ -119,18 +128,18 @@ export async function preserveSetupInferenceSessions(params: {
     });
     const after: ReturnType<typeof selectionSnapshot> = {
       ...before,
-      providerOverride: model.provider,
-      modelOverride: model.model,
+      providerOverride: selectedModel.provider,
+      modelOverride: selectedModel.model,
       modelOverrideSource: entry.modelOverrideSource === "user" ? "user" : "auto",
       modelOverrideRouteResolution: "resolved",
-      modelOverrideFallbackOriginProvider: model.provider,
-      modelOverrideFallbackOriginModel: model.model,
+      modelOverrideFallbackOriginProvider: selectedModel.provider,
+      modelOverrideFallbackOriginModel: selectedModel.model,
       agentRuntimeOverride: resolveEffectiveAgentRuntime({
         cfg: config,
         agentId,
         sessionKey,
-        provider: model.provider,
-        modelId: model.model,
+        provider: selectedModel.provider,
+        modelId: selectedModel.model,
         sessionEntry: entry,
         mode: "execution",
       }),
@@ -141,20 +150,17 @@ export async function preserveSetupInferenceSessions(params: {
               entry.authProfileOverride === auth.id &&
               entry.authProfileOverrideSource === "user-link"
                 ? "user-link"
-                : auth.source,
-            authProfileOverrideCompactionCount:
-              auth.source === "auto" ? entry.authProfileOverrideCompactionCount : undefined,
+                : "user",
+            authProfileOverrideCompactionCount: undefined,
           }
         : {}),
     };
     params.assertCurrent();
-    changes.push({ sessionKey, sessionId: entry.sessionId, before, after });
+    changes.push({ sessionKey, before, after });
     await patchSessionEntryCore(
       { agentId, storePath, sessionKey },
       (current) =>
-        current.sessionId === entry.sessionId &&
-        canPreserve(current) &&
-        isDeepStrictEqual(selectionSnapshot(current), before)
+        canPreserve(current) && isDeepStrictEqual(selectionSnapshot(current), before)
           ? after
           : null,
       {

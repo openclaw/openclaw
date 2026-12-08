@@ -43,8 +43,8 @@ A provider auth result can return `connection: { label, detail, fallbackPolicy:
 "stop", modelName? }` for an account-confirmed, explicitly selected connection.
 The setup owner asks whether to test only or switch, preserves the existing route
 for test-only completion, and reports the verified selection in its existing
-wizard receipt. A switch with this policy clears only the target Claw's model
-fallback list. Pending setup credentials retain the connection description for
+wizard receipt. A switch retains configured fallback lists; the selected native
+reference enforces the stop policy before another model can be dispatched. Pending setup credentials retain the connection description for
 retry. Without a model, the credentials can be saved but verification does not
 succeed.
 
@@ -60,11 +60,11 @@ error owner marks validation, provider and runtime failures terminal, including
 runs that supply their own fallback candidates. Do not use these references for actual API keys
 or copy native token material into OpenClaw.
 
-A reconnect names the existing profile and its `hashAuthProfileCredential`
-fingerprint in the connection result. The existing setup commit owner updates
-that reference only after verification and explicit selection, checks the
-fingerprint for concurrent changes, and includes it in rollback. Verify-only
-completion keeps the old reference unchanged.
+Claude subscription sign-in returns a fresh native reference. Reauthorization
+uses a separate Claude configuration directory, leaving the previous reference
+and its native login unchanged. Verify-only saves and tests the new reference
+without selecting it. Switching requires explicit consent after verification;
+it does not repair the old reference used by existing chats.
 
 `ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
 to finish a loopback redirect on the device that runs the browser. It offers
