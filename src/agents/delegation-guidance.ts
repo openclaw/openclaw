@@ -127,7 +127,7 @@ export function buildDelegationGuidanceSection(params: {
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
-        ? "- Multi-step or slow work: delegate via `sessions_spawn`; every child is a visible session in the user's sidebar, and its whole brief (objective, output, write scope, verification) goes in `task`. Reply with the link."
+        ? "- Parallel or long-running work (long builds/test runs, waits, broad research): delegate via `sessions_spawn`; every child is a visible session in the user's sidebar, and its whole brief (objective, output, write scope, verification) goes in `task`. Reply with the link. Do sequential work and its checks yourself."
         : "- For deliberately supervised child work the user needs to revisit or steer, spawn `sessions_spawn` with `visible=true` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions."
       : "",
     params.inTurnCollectionGuidance
