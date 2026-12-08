@@ -4,7 +4,7 @@ import "../../styles/identity-avatar.css";
 import "../../styles/settings-controls.css";
 import "../../styles/settings.css";
 import { createSignal } from "solid-js";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { applyControlUiFaviconImage } from "../../app/control-ui-environment-presentation.runtime.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
@@ -46,6 +46,7 @@ it("groups three equally sized, platform-labeled masks that use artwork independ
   const home = container.querySelector(".settings-tab-icon__home-screen-masks")!;
   const thumbnails = home.querySelectorAll("img");
   const [apple, round, rounded] = thumbnails;
+  assert(apple && round && rounded, "expected three platform preview images");
   expect(home.parentElement?.querySelector("dt")?.firstElementChild?.textContent).toBe(
     "Home Screen",
   );
@@ -56,7 +57,7 @@ it("groups three equally sized, platform-labeled masks that use artwork independ
   ]);
   const sizes = [...thumbnails].map((image) => getComputedStyle(image).height);
   expect(new Set(sizes).size).toBe(1);
-  expect(Number.parseFloat(sizes[0])).toBeGreaterThan(0);
+  expect(Number.parseFloat(getComputedStyle(apple).height)).toBeGreaterThan(0);
   expect(getComputedStyle(round).borderRadius).toBe("50%");
   expect(getComputedStyle(rounded).borderRadius).toBe("10%");
   expect(round.src).toBe(apple.src);
@@ -93,7 +94,7 @@ it.each([
   const style = getComputedStyle(tab);
   const bounds = tab.getBoundingClientRect();
   const favicon = tab.querySelector("img")!.getBoundingClientRect();
-  const x = tab.querySelector("button svg")!;
+  const x = tab.querySelector<SVGSVGElement>("button svg")!;
   const hitArea = x.closest("button")!.getBoundingClientRect();
   expect([hitArea.width, hitArea.height]).toEqual([hitSize, hitSize]);
   const stroke = Number.parseFloat(x.getAttribute("stroke-width") ?? "0");
@@ -150,7 +151,7 @@ it("shakes only the mock tab for pointer and keyboard activation and honors redu
 
   await userEvent.click(close);
   const [first] = tab.getAnimations();
-  expect(first).toBeDefined();
+  assert(first, "expected the tab to shake after pointer activation");
   first.pause();
   first.currentTime = 60;
   expect(tab.getBoundingClientRect().x).toBeLessThan(start.x);
@@ -162,7 +163,7 @@ it("shakes only the mock tab for pointer and keyboard activation and honors redu
   close.focus();
   await userEvent.keyboard("{Enter}");
   const [second] = tab.getAnimations();
-  expect(second).toBeDefined();
+  assert(second, "expected the tab to shake after keyboard activation");
   expect(second).not.toBe(first);
   expect(first.playState).toBe("idle");
   expect(document.activeElement).toBe(close);

@@ -189,6 +189,7 @@ export function TabIconRow(props: TabIconViewProps) {
       <Show when={selectedShape()}>
         {(shape) => (
           <SettingsRow
+            setting="appearance.tabIconShape"
             title={t("configView.appearance.tabIcon.shape")}
             stackedOnNarrow
             control={
@@ -240,6 +241,7 @@ function IconPreviews() {
   return (
     <div class="settings-tab-icon__previews">
       <SettingsRow
+        info
         title={t("configView.appearance.tabIcon.previews")}
         stackedOnNarrow
         control={
