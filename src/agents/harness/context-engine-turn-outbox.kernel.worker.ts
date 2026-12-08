@@ -272,7 +272,12 @@ export function recoverContextEngineTurnOutbox(params: {
     params.database.db,
     db
       .selectFrom("context_engine_turn_outbox")
-      .select(["advancement_key", "payload_json"])
+      .select([
+        "advancement_key",
+        sql<string | null>`CASE WHEN payload_state = 'ready' THEN NULL ELSE payload_json END`.as(
+          "payload_json",
+        ),
+      ])
       .where("engine_id", "=", params.engineId)
       .where("owner_plugin_id", params.ownerPluginId ? "=" : "is", params.ownerPluginId ?? null)
       .where("session_id", "=", params.sessionId)
@@ -282,6 +287,10 @@ export function recoverContextEngineTurnOutbox(params: {
   ).rows;
   let pending = false;
   for (const row of rows) {
+    if (row.payload_json === null) {
+      pending = true;
+      continue;
+    }
     // SAFETY: This module's typed writers own the persisted outbox payload union.
     const payload = JSON.parse(row.payload_json) as ContextEngineTurnOutboxPayload;
     if (payload.state === "ready") {
