@@ -1179,7 +1179,9 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(preparedExecution?.execute);
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
+      preparedExecution?.executeV2 ?? preparedExecution?.execute,
+    );
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1286,7 +1288,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.execute,
+      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(

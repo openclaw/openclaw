@@ -4,8 +4,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
 } from "../../plugins/cli-backend.types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "../agent-tools.before-tool-call.state.js";
@@ -72,7 +72,7 @@ export async function createExecution(
 
 export function runPlugin(
   context: PreparedCliRunContext,
-  execute: CliBackendExecute,
+  execute: CliBackendExecuteV2,
   options: {
     noOutputTimeoutMs?: number;
     consumeStdout?: (chunk: string) => void;
@@ -123,7 +123,7 @@ export function runPlugin(
 }
 
 export function requestNativeTool(
-  execution: CliBackendExecuteContext,
+  execution: CliBackendExecuteContextV2,
   toolName = "Bash",
   toolInput: Record<string, unknown> = { command: "echo approved" },
 ) {
@@ -143,7 +143,7 @@ export function closePluginTestAdmissions(): void {
   clearRuntimeConfigSnapshot();
 }
 
-export function waitUntilAborted(execution: CliBackendExecuteContext): Promise<void> {
+export function waitUntilAborted(execution: CliBackendExecuteContextV2): Promise<void> {
   const signal = execution.abortSignal;
   if (!signal) {
     throw new Error("Host execution did not expose its abort signal.");
