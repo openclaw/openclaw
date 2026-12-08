@@ -901,7 +901,8 @@ Completed JSON objects and arrays in assistant messages and code fences share a
 source. **Copy** copies the source in either view, preserving duplicate keys,
 large numbers, and escape sequences. Raw keeps the usual long-code preview,
 reveal control, and word wrapping. Chat find matches both the original source
-and key/value pairs as shown in Tree, such as `"status": "ready"`.
+and key/value pairs as shown in Tree, such as `"status": "ready"`. If only the other
+view contains the match, Find switches to that view to show it.
 
 Unfinished streaming fences, invalid JSON, and JSON beyond the tree rendering
 budget stay readable as source. User-message fences remain plain code that wraps
