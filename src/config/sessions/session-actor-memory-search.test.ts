@@ -294,7 +294,7 @@ describe("Memory export from the session actor", () => {
     }
     const actor = initial.actor;
     await memoryStorage(actor.storage!).commit("session.entry.create", {
-      entry: { sessionId: target.sessionId, updatedAt: 1 },
+      entry: { sessionId: target.sessionId, updatedAt: 1, category: " Private " },
       transcriptEvents: [
         { type: "session", id: target.sessionId, version: 3, cwd: "/synthetic" },
         ...events,
@@ -316,16 +316,14 @@ describe("Memory export from the session actor", () => {
       sessionId: "before-reset",
       sessionKey: scope.sessionKey,
       resolution: "live",
-      // The actor metadata path must project the custom group too, so the
-      // memory-core group exclusion can match it through the shared loader.
-      group: null,
+      group: "Private",
     });
     expect(
       await loadMemorySessionMetadataBatchAsync({
         ...scope,
         sessions: [{ sessionId: "after-reset" }, { sessionId: "missing" }],
       }),
-    ).toMatchObject([{ sessionId: "after-reset", sessionKey: scope.sessionKey }]);
+    ).toMatchObject([{ sessionId: "after-reset", sessionKey: scope.sessionKey, group: "Private" }]);
     expect(() => loadMemorySessionMetadata(scope)).toThrow("loadMemorySessionMetadataAsync");
     const entry = await buildSessionEntry(scope.sessionKey, scope);
     expect(entry?.content).toBe("User: Previous discussion\nUser: Current discussion");

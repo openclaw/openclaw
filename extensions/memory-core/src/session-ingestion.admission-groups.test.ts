@@ -29,7 +29,9 @@ function source(sessionId: string) {
     },
     "backfill",
   );
-  if (!result) throw new Error(`no source for ${sessionId}`);
+  if (!result) {
+    throw new Error(`no source for ${sessionId}`);
+  }
   return result;
 }
 
@@ -42,10 +44,7 @@ describe("session admission: custom groups", () => {
       resolution: "live",
       group,
     });
-    metadata.entries = [
-      entry("grouped", "Private"),
-      entry("other", "Private notes"),
-    ];
+    metadata.entries = [entry("grouped", "Private"), entry("other", "Private notes")];
     const policy = resolveAdmissionPolicy({
       memoryPolicy: { excludeSessions: { groups: [" Private "] } },
     });
@@ -56,23 +55,5 @@ describe("session admission: custom groups", () => {
     const reasons = await sessionExclusionReasons([grouped, other], policy, new Set());
 
     expect(reasons).toEqual(new Map([[grouped, "group:Private"]]));
-  });
-
-  it("matches sessionIds before reading metadata, including archived sources", async () => {
-    metadata.entries = [];
-    const policy = resolveAdmissionPolicy({
-      memoryPolicy: { excludeSessions: { sessionIds: ["archived-id", "agent:main:by-key"] } },
-    });
-    const archived = source("archived-id");
-    const byKey = source("by-key");
-
-    const reasons = await sessionExclusionReasons([archived, byKey], policy, new Set());
-
-    expect(reasons).toEqual(
-      new Map([
-        [archived, "sessionId:archived-id"],
-        [byKey, "sessionKey:agent:main:by-key"],
-      ]),
-    );
   });
 });

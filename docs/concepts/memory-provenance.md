@@ -207,9 +207,10 @@ Automatic dreaming separately skips retained archives. To exclude a
 retained archive from backfill, set `sessionIds` or explicitly forget its
 full session ID. `sessionIds` does not apply to raw transcript indexing or to
 archive files passed explicitly to backfill; only `memory forget` covers
-transcript indexing. Forgotten-session records are checked even when the
-former channel, chat type, hook-source, or group metadata is no longer
-available.
+transcript indexing. `memory forget` also does not cover archive files passed
+explicitly to backfill because foreign sources have no session origin.
+Forgotten-session records are checked even when the former channel, chat type,
+hook-source, or group metadata is no longer available.
 
 An excluded session can still edit `MEMORY.md`, `USER.md`, or another
 workspace file if its tools permit it. Restrict the relevant file, shell, and

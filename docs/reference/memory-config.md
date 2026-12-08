@@ -968,7 +968,6 @@ establish whether another memory path can read an archived transcript.
 
 Automatic ingestion checks these rules before reading the transcript. A
 matched session's ingestion checkpoint records `excludedReason` as
-`hookExternalContentSource:<source>`,
 `sessionId:<id>`, `sessionKey:<key>`,
 `hookExternalContentSource:<source>`, `channel:<channel>`, `chatType:<type>`,
 or `group:<name>`, in that precedence order (after `forgotten`).
