@@ -18,6 +18,7 @@ import {
 } from "../lib/sessions/session-row-reconcile.ts";
 import {
   projectSidebarSessionReference,
+  sidebarReferenceScope,
   sidebarSessionVisibilityOptions,
   type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
@@ -542,7 +543,9 @@ function resolvePinnedSession(
   const data = host.sessionData;
   return host.pinnedSessions.get(key, project, {
     inputs: (row) => [
-      navigationState,
+      // The admitted row projection owns selection, visibility and attention changes.
+      // A fresh navigation closure alone does not change this pin's tree.
+      referenceMemo,
       resultFor(row),
       host.sidebarEntries,
       host.sessionOwnerFilterId,
@@ -556,16 +559,16 @@ function resolvePinnedSession(
     until: (root) => {
       // A supplemental child can wake without a new canonical list. Never retain its old visibility.
       const now = Date.now();
-      let until = Infinity;
-      for (const row of [
-        root,
-        ...(resultFor(root)?.sessions ?? []),
-        ...Object.values(data.childSessionRowsByParent).flat(),
-      ]) {
-        for (const deadline of [row.snoozedUntil, row.agentStatus?.expiresAt]) {
-          if (deadline !== undefined && deadline > now && deadline < until) {
-            until = deadline;
-          }
+      const scope = sidebarReferenceScope(
+        host,
+        host.sessionNavigationAgentId(root),
+        resultFor(root),
+        referenceMemo,
+      );
+      let until = scope.until;
+      for (const deadline of [root.snoozedUntil, root.agentStatus?.expiresAt]) {
+        if (deadline !== undefined && deadline > now) {
+          until = Math.min(until, deadline);
         }
       }
       return until;
