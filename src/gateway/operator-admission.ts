@@ -312,7 +312,6 @@ export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
 });
 
-/** Admit a new portal against its actual target, retaining the caller's existing grant. */
 export function admitGatewayPortalOpen(
   authority: { grant: TurnGrant },
   target:

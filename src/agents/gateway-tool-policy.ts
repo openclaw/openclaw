@@ -104,7 +104,6 @@ function assertGatewayPolicyAction(
   }
 }
 
-/** Admit a known action without loading its model-facing tool schema. */
 export function assertGatewayToolActionAllowed(
   toolName: string,
   action: string,
