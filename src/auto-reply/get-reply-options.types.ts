@@ -501,12 +501,6 @@ export type GetReplyOptions = {
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
   onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
-  /**
-   * Offered a queued followup's final that carries a progress continuation (a
-   * yield's waiting reply) before it is routed, as the reply dispatcher offers
-   * `info.adoptProgressDraft` to a channel deliverer. Return true when the
-   * channel kept its live progress draft for that work; the reply is then not sent.
-   */
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
     adopt: ProgressContinuationCapability["adopt"],

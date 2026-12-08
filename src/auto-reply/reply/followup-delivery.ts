@@ -339,8 +339,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
   if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
-    // The queued counterpart of prepareWaitingStatusContinuation: the waiting reply
-    // carries its children's progress continuation to the channel or batch owner.
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
@@ -622,7 +620,6 @@ export async function deliverFollowupDecision(params: {
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }
-      // A routed final bypasses the reply dispatcher, which offers this to the channel deliverer.
       const progressContinuation =
         kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
       if (
