@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { createSignal } from "solid-js";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChannelsPairingListResult, ChannelsStatusSnapshot } from "../../api/types.ts";
 import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
@@ -94,6 +94,7 @@ async function expectTransientPairingReadToast(
   const toasts = host.querySelectorAll('.app-toast[data-active="true"]');
   expect(toasts).toHaveLength(1);
   const [toast] = toasts;
+  assert(toast);
   expect(toast.getAttribute("role")).toBe("alert");
   expect(toast.querySelector(".app-toast__body")?.textContent).toBe(
     title + " Use Refresh to check for requests again.",
