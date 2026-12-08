@@ -442,6 +442,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   }): Promise<boolean> => {
     const previousRunId = replaceParams.previousRunId.trim();
     const nextRunId = replaceParams.nextRunId.trim();
+    const { startedByPluginId } = replaceParams;
     if (!previousRunId || !nextRunId) {
       return false;
     }
@@ -630,7 +631,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             execution: {
               ...(absorbed?.execution ?? {
                 status: "running",
-                startedByPluginId: replaceParams.startedByPluginId,
+                ...(startedByPluginId ? { startedByPluginId } : {}),
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,

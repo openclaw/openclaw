@@ -80,6 +80,7 @@ export function createSubagentRegistrationRecord(
   },
 ): SubagentRunRecord {
   const { now, generation, requesterOrigin } = prepared;
+  const { startedByPluginId } = registerParams;
   const runId = registerParams.runId.trim();
   const requesterSessionKey = registerParams.requesterSessionKey.trim();
   const requesterTurnRunId = registerParams.requesterTurnRunId?.trim();
@@ -138,7 +139,7 @@ export function createSubagentRegistrationRecord(
     createdAt: now,
     execution: {
       status: queued ? "queued" : "running",
-      startedByPluginId: registerParams.startedByPluginId,
+      ...(startedByPluginId ? { startedByPluginId } : {}),
       startedAt: queued ? undefined : now,
       lifecycleGeneration: prepared.lifecycleGeneration,
     },
