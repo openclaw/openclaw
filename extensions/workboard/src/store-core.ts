@@ -26,11 +26,11 @@ import {
 } from "./store-card-helpers.js";
 import { MAX_CARD_COMMENTS, MAX_CARD_WORKER_LOGS, POSITION_STEP } from "./store-constants.js";
 import type {
+  WorkboardBoardOptions,
   WorkboardCardPatch,
   WorkboardCommentInput,
   WorkboardLinkInput,
   WorkboardLinkedCreateInput,
-  WorkboardListOptions,
   WorkboardMutationScope,
   WorkboardOwnedCardPatch,
   WorkboardStatsResult,
@@ -163,7 +163,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     return this.lastNotificationSequence;
   }
 
-  async stats(input: WorkboardListOptions = {}, now = Date.now()): Promise<WorkboardStatsResult> {
+  async stats(input: WorkboardBoardOptions = {}, now = Date.now()): Promise<WorkboardStatsResult> {
     const boardId = normalizeBoardId(input.boardId);
     const aggregates = await this.store.listStatsAggregates(boardId);
     const byStatus: Partial<Record<WorkboardStatus, number>> = {};

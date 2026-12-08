@@ -246,17 +246,22 @@ export function createWorkboardTools(params: {
           await store.refreshDiagnostics();
         }
         const status = typeof record.status === "string" ? record.status : undefined;
-        const agentId = typeof record.agentId === "string" ? record.agentId : undefined;
-        const tenant = typeof record.tenant === "string" ? record.tenant : undefined;
+        const agentId =
+          typeof record.agentId === "string" && record.agentId ? record.agentId : undefined;
+        const tenant =
+          typeof record.tenant === "string" && record.tenant ? record.tenant : undefined;
         const boardId = typeof record.boardId === "string" ? record.boardId : undefined;
         const limit = resolveIntegerOption(record.limit, 50, { min: 1, max: 200 });
-        const cards = (await store.list({ boardId }))
-          .filter((card) => record.includeArchived === true || !card.metadata?.archivedAt)
-          .filter((card) => !status || card.status === status)
-          .filter((card) => !agentId || card.agentId === agentId)
-          .filter((card) => !tenant || card.metadata?.automation?.tenant === tenant)
-          .slice(0, limit)
-          .map(summarizeCard);
+        const cards = (
+          await store.list({
+            boardId,
+            status: status || undefined,
+            agentId,
+            tenant,
+            includeArchived: record.includeArchived === true,
+            limit,
+          })
+        ).map(summarizeCard);
         return jsonResult({ cards });
       },
     },

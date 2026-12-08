@@ -1,9 +1,11 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, vi } from "vitest";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
+import { createWorkboardTools } from "./tools.js";
 
 const setup = () => createWorkboardSqliteTestHarness({ createStores: createKernelStores });
 
@@ -424,6 +426,72 @@ describe("Workboard board-scoped SQLite hydration", () => {
       expect.objectContaining({ title: "Default board" }),
     ]);
     await expect(store.list()).resolves.toHaveLength(4);
+  });
+
+  test("filters and limits workboard_list rows before card hydration", async () => {
+    const { store } = setup();
+    const selected = await store.create({
+      title: "Selected",
+      boardId: "ops",
+      status: "ready",
+      agentId: "worker",
+      metadata: { automation: { tenant: "north" } },
+    });
+    const otherTenant = await store.create({
+      title: "Other tenant",
+      boardId: "ops",
+      status: "ready",
+      agentId: "worker",
+      position: 2,
+      metadata: { automation: { tenant: "south" } },
+    });
+    await store.addComment(otherTenant.id, { body: "Do not hydrate this off-page card" });
+    for (let index = 0; index < 12; index++) {
+      await store.create({
+        title: "Other status " + index,
+        boardId: "ops",
+        status: "done",
+        agentId: "worker",
+        metadata: { automation: { tenant: "north" } },
+      });
+    }
+    const previousOrder = await store.list();
+    await expect(store.list({ limit: 3 })).resolves.toEqual(previousOrder.slice(0, 3));
+    const list = expectDefined(
+      createWorkboardTools({ store }).find((tool) => tool.name === "workboard_list"),
+      "Workboard list tool",
+    );
+    let cardRowsRead = 0;
+    const cardColumnsRead: string[][] = [];
+    const { value, rowCount } = await captureRead(
+      () =>
+        list.execute("workboard-list", {
+          boardId: "ops",
+          status: "ready",
+          agentId: "worker",
+          tenant: "north",
+          limit: 1,
+        }),
+      (sql, rows) => {
+        if (/from "?workboard_cards"?/iu.test(sql)) {
+          cardRowsRead += rows.length;
+          if (rows[0]) {
+            cardColumnsRead.push(Object.keys(rows[0]));
+          }
+        }
+      },
+    );
+
+    expect(value).toMatchObject({
+      details: { cards: [expect.objectContaining({ id: selected.id, title: "Selected" })] },
+    });
+    expect(cardRowsRead).toBeLessThanOrEqual(3);
+    expect(
+      cardColumnsRead.some(
+        (columns) => columns.includes("automation_json") && !columns.includes("notes"),
+      ),
+    ).toBe(true);
+    expect(rowCount).toBeLessThanOrEqual(6);
   });
 
   // Moves the card through a native SQLite file handle during statement interception.

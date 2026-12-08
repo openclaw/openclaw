@@ -103,6 +103,15 @@ export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";
 
 export type WorkboardCardReadScope =
   | {
+      kind: "filtered-list";
+      boardId?: string;
+      status?: string;
+      agentId?: string;
+      tenant?: string;
+      includeArchived: boolean;
+      limit: number;
+    }
+  | {
       kind: "page";
       boardId?: string;
       sessionKey?: string;

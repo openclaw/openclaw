@@ -142,10 +142,17 @@ export type WorkboardDispatchResult = {
   orchestrated: WorkboardCard[];
   count: number;
 };
-export type WorkboardListOptions = {
+export type WorkboardBoardOptions = {
   boardId?: unknown;
 };
-export type WorkboardDispatchOptions = WorkboardListOptions & {
+export type WorkboardListOptions = WorkboardBoardOptions & {
+  status?: string;
+  agentId?: string;
+  tenant?: string;
+  includeArchived?: boolean;
+  limit?: number;
+};
+export type WorkboardDispatchOptions = WorkboardBoardOptions & {
   now?: unknown;
   assertOwnerCurrent?: () => void;
 };

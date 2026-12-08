@@ -70,6 +70,23 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
 
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
     const boardId = normalizeBoardId(options.boardId);
+    if (
+      options.status !== undefined ||
+      options.agentId !== undefined ||
+      options.tenant !== undefined ||
+      options.includeArchived !== undefined ||
+      options.limit !== undefined
+    ) {
+      return readCards(this.store, {
+        kind: "filtered-list",
+        ...(boardId === undefined ? {} : { boardId }),
+        ...(options.status === undefined ? {} : { status: options.status }),
+        ...(options.agentId === undefined ? {} : { agentId: options.agentId }),
+        ...(options.tenant === undefined ? {} : { tenant: options.tenant }),
+        includeArchived: options.includeArchived ?? true,
+        limit: options.limit ?? Number.MAX_SAFE_INTEGER,
+      });
+    }
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 

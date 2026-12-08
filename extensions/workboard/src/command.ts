@@ -1,6 +1,5 @@
 import { WORKBOARD_STATUSES, type WorkboardCard } from "@openclaw/workboard-contract";
 import type { OpenClawPluginApi } from "../api.js";
-import { resolveWorkboardCardByIdOrPrefix } from "./card-lookup.js";
 import type { ResolveAgentWorkspaceRuntime } from "./dispatcher-workspace.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import type { WorkboardStore } from "./store.js";
@@ -13,6 +12,23 @@ import {
 
 const ADMIN_SCOPE = "operator.admin";
 const WRITE_SCOPE = "operator.write";
+
+async function resolveCommandCard(
+  store: WorkboardStore,
+  id: string,
+): Promise<{ card: WorkboardCard } | { error: string }> {
+  try {
+    return { card: await store.requireCardByIdOrPrefix(id) };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("card not found:")) {
+      return { error: `Card not found: ${id}` };
+    }
+    if (error instanceof Error && error.message.startsWith("Ambiguous card id prefix:")) {
+      return { error: error.message };
+    }
+    throw error;
+  }
+}
 
 function formatCardLine(card: WorkboardCard): string {
   const boardId = card.metadata?.automation?.boardId ?? "default";
@@ -118,8 +134,7 @@ export function registerWorkboardCommand(params: {
         };
       }
       if (action === "list") {
-        const cards = (await store.list()).filter((card) => !card.metadata?.archivedAt);
-        const rows = cards.slice(0, 12).map(formatCardLine);
+        const rows = (await store.list({ limit: 12, includeArchived: false })).map(formatCardLine);
         return { text: rows.length ? rows.join("\n") : "No Workboard cards." };
       }
       if (action === "show" || action === "read") {
@@ -127,9 +142,10 @@ export function registerWorkboardCommand(params: {
         if (!id) {
           return { text: "Usage: /workboard show <card-id>", isError: true };
         }
-        const cards = await store.list();
-        const { card, error } = resolveWorkboardCardByIdOrPrefix(cards, id);
-        return card ? { text: formatCardDetails(card) } : { text: error, isError: true };
+        const result = await resolveCommandCard(store, id);
+        return "card" in result
+          ? { text: formatCardDetails(result.card) }
+          : { text: result.error, isError: true };
       }
       if (action === "create" || action === "move" || action === "dispatch") {
         const accessError = requireWriteAccess({ senderIsOwner, gatewayClientScopes });
@@ -164,14 +180,13 @@ export function registerWorkboardCommand(params: {
             isError: true,
           };
         }
-        const cards = await store.list();
-        const { card, error } = resolveWorkboardCardByIdOrPrefix(cards, id);
-        if (!card) {
-          return { text: error, isError: true };
+        const result = await resolveCommandCard(store, id);
+        if (!("card" in result)) {
+          return { text: result.error, isError: true };
         }
         return {
           text: formatCardLine(
-            await store.move(card.id, status, undefined, undefined, {
+            await store.move(result.card.id, status, undefined, undefined, {
               assertOwnerCurrent,
             }),
           ),

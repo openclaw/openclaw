@@ -19,6 +19,7 @@ import {
   type SynchronousSqliteCallback,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { definedFields } from "../record-fields.js";
 import type {
   PersistedWorkboardAttachment,
@@ -63,6 +64,7 @@ import {
 type SyncStore<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => Promise<infer R> ? (...args: A) => R : never;
 };
+const WORKBOARD_LIST_SELECTION_PAGE_SIZE = 200;
 export type WorkboardSqliteKernel = {
   [K in keyof WorkboardPersistence]: SyncStore<WorkboardPersistence[K]>;
 } & {
@@ -258,7 +260,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
     // Keep lightweight selection and full hydration in one consistent snapshot.
-    return scope?.kind === "worker-context" ||
+    return scope?.kind === "filtered-list" ||
+      scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
       ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
@@ -268,6 +271,9 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   private readEntries(
     scope?: WorkboardCardReadScope,
   ): Array<{ key: string; value: PersistedWorkboardCard }> {
+    if (scope?.kind === "filtered-list") {
+      return this.readFilteredListEntries(scope);
+    }
     let query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
       .selectFrom("workboard_cards")
       .selectAll()
@@ -348,6 +354,95 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  private readFilteredListEntries(
+    scope: Extract<WorkboardCardReadScope, { kind: "filtered-list" }>,
+  ): Array<{ key: string; value: PersistedWorkboardCard }> {
+    const ids: string[] = [];
+    let after: { createdAt: number; id: string } | undefined;
+    while (ids.length < scope.limit) {
+      const candidateQuery = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+        .selectFrom("workboard_cards")
+        .select(["id", "created_at"])
+        .$if(scope.tenant !== undefined, (query) => query.select("automation_json"));
+      let query = candidateQuery
+        .orderBy("created_at", "asc")
+        .orderBy("id", "asc")
+        .limit(WORKBOARD_LIST_SELECTION_PAGE_SIZE);
+      if (scope.status !== undefined) {
+        query = query.where("status", "=", scope.status);
+      }
+      if (scope.boardId !== undefined) {
+        query = query.where("board_id", "=", scope.boardId);
+      }
+      if (scope.agentId !== undefined) {
+        query = query.where("agent_id", "=", scope.agentId);
+      }
+      if (!scope.includeArchived) {
+        query = query.where((eb) =>
+          eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]),
+        );
+      }
+      if (after) {
+        const cursor = after;
+        query = query.where((eb) =>
+          eb.or([
+            eb("created_at", ">", cursor.createdAt),
+            eb.and([eb("created_at", "=", cursor.createdAt), eb("id", ">", cursor.id)]),
+          ]),
+        );
+      }
+      const rows = Array.from(iterateSqliteQuerySync(this.db, query));
+      for (const row of rows) {
+        if (scope.tenant !== undefined && !this.matchesTenant(row.automation_json, scope.tenant)) {
+          continue;
+        }
+        ids.push(requiredString(row, "id"));
+        if (ids.length >= scope.limit) {
+          break;
+        }
+      }
+      if (ids.length >= scope.limit || rows.length < WORKBOARD_LIST_SELECTION_PAGE_SIZE) {
+        break;
+      }
+      const last = rows[rows.length - 1];
+      if (!last) {
+        break;
+      }
+      after = {
+        createdAt: requiredNumber(last, "created_at"),
+        id: requiredString(last, "id"),
+      };
+    }
+    if (ids.length === 0) {
+      return [];
+    }
+    const rows = Array.from(
+      iterateSqliteQuerySync(
+        this.db,
+        getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+          .selectFrom("workboard_cards")
+          .selectAll()
+          .where("id", "in", sqliteStringSet(ids)),
+      ),
+    );
+    const rowsById = new Map(rows.map((row) => [requiredString(row, "id"), row]));
+    const preloaded = loadCardChildRows(
+      this.db,
+      rows.map((row) => requiredString(row, "id")),
+    );
+    return ids.flatMap((id) => {
+      const row = rowsById.get(id);
+      return row
+        ? [{ key: id, value: { version: 1 as const, card: readCard(this.db, row, preloaded) } }]
+        : [];
+    });
+  }
+
+  private matchesTenant(value: unknown, tenant: string): boolean {
+    const automation = parseJson(value);
+    return isRecord(automation) && automation.tenant === tenant;
   }
 
   findCardIdsByPrefix(prefix: string): string[] {
