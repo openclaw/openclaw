@@ -413,8 +413,13 @@ does not add this MCP directory.
 query and an optional limit.
 
 Queries must be written in English. Ranking is lexical (Okapi BM25 over tool
-names, descriptions, and first-party parameter names and descriptions), with
-light English stemming so `scheduling` reaches a tool described as `Schedule a
+names, descriptions, and first-party parameter names and descriptions). Tool
+names also receive a separately normalized BM25 score, so relevant name matches
+are not diluted by long descriptions or parameter schemas. Matching several
+literal name parts strengthens that score more than an incidental one-word match.
+Exact-name lookups still come first, and literal matches stay ahead of
+expansion-only matches. Search uses light English stemming so `scheduling`
+reaches a tool described as `Schedule a
 recurring task`, and a small intent expansion so `look up the price` reaches one
 described as `Search the web`. Tool names and descriptions are written in English,
 so a query in another language will usually match nothing. It is not rejected —
