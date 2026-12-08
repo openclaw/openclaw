@@ -211,10 +211,16 @@
 .usage-select,
 .usage-query-input {
   min-height: var(--settings-control-height);
-  border: 1px solid var(--field-border);
+  border: 1px solid var(--control-field-edge);
   border-radius: var(--field-radius);
-  background-color: var(--field-bg);
+  background-color: var(--control-field-surface);
+  color: var(--text-strong);
   font-size: var(--field-font-size);
+}
+
+.usage-select {
+  border-color: var(--control-edge);
+  background-color: var(--control-surface);
 }
 
 .usage-date-input,
@@ -1546,9 +1552,10 @@
 .sessions-sort select {
   min-height: var(--settings-control-height);
   padding: 0 var(--field-padding-inline);
-  border: 1px solid var(--field-border);
+  border: 1px solid var(--control-edge);
   border-radius: var(--field-radius);
-  background-color: var(--field-bg);
+  background-color: var(--control-surface);
+  color: var(--text-strong);
   font-size: var(--field-font-size);
 }
 
@@ -2054,10 +2061,10 @@
     justify-content: space-between;
     height: var(--settings-control-height);
     padding: 0 var(--field-padding-inline);
-    border: 1px solid var(--field-border);
+    border: 1px solid var(--control-edge);
     border-radius: var(--field-radius);
-    background: var(--field-bg);
-    color: var(--text);
+    background: var(--control-surface);
+    color: var(--text-strong);
     font-size: 16px;
     font-weight: var(--control-ui-font-weight-normal);
   }

@@ -414,9 +414,9 @@
   width: 100%;
   height: var(--settings-control-height);
   padding-inline: var(--field-padding-inline);
-  border-color: var(--field-border);
+  border-color: var(--control-field-edge);
   border-radius: var(--field-radius);
-  background: var(--field-bg);
+  background: var(--control-field-surface);
 }
 
 /* "Descending" needs more than half of the narrowest phones, like a full date. */
@@ -1010,8 +1010,8 @@ select.session-group-select {
     min-width: var(--settings-control-height);
     height: var(--settings-control-height);
     color: var(--text);
-    background: var(--field-bg);
-    border: 1px solid var(--field-border);
+    background: var(--control-field-surface);
+    border: 1px solid var(--control-field-edge);
     border-radius: var(--field-radius);
   }
 
@@ -1210,9 +1210,9 @@ select.session-group-select {
   openclaw-sessions-page .data-table-pagination__size {
     height: var(--settings-control-height);
     padding-inline: var(--field-padding-inline);
-    color: var(--text);
-    background: var(--field-bg);
-    border: 1px solid var(--field-border);
+    color: var(--text-strong);
+    background: var(--control-surface);
+    border: 1px solid var(--control-edge);
     border-radius: var(--field-radius);
   }
 }
