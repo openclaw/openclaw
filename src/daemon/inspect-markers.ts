@@ -152,7 +152,16 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   // Only execution command fields identify gateway jobs; labels alone catch too
   // many unrelated helper jobs.
   const launchCommand = normalizeLowercaseStringOrEmpty(command.join("\n"));
-  return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
+  return (
+    EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ??
+    (classifyOpenClawArgv(command, {
+      command: "gateway",
+      requirePackageIdentity: true,
+      cwd: typeof plist.WorkingDirectory === "string" ? plist.WorkingDirectory : undefined,
+    }).kind === "openclaw"
+      ? "openclaw"
+      : null)
+  );
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {
