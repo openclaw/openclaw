@@ -22,6 +22,8 @@ import { run } from "./ops-run.js";
 import { createOkIsolatedCronStateFactory } from "./ops.test-support.js";
 import * as taskRuns from "./run-history.js";
 import { claimCronRecoveryReceipt } from "./run-recovery.test-support.js";
+import { DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS } from "./timer-constants.js";
+import { onTimer } from "./timer.test-support.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "cron-service-ops-seam",
@@ -373,8 +375,12 @@ describe("cron service operations", () => {
       original.updatedAtMs = startedAt;
       original.state.nextRunAtMs = startedAt;
 
-      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
-      const state = createCronServiceState(now, { runIsolatedAgentJob });
+      let currentTime = now;
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
+      const state = createCronServiceState(now, {
+        nowMs: () => currentTime,
+        runIsolatedAgentJob,
+      });
       const { runId: taskRunId } = taskRuns.createCronRunHandle({
         state,
         job: original,
@@ -407,11 +413,20 @@ describe("cron service operations", () => {
           state: { lastRunAtMs: startedAt, lastRunStatus: "error" },
         });
         expect(restored?.state.nextRunAtMs).toBe(replacementAt);
-        expect(restored?.state.admissionDeferred?.retryAtMs).toBeGreaterThan(now);
-        expect(restored?.state.startupCatchupAtMs).toBeUndefined();
+        expect(restored?.state.admissionDeferred?.retryAtMs).toBe(
+          now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
+        );
         expect(restored?.state.runningAtMs).toBeUndefined();
         expect(runIsolatedAgentJob).not.toHaveBeenCalled();
         expect(findCronRunForTests(taskRunId)?.status).toBe("failed");
+
+        currentTime = now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS - 1;
+        await onTimer(state);
+        expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+        currentTime += 1;
+        await onTimer(state);
+        expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+        expect((await loadCronStore(storePath)).jobs).toEqual([]);
       } finally {
         stop(state);
       }

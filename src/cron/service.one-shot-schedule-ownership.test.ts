@@ -628,6 +628,9 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
     expect(cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(
       now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
     );
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS - 1);
+    await onTimer(state);
+    expect(runSessionEvent).not.toHaveBeenCalled();
     clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS);
     await onTimer(state);
     expect(runSessionEvent).toHaveBeenCalledOnce();
@@ -656,6 +659,9 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
       ]),
     );
     expect(finished).toHaveLength(2);
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS + 1);
+    await onTimer(state);
+    expect(runSessionEvent).toHaveBeenCalledOnce();
     expect(finished.find((event) => event.status === "error")?.error).toBe(
       "cron: job interrupted by gateway restart",
     );
