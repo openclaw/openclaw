@@ -38,6 +38,7 @@ const serialGatewayFiles =
     .split(/\s+/u)
     .concat(
       "required-human-action",
+      "saved-secret-setup",
       "model-provider-remove-offline",
       "model-setup-agent",
       "provider-browser-login-first-model",
