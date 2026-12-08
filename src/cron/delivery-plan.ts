@@ -10,7 +10,6 @@ import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-p
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
   cronDeliveryUsesDefaultDestination,
-  resolveAnnounceChannel,
   resolveCronDefaultDeliveryDestination,
   resolveCronDeliveryMode,
   type CronDeliveryDefaultsScope,
@@ -26,6 +25,18 @@ export type CronDeliveryPlan = Pick<
   source: "delivery";
   requested: boolean;
 };
+
+function resolveAnnounceChannel(params: {
+  channel?: CronMessageChannel;
+  to?: string;
+}): CronMessageChannel {
+  if (params.channel && params.channel !== "last") {
+    return params.channel;
+  }
+  // A prefixed recipient like "slack:C123" is enough to infer the channel when
+  // the cron config intentionally leaves channel at "last" or unset.
+  return resolveTargetPrefixedChannel(params.to) ?? params.channel ?? "last";
+}
 
 /**
  * Resolves primary delivery config into the runtime mode/channel/target plan.
@@ -49,7 +60,10 @@ export function resolveCronDeliveryPlan(
     return {
       mode: "announce",
       directPolicy: delivery?.directPolicy,
-      channel: resolveAnnounceChannel(defaultDestination),
+      channel: resolveAnnounceChannel({
+        channel: normalizeMessageChannel(defaultDestination.channel),
+        to,
+      }),
       to,
       threadId: normalizeOptionalThreadValue(defaultDestination.threadId),
       accountId: normalizeOptionalString(defaultDestination.accountId),
@@ -58,14 +72,15 @@ export function resolveCronDeliveryPlan(
     };
   }
 
+  const deliveryChannel = normalizeMessageChannel(delivery?.channel);
   const to = normalizeOptionalString(delivery?.to);
   const deliveryThreadId = normalizeOptionalThreadValue(delivery?.threadId);
   const deliveryAccountId = normalizeOptionalString(delivery?.accountId);
   if (delivery) {
     const channel =
       resolvedMode === "announce"
-        ? resolveAnnounceChannel(delivery)
-        : normalizeMessageChannel(delivery.channel);
+        ? resolveAnnounceChannel({ channel: deliveryChannel, to })
+        : deliveryChannel;
     return {
       mode: resolvedMode,
       target: delivery.target,
@@ -262,7 +277,10 @@ function isSameDeliveryTarget(
     return primaryMode === "webhook" && primaryTo === failurePlan.to;
   }
 
-  const primaryChannelNormalized = resolveAnnounceChannel(delivery);
+  const primaryChannelNormalized = resolveAnnounceChannel({
+    channel: normalizeMessageChannel(delivery.channel),
+    to: primaryTo,
+  });
   const failureChannelNormalized = failurePlan.channel ?? "last";
 
   return (

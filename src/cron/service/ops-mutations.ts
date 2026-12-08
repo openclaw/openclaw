@@ -20,6 +20,7 @@ import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { clearRetargetedFailureAlertAccount, resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -323,14 +324,16 @@ async function updateLoadedJob(params: {
   }
   if (
     patch.failureAlert &&
-    previousJob.failureAlert &&
-    previousJob.failureAlert.accountId &&
-    nextJob.failureAlert
+    nextJob.failureAlert &&
+    nextJob.failureAlert.accountId &&
+    clearRetargetedFailureAlertAccount(
+      nextJob.failureAlert,
+      patch.failureAlert,
+      resolveFailureAlert({ deps: state.deps }, previousJob),
+      resolveFailureAlert({ deps: state.deps }, nextJob),
+    )
   ) {
-    mutation.patch = {
-      ...patch,
-      failureAlert: { ...patch.failureAlert, accountId: nextJob.failureAlert.accountId ?? null },
-    };
+    mutation.patch = { ...patch, failureAlert: { ...patch.failureAlert, accountId: null } };
   }
   const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);

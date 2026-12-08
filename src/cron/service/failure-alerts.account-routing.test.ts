@@ -8,7 +8,6 @@ import {
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
-import { applyJobPatch } from "./jobs.js";
 import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
 import type { DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
@@ -110,29 +109,31 @@ it.each<RoutingCase>([
   ).toMatchObject(expected);
 });
 
-it.each([
-  [{ channel: "telegram" }, { channel: "slack" }, undefined],
-  [{}, { channel: "telegram" }, "tg-ops"],
-  [
-    { mode: "webhook", channel: "telegram", to: "https://example.com/alerts" },
-    { channel: "slack" },
-    "tg-ops",
-  ],
-  [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
-] as const)("scopes the alert account when editing %j with %j", (route, patch, accountId) => {
-  const job = makeCronJob({ failureAlert: { ...route, accountId: "tg-ops" } });
-  applyJobPatch(job, { failureAlert: patch });
-  expect(job.failureAlert).toEqual({ ...route, ...patch, accountId });
-});
-
-it("persists a channel switch from a prefixed recipient", async () => {
+it("persists the account for the effective failure alert channel", async () => {
   await withCronGatewayState(async (fixture) => {
-    const job = await fixture.cron.add(
-      makeCronJob({ failureAlert: { to: "tg:42", accountId: "tg-ops" } }),
-    );
-    const route = { channel: "slack", to: "C123" };
-    await fixture.cron.update(job.id, { failureAlert: route });
-    expect((await readJob(fixture, job.id))?.failureAlert).toEqual(route);
+    fixture.state.deps.cronConfig = { failureAlert: { channel: "telegram", to: "42" } };
+    for (const [route, patch, accountId] of [
+      [{ channel: "telegram" }, { channel: "slack" }, undefined],
+      [{}, { channel: "telegram" }, "tg-ops"],
+      [{}, { channel: "slack" }, undefined],
+      [
+        { mode: "webhook", channel: "telegram", to: "https://example.com/alerts" },
+        { channel: "slack" },
+        "tg-ops",
+      ],
+      [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+      [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
+    ] as const) {
+      const job = await fixture.cron.add(
+        makeCronJob({ id: crypto.randomUUID(), failureAlert: { ...route, accountId: "tg-ops" } }),
+      );
+      await fixture.cron.update(job.id, { failureAlert: patch });
+      expect.soft((await readJob(fixture, job.id))?.failureAlert).toEqual({
+        ...route,
+        ...patch,
+        accountId,
+      });
+    }
   });
 });
 

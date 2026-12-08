@@ -4,7 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../delivery-defaults.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -228,16 +227,6 @@ export function mergeCronFailureAlert(
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
-  } else if (
-    base.accountId &&
-    next.mode !== "webhook" &&
-    (next.channel !== base.channel || next.to !== base.to)
-  ) {
-    const previousChannel = resolveAnnounceChannel(base);
-    const nextChannel = resolveAnnounceChannel(next);
-    if (previousChannel !== "last" && nextChannel !== "last" && previousChannel !== nextChannel) {
-      delete next.accountId;
-    }
   }
 
   return next;
