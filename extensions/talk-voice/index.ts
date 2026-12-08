@@ -28,9 +28,11 @@ function isLikelyVoiceId(value: string): boolean {
   return /^[a-zA-Z0-9_-]+$/.test(v);
 }
 
-// Mirror the CLI TTS surfaces (#215365): when the Talk provider config carries
-// no apiKey, resolve through the credential store before calling the provider,
-// so a store-only key works here exactly as it does for `openclaw tts voices`.
+// Mirror the CLI TTS surfaces (#215365): when neither Talk nor TTS config
+// carries a provider apiKey, resolve through the credential store before
+// calling the provider, so a store-only key works here exactly as it does
+// for `openclaw tts voices`. Resolution failures keep the previous behavior
+// (the provider reports the missing key).
 async function resolveStoredTalkProviderApiKey(params: {
   provider: string;
   cfg: OpenClawConfig;
@@ -44,6 +46,18 @@ async function resolveStoredTalkProviderApiKey(params: {
   } catch {
     return undefined;
   }
+}
+
+// The TTS-level provider key (tts.providers.<provider>.apiKey) outranks a
+// saved credential: the host speech client would use it for this provider,
+// and passing a resolved key over it would silently switch accounts.
+function ttsProviderConfigApiKey(cfg: OpenClawConfig, providerId: string): string | undefined {
+  const tts = (cfg as { tts?: { providers?: Record<string, unknown> } }).tts;
+  const entry = tts?.providers?.[providerId];
+  if (!entry || typeof entry !== "object") {
+    return undefined;
+  }
+  return normalizeOptionalString((entry as { apiKey?: unknown }).apiKey);
 }
 
 function resolveProviderLabel(providerId: string): string {
@@ -119,9 +133,7 @@ export default definePluginEntry({
         }
         const providerId = active.provider;
         const providerLabel = resolveProviderLabel(providerId);
-        const apiKey =
-          normalizeOptionalString(active.config.apiKey) ??
-          (await resolveStoredTalkProviderApiKey({ provider: providerId, cfg }));
+        const configApiKey = normalizeOptionalString(active.config.apiKey);
         const baseUrl = normalizeOptionalString(active.config.baseUrl);
 
         const currentVoiceId = normalizeOptionalString(active.config.voiceId);
@@ -132,9 +144,18 @@ export default definePluginEntry({
               "Talk voice status:\n" +
               `- provider: ${providerId}\n` +
               `- talk.providers.${providerId}.voiceId: ${currentVoiceId ? currentVoiceId : "(unset)"}\n` +
-              `- ${providerId}.apiKey: ${apiKey ? mask(apiKey) : "(unset)"}`,
+              `- ${providerId}.apiKey: ${configApiKey ? mask(configApiKey) : "(unset)"}`,
           };
         }
+
+        // Resolve the effective request key only where a provider call happens:
+        // explicit Talk config first, then the TTS-level provider key (the host
+        // would read it anyway, and passing a saved key over it would override
+        // the configured account), then the credential store (#215365 parity).
+        const apiKey =
+          configApiKey ??
+          ttsProviderConfigApiKey(cfg, providerId) ??
+          (await resolveStoredTalkProviderApiKey({ provider: providerId, cfg }));
 
         if (action === "list") {
           const limit = parseStrictPositiveInteger(tokens[1]) ?? 12;

@@ -248,3 +248,29 @@ it("prefers the config apiKey over the credential store", async () => {
   expect(authRuntimeMocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
   expect(listVoices).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "config-key" }));
 });
+
+it("prefers the TTS-level provider key over a saved credential", async () => {
+  authRuntimeMocks.resolveApiKeyForProvider.mockClear();
+  authRuntimeMocks.resolveApiKeyForProvider.mockResolvedValue({ apiKey: "stored-key" });
+  const { run, listVoices } = createHarness(
+    {
+      talk: { provider: "elevenlabs", providers: { elevenlabs: {} } },
+      tts: { providers: { elevenlabs: { apiKey: "tts-config-key" } } },
+    },
+    [voice("v1", "Claudia")],
+  );
+
+  await run("list");
+
+  expect(authRuntimeMocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
+  expect(listVoices).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "tts-config-key" }));
+});
+
+it("does not touch the credential store for status", async () => {
+  authRuntimeMocks.resolveApiKeyForProvider.mockClear();
+  const { run } = createHarness(talkConfig("elevenlabs"));
+
+  await run("status");
+
+  expect(authRuntimeMocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
+});
