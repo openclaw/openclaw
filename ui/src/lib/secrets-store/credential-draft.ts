@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SecretsStoreMutationResult } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { SecretRef } from "../../../../src/config/types.secrets.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -10,15 +9,8 @@ export type StoreCredentialRef = SecretRef & { source: "store" };
 export type NewStoredCredential = { saveAs: StoreCredentialRef; value: string };
 export type CredentialDraft = string | SecretRef | NewStoredCredential;
 
-export function isNewStoredCredential(value: unknown): value is NewStoredCredential {
-  return (
-    isRecord(value) &&
-    typeof value.value === "string" &&
-    isRecord(value.saveAs) &&
-    value.saveAs.source === "store" &&
-    typeof value.saveAs.provider === "string" &&
-    typeof value.saveAs.id === "string"
-  );
+export function isNewStoredCredential(value: CredentialDraft): value is NewStoredCredential {
+  return typeof value !== "string" && "saveAs" in value;
 }
 
 export function credentialDraftHasValue(value: CredentialDraft): boolean {

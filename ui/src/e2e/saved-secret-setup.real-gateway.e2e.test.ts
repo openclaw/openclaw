@@ -1,12 +1,12 @@
 import { createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   createModelChatUpstream,
   createModelGatewayFixture,
@@ -65,39 +65,74 @@ const fixture = createModelGatewayFixture({
   }),
 });
 const { suite } = fixture;
-async function capture(page: Page, name: string, content: Locator) {
-  const assets = await page.evaluate(() =>
-    performance
-      .getEntriesByType("resource")
-      .map((entry) => new URL(entry.name).pathname)
-      .filter((entry) =>
-        /^\/assets\/(model-providers-page|channels-page|config-form\.node|control-ui-boot-shared)-/.test(
-          entry,
-        ),
-      ),
-  );
-  expect(assets.length).toBeGreaterThan(0);
-  for (const asset of assets) {
-    await access(path.resolve("dist/control-ui", asset.slice(1)));
-  }
-  await writeFile(
-    path.join(suite.artifactDir, `${name}-assets.json`),
-    JSON.stringify({ assets, viewport: page.viewportSize() }),
-  );
-  const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [content], {
-    elements: [content],
-    animations: "disabled",
-  });
-  await writeFile(path.join(suite.artifactDir, `${name}-clean.png`), frame.png);
-  await writeFile(
-    path.join(suite.artifactDir, `${name}-bounds.json`),
-    JSON.stringify(frame.elements.map(({ bounds, pixelBounds }) => ({ bounds, pixelBounds }))),
-  );
+function button(root: Page | Locator, name: string | RegExp) {
+  return root.getByRole("button", { name, exact: true });
 }
+
+async function interceptGateway(
+  page: Page,
+  methods: string[],
+  failure: (method: string) => string | undefined | Promise<string | undefined>,
+) {
+  const writes: { method: string; params: unknown }[] = [];
+  await page.routeWebSocket(
+    (url) => url.host === new URL(suite.server.baseUrl).host,
+    (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage(async (message) => {
+        const frame = JSON.parse(message.toString());
+        if (methods.includes(frame.method)) {
+          writes.push({ method: frame.method, params: frame.params });
+        }
+        const error = await failure(frame.method);
+        if (error) {
+          socket.send(
+            JSON.stringify({
+              type: "res",
+              id: frame.id,
+              ok: false,
+              error: { code: "UNAVAILABLE", message: error },
+            }),
+          );
+        } else {
+          server.send(message);
+        }
+      });
+    },
+  );
+  return writes;
+}
+
+async function storeToken(name: string, value: string) {
+  const valueFile = path.join(suite.artifactDir, "synthetic-token.txt");
+  await writeFile(valueFile, value);
+  const saved = await fixture.instance.cli([
+    "secrets",
+    "store",
+    "set",
+    name,
+    "--kind",
+    "secret",
+    "--value-file",
+    valueFile,
+  ]);
+  expect(saved.code, saved.stderr).toBe(0);
+}
+
+async function openSms(page: Page) {
+  await page
+    .locator("button.channels-item, button.channels-item__detail")
+    .filter({ has: page.locator('.settings-row__title:text-is("SMS")') })
+    .click();
+  const form = page.locator("#channel-config-sms");
+  await form.waitFor();
+  return form.locator(".cfg-map").first();
+}
+
 async function openHuggingFace(page: Page) {
   await page.locator("[data-models-catalog-search]").fill("Hugging Face");
-  await page.getByRole("button", { name: "Connect: Hugging Face", exact: true }).click();
-  const keyChoice = page.getByRole("button", { name: /^Hugging Face API key/ });
+  await button(page, "Connect: Hugging Face").click();
+  const keyChoice = button(page, /^Hugging Face API key/);
   if (await keyChoice.count()) {
     await keyChoice.click();
   }
@@ -107,21 +142,7 @@ async function openHuggingFace(page: Page) {
 }
 suite.define(() => {
   it("selects a protected Hugging Face reference only on Save and verifies a model reply", async () => {
-    const valueFile = path.join(suite.artifactDir, "synthetic-token.txt");
-    await writeFile(valueFile, "hf_synthetic_setup_proof_only");
-    for (const name of ["HUGGINGFACE_HUB_TOKEN"]) {
-      const saved = await fixture.instance.cli([
-        "secrets",
-        "store",
-        "set",
-        name,
-        "--kind",
-        "secret",
-        "--value-file",
-        valueFile,
-      ]);
-      expect(saved.code, saved.stderr).toBe(0);
-    }
+    await storeToken("HUGGINGFACE_HUB_TOKEN", expectedApiKey);
     const readiness = await waitForControlUiDocument({
       url: suite.server.baseUrl,
       timeoutMs: 90_000,
@@ -130,46 +151,18 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        const writes: { method: string; params: unknown }[] = [];
-        let metadataFault: "loading" | "error" | null = "loading";
-        const delayedMetadata: Array<() => void> = [];
-        await page.routeWebSocket(
-          (url) => url.host === new URL(suite.server.baseUrl).host,
-          (socket) => {
-            const server = socket.connectToServer();
-            socket.onMessage((message) => {
-              const frame = JSON.parse(message.toString());
-              if (frame.method !== "secrets.store.references" || metadataFault === null) {
-                server.send(message);
-                return;
-              }
-              const fail = () =>
-                socket.send(
-                  JSON.stringify({
-                    type: "res",
-                    id: frame.id,
-                    ok: false,
-                    error: {
-                      code: "UNAVAILABLE",
-                      message: "Could not list saved secret references.",
-                    },
-                  }),
-                );
-              if (metadataFault === "loading") {
-                delayedMetadata.push(fail);
-              } else {
-                fail();
-              }
-            });
-          },
-        );
-        page.on("websocket", (socket) =>
-          socket.on("framesent", ({ payload }) => {
-            const frame = JSON.parse(payload.toString());
-            if (["models.authSetApiKey", "secrets.store.set"].includes(frame.method)) {
-              writes.push({ method: frame.method, params: frame.params });
+        let metadataFault = true;
+        const metadataGate = createDeferred();
+        const writes = await interceptGateway(
+          page,
+          ["models.authSetApiKey", "secrets.store.set"],
+          async (method) => {
+            if (method === "secrets.store.references" && metadataFault) {
+              await metadataGate.promise;
+              return "Could not list saved secret references.";
             }
-          }),
+            return undefined;
+          },
         );
         await page.goto(await fixture.open("settings/secrets"));
         await waitForControlUiGatewayReady(page);
@@ -194,23 +187,20 @@ suite.define(() => {
         await page.goto(new URL("settings/model-providers", suite.server.baseUrl).href);
         await waitForControlUiGatewayReady(page);
         let dialog = await openHuggingFace(page);
-        const picker = dialog.getByRole("button", { name: "Choose a saved secret", exact: true });
+        const picker = button(dialog, "Choose a saved secret");
         expect(await picker.count()).toBe(1);
         await picker.click();
         const popup = page.getByRole("dialog", { name: "Choose a saved secret", exact: true });
         await popup.getByRole("status").waitFor();
-        await capture(page, "after-metadata-loading", popup);
-        metadataFault = "error";
-        for (const fail of delayedMetadata.splice(0)) {
-          fail();
-        }
+
+        metadataGate.resolve();
         await popup
           .getByText("Could not list saved secret references.", { exact: false })
           .waitFor();
-        await capture(page, "after-metadata-unavailable", popup);
-        metadataFault = null;
-        await popup.getByRole("button", { name: "Retry", exact: true }).click();
-        await popup.getByRole("button", { name: "HF_TOKEN Exact match", exact: true }).waitFor();
+
+        metadataFault = false;
+        await button(popup, "Retry").click();
+        await button(popup, "HF_TOKEN Exact match").waitFor();
         await dialog
           .getByRole("checkbox", {
             name: "Save to shared Secrets and use its reference",
@@ -221,30 +211,29 @@ suite.define(() => {
         expect(names.slice(0, 2)).toEqual(["HF_TOKEN", "HUGGINGFACE_HUB_TOKEN"]);
         expect(names).toContain("CUSTOM_HF_TOKEN");
         expect(writes).toEqual([]);
-        await capture(page, "after-picker", popup);
+
         for (const width of [400, 820]) {
           await page.setViewportSize({ width, height: 900 });
-          await capture(page, `after-picker-${width}`, popup);
         }
         await page.setViewportSize({ width: 1280, height: 900 });
         await popup.getByLabel("Find a saved secret by name").fill("NO_MATCH");
         await popup.getByText("No matching saved secrets. Enter a new token instead.").waitFor();
-        await capture(page, "after-no-match", popup);
+
         await popup.getByLabel("Find a saved secret by name").fill("");
         await page.keyboard.press("Escape");
         expect(writes).toEqual([]);
         await picker.click();
         await popup.getByLabel("Find a saved secret by name").fill("CUSTOM_HF");
-        await popup.getByRole("button", { name: "CUSTOM_HF_TOKEN", exact: true }).click();
+        await button(popup, "CUSTOM_HF_TOKEN").click();
         expect(await dialog.locator(".credential-field__reference").textContent()).toContain(
           "CUSTOM_HF_TOKEN",
         );
         expect(await dialog.locator('input[type="password"]').count()).toBe(0);
-        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await button(dialog, "Cancel").click();
         expect(writes).toEqual([]);
         dialog = await openHuggingFace(page);
-        await dialog.getByRole("button", { name: "Choose a saved secret", exact: true }).click();
-        const selected = page.getByRole("button", { name: "HF_TOKEN Exact match", exact: true });
+        await button(dialog, "Choose a saved secret").click();
+        const selected = button(page, "HF_TOKEN Exact match");
         for (
           let tabs = 0;
           tabs < 8 && !(await selected.evaluate((element) => element === document.activeElement));
@@ -255,16 +244,16 @@ suite.define(() => {
         expect(await selected.evaluate((element) => element === document.activeElement)).toBe(true);
         await page.keyboard.press("Enter");
         expect(writes).toEqual([]);
-        await capture(page, "after-selected", dialog);
-        await dialog.getByRole("button", { name: "Choose a saved secret", exact: true }).click();
-        await page.getByRole("button", { name: "Enter a new token", exact: true }).click();
+
+        await button(dialog, "Choose a saved secret").click();
+        await button(page, "Enter a new token").click();
         const saveShared = dialog.getByRole("checkbox", {
           name: "Save to shared Secrets and use its reference",
           exact: true,
         });
         expect(await saveShared.isChecked()).toBe(false);
         await dialog.getByLabel("API key", { exact: true }).fill("hf_synthetic_rejected");
-        await dialog.getByRole("button", { name: "Save provider", exact: true }).click();
+        await button(dialog, "Save provider").click();
         await dialog
           .getByText(/The provider didn.t accept this key\. Enter a different one\./)
           .waitFor();
@@ -276,29 +265,25 @@ suite.define(() => {
             "This name already exists. Use that entry or choose a different name; it will not be replaced.",
           )
           .waitFor();
-        await capture(page, "after-name-collision", dialog);
+
         await dialog.getByLabel("Secret name", { exact: true }).fill("");
         expect(await saveShared.isChecked()).toBe(true);
         expect(await dialog.getByLabel("API key", { exact: true }).inputValue()).toBe(
           "hf_synthetic_rejected",
         );
         await dialog.getByLabel("Secret name", { exact: true }).fill("BROKEN_HF_TOKEN");
-        await capture(page, "after-save-opt-in", dialog);
-        await dialog.getByRole("button", { name: "Save provider", exact: true }).click();
+
+        await button(dialog, "Save provider").click();
         await dialog.getByText(/Saved BROKEN_HF_TOKEN in this Gateway’s shared Secrets/).waitFor();
-        expect(await dialog.getByRole("button", { name: /^Start a new chat with / }).count()).toBe(
-          0,
-        );
+        expect(await button(dialog, /^Start a new chat with /).count()).toBe(0);
         expect(await dialog.locator(".credential-field__reference").textContent()).toContain(
           "BROKEN_HF_TOKEN",
         );
-        await capture(page, "after-saved-connection-failed", dialog);
-        await dialog.getByRole("button", { name: "Choose a saved secret", exact: true }).click();
-        await page.getByRole("button", { name: "HF_TOKEN Exact match", exact: true }).click();
-        await dialog.getByRole("button", { name: "Save provider", exact: true }).click();
-        await dialog
-          .getByRole("button", { name: /^Start a new chat with / })
-          .waitFor({ timeout: 30_000 });
+
+        await button(dialog, "Choose a saved secret").click();
+        await button(page, "HF_TOKEN Exact match").click();
+        await button(dialog, "Save provider").click();
+        await button(dialog, /^Start a new chat with /).waitFor({ timeout: 30_000 });
         expect(writes.map((entry) => entry.method)).toEqual([
           "models.authSetApiKey",
           "secrets.store.set",
@@ -324,30 +309,18 @@ suite.define(() => {
         expect(await readFile(fixture.instance.configPath, "utf8")).not.toContain(
           "hf_synthetic_setup_proof_only",
         );
-        await capture(page, "after-verified", dialog);
+
         expectedApiKey = "hf_synthetic_rotated_setup_token";
-        await writeFile(valueFile, expectedApiKey);
-        const rotated = await fixture.instance.cli([
-          "secrets",
-          "store",
-          "set",
-          "HF_TOKEN",
-          "--kind",
-          "secret",
-          "--value-file",
-          valueFile,
-        ]);
-        expect(rotated.code, rotated.stderr).toBe(0);
-        await dialog.getByRole("button", { name: /^Start a new chat with / }).click();
+        await storeToken("HF_TOKEN", expectedApiKey);
+        await button(dialog, /^Start a new chat with /).click();
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await button(page, "Send message").click();
         await page
           .locator(".chat-group.assistant .chat-bubble")
           .getByText("pong", { exact: true })
           .first()
           .waitFor({ timeout: 30_000 });
         expect(requests.filter((request) => request.accepted).length).toBeGreaterThanOrEqual(2);
-        console.info("Saved-secret proof", suite.artifactDir);
       },
     );
   }, 120_000);
@@ -355,69 +328,32 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        const writes: { method: string; params: unknown }[] = [];
         let rejectPatch = true;
-        await page.routeWebSocket(
-          (url) => url.host === new URL(suite.server.baseUrl).host,
-          (socket) => {
-            const server = socket.connectToServer();
-            socket.onMessage((message) => {
-              const frame = JSON.parse(message.toString());
-              if (frame.method === "config.patch" && rejectPatch) {
-                rejectPatch = false;
-                socket.send(
-                  JSON.stringify({
-                    type: "res",
-                    id: frame.id,
-                    ok: false,
-                    error: {
-                      code: "UNAVAILABLE",
-                      message: "Synthetic settings-write interruption",
-                    },
-                  }),
-                );
-                return;
-              }
-              server.send(message);
-            });
-          },
-        );
-        page.on("websocket", (socket) =>
-          socket.on("framesent", ({ payload }) => {
-            const frame = JSON.parse(payload.toString());
-            if (["config.patch", "secrets.store.set"].includes(frame.method)) {
-              writes.push({ method: frame.method, params: frame.params });
+        const writes = await interceptGateway(
+          page,
+          ["config.patch", "secrets.store.set"],
+          (method) => {
+            if (method === "config.patch" && rejectPatch) {
+              rejectPatch = false;
+              return "Synthetic settings-write interruption";
             }
-          }),
+            return undefined;
+          },
         );
         await page.goto(await fixture.open("settings/channels"));
         await waitForControlUiGatewayReady(page);
-        await page
-          .locator("button.channels-item, button.channels-item__detail")
-          .filter({ has: page.locator('.settings-row__title:text-is("SMS")') })
-          .click();
-        const form = page.locator("#channel-config-sms");
-        await form.waitFor();
-        const accounts = form.locator(".cfg-map").first();
+        const accounts = await openSms(page);
         const token = "synthetic_twilio_proof_only";
         for (const index of [1, 2]) {
-          await accounts.getByRole("button", { name: "Add", exact: true }).first().click();
-          await accounts
-            .getByLabel(/account sid/i)
-            .last()
-            .fill("AC" + "0".repeat(32));
-          await accounts
-            .getByLabel(/from number/i)
-            .last()
-            .fill(index === 1 ? "+15005550006" : "+15005550007");
-          await accounts
-            .getByLabel(/public webhook url/i)
-            .last()
-            .fill(`https://sms-proof.invalid/sms-proof/${index}`);
-          await accounts
-            .getByLabel(/webhook path/i)
-            .last()
-            .fill(`/sms-proof/${index}`);
+          await button(accounts, "Add").first().click();
+          for (const [label, value] of [
+            [/account sid/i, "AC" + "0".repeat(32)],
+            [/from number/i, index === 1 ? "+15005550006" : "+15005550007"],
+            [/public webhook url/i, `https://sms-proof.invalid/sms-proof/${index}`],
+            [/webhook path/i, `/sms-proof/${index}`],
+          ] as const) {
+            await accounts.getByLabel(label).last().fill(value);
+          }
           const enabled = accounts.getByRole("switch", { name: "Enabled", exact: true }).last();
           await enabled.check();
           if (index === 1) {
@@ -441,11 +377,7 @@ suite.define(() => {
             await key.fill("proof-first");
             await key.press("Tab");
             expect(await optIn.isChecked()).toBe(true);
-            const field = accounts
-              .locator(".credential-field:has(> .credential-field__control)")
-              .last();
-            await field.scrollIntoViewIfNeeded();
-            await capture(page, "sms-new-token-opt-in", field);
+
             await page.locator('button[form="channel-config-sms"][type="submit"]').click();
             const feedback = page.locator(".channels-detail__feedback");
             await feedback
@@ -454,20 +386,12 @@ suite.define(() => {
             await feedback.getByText(/Synthetic settings-write interruption/).waitFor();
             const rejected = JSON.parse(await readFile(fixture.instance.configPath, "utf8"));
             expect(rejected.channels.sms.accounts?.["proof-first"]).toBeUndefined();
-            await capture(page, "sms-saved-settings-failed", feedback);
           } else {
-            await accounts
-              .getByRole("button", { name: "Choose a saved secret", exact: true })
-              .last()
-              .click();
+            await button(accounts, "Choose a saved secret").last().click();
             const popup = page.getByRole("dialog", { name: "Choose a saved secret", exact: true });
-            await popup
-              .getByRole("button", { name: "TWILIO_AUTH_TOKEN Exact match", exact: true })
-              .waitFor();
-            await capture(page, "sms-reuse-picker", popup);
-            await popup
-              .getByRole("button", { name: "TWILIO_AUTH_TOKEN Exact match", exact: true })
-              .click();
+            await button(popup, "TWILIO_AUTH_TOKEN Exact match").waitFor();
+
+            await button(popup, "TWILIO_AUTH_TOKEN Exact match").click();
             expect(
               await accounts.locator(".credential-field__reference").last().textContent(),
             ).toContain("TWILIO_AUTH_TOKEN");
@@ -498,13 +422,9 @@ suite.define(() => {
         await expect.poll(() => selected.textContent()).toContain("TWILIO_AUTH_TOKEN");
         await page.reload();
         await waitForControlUiGatewayReady(page);
-        await page
-          .locator("button.channels-item, button.channels-item__detail")
-          .filter({ has: page.locator('.settings-row__title:text-is("SMS")') })
-          .click();
+        await openSms(page);
         await expect.poll(() => selected.textContent()).toContain("TWILIO_AUTH_TOKEN");
-        await selected.scrollIntoViewIfNeeded();
-        await capture(page, "sms-second-reference", selected);
+
         for (const index of [1, 2]) {
           const callbackForm = new URLSearchParams({
             AccountSid: "AC" + "0".repeat(32),
@@ -542,7 +462,6 @@ suite.define(() => {
           expect(accepted.status).toBe(200);
           expect(await accepted.text()).toContain("Response");
         }
-        console.info("Saved-secret SMS proof", suite.artifactDir);
       },
     );
   }, 120_000);

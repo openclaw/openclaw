@@ -119,77 +119,74 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
   }
 });
 
-it.each(["inline", "reference"] as const)(
-  "models.authSetApiKey reports a %s key-first billing move apart from the apply warning",
-  async (input) => {
-    const state = await createOpenClawTestState({
-      label: "models-auth-api-key-billing",
-      env: { ...MODELS_AUTH_INTEGRATION_ENV },
+it.each(["inline", "reference"] as const)("reports %s key-first billing moves", async (input) => {
+  const state = await createOpenClawTestState({
+    label: "models-auth-api-key-billing",
+    env: { ...MODELS_AUTH_INTEGRATION_ENV },
+  });
+  const token = "api-key-billing-fixture-token";
+  const cfg = {
+    auth: {
+      order: { fixture: ["fixture:manual", "fixture:account"] },
+      profiles: {
+        "fixture:account": { provider: "fixture", mode: "token" },
+        "fixture:manual": { provider: "fixture", mode: "api_key" },
+      },
+    },
+    agents: {
+      defaults: { modelPolicy: { allow: ["fixture/*"] } },
+      entries: { main: { workspace: state.workspaceDir, model: "fixture/model-a" } },
+    },
+    plugins: { enabled: false },
+    gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+  };
+  try {
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "fixture:account",
+      credential: { type: "token", provider: "fixture", token: "synthetic-plan-token" },
     });
-    const token = "api-key-billing-fixture-token";
-    const cfg = {
-      auth: {
-        order: { fixture: ["fixture:manual", "fixture:account"] },
-        profiles: {
-          "fixture:account": { provider: "fixture", mode: "token" },
-          "fixture:manual": { provider: "fixture", mode: "api_key" },
-        },
-      },
-      agents: {
-        defaults: { modelPolicy: { allow: ["fixture/*"] } },
-        entries: { main: { workspace: state.workspaceDir, model: "fixture/model-a" } },
-      },
-      plugins: { enabled: false },
-      gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
-    };
+    const { client, server } = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token,
+      scopes: ["operator.admin"],
+    });
     try {
-      await upsertAuthProfileWithLockOrThrow({
-        profileId: "fixture:account",
-        credential: { type: "token", provider: "fixture", token: "synthetic-plan-token" },
-      });
-      const { client, server } = await startGatewayWithClient({
-        cfg,
-        configPath: state.configPath,
-        token,
-        scopes: ["operator.admin"],
-      });
-      try {
-        await server.startupSettled;
-        if (input === "reference") {
-          await client.request("secrets.store.set", {
-            name: "BILLING_API_KEY",
-            value: "synthetic-metered-key",
-            kind: "secret",
-            ifAbsent: true,
-          });
-        }
-        const save = () =>
-          client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
-            provider: "fixture",
-            apiKey:
-              input === "inline"
-                ? "synthetic-metered-key"
-                : { source: "store", provider: "default", id: "BILLING_API_KEY" },
-          });
-        const saved = await save();
-        expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
-        const route =
-          "fixture/model-a via subscription/OAuth profile fixture:account -> fixture/model-a via metered API-key profile fixture:manual";
-        expect(saved).toEqual({
-          provider: "fixture",
-          profileId: "fixture:manual",
-          billingRouteWarnings: [
-            expect.stringContaining(`agents.entries.main.model.primary (agent main): ${route}`),
-            expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
-          ],
+      await server.startupSettled;
+      if (input === "reference") {
+        await client.request("secrets.store.set", {
+          name: "BILLING_API_KEY",
+          value: "synthetic-metered-key",
+          kind: "secret",
+          ifAbsent: true,
         });
-        expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
-      } finally {
-        await disconnectGatewayClient(client);
-        await server.close({ reason: "API-key billing contract test complete" });
       }
+      const save = () =>
+        client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+          provider: "fixture",
+          apiKey:
+            input === "inline"
+              ? "synthetic-metered-key"
+              : { source: "store", provider: "default", id: "BILLING_API_KEY" },
+        });
+      const saved = await save();
+      expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
+      const route =
+        "fixture/model-a via subscription/OAuth profile fixture:account -> fixture/model-a via metered API-key profile fixture:manual";
+      expect(saved).toEqual({
+        provider: "fixture",
+        profileId: "fixture:manual",
+        billingRouteWarnings: [
+          expect.stringContaining(`agents.entries.main.model.primary (agent main): ${route}`),
+          expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
+        ],
+      });
+      expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
     } finally {
-      await state.cleanup();
+      await disconnectGatewayClient(client);
+      await server.close({ reason: "API-key billing contract test complete" });
     }
-  },
-);
+  } finally {
+    await state.cleanup();
+  }
+});
