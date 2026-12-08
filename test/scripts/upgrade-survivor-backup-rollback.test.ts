@@ -64,6 +64,31 @@ it.skipIf(process.platform === "win32").each([
     baselineJobs: [],
   },
   {
+    label: "exact 2026.12.4 warning pair",
+    findings: [browserWarning, dreamingWarning],
+    code: 1,
+    accepted: true,
+    baselineVersion: "2026.12.4",
+  },
+  {
+    label: "new Dreaming job on 2026.12.4",
+    findings: [browserWarning, dreamingWarning],
+    code: 1,
+    accepted: false,
+    baselineVersion: "2026.12.4",
+    baselineJobs: [],
+  },
+  {
+    label: "replacement Dreaming job on 2026.12.4",
+    findings: [browserWarning, dreamingWarning],
+    code: 1,
+    accepted: false,
+    baselineVersion: "2026.12.4",
+    baselineJobs: [
+      { id: "earlier-dreaming-job", name: "Memory Dreaming Promotion", effectiveAgentId: null },
+    ],
+  },
+  {
     label: "unrelated warning",
     findings: [browserWarning, { ...dreamingWarning, message: "different" }],
     code: 1,
