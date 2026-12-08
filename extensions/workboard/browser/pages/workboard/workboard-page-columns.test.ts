@@ -2,6 +2,7 @@ import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
+import { requireButton } from "./view.test-support.ts";
 import { mountPage, openBoardEditor } from "./workboard-page.test-support.ts";
 
 beforeEach(() => vi.useFakeTimers());
@@ -137,4 +138,30 @@ it("updates a row's shown state when its status is checked, unchecked and checke
       expect([hidden(), moveUp.disabled]).toEqual([!visible, !visible]),
     );
   }
+});
+
+it("opens Columns from the Edit board list and summarizes the saved choice there", async () => {
+  const page = planningPage({ visible: ["todo", "done"] });
+  const form = await openBoardEditor(page);
+  const editor = expectDefined(
+    form.querySelector<HTMLFieldSetElement>(".workboard-columns-editor"),
+    "columns editor",
+  );
+  const columnsRow = expectDefined(
+    form.querySelector<HTMLButtonElement>("[data-board-columns]"),
+    "Columns row",
+  );
+  expect(columnsRow.textContent).toContain("2 of 9 shown");
+  expect(editor.hidden).toBe(true);
+  columnsRow.click();
+  await afterWorkboardUpdate(() => {
+    expect(editor.hidden).toBe(false);
+    expect(form.querySelector("h2")?.textContent).toBe("Columns");
+  });
+  input(row(form, "review").querySelector<HTMLInputElement>('input[type="checkbox"]')!, true);
+  requireButton(form, "Back").click();
+  await afterWorkboardUpdate(() => {
+    expect(editor.hidden).toBe(true);
+    expect(columnsRow.textContent).toContain("3 of 9 shown");
+  });
 });
