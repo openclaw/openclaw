@@ -79,7 +79,18 @@ export class AgentHarnessPreflightError extends Error {
   }
 }
 
-export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {}
+export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {
+  readonly runtimeLabel?: string;
+
+  constructor(message: string, runtimeLabel?: string) {
+    super(message, {
+      userMessage: runtimeLabel
+        ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
+        : undefined,
+    });
+    this.runtimeLabel = runtimeLabel;
+  }
+}
 
 /** A native session registration attempted to bypass the host's turn admission. */
 export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflightError {

@@ -321,9 +321,7 @@ export function assertPluginHarnessConversationToolPolicySupport(
   ) {
     throw new AgentHarnessToolPolicyError(
       `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
-      {
-        userMessage: `${harness.label} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`,
-      },
+      harness.label,
     );
   }
 }

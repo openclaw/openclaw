@@ -4,6 +4,7 @@ import {
   classifyOAuthRefreshFailureError,
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
+import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import { CONTEXT_OVERFLOW_REPLY_CAUSE } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
@@ -18,7 +19,6 @@ import {
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import {
   createMissingReplyNotice,
-  MISSING_REPLY_NOTICE_TEXT,
   resolveReplyCompletion,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
@@ -267,11 +267,15 @@ export async function handleAgentExecutionError(params: {
   // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
-      const failure = await settleFailure({
-        text: MISSING_REPLY_NOTICE_TEXT,
-        summaryAsTitle: true,
-      });
-      return { ...failure, payload: markAgentRunFailureReplyPayload(createMissingReplyNotice()) };
+      const text = renderUserFacingText(
+        `${err.runtimeLabel ?? "The selected model"} couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.`,
+        { errorContext: true },
+      );
+      const failure = await settleFailure({ text, summaryAsTitle: true });
+      return {
+        ...failure,
+        payload: markAgentRunFailureReplyPayload(createMissingReplyNotice(text)),
+      };
     }
     return await settleFailure(
       buildExternalRunFailureReply(

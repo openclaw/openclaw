@@ -16,14 +16,16 @@ const state = await setupAgentRunnerExecutionTestState();
 const userMessage =
   "OpenCode cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.";
 const otherNotice = "Choose a runtime that supports this chat's workspace settings.";
-const missingNotice = "No answer was returned. Ask again if you still need one.";
+const recoveryAdvice =
+  "couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.";
 it.each([
-  [false, true, userMessage],
-  [true, true, missingNotice],
-  [true, false, otherNotice],
-] as const)("shows preflight notice (retry=%s, policy=%s)", async (retry, toolPolicy, notice) => {
+  [false, true, "OpenCode", userMessage],
+  [true, true, "OpenCode", `OpenCode ${recoveryAdvice}`],
+  [true, true, undefined, `The selected model ${recoveryAdvice}`],
+  [true, false, undefined, otherNotice],
+] as const)("retry %s, policy %s, runtime %s", async (retry, toolPolicy, label, notice) => {
   const error = toolPolicy
-    ? new AgentHarnessToolPolicyError("private-tool-policy-diagnostic", { userMessage })
+    ? new AgentHarnessToolPolicyError("private-tool-policy-diagnostic", label)
     : new AgentHarnessPreflightError("private-diagnostic-canary", {
         cause: new Error("private-cause-canary 529 overloaded"),
         scope: "harness",
@@ -59,7 +61,7 @@ it.each([
       payload: {
         text: notice,
         isError: true,
-        ...(notice === missingNotice && { isStatusNotice: true }),
+        ...(retry && toolPolicy && { isStatusNotice: true }),
       },
     });
   } finally {
