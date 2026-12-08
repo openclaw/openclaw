@@ -36,7 +36,7 @@ const device = z.strictObject({
   ...githubOAuthDeviceFields,
   candidate: z.strictObject({ profileId, tokens: tokenPair, receivedAtMs: timestamp }).optional(),
 });
-const connected = z.strictObject({
+const oauthConnected = z.strictObject({
   kind: z.literal("connected"),
   profileId,
   ...githubOAuthRefreshFields,
@@ -49,14 +49,19 @@ const connected = z.strictObject({
     })
     .optional(),
 });
+const tokenConnected = z.strictObject({
+  kind: z.literal("connected"),
+  credentialKind: z.literal("token"),
+  profileId,
+  accountId: githubOAuthRefreshFields.accountId,
+  login: githubOAuthRefreshFields.login,
+});
+const connected = z.union([oauthConnected, tokenConnected]);
 export const userGitHubConnectionSchema = z
   .strictObject({
     version: z.literal(1),
     generation: z.string().uuid(),
-    selection: z.discriminatedUnion("kind", [
-      z.strictObject({ kind: z.literal("disconnected") }),
-      connected,
-    ]),
+    selection: z.union([z.strictObject({ kind: z.literal("disconnected") }), connected]),
     pending: z
       .discriminatedUnion("kind", [
         z.strictObject({ ...deviceFields, kind: z.literal("starting") }),
@@ -72,6 +77,7 @@ export const userGitHubConnectionSchema = z
     const selection = record.selection;
     if (
       selection.kind === "connected" &&
+      isUserGitHubOAuthConnection(selection) &&
       (selection.refreshExpiresAtMs <= selection.accessExpiresAtMs ||
         Boolean(selection.refresh?.tokens) !== (selection.refresh?.receivedAtMs !== undefined))
     ) {
@@ -81,8 +87,16 @@ export const userGitHubConnectionSchema = z
 
 export type UserGitHubConnection = z.infer<typeof userGitHubConnectionSchema>;
 export type UserGitHubConnected = z.infer<typeof connected>;
+export type UserGitHubOAuthConnected = z.infer<typeof oauthConnected>;
 export type UserGitHubDevice = z.infer<typeof device>;
 export type UserGitHubTokenPair = z.infer<typeof tokenPair>;
+
+/** Supplied credentials have no OpenClaw OAuth refresh grant. */
+export function isUserGitHubOAuthConnection(
+  selection: UserGitHubConnected,
+): selection is UserGitHubOAuthConnected {
+  return !("credentialKind" in selection);
+}
 
 export function requirePendingUserGitHubConnection(
   record: UserGitHubConnection | undefined,
@@ -104,7 +118,8 @@ export type UserGitHubConnectionAuthority = {
   generation: string;
   selection:
     | { kind: "disconnected" }
-    | (Omit<UserGitHubConnected, "refreshToken" | "refresh"> & { refreshing: boolean });
+    | z.infer<typeof tokenConnected>
+    | (Omit<UserGitHubOAuthConnected, "refreshToken" | "refresh"> & { refreshing: boolean });
 };
 const connectionCommitSchema = z.strictObject({
   kind: z.literal("user-github-connection"),
@@ -126,17 +141,19 @@ export function projectUserGitHubConnectionAuthority(
     selection:
       selected.kind === "disconnected"
         ? { kind: "disconnected" }
-        : {
-            kind: selected.kind,
-            profileId: selected.profileId,
-            accountId: selected.accountId,
-            login: selected.login,
-            accessExpiresAtMs: selected.accessExpiresAtMs,
-            refreshExpiresAtMs: selected.refreshExpiresAtMs,
-            refreshFailure: selected.refreshFailure,
-            scopes: [...selected.scopes],
-            refreshing: Boolean(selected.refresh),
-          },
+        : !isUserGitHubOAuthConnection(selected)
+          ? { ...selected }
+          : {
+              kind: selected.kind,
+              profileId: selected.profileId,
+              accountId: selected.accountId,
+              login: selected.login,
+              accessExpiresAtMs: selected.accessExpiresAtMs,
+              refreshExpiresAtMs: selected.refreshExpiresAtMs,
+              refreshFailure: selected.refreshFailure,
+              scopes: [...selected.scopes],
+              refreshing: Boolean(selected.refresh),
+            },
   };
 }
 
@@ -145,6 +162,13 @@ export function isUserGitHubConnectionCommit(value: unknown): value is UserGitHu
 }
 
 export type UserGitHubConnectionMutation =
+  | {
+      kind: "connectToken";
+      generation: string | null;
+      profileId: string;
+      accountId: number;
+      login: string;
+    }
   | { kind: "start"; requestId: string; createdAtMs: number; expiresAtMs: number }
   | { kind: "device"; generation: string; requestId: string; device: UserGitHubDevice }
   | {

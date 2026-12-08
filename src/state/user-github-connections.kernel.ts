@@ -11,6 +11,7 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { stageUserGitHubConnectionCommit } from "./user-github-connection-events.js";
 import {
   userGitHubConnectionSchema,
+  isUserGitHubOAuthConnection,
   type UserGitHubConnection,
   type UserGitHubConnectionCommit,
   type UserGitHubTokenPair,
@@ -53,7 +54,7 @@ export function registerUserGitHubConnectionSecrets(
       registerTokens(record.pending.candidate.tokens);
     }
   }
-  if (record.selection.kind === "connected") {
+  if (record.selection.kind === "connected" && isUserGitHubOAuthConnection(record.selection)) {
     registerSecretValueForRedaction(record.selection.refreshToken);
     if (record.selection.refresh?.tokens) {
       registerTokens(record.selection.refresh.tokens);

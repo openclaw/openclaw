@@ -494,7 +494,8 @@ My GitHub requires an authenticated, durable Gateway profile, including the loca
 
 1. Choose **Connect My GitHub** on its row. Setup opens beneath the account it changes; administrators change the shared agent account or an agent's own account from those rows instead.
 2. Open the displayed `github.com/login/device` link yourself and approve the one-time code. The Gateway verifies the account and keeps the credentials out of browser responses and agent context.
-3. Check the connected account before using it. Personal connections use device authorization. The PAT alternative remains available for admin-managed shared and per-agent connections.
+3. Alternatively, choose **Use a token instead** and supply an existing GitHub token. This also works for My GitHub and changes only your connection, not your profile. The Gateway verifies the account before replacing a working credential. Supplied tokens are not refreshed through OpenClaw's OAuth app; replace them when they expire or are revoked. GitHub organization restrictions and SSO still apply.
+4. Check the connected account and access to the intended repository before publishing. A successful account check alone does not prove repository access.
 
 ### Inspect publication readiness
 

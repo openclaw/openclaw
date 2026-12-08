@@ -125,7 +125,7 @@ function mount(
     row: (scope: string) => query(`[data-github-connection="${scope}"]`),
     button,
     openPat: () =>
-      ["Change shared agent account", "Use a PAT instead"].forEach((label) => {
+      ["Change shared agent account", "Use a token instead"].forEach((label) => {
         button(label).click();
         flush();
       }),
@@ -326,7 +326,7 @@ it.each(["available", "unavailable"] as const)("loads native %s", async (credent
   }
   text(
     ["Connect My GitHub", "Managed by admins"],
-    [unavailable, "Change shared agent account", "Use a PAT instead"],
+    [unavailable, "Change shared agent account", "Use a token instead"],
   );
   expect(request.mock.calls).toEqual([["users.github.status", {}]]);
   expect(context.runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
@@ -339,7 +339,7 @@ it("closes setup and resets its purpose when the same Gateway snapshot changes p
   await waitForFast(() => expect(button("Change shared agent account").disabled).toBe(false));
   button("Change shared agent account").click();
   await waitForFast(() => expect(purpose()).toBe("system"));
-  button("Use a PAT instead").click();
+  button("Use a token instead").click();
   await waitForFast(() => expect(query(".settings-secret input")).not.toBeNull());
   replaceProfile("profile-b");
   await waitForFast(() => expect(query("[data-github-setup]")).toBeNull());

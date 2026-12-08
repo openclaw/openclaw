@@ -180,11 +180,9 @@ function GitHubAuthorization(props: IdentityProps) {
     return state.phase === "failed" ? state.message : undefined;
   };
   const patButton = () => (
-    <Show when={view().scope !== "personal"}>
-      <button class="btn btn--sm" onClick={() => props.identity.showPatFallback()}>
-        {t("agentTools.githubUsePat")}
-      </button>
-    </Show>
+    <button class="btn btn--sm" onClick={() => props.identity.showPatFallback()}>
+      {t("agentTools.githubUsePat")}
+    </button>
   );
   return (
     <Switch>
@@ -277,7 +275,7 @@ function GitHubAuthorization(props: IdentityProps) {
             </>
           }
         />
-        <Show when={!failed() && view().scope !== "personal"}>
+        <Show when={!failed()}>
           <SettingsRow
             info
             title={t("agentTools.githubPatFallback")}
@@ -505,8 +503,10 @@ export function GitHubConnectionSetup(props: IdentityProps & { saveLabel?: strin
               />
             }
           />
-          {authorRow("name", t("agentTools.githubAuthorName"))}
-          {authorRow("email", t("agentTools.githubAuthorEmail"))}
+          <Show when={view().scope !== "personal"}>
+            {authorRow("name", t("agentTools.githubAuthorName"))}
+            {authorRow("email", t("agentTools.githubAuthorEmail"))}
+          </Show>
           <div class="settings-row settings-row--actions" data-settings-info>
             <div class="settings-row__control">
               <button
