@@ -1,5 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeOpenAIResponsesFunctionCallId } from "../transports/openai-responses-tool-call-id-shape.js";
 import type { Context } from "../types.js";
 import {
   fromFreeformExecEvents,
@@ -243,6 +244,42 @@ describe("ChatGPT freeform Code Mode exec", () => {
       }),
     ]);
     expect(deltas[0]?.startsWith('{"code":"')).toBe(true);
+  });
+
+  it("keeps canonical freeform call ids stable under OpenAI Responses id shaping", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(sseResponse(...freeformExecEvents(["return 1;"]))),
+    );
+    const stream = streamOpenAICodexResponses(chatgptModel, contextWith([codeModeExec]), {
+      apiKey,
+      transport: "sse",
+    });
+    const result = await stream.result();
+    const call = result.content.find((block) => block.type === "toolCall");
+
+    // History shaping must not rewrite the stored id, or prompt-cache checks see a changed message.
+    expect(call?.id).toBe("call_1|fc_ctc_1");
+    expect(normalizeOpenAIResponsesFunctionCallId(call?.id ?? "")).toBe(call?.id);
+
+    const body = toFreeformExecRequestBody({
+      model: "gpt-5.5",
+      tools: [
+        { type: "function", name: "exec", parameters: codeModeExec.parameters, strict: false },
+      ],
+      input: [
+        {
+          type: "function_call",
+          id: "fc_ctc_1",
+          call_id: "call_1",
+          name: "exec",
+          arguments: '{"code":"return 1;"}',
+        },
+      ],
+    });
+    expect(body.input?.[0]).toMatchObject({ type: "custom_tool_call", id: "ctc_1" });
   });
 
   it("streams freeform whitespace as argument whitespace for the runaway guard", async () => {

@@ -97,6 +97,20 @@ function decodeFreeformExecInput(input: string): ExecArguments {
   return args;
 }
 
+// Canonical tool-call ids pair `call_id|item_id`, and OpenAI Responses history expects `fc_` item ids.
+// Present freeform items with an `fc_` id so replayed history is not reshaped between requests.
+const FUNCTION_ITEM_ID_PREFIX = "fc_";
+function toFunctionItemId(id: unknown): unknown {
+  return typeof id === "string" && !id.startsWith(FUNCTION_ITEM_ID_PREFIX)
+    ? `${FUNCTION_ITEM_ID_PREFIX}${id}`
+    : id;
+}
+function toCustomItemId(id: string): string {
+  return id.startsWith(`${FUNCTION_ITEM_ID_PREFIX}ctc_`)
+    ? id.slice(FUNCTION_ITEM_ID_PREFIX.length)
+    : id;
+}
+
 function toCustomExecCall(item: Record<string, unknown>): ResponseInputItem | undefined {
   const input =
     typeof item.arguments === "string" ? encodeFreeformExecInput(item.arguments) : undefined;
@@ -108,7 +122,7 @@ function toCustomExecCall(item: Record<string, unknown>): ResponseInputItem | un
     call_id: item.call_id,
     name: EXEC_TOOL_NAME,
     input,
-    ...(typeof item.id === "string" ? { id: item.id } : {}),
+    ...(typeof item.id === "string" ? { id: toCustomItemId(item.id) } : {}),
   };
 }
 
@@ -175,7 +189,12 @@ type FreeformCallState = { input: string; streamedPrefix: boolean };
 
 function toFunctionCallItem(item: Record<string, unknown>, argumentsJson: string) {
   const { input: _input, ...rest } = item;
-  return { ...rest, type: "function_call", arguments: argumentsJson };
+  return {
+    ...rest,
+    id: toFunctionItemId(item.id),
+    type: "function_call",
+    arguments: argumentsJson,
+  };
 }
 
 function finalArguments(input: string): string {
@@ -231,7 +250,12 @@ export async function* fromFreeformExecEvents<T>(events: AsyncIterable<T>): Asyn
       const delta = call.streamedPrefix ? escaped : `{"code":"${escaped}`;
       call.streamedPrefix = true;
       // SAFETY: same Responses event/item shape; only the type and argument fields change, and the stream consumer validates events at runtime.
-      yield { ...event, type: "response.function_call_arguments.delta", delta } as T;
+      yield {
+        ...event,
+        item_id: toFunctionItemId(event.item_id),
+        type: "response.function_call_arguments.delta",
+        delta,
+      } as T;
     } else if (
       event.type === "response.custom_tool_call_input.done" &&
       typeof event.item_id === "string" &&
@@ -242,6 +266,7 @@ export async function* fromFreeformExecEvents<T>(events: AsyncIterable<T>): Asyn
       const { input: _input, ...rest } = event;
       const done = {
         ...rest,
+        item_id: toFunctionItemId(event.item_id),
         type: "response.function_call_arguments.done",
         arguments: finalArguments(input),
       };
