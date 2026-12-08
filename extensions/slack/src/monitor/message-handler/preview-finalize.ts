@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Block, KnownBlock, WebClient } from "@slack/web-api";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { editSlackRenderedMessage } from "../../actions.js";
 import { buildSlackBlocksFallbackText, hasSlackNativeDataBlock } from "../../blocks-fallback.js";
 import { buildSlackEditTextPayload } from "../../edit-text.js";
@@ -8,6 +9,19 @@ import { normalizeSlackOutboundText } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
 import { buildSlackNativeDataDeliveryPlan } from "../../native-data-fallback.js";
 import { truncateSlackTextByUtf8Bytes } from "../../truncate.js";
+
+function isSlackTextOnlyRichText(blocks: unknown[]): boolean {
+  const [block] = blocks;
+  return (
+    blocks.length === 1 &&
+    isRecord(block) &&
+    block.type === "rich_text" &&
+    Array.isArray(block.elements) &&
+    block.elements.every(
+      (element: unknown) => isRecord(element) && element.type !== "rich_text_list",
+    )
+  );
+}
 
 function blocksMatch(
   expected?: (Block | KnownBlock)[],
@@ -123,6 +137,7 @@ export async function finalizeSlackPreviewEdit(params: {
           : actualText === expectedText &&
             (!params.nativeListBlocks ||
               !readback.blocks?.length ||
+              isSlackTextOnlyRichText(readback.blocks) ||
               blocksMatch(params.nativeListBlocks, readback.blocks, true));
         if (applied) {
           logVerbose(
