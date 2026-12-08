@@ -6,15 +6,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import {
-  allReleasePathLanes,
-  releasePathChunkLanes,
-} from "../../scripts/lib/docker-e2e-scenarios.mts";
+import { allReleasePathLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
 import {
   createReleaseCheckSelection,
   createReleaseSourceSelection,
   createReleaseWorkflowMatrixPlan,
+  RELEASE_PACKAGE_ACCEPTANCE_LANES,
 } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
@@ -92,7 +90,7 @@ function parseOutputs(text: string) {
 // Direct dispatches build from the selected ref. Only trusted workflow callers
 // may provide the complete immutable package artifact tuple.
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
-  `runner_group package_sha256 shared_package_acceptance
+  `runner_group package_sha256
 prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
 published_upgrade_survivor_baseline_scope prepare_only emit_candidate_evidence release_soak
 package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
@@ -108,7 +106,6 @@ shared_image_artifact_digest shared_image_artifact_run_id shared_image_artifact_
 
 const PACKAGE_UPDATE_CHUNKS = [
   "package-update-openai",
-  "package-update-restart-auth",
   "package-update-onboarding",
   "package-update-migrations",
 ];
@@ -551,10 +548,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     };
     const plan = createReleaseWorkflowMatrixPlan(options);
     // The CLI normalization case owns the exact stable chunk/provider inventory.
-    for (const [chunk, timeout] of [
-      ["package-update-openai", 60],
-      ["package-update-restart-auth", 75],
-    ]) {
+    for (const [chunk, timeout] of [["package-update-openai", 60]]) {
       expect(
         plan.dockerE2e.matrix.include.find((entry: MatrixEntry) => entry.chunk_id === chunk),
       ).toMatchObject({ timeout_minutes: timeout });
@@ -570,48 +564,14 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     );
   });
 
-  it.each(["beta", "stable", "full"])(
-    "%s runs shared-package E2E lanes once without dropping focused or override coverage",
-    (releaseProfile) => {
-      const options = {
-        releaseProfile,
-        includeReleasePathSuites: true,
-        upgradeSurvivorBaselines: "2026.12.1 2026.10.34",
-      };
-      const lanes = (rerunGroup: string, acceptanceOverride = false) => {
-        const selection = createReleaseCheckSelection({
-          phase: "candidate",
-          rerunGroup,
-          runReleaseSoak: true,
-          acceptanceOverride,
-        });
-        return createReleaseSourceSelection({
-          ...options,
-          sharedPackageAcceptance: selection.shared_package_acceptance,
-        }).docker.flatMap(
-          (entry) =>
-            entry.lanes ??
-            releasePathChunkLanes(
-              expectDefined("chunk" in entry ? entry.chunk : undefined, "release path chunk"),
-              { releaseProfile },
-            ).map(({ name }) => name),
-        );
-      };
-      const focused = lanes("live-e2e");
-      const combined = lanes("all");
-      expect(lanes("all", true)).toEqual(focused);
-      expect(focused.filter((lane) => !combined.includes(lane)).toSorted()).toEqual([
-        "doctor-switch",
-        ...(releaseProfile === "beta" ? [] : ["plugin-binding-command-escape"]),
-        "release-typed-onboarding",
-        "root-managed-vps-upgrade",
-        "skill-install",
-        "update-channel-switch",
-        "update-restart-auth",
-      ]);
-      expect(combined.filter((lane) => lane === "published-upgrade-survivor")).toHaveLength(2);
-    },
-  );
+  it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
+    const acceptance = new Set(RELEASE_PACKAGE_ACCEPTANCE_LANES.split(" "));
+    expect(
+      allReleasePathLanes()
+        .filter(({ name }) => acceptance.has(name))
+        .map(({ name }) => name),
+    ).toEqual(["published-upgrade-survivor", "upgrade-survivor"]);
+  });
 
   it("isolates migration baselines without duplicating or dropping upgrade coverage", () => {
     const options = {
@@ -624,8 +584,8 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     ).dockerE2e.matrix.include.filter(
       (row: MatrixEntry) => row.chunk_id === "package-update-migrations",
     );
-    expect(rows).toHaveLength(5);
-    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(5);
+    expect(rows).toHaveLength(4);
+    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(4);
     const selection = createReleaseSourceSelection(options).docker.filter(
       (entry) => "chunk" in entry && entry.chunk === "package-update-migrations",
     );
@@ -643,13 +603,12 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
           upgradeSurvivorBaselines: entry.baselines,
         }).plan,
     );
-    expect(plans.map((plan) => plan.lanes.length)).toEqual([1, 1, 1, 1, 1]);
+    expect(plans.map((plan) => plan.lanes.length)).toEqual([1, 1, 1, 1]);
     expect(plans.flatMap((plan) => plan.lanes.map((lane) => lane.name)).toSorted()).toEqual([
       "published-upgrade-survivor-2026.6.34",
       "published-upgrade-survivor-2026.8.35",
       "published-upgrade-survivor-2026.9.7",
       "published-upgrade-survivor-2026.9.8",
-      "update-channel-switch",
     ]);
     expect(plans.every((plan) => plan.lanes.every((lane) => lane.weight === 3))).toBe(true);
     expect(rows.map((row) => row.docker_lanes)).toEqual(

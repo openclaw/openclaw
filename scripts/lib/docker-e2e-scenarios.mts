@@ -708,23 +708,15 @@ const releasePathPackageUpdateOpenAiLanes = [
   }),
   scheduledLane("live-codex-npm-plugin"),
   scheduledLane("codex-on-demand", { timeoutMs: 30 * 60 * 1000 }),
-  scheduledLane("release-typed-onboarding"),
-  scheduledLane("root-managed-vps-upgrade"),
 ];
-const releasePathPackageUpdateRestartAuthLanes = scheduledLaneList("update-restart-auth");
 
 // Balance the npm-limited rows without raising per-runner resource caps.
 const releasePathPackageOnboardingLanes = scheduledLaneList(
   "npm-onboard-channel-agent",
   "npm-onboard-discord-channel-agent",
   "npm-onboard-slack-channel-agent",
-  "doctor-switch",
-  "skill-install",
 );
-const releasePathPackageMigrationLanes = scheduledLaneList(
-  "update-channel-switch",
-  "published-upgrade-survivor",
-);
+const releasePathPackageMigrationLanes = scheduledLaneList("published-upgrade-survivor");
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "upgrade-survivor",
   "release-update-survivor",
@@ -745,14 +737,12 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
       "config-reload",
       "session-runtime-context",
       "live-anthropic-cache",
-      "plugin-binding-command-escape",
       "agent-bundle-mcp-tools",
       "mcp-channels",
       "mcp-code-mode-gateway",
     ),
   ],
   "package-update-openai": releasePathPackageUpdateOpenAiLanes,
-  "package-update-restart-auth": releasePathPackageUpdateRestartAuthLanes,
   "package-update-onboarding": releasePathPackageOnboardingLanes,
   "package-update-migrations": releasePathPackageMigrationLanes,
   "package-update-self-upgrade": releasePathPackageSelfUpgradeLanes,
@@ -771,18 +761,13 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
 
 const betaReleasePathChunks = new Set([
   "package-update-openai",
-  "package-update-restart-auth",
   "package-update-onboarding",
   "package-update-migrations",
   "package-update-self-upgrade",
 ]);
 
 const legacyReleasePathChunks: Record<string, DockerE2eLane[]> = {
-  "package-update": [
-    ...releasePathPackageUpdateOpenAiLanes,
-    ...releasePathPackageUpdateRestartAuthLanes,
-    ...releasePathPackageUpdateCoreLanes,
-  ],
+  "package-update": [...releasePathPackageUpdateOpenAiLanes, ...releasePathPackageUpdateCoreLanes],
   "package-update-core": releasePathPackageUpdateCoreLanes,
   "plugins-runtime-core": releasePathPluginRuntimeCoreLanes,
   "plugins-runtime": releasePathPluginRuntimeLanes,
