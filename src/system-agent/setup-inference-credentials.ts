@@ -3,7 +3,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
-import { hashAuthProfileCredential } from "../agents/auth-profiles/persisted-credential.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
@@ -150,28 +149,7 @@ export async function saveSetupCredential(
   if (apiKeyHeader && providerConfig?.headers) {
     delete providerConfig.headers["api-key"];
   }
-  const reconnectProfileId = params.connection?.reconnectProfileId;
-  const reconnectCredential = reconnectProfileId
-    ? (await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir)).profiles[
-        reconnectProfileId
-      ]
-    : undefined;
-  if (
-    reconnectProfileId &&
-    (!reconnectCredential ||
-      hashAuthProfileCredential(reconnectCredential) !== params.connection?.reconnectCredentialHash)
-  ) {
-    throw new Error("The account selected for reconnect was removed. Choose an account again.");
-  }
   candidate.credential.setup = {
-    ...(reconnectProfileId && reconnectCredential
-      ? {
-          reconnect: {
-            profileId: reconnectProfileId,
-            credentialHash: hashAuthProfileCredential(reconnectCredential),
-          },
-        }
-      : {}),
     ...(params.connection ? { connection: params.connection } : {}),
     replacement,
     modelRef: params.modelRef,
@@ -304,7 +282,7 @@ async function stagePreparedCandidate(
   if (params.result.connection && ctx.params.prompter) {
     const current = resolveAgentEffectiveModelPrimary(ctx.cfg, ctx.routeAgentId);
     await ctx.params.prompter.note(
-      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes plan usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. ${params.result.connection.reconnectProfileId ? "Switching also repairs existing chats using this saved Claude account. Verify only leaves their connection unchanged." : ""}`,
+      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes plan usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. Existing chats keep their original connection.`,
       "Choose how to use Claude",
     );
     selectModel = await ctx.params.prompter.select({

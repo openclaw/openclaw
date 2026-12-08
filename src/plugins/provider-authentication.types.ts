@@ -73,8 +73,6 @@ export type ProviderAuthResult = {
     detail: string;
     fallbackPolicy: "stop";
     modelName?: string;
-    reconnectProfileId?: string;
-    reconnectCredentialHash?: string;
   };
   notes?: string[];
   /**

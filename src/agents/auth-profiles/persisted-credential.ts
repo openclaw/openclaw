@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { asBoolean } from "../../utils/boolean.js";
@@ -49,13 +47,7 @@ function normalizeSavedSetupCredential(value: unknown): SavedSetupCredential | u
   const label = readNonBlankString(connection?.label);
   const detail = readNonBlankString(connection?.detail);
   const modelName = readNonBlankString(connection?.modelName);
-  const reconnectProfileId = readNonBlankString(connection?.reconnectProfileId);
-  const reconnectCredentialHash = readNonBlankString(connection?.reconnectCredentialHash);
-  const reconnect = isRecord(value.reconnect) ? value.reconnect : undefined;
-  const profileId = readNonBlankString(reconnect?.profileId);
-  const credentialHash = readNonBlankString(reconnect?.credentialHash);
   return {
-    ...(profileId && credentialHash ? { reconnect: { profileId, credentialHash } } : {}),
     ...(label && detail && connection?.fallbackPolicy === "stop"
       ? {
           connection: {
@@ -63,9 +55,6 @@ function normalizeSavedSetupCredential(value: unknown): SavedSetupCredential | u
             detail,
             fallbackPolicy: "stop" as const,
             ...(modelName ? { modelName } : {}),
-            ...(reconnectProfileId && reconnectCredentialHash
-              ? { reconnectProfileId, reconnectCredentialHash }
-              : {}),
           },
         }
       : {}),
@@ -182,9 +171,4 @@ export function serializeAuthProfileCredential(
     return sanitized;
   }
   return credential;
-}
-
-/** Fence one saved credential across a provider-owned reconnect and activation. */
-export function hashAuthProfileCredential(credential: AuthProfileCredential): string {
-  return createHash("sha256").update(stableStringify(credential)).digest("hex");
 }

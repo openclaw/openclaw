@@ -8,11 +8,7 @@ import {
   closeOwnedStdioProcess,
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
-import {
-  hashAuthProfileCredential,
-  type ProviderAuthContext,
-  type ProviderAuthResult,
-} from "openclaw/plugin-sdk/provider-auth";
+import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/provider-auth";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -159,9 +155,7 @@ export async function runClaudeSubscriptionAuth(
       `Claude Code on ${host} could not report a compatible authentication status for Gateway user ${user}. Check or update that installation and try again. Your current connection is unchanged.`,
     );
   }
-  let remembered:
-    | (ReturnType<typeof readClaudeNativeAccount> & { profileId: string; credentialHash: string })
-    | undefined;
+  let remembered: (ReturnType<typeof readClaudeNativeAccount> & { profileId: string }) | undefined;
   const saved = (ctx.existingProfiles ?? []).flatMap((profile) => {
     if (
       profile.credential.type !== "api_key" ||
@@ -175,7 +169,6 @@ export async function runClaudeSubscriptionAuth(
           {
             ...account,
             profileId: profile.profileId,
-            credentialHash: hashAuthProfileCredential(profile.credential),
           },
         ]
       : [];
@@ -309,12 +302,6 @@ export async function runClaudeSubscriptionAuth(
     label: `${account.email} · ${account.orgName ?? account.orgId}`,
     detail,
     fallbackPolicy: "stop" as const,
-    ...(remembered
-      ? {
-          reconnectProfileId: remembered.profileId,
-          reconnectCredentialHash: remembered.credentialHash,
-        }
-      : {}),
   };
   const modelProgress = ctx.prompter.progress("Loading this Claude account's models…");
   let models;

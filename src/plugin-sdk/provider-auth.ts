@@ -5,7 +5,6 @@ import { applyProviderAuthConfigPatchWithNormalization } from "../plugins/provid
 import type { ProviderAuthResult } from "../plugins/types.js";
 import { normalizeGithubCopilotDomain } from "./github-copilot-domain.js";
 
-export { hashAuthProfileCredential } from "../agents/auth-profiles/persisted-credential.js";
 export { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 export type { OpenClawConfig } from "../config/config.js";
 export type { SecretInput } from "../config/types.secrets.js";

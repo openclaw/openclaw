@@ -5,7 +5,6 @@ import {
   type RuntimeAuthProfileStoreMutationOwner,
   type RuntimeAuthProfileStoreMutationToken,
 } from "../agents/auth-profiles/mutation-lineage.js";
-import { hashAuthProfileCredential } from "../agents/auth-profiles/persisted-credential.js";
 import { buildPersistedAuthProfileSecretsStore } from "../agents/auth-profiles/persisted.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "../agents/auth-profiles/runtime-snapshots.js";
 import {
@@ -120,7 +119,6 @@ export async function activateSavedSetupCredential(params: {
   credential: AuthProfileCredential;
   beforeWrite?: () => void;
   stateDir?: string;
-  reconnect?: boolean;
 }): Promise<SetupCredentialActivationReceipt | undefined> {
   if (!params.credential.setup) {
     return undefined;
@@ -132,8 +130,6 @@ export async function activateSavedSetupCredential(params: {
   if (!original) {
     throw new Error("The saved sign-in cannot be activated through a shared auth profile.");
   }
-  const reconnect = params.reconnect ? original.setup?.reconnect : undefined;
-  let reconnectedOriginal: AuthProfileCredential | undefined;
   const activated = structuredClone(original);
   delete activated.setup;
   const agentDir = params.stateDir
@@ -168,25 +164,6 @@ export async function activateSavedSetupCredential(params: {
               : "The saved sign-in changed before activation. Test it again in Model Setup.",
           );
         }
-        if (reconnect) {
-          const current = prepared.store.profiles[reconnect.profileId];
-          const matches = rollback
-            ? isDeepStrictEqual(current, activated)
-            : current && hashAuthProfileCredential(current) === reconnect.credentialHash;
-          if (!matches) {
-            throw new SetupInferenceOwnerDriftError(
-              "The account changed during reconnect. Test it again in Model Setup.",
-            );
-          }
-          if (!rollback) {
-            reconnectedOriginal = structuredClone(current);
-          }
-          const replacement = rollback ? reconnectedOriginal : activated;
-          if (!replacement) {
-            throw new Error("Reconnect has no original credential to restore.");
-          }
-          prepared.store.profiles[reconnect.profileId] = structuredClone(replacement);
-        }
         prepared.store.profiles[params.profileId] = structuredClone(next);
         return {
           save: true,
@@ -210,7 +187,7 @@ export async function activateSavedSetupCredential(params: {
       },
     });
   };
-  const readMutationToken = (profileId = params.profileId) => {
+  const readMutationToken = () => {
     if (!owner) {
       throw new Error("The saved sign-in update has no committed owner.");
     }
@@ -219,17 +196,15 @@ export async function activateSavedSetupCredential(params: {
       databasePath: owner.databasePath,
       sharedDatabasePath: owner.sharedDatabasePath,
     };
-    return getRuntimeAuthProfileStoreCredentialMutationToken(agentDir, profileId, {
+    return getRuntimeAuthProfileStoreCredentialMutationToken(agentDir, params.profileId, {
       owner: credentialOwner,
     });
   };
   let mutationToken: RuntimeAuthProfileStoreMutationToken;
-  let reconnectToken: RuntimeAuthProfileStoreMutationToken | undefined;
   const rollback = async () => {
     // Restore this credential only; unrelated profile and usage writes remain current.
     await replaceCredential(activated, original, true);
     mutationToken = readMutationToken();
-    reconnectToken = reconnect ? readMutationToken(reconnect.profileId) : undefined;
   };
   try {
     await replaceCredential(original, activated);
@@ -240,23 +215,10 @@ export async function activateSavedSetupCredential(params: {
     throw error;
   }
   mutationToken = readMutationToken();
-  reconnectToken = reconnect ? readMutationToken(reconnect.profileId) : undefined;
   return {
     rollback,
     assertCurrent: () => {
       const currentToken = readMutationToken();
-      if (reconnect && reconnectToken) {
-        const currentReconnectToken = readMutationToken(reconnect.profileId);
-        if (
-          !reconnectToken.known ||
-          !currentReconnectToken.known ||
-          reconnectToken.revision !== currentReconnectToken.revision
-        ) {
-          throw new SetupInferenceOwnerDriftError(
-            "The account changed before reconnect completed. Review Model Setup.",
-          );
-        }
-      }
       if (
         !mutationToken.known ||
         !currentToken.known ||
@@ -277,7 +239,6 @@ export async function activatePreparedSetupCredential(
   runtimeCredential: SetupRuntimeCredential | undefined,
   revalidate: () => Promise<void>,
   assertCurrent: () => void,
-  reconnect = false,
 ): Promise<SetupCredentialActivationReceipt | undefined> {
   const { params } = ctx;
   return await withSetupCredentialAccess(
@@ -288,7 +249,6 @@ export async function activatePreparedSetupCredential(
         agentDir: ctx.agentDir,
         profileId,
         credential,
-        reconnect,
         beforeWrite: () => {
           assertCurrent();
           throwIfSetupInferenceCancelled(params);

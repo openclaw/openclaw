@@ -70,14 +70,11 @@ export type OAuthCredential = OAuthCredentialMetadata &
   };
 
 export type SavedSetupCredential = {
-  reconnect?: { profileId: string; credentialHash: string };
   connection?: {
     label: string;
     detail: string;
     fallbackPolicy: "stop";
     modelName?: string;
-    reconnectProfileId?: string;
-    reconnectCredentialHash?: string;
   };
   apiKeyHeader?: true;
   agentRuntimeId?: string;

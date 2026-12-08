@@ -130,7 +130,7 @@ function usesSelectedClaudeCliAuthProfile(config: OpenClawConfig): boolean {
   for (const profileId of orderedProfileIds) {
     const profile = profiles[profileId];
     const provider = profile?.provider;
-    if (provider === CLAUDE_CLI_BACKEND_ID && profile.mode === "api_key") {
+    if (profile?.provider === CLAUDE_CLI_BACKEND_ID && profile.mode === "api_key") {
       continue;
     }
     if (provider === CLAUDE_CLI_BACKEND_ID) {

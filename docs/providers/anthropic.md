@@ -27,7 +27,9 @@ Choose a model from that account's native menu. **Verify only** tests it without
 changing your current model or connection. **Verify and switch** tests the exact
 account and model, then selects it for new chats on the chosen Claw. The switch
 sets that Claw's model fallback list to empty: a subscription failure stops rather
-than selecting an API fallback. Existing API credentials remain saved.
+than selecting an API fallback. Existing API credentials remain saved. Existing
+chats keep their original account reference and native session history. A new
+sign-in does not repair an expired login still used by an older chat.
 
 OpenClaw stores a non-secret reference to the native configuration directory and
 reported account, not a copy of Claude's tokens. The native runtime refuses an
