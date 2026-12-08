@@ -568,10 +568,10 @@ function* resolveMessageToolActionSchemaActionsSteps(
   const filtered = discoveredActions.filter((action) => allow.has(action));
   const filteredChannelActions: Record<string, string[]> = {};
   for (const [channelId, chActions] of Object.entries(discovered.channelActions)) {
-    const kept = chActions.filter((action) => allow.has(action));
-    if (kept.length > 0) {
-      filteredChannelActions[channelId] = kept;
-    }
+    // Retain every scoped channel even when none of its actions survive the allowlist,
+    // so multi-channel attribution still distinguishes Slack-only actions from an
+    // allowlist-emptied bound channel like WhatsApp.
+    filteredChannelActions[channelId] = chActions.filter((action) => allow.has(action));
   }
   return {
     actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
@@ -702,6 +702,10 @@ export function resolveAgentAccountId(value?: string): string | undefined {
   return trimmed ? normalizeAccountId(trimmed) : undefined;
 }
 
+// Core-provided outbound actions supported across channels even when an individual
+// channel's describeMessageTool adapter omits them (e.g. WhatsApp relies on core send).
+const CORE_SHARED_MESSAGE_ACTIONS = new Set(["send", "broadcast"]);
+
 function formatChannelSpecificActionsSummary(
   channelActions: Readonly<Record<string, readonly string[]>> | undefined,
 ): string | undefined {
@@ -710,7 +714,6 @@ function formatChannelSpecificActionsSummary(
   }
   const channels = Object.entries(channelActions)
     .map(([channelId, actions]) => [channelId, sortUniqueStrings(Array.from(actions))] as const)
-    .filter(([, actions]) => actions.length > 0)
     .toSorted(([left], [right]) => left.localeCompare(right));
   if (channels.length < 2) {
     return undefined;
@@ -720,7 +723,9 @@ function formatChannelSpecificActionsSummary(
   );
   const perChannel = channels
     .map(([channelId, list]) => {
-      const specific = list.filter((action) => !shared.has(action));
+      const specific = list.filter(
+        (action) => !shared.has(action) && !CORE_SHARED_MESSAGE_ACTIONS.has(action),
+      );
       return specific.length > 0 ? `${channelId} (${specific.join(", ")})` : undefined;
     })
     .filter((entry): entry is string => entry !== undefined);

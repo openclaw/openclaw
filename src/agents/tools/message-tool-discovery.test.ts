@@ -740,4 +740,52 @@ describe("multi-channel action attribution in tool description", () => {
     });
     expect(identical.description).not.toContain("Channel-specific actions:");
   });
+
+  it("does not label core send as channel-specific when a bound channel relies on core send", () => {
+    const { description } = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react", "read", "member-info"]),
+        // WhatsApp's real describeMessageTool omits "send" and relies on core send.
+        channel("whatsapp", ["react", "poll", "upload-file"]),
+      ]),
+    });
+
+    expect(description).toContain(
+      "Channel-specific actions: slack (member-info, read); whatsapp (poll, upload-file).",
+    );
+    expect(description).not.toContain("slack (member-info, read, send)");
+  });
+
+  it("preserves channel attribution when an allowlist empties another bound channel", () => {
+    const { actions, channelActions, description } = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+        tools: { message: { actions: { allow: ["read", "member-info"] } } },
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react", "read", "member-info"]),
+        channel("whatsapp", ["react", "poll", "upload-file"]),
+      ]),
+    });
+
+    expect(actions).toEqual(["member-info", "read"]);
+    expect(channelActions).toEqual({
+      slack: ["member-info", "read"],
+      whatsapp: [],
+    });
+    expect(description).toContain("Channel-specific actions: slack (member-info, read).");
+  });
 });
