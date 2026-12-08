@@ -79,3 +79,24 @@ it("applies the board's hide-empty default and offers the widget board's columns
     ["blocked", "Blocked"],
   ]);
 });
+
+it("collapses empty columns in a board widget when the board's default is collapse", async () => {
+  const container = await mountBoardWidget([card("plan", "todo")], {
+    visible: ["todo", "blocked"],
+    emptyColumnMode: "collapse",
+  });
+  const blocked = container.querySelector(".workboard-column--blocked");
+  expect(blocked?.classList.contains("workboard-column--collapsed")).toBe(true);
+  expect(blocked?.querySelector(".workboard-column__rail-title")?.textContent).toBe("Blocked");
+  expect(blocked?.querySelector("button")).toBeNull();
+  expect(
+    container
+      .querySelector(".workboard-column--todo")
+      ?.classList.contains("workboard-column--collapsed"),
+  ).toBe(false);
+  expect(
+    container
+      .querySelector<HTMLElement>(".workboard-widget-board__columns")
+      ?.style.getPropertyValue("grid-template-columns"),
+  ).toBe("var(--workboard-widget-column-track) var(--workboard-widget-rail-track)");
+});

@@ -8,6 +8,7 @@ import {
 } from "../lib/workboard/board-filter.ts";
 import {
   workboardBoardName,
+  workboardColumnAutoCollapses,
   workboardColumnPresentation,
 } from "../lib/workboard/board-presentation.ts";
 import { groupWorkboardCardsByStatus } from "../lib/workboard/derived.ts";
@@ -326,6 +327,16 @@ export function WorkboardBoardWidget(props: WidgetProps) {
   const otherCards = createMemo(() =>
     presentation().otherStatuses.flatMap((status) => byStatus().get(status) ?? []),
   );
+  const columnTracks = createMemo(() =>
+    [
+      ...statuses().map((status) =>
+        workboardColumnAutoCollapses(presentation(), byStatus().get(status)?.length ?? 0)
+          ? "var(--workboard-widget-rail-track)"
+          : "var(--workboard-widget-column-track)",
+      ),
+      ...(otherCards().length ? ["var(--workboard-widget-column-track)"] : []),
+    ].join(" "),
+  );
   return (
     <Show when={isAvailable(props.model)} fallback={<WidgetAvailability {...props} />}>
       <section class="workboard-widget-board" data-test-id="workboard-board-widget">
@@ -335,7 +346,10 @@ export function WorkboardBoardWidget(props: WidgetProps) {
           <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
-        <div class="workboard-board workboard-board--compact workboard-widget-board__columns">
+        <div
+          class="workboard-board workboard-board--compact workboard-widget-board__columns"
+          style={{ "grid-template-columns": columnTracks() }}
+        >
           <For each={statuses()} keyed={(status) => status}>
             {(status) => (
               <WorkboardColumn

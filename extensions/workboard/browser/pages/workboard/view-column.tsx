@@ -5,7 +5,10 @@ import { icons } from "../../components/icons.tsx";
 import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
-import { workboardColumnPresentation } from "../../lib/workboard/board-presentation.ts";
+import {
+  workboardColumnAutoCollapses,
+  workboardColumnPresentation,
+} from "../../lib/workboard/board-presentation.ts";
 import {
   isActiveWorkboardCard,
   matchesWorkboardArchiveFilter,
@@ -157,12 +160,11 @@ export function WorkboardColumn(input: {
   );
   const autoCollapsed = createMemo(
     () =>
-      presentation().emptyColumnMode === "collapse" &&
-      input.cards.length === 0 &&
-      !state().expandedEmptyStatuses.has(input.status),
+      workboardColumnAutoCollapses(presentation(), input.cards.length) &&
+      (surface() === "widget" || !state().expandedEmptyStatuses.has(input.status)),
   );
   const collapsed = createMemo(
-    () => collapsible() && (state().collapsedStatuses.has(input.status) || autoCollapsed()),
+    () => autoCollapsed() || (collapsible() && state().collapsedStatuses.has(input.status)),
   );
   const dropTarget = createMemo(() =>
     Boolean(state().draggedCardId && state().dragOverStatus === input.status),
@@ -295,7 +297,12 @@ export function WorkboardColumn(input: {
         });
       }}
     >
-      {collapsed() && surface() !== "list" ? (
+      {collapsed() && surface() === "widget" ? (
+        <div class="workboard-column__rail workboard-column__rail--static">
+          <span class="workboard-column__rail-title">{label()}</span>
+          <span class="workboard-column__count">{input.cards.length}</span>
+        </div>
+      ) : collapsed() && surface() !== "list" ? (
         <ColumnToggle
           class="workboard-column__rail"
           type="button"

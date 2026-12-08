@@ -55,3 +55,10 @@ export function workboardDefaultDraftStatus(
 ): WorkboardStatus {
   return presentation.statuses.includes("todo") ? "todo" : (presentation.statuses[0] ?? "todo");
 }
+
+export function workboardColumnAutoCollapses(
+  presentation: Pick<WorkboardColumnPresentation, "emptyColumnMode">,
+  cardCount: number,
+): boolean {
+  return presentation.emptyColumnMode === "collapse" && cardCount === 0;
+}
