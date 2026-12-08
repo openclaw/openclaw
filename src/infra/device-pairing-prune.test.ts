@@ -185,6 +185,30 @@ describe("pruneSupersededSilentPairedDevices", () => {
     expect(remaining.toSorted()).toEqual(["anchor", "cidr-kept", "other-cluster", "owner-kept"]);
   });
 
+  test.each(["openclaw-macos", "openclaw-linux"] as const)(
+    "keeps distinct %s installations that share client metadata",
+    async (clientId) => {
+      const baseDir = await makeBaseDir();
+      const metadata = {
+        baseDir,
+        approvedVia: "silent",
+        clientId,
+        clientMode: "ui",
+        displayName: "Shared workstation",
+      } as const;
+      await pairDevice({ ...metadata, deviceId: "desktop-a" });
+      const anchor = await pairDevice({ ...metadata, deviceId: "desktop-b" });
+      const removed = await pruneSupersededSilentPairedDevices({
+        deviceId: anchor.deviceId,
+        baseDir,
+        nowMs: agedNowMs(),
+      });
+      expect(removed).toEqual([]);
+      const remaining = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
+      expect(remaining.toSorted()).toEqual(["desktop-a", "desktop-b"]);
+    },
+  );
+
   test("trusted-cidr approvals never anchor a prune", async () => {
     const baseDir = await makeBaseDir();
     await pairDevice({

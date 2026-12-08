@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -250,6 +251,9 @@ function silentPairingClusterKey(
   device: Pick<PairedDevice, "clientId" | "clientMode" | "displayName">,
 ): string | null {
   const clientId = device.clientId?.trim().toLowerCase() ?? "";
+  if (clientId === GATEWAY_CLIENT_IDS.MACOS_APP || clientId === GATEWAY_CLIENT_IDS.LINUX_APP) {
+    return null;
+  }
   const clientMode = device.clientMode?.trim().toLowerCase() ?? "";
   const displayName = device.displayName?.trim().toLowerCase() ?? "";
   if (!clientId && !clientMode && !displayName) {
