@@ -7,7 +7,12 @@ import {
   createSubscriptionHydrationHarness,
   sessionsResult,
 } from "./session-capability.test-support.ts";
-import { listRequest, rosterFixture } from "./session-roster-refresh.test-support.ts";
+import * as sessionKeys from "./session-key.ts";
+import {
+  listRequest,
+  rosterFixture,
+  rosterReadFixture,
+} from "./session-roster-refresh.test-support.ts";
 import type { SessionListScope, SessionListSnapshot } from "./session-types.ts";
 
 const query = {
@@ -32,6 +37,32 @@ it("retains an explicit query result until its last subscriber leaves", async ()
   expect(request).toHaveBeenCalledOnce();
   unsubscribe();
   expect(sessions.listSnapshot(scope).result).toBeNull();
+});
+
+it("does not reprocess another held window when a child read becomes empty", async () => {
+  const childQuery = { ...query, spawnedBy: "agent:main:parent" };
+  let children = [
+    { ...row, key: "agent:main:child", sessionId: "child", spawnedBy: childQuery.spawnedBy },
+  ];
+  const { sessions, watch } = rosterReadFixture((params) =>
+    sessionsResult(params.spawnedBy ? children : [row]),
+  );
+  watch(query);
+  watch(childQuery);
+  await sessions.refreshList(query);
+  await sessions.refreshList(childQuery);
+  expect(sessions.listSnapshot(childQuery).result?.sessions).toHaveLength(1);
+  const held = sessions.listSnapshot(query).result;
+  const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+  children = [];
+  try {
+    await sessions.refreshList({ ...childQuery, force: true });
+    expect(sessions.listSnapshot(childQuery).result?.sessions).toEqual([]);
+    expect(identify.mock.calls.filter(([, key]) => key === row.key)).toHaveLength(0);
+    expect(sessions.listSnapshot(query).result).toBe(held);
+  } finally {
+    identify.mockRestore();
+  }
 });
 
 it.each([
