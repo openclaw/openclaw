@@ -5,6 +5,11 @@ import Foundation
 import OpenClawProtocol
 
 enum OpenClawConfigFile {
+    enum LocalGatewayConfigCreation {
+        case withAuth
+        case modeOnly
+    }
+
     private struct ConfigReadIdentity: Equatable {
         let path: String
         let data: Data
@@ -72,9 +77,9 @@ enum OpenClawConfigFile {
         }
     }
 
-    static func ensureAppHostedGatewayAuth(
+    static func prepareAppHostedGatewayConfig(
         environment: [String: String],
-        initializeLocalGatewayMode: Bool = false) throws
+        initializeLocalGatewayMode: Bool) throws
     {
         try self.fileLock.withLock {
             let root = self.loadDictIfReadable()
@@ -82,16 +87,25 @@ enum OpenClawConfigFile {
                 .map { $0.map(self.readAuthDotEnv) } ?? [.unreadable]
             let decision = AppHostedGatewayAuth.decision(
                 root: root, environment: environment, trustedDotEnvFiles: files)
-            guard decision == .persist else { return }
-            let token = try AppHostedGatewayAuth.generateToken()
-            let output = AppHostedGatewayAuth.persisting(token: token, in: root ?? [:])
+            let output: [String: Any]
+            let localGatewayConfigCreation: LocalGatewayConfigCreation?
+            switch decision {
+            case .persist:
+                let token = try AppHostedGatewayAuth.generateToken()
+                output = AppHostedGatewayAuth.persisting(token: token, in: root ?? [:])
+                localGatewayConfigCreation = initializeLocalGatewayMode ? .withAuth : nil
+            case .keep:
+                guard initializeLocalGatewayMode, root?.isEmpty == true else { return }
+                output = [:]
+                localGatewayConfigCreation = .modeOnly
+            }
             guard self.saveDict(
                 output,
                 preserveExistingKeys: true,
-                allowGatewayAuthMutation: true,
-                initializeLocalGatewayMode: initializeLocalGatewayMode)
+                allowGatewayAuthMutation: decision == .persist,
+                localGatewayConfigCreation: localGatewayConfigCreation)
             else {
-                throw GatewayHostingError(message: "Could not save the local Gateway authentication token. " +
+                throw GatewayHostingError(message: "Could not prepare the local Gateway configuration. " +
                     "Check that \(OpenClawPaths.configURL.path) is writable, then retry setup.")
             }
         }
@@ -121,7 +135,7 @@ enum OpenClawConfigFile {
         preserveExistingKeys: Bool = false,
         allowGatewayAuthMutation: Bool = false,
         allowGatewayModeRemoval: Bool = false,
-        initializeLocalGatewayMode: Bool = false)
+        localGatewayConfigCreation: LocalGatewayConfigCreation? = nil)
         -> Bool
     {
         self.fileLock.withLock {
@@ -141,6 +155,7 @@ enum OpenClawConfigFile {
                 }
                 configMissing = true
             }
+            if !configMissing, localGatewayConfigCreation == .modeOnly { return true }
             let previousData: Data?
             if configMissing {
                 previousData = nil
@@ -169,7 +184,7 @@ enum OpenClawConfigFile {
                 allowGatewayAuthMutation: allowGatewayAuthMutation)
             // Existing files retain their authored or legacy catalog preferences.
             if configMissing {
-                if initializeLocalGatewayMode {
+                if localGatewayConfigCreation != nil {
                     var gateway = output["gateway"] as? [String: Any] ?? [:]
                     gateway["mode"] = "local"
                     output["gateway"] = gateway
@@ -224,7 +239,11 @@ enum OpenClawConfigFile {
                 try FileManager().createDirectory(
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
-                try data.write(to: url, options: [.atomic])
+                if configMissing, localGatewayConfigCreation != nil {
+                    guard try self.publishNewConfig(data, at: url) else { return true }
+                } else {
+                    try data.write(to: url, options: [.atomic])
+                }
                 let nextAttributes = try? FileManager().attributesOfItem(atPath: url.path)
                 if !suspicious.isEmpty {
                     self.logger.warning("config write anomaly (\(suspicious.joined(separator: ", "))) at \(url.path)")
@@ -252,6 +271,16 @@ enum OpenClawConfigFile {
                 return false
             }
         }
+    }
+
+    private static func publishNewConfig(_ data: Data, at url: URL) throws -> Bool {
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".openclaw-config-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary, options: [.withoutOverwriting])
+        if renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        let code = errno
+        if code == EEXIST { return false }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 
     static func gatewayUpdateChannel() -> String? {

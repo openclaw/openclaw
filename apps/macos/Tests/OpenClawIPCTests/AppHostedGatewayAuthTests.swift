@@ -155,7 +155,8 @@ struct AppHostedGatewayAuthTests {
                 "OPENCLAW_STATE_DIR": state.path,
                 "OPENCLAW_CONFIG_PATH": config.path,
             ]) {
-                try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: true)
                 if fixture.persists {
                     #expect(GatewayEndpointStore.resolveGatewayCredential(
                         .token, isRemote: false, root: OpenClawConfigFile.loadDict(), env: [:])?.count == 48)
@@ -178,7 +179,8 @@ struct AppHostedGatewayAuthTests {
             "OPENCLAW_CONFIG_PATH": config.path,
             "OPENCLAW_STATE_DIR": directory.path,
         ]) {
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
             let root = OpenClawConfigFile.loadDict()
             let gateway = try #require(root["gateway"] as? [String: Any])
             let auth = try #require(gateway["auth"] as? [String: Any])
@@ -192,8 +194,42 @@ struct AppHostedGatewayAuthTests {
             #expect(GatewayEndpointStore.resolveGatewayCredential(
                 .token, isRemote: false, root: root, env: [:]) == token)
             let saved = try Data(contentsOf: config)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
             #expect(try Data(contentsOf: config) == saved)
+        }
+    }
+
+    @MainActor
+    @Test(arguments: ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"])
+    func `local startup creates config without copying environment credentials`(credentialKey: String) async throws {
+        let directory = try makeFirstRunTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("openclaw.json")
+        let environment = [
+            "HOME": directory.path,
+            "OPENCLAW_STATE_DIR": directory.path,
+            credentialKey: "test-environment-credential",
+        ]
+        try await TestIsolation.withEnvValues([
+            "OPENCLAW_CONFIG_PATH": config.path,
+            "OPENCLAW_STATE_DIR": directory.path,
+        ]) {
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: false)
+            #expect(!FileManager.default.fileExists(atPath: config.path))
+
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            let gateway = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
+            #expect(gateway["mode"] as? String == "local")
+            #expect(gateway["auth"] == nil)
+
+            let existing = Data("{}".utf8)
+            try existing.write(to: config)
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect(try Data(contentsOf: config) == existing)
         }
     }
 
@@ -211,7 +247,7 @@ struct AppHostedGatewayAuthTests {
             "OPENCLAW_STATE_DIR": directory.path,
         ]) {
             #expect(OpenClawConfigFile.loadDictIfReadable()?.isEmpty == true)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
                 environment: environment, initializeLocalGatewayMode: initializeLocalGatewayMode)
             let root = OpenClawConfigFile.loadDict()
             let gateway = try #require(root["gateway"] as? [String: Any])
@@ -219,21 +255,27 @@ struct AppHostedGatewayAuthTests {
             #expect(GatewayEndpointStore.resolveGatewayCredential(
                 .token, isRemote: false, root: root, env: [:])?.count == 48)
 
-            try Data(#"{"gateway":{"bind":"loopback"}}"#.utf8).write(to: config)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(
-                environment: environment, initializeLocalGatewayMode: initializeLocalGatewayMode)
-            let existing = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
-            #expect(existing["mode"] == nil)
-            #expect(existing["bind"] as? String == "loopback")
+            for existingMode in [nil, "local", "remote"] as [String?] {
+                var existingGateway = ["bind": "loopback"]
+                existingGateway["mode"] = existingMode
+                try JSONSerialization.data(withJSONObject: ["gateway": existingGateway]).write(to: config)
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: initializeLocalGatewayMode)
+                let existing = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
+                #expect(existing["mode"] as? String == existingMode)
+                #expect(existing["bind"] as? String == "loopback")
+            }
             let invalid = Data("invalid JSON".utf8)
             try invalid.write(to: config)
             #expect(OpenClawConfigFile.loadDictIfReadable() == nil)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
             #expect(try Data(contentsOf: config) == invalid)
             try FileManager.default.removeItem(at: config)
             try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
             #expect(OpenClawConfigFile.loadDictIfReadable() == nil)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
             #expect(try config.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
         }
     }
