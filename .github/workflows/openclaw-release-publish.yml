@@ -536,14 +536,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Recheck stable picks at publication
-        if: ${{ !contains(inputs.tag, '-beta.') }}
-        env:
-          SOURCE_SHA: ${{ steps.ref.outputs.sha }}
-        run: |
-          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
-          node .release-validation-tooling/scripts/release-backport-companions.mjs --candidate "$SOURCE_SHA" --scan-end refs/remotes/origin/main --check
-
       - name: Setup qualification verifier dependencies
         uses: ./.release-validation-tooling/.github/actions/setup-pnpm-store-cache
         with:

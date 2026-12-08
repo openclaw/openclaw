@@ -12,6 +12,7 @@ import {
   buildReconciledSidebarZone,
   collectSidebarSessionRowsByKey,
   createSidebarSessionRowsComparator,
+  findSidebarSessionRow,
   resolveSidebarMainSessionKey,
 } from "./app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
@@ -22,6 +23,50 @@ import {
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
 import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+
+it("indexes held pin backing rows once while preserving route and source precedence", () => {
+  const key = vi.fn(() => "agent:main:pin");
+  const held: GatewaySessionRow = {
+    get key() {
+      return key();
+    },
+    kind: "direct",
+    updatedAt: 1,
+  };
+  const duplicate = { key: "agent:main:pin", kind: "direct" as const, updatedAt: 2 };
+  const placeholder = { ...duplicate, titlePending: true };
+  const result: SessionsListResult = {
+    ts: 1,
+    path: "",
+    count: 2,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [held, duplicate],
+  };
+  const input = {
+    sessionKey: duplicate.key,
+    navigationState: { visibleSessionRows: [placeholder], routeOnlyRow: placeholder },
+    sessionResultsByAgent: { main: result },
+    backingOnly: true,
+  };
+  expect(findSidebarSessionRow(input)).toBe(held);
+  key.mockClear();
+  expect(findSidebarSessionRow({ ...input, sessionKey: "agent:main:missing" })).toBeUndefined();
+  expect(findSidebarSessionRow(input)).toBe(held);
+  expect(key).not.toHaveBeenCalled();
+  expect(findSidebarSessionRow({ ...input, backingOnly: false })).toBe(placeholder);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      sessionResultsByAgent: { main: { ...result, sessions: [duplicate] } },
+    }),
+  ).toBe(duplicate);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      navigationState: { ...input.navigationState, visibleSessionRows: [placeholder, duplicate] },
+    }),
+  ).toBe(duplicate);
+});
 
 it("does not manufacture personal pins from plugin defaults", () => {
   const pluginNavigation = [
