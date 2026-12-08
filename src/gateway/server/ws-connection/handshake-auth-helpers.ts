@@ -77,9 +77,6 @@ export function shouldAllowSilentLocalPairing(params: {
     return false;
   }
   if (params.reason === "metadata-upgrade" && !params.isControlUi && !params.isWebchat) {
-    // Non-browser metadata refreshes retain their native-app/container/shared-
-    // secret-loopback exemption even when autoApproveLocal is disabled.
-    // Control UI and WebChat metadata changes follow the scope-upgrade rule below.
     return (
       !params.hasBrowserOriginHeader &&
       ((params.locality === "direct_local" && params.isNativeAppUi === true) ||
@@ -92,10 +89,6 @@ export function shouldAllowSilentLocalPairing(params: {
     return false;
   }
   if (params.reason === "scope-upgrade" || params.reason === "metadata-upgrade") {
-    // Scope upgrades and browser metadata refreshes grant nothing a fresh local
-    // identity could not get through silent initial pairing, but only when this
-    // connect proved local-grade credentials. Identity-proxy methods and bearer
-    // device tokens retain explicit approval for these changes.
     return (
       params.authMethod === "none" ||
       params.authMethod === "token" ||
