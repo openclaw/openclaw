@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { validateToolArguments } from "../../../packages/agent-core/src/validation.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import {
+  createToolSearchCatalogRef,
+  registerHeadlessToolSearchCatalog,
+} from "../tool-search-catalog.js";
+import { ToolSearchRuntime } from "../tool-search-runtime.js";
+import { resolveToolSearchConfig } from "../tool-search.js";
 import { createSubagentsTool } from "./subagents-tool.js";
 
 const owner = vi.hoisted(() => ({
@@ -50,6 +56,22 @@ describe("subagents native run contract", () => {
     ).toThrow(
       /- action: must be equal to one of the allowed values \("list", "cancel"\)\..*agents_wait.* ids/u,
     );
+  });
+  it("names agents_wait with ids when Code Mode sends a wait call", async () => {
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const runtime = new ToolSearchRuntime(
+      { catalogRef },
+      resolveToolSearchConfig({ tools: { toolSearch: true } }),
+      { validateInput: true },
+    );
+    await expect(
+      runtime.callExactValue(
+        "openclaw:core:subagents",
+        { action: "wait", runIds: [entry.runId] },
+        { recoverySurface: "catalog" },
+      ),
+    ).rejects.toThrow(/action: must be equal to one of the allowed values.*agents_wait.* ids/u);
   });
   it("never lets a revoked controller selection cancel after an await", async () => {
     owner.cancel.mockImplementation(
