@@ -10,6 +10,7 @@ import {
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
+import { withCronHostProcessSource } from "./cron-command-source.js";
 import { createCronExitWatchers } from "./cron-exit-watchers.js";
 import { fakeSupervisor } from "./cron-stream-watchers.test-helpers.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
@@ -68,7 +69,12 @@ it("restores an exit watch's requester at each start and retains its Stop custod
       const fire = vi.fn(async () => {});
       const watcher = createCronExitWatchers(
         {
-          resolveGatewayContext,
+          runUnderSource: (job, sourceGuard, run) =>
+            withCronHostProcessSource(
+              { job, deliveryAttemptFence: null, sourceGuard },
+              resolveGatewayContext,
+              run,
+            ),
           getDefaultAgentId: () => "main",
           getJob: (id) => cron.getJob(id),
           getProcessSupervisor: () => fake.supervisor,

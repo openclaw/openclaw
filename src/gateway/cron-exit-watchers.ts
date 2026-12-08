@@ -10,9 +10,7 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { withCronHostProcessSource } from "./cron-command-source.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
 
 /**
  * Safety bound for a watched command, so a hung/never-exiting command cannot
@@ -43,7 +41,11 @@ export type CronExitResult = {
 
 export type CronExitWatcherHandlers = {
   getDefaultAgentId?: () => string | undefined;
-  resolveGatewayContext?: () => GatewayRequestContext | undefined;
+  runUnderSource?: <T>(
+    job: CronStoredJob,
+    sourceGuard: () => void,
+    run: (signal?: AbortSignal) => Promise<T>,
+  ) => Promise<T>;
   getJob?: (id: string) => CronStoredJob | undefined;
   getProcessSupervisor: () => ProcessSupervisor;
   fireOnExit: (
@@ -326,21 +328,23 @@ export function createCronExitWatchers(
               signal?.removeEventListener("abort", stop);
             }
           };
-          exit = slot.job.operatorSource
-            ? await withCronHostProcessSource(
-                {
-                  job: slot.job,
-                  deliveryAttemptFence: null,
-                  sourceGuard: () => {
-                    if (!owns() || slot.cancelled) {
-                      throw new Error("cron on-exit watcher no longer owns this launch");
-                    }
-                  },
-                },
-                handlers.resolveGatewayContext,
-                runProcess,
-              )
-            : await runProcess();
+          if (slot.job.operatorSource) {
+            const runUnderSource = handlers.runUnderSource;
+            if (!runUnderSource) {
+              throw new CronOperatorSourceError("Scheduled host-process admission is unavailable");
+            }
+            exit = await runUnderSource(
+              slot.job,
+              () => {
+                if (!owns() || slot.cancelled) {
+                  throw new Error("cron on-exit watcher no longer owns this launch");
+                }
+              },
+              runProcess,
+            );
+          } else {
+            exit = await runProcess();
+          }
         } catch (err) {
           await closeScope();
           if (
