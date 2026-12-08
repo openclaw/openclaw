@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { mergeDiscordAccountConfig } from "../accounts.js";
 import { Client, CommandInteraction, createInteraction } from "../internal/discord.js";
 import { createInternalInteractionPayload } from "../internal/test-builders.test-support.js";
 import { createDiscordLoopbackRest } from "../send.test-harness.js";
@@ -50,9 +51,11 @@ function pdf() {
 }
 
 it.each([
-  ["control", 5, true],
-  ["oversized", 7, false],
-] as const)("retains the caption and PDF with a real GIF (%s)", async (_name, gifMb, attachGif) => {
+  ["control", 5, 100, true],
+  ["configured cap", 7, 100, true],
+  ["default cap", 7, undefined, true],
+  ["account cap exceeded", 7, 6, false],
+] as const)("retains the caption and PDF (%s)", async (_name, gifMb, mediaMaxMb, attachGif) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "discord-slash-media-"));
   const loopback = await createDiscordLoopbackRest();
   const client = new Client({ clientId: "app1", token: "fixture-token" }, { commands: [] });
@@ -71,12 +74,19 @@ it.each([
     }
     await fs.writeFile(gifFile, animation);
     await fs.writeFile(pdfFile, document);
-    const cfg = { channels: { discord: { mediaMaxMb: 100 } } };
+    const cfg = {
+      channels: {
+        discord: {
+          ...(mediaMaxMb === undefined ? {} : { mediaMaxMb: 100 }),
+          accounts: { test: { mediaMaxMb } },
+        },
+      },
+    };
     await deliverDiscordInteractionReply({
       ...resolveDiscordInteractionReplyOptions({
         cfg,
-        accountId: "default",
-        discordConfig: cfg.channels.discord,
+        accountId: "test",
+        discordConfig: mergeDiscordAccountConfig(cfg, "test"),
       }),
       interaction,
       mediaLocalRoots: [dir],
@@ -88,6 +98,8 @@ it.each([
     expect(upload?.body.includes('filename="animation.gif"')).toBe(attachGif);
     if (!attachGif) {
       expect(upload?.body).toContain("animation.gif: Delivery failed.");
+    } else {
+      expect(upload?.body).not.toContain("Delivery failed.");
     }
   } finally {
     await loopback.close();
