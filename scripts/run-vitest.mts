@@ -1095,7 +1095,7 @@ export async function runVitest(
     throw error;
   }
   const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
-  prepareProtocolValidators("all", repoRoot);
+  prepareProtocolValidators("available", repoRoot);
   const { parseCLI } = await import("vitest/node");
   const execution = parseVitestExecutionArgs(vitestArgs, parseCLI);
   const invocations = execution

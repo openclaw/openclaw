@@ -464,6 +464,7 @@
     "scripts/openclaw-immutable-launcher.mjs",
     "scripts/prepare-git-hooks.mjs",
     "scripts/prepare-native-protocol.mjs",
+    "scripts/prepare-protocol-validators.mjs",
     "src/infra/directory-walk.ts",
     "scripts/runtime-postbuild-shared.mjs",
     "scripts/preinstall-package-manager-warning.mjs",

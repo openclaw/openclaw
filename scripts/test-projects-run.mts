@@ -413,7 +413,10 @@ export async function runTestProjects(
   }
 
   const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
-  prepareProtocolValidators("all", findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url));
+  prepareProtocolValidators(
+    "available",
+    findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url),
+  );
   const { parseCLI } = await import("vitest/node");
   let exactTargetRun = false;
   const selectedTargets = changedTargetArgs ?? targetArgs;

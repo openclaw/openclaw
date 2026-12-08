@@ -20,13 +20,13 @@ const inputs = [
 ];
 const targets = {
   gateway: {
+    source: "packages/gateway-protocol/src/schema/protocol-schemas.ts",
     script: "scripts/generate-gateway-validators.mts",
-    inputs: [],
     outputs: ["packages/gateway-protocol/src/compiled/protocol.generated"],
   },
   ui: {
+    source: "ui/src/pages/chat/chat-transcript-metadata.ts",
     script: "scripts/generate-control-ui-validators.mts",
-    inputs: ["ui/src/pages/chat/chat-transcript-metadata.ts"],
     outputs: [
       "packages/gateway-protocol/src/compiled/sender-identity.d.ts",
       "packages/gateway-protocol/src/compiled/sender-identity.js",
@@ -62,11 +62,14 @@ function hashFiles(root, paths, filenameFilter) {
 
 export function prepareProtocolValidators(selection = "all", root = repoRoot) {
   for (const [name, target] of Object.entries(targets)) {
-    if (selection !== "all" && selection !== name) {
+    if (selection === "available" && !fs.existsSync(path.join(root, target.source))) {
+      continue;
+    }
+    if (selection !== "available" && selection !== "all" && selection !== name) {
       continue;
     }
     const stamp = path.join(root, ".artifacts", "protocol-validators", `${name}.sha256`);
-    const input = hashFiles(root, [...inputs, target.script, ...target.inputs], (entry) =>
+    const input = hashFiles(root, [...inputs, target.script, target.source], (entry) =>
       entry.isDirectory()
         ? entry.name !== "compiled"
         : /\.[cm]?[jt]s$/u.test(entry.name) && !/\.(?:test|test-support)\./u.test(entry.name),

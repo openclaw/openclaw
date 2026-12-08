@@ -101,12 +101,7 @@ export async function runPreparedTsgoCommand(
 ): Promise<number> {
   try {
     const root = findRepoRoot(command.cwd) ?? command.cwd;
-    if (
-      fs.existsSync(path.join(root, "packages/gateway-protocol/src/schema/protocol-schemas.ts")) &&
-      fs.existsSync(path.join(root, "ui/src/pages/chat/chat-transcript-metadata.ts"))
-    ) {
-      prepareProtocolValidators("all", root);
-    }
+    prepareProtocolValidators("available", root);
     await ensureKyselyTypes(root);
     const tsBuildInfoFile = readFlagValue(command.args, "--tsBuildInfoFile");
     if (tsBuildInfoFile) {
