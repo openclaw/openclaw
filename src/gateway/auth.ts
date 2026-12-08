@@ -135,7 +135,7 @@ function hasExplicitSharedSecretAuth(connectAuth?: ConnectAuth | null): boolean 
   );
 }
 
-function resolveConnectSecret(
+export function resolveConnectSecret(
   mode: "token" | "password",
   connectAuth?: ConnectAuth | null,
 ): string | undefined {

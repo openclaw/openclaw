@@ -13,6 +13,7 @@ import {
 import {
   authorizeHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  resolveConnectSecret,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
@@ -28,6 +29,7 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -135,6 +137,11 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    sharedSecretMatchesDeviceToken: Boolean(
+      deviceCredential &&
+      (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
+      resolveConnectSecret(params.resolvedAuth.mode, sharedConnectAuth) === deviceCredential,
+    ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
     deviceTokenCandidateSource: explicitDeviceToken
@@ -180,7 +187,7 @@ async function resolveConnectAuthDecisionCore(
     if (
       params.state.pendingSharedAuthFailure &&
       !authOk &&
-      !(genuineDeviceToken && params.state.deviceTokenCandidateSource === "shared-token-fallback")
+      !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
     ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,

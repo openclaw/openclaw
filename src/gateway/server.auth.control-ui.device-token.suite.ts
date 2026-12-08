@@ -28,7 +28,12 @@ export function registerControlUiDeviceTokenSuite(): void {
       const initial = await startProxiedControlUiServer();
       let server = initial.server;
       let port = initial.port;
-      const connect = async (auth: { bootstrapToken?: string; deviceToken?: string }) => {
+      const connect = async (auth: {
+        bootstrapToken?: string;
+        deviceToken?: string;
+        token?: string;
+        password?: string;
+      }) => {
         const ws = await openWs(port, {
           origin: "https://localhost",
           "x-forwarded-for": "203.0.113.50",
@@ -77,6 +82,26 @@ export function registerControlUiDeviceTokenSuite(): void {
             }),
           ),
         );
+        for (let attempt = 0; attempt < 11; attempt++) {
+          expect(await connect({ token: deviceToken })).toMatchObject({
+            ok: false,
+            error: { details: { code: "AUTH_DEVICE_TOKEN_STALE" } },
+          });
+        }
+        if (mode === "password") {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            expect(await connect({ token: deviceToken, password: "wrong-password" })).toMatchObject(
+              {
+                ok: false,
+                error: { details: { code: "AUTH_DEVICE_TOKEN_STALE" } },
+              },
+            );
+          }
+          expect(await connect({ password: "rotated-secret" })).toMatchObject({
+            ok: false,
+            error: { details: { code: "AUTH_RATE_LIMITED" } },
+          });
+        }
         const garbage = [];
         for (let attempt = 0; attempt < 11; attempt++) {
           const response = await connect({ deviceToken: "garbage-device-token" });

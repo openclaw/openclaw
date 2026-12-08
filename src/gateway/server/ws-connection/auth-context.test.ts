@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { verifyPairedDeviceToken } from "../../../infra/device-pairing-token-policy.js";
-import type { PairedDevice } from "../../../infra/device-pairing.types.js";
 import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter, type AuthRateLimiter } from "../../auth-rate-limit.js";
 import { resolveConnectAuthDecision, resolveConnectAuthState } from "./auth-context.js";
@@ -111,6 +109,7 @@ async function resolveDeviceTokenDecision(params: {
       authMethod: "token",
       sharedAuthOk: false,
       pendingSharedAuthFailure: false,
+      sharedSecretMatchesDeviceToken: false,
       deviceTokenCandidate: "device-token",
       deviceTokenCandidateSource: "shared-token-fallback",
       ...params.stateOverrides,
@@ -168,71 +167,6 @@ async function resolveBootstrapFixture(
 }
 
 describe("resolveConnectAuthDecision", () => {
-  it.each(
-    (["issuer-generation-stale", "legacy-browser-token"] as const).flatMap((reason) =>
-      (["explicit-device-token", "shared-token-fallback"] as const).map((source) => ({
-        reason,
-        source,
-      })),
-    ),
-  )(
-    "preserves $reason without charging or resetting $source guesses",
-    async ({ reason, source }) => {
-      const device: PairedDevice = {
-        deviceId: "dev-1",
-        publicKey: "pub-1",
-        clientId: "openclaw-control-ui",
-        roles: ["operator"],
-        approvedScopes: ["operator.read"],
-        createdAtMs: 1,
-        approvedAtMs: 1,
-        tokens: {
-          operator: {
-            token: DEVICE_TOKEN,
-            role: "operator",
-            scopes: ["operator.read"],
-            createdAtMs: 1,
-            ...(reason === "issuer-generation-stale"
-              ? { issuer: { kind: "shared-gateway-auth", generation: "old-generation" } }
-              : {}),
-          },
-        },
-      };
-      const rateLimiter = createGatewayAuthRateLimiter(
-        { pruneIntervalMs: 0 },
-        { scheduler: createTestGatewayScheduler() },
-      );
-      try {
-        rateLimiter.recordFailure(CLIENT_IP, "device-token");
-        rateLimiter.recordFailure(CLIENT_IP, "shared-secret");
-        for (let attempt = 0; attempt < 11; attempt++) {
-          const decision = await resolveDeviceTokenDecision({
-            verifyDeviceToken: async (params) =>
-              verifyPairedDeviceToken(device, {
-                ...params,
-                requiredSharedGatewaySessionGeneration: "new-generation",
-              }),
-            rateLimiter,
-            clientIp: CLIENT_IP,
-            stateOverrides: {
-              pendingSharedAuthFailure: source === "shared-token-fallback",
-              deviceTokenCandidateSource: source,
-            },
-          });
-          expect(decision).toMatchObject({ authOk: false, authResult: { ok: false, reason } });
-        }
-        for (const scope of ["device-token", "shared-secret"]) {
-          expect(rateLimiter.check(CLIENT_IP, scope)).toMatchObject({
-            allowed: true,
-            remaining: 9,
-          });
-        }
-      } finally {
-        rateLimiter.dispose();
-      }
-    },
-  );
-
   it.each(["proxy_attribution_required", "token_redacted_config", "password_redacted_config"])(
     "does not try credential fallbacks after %s",
     async (reason) => {
