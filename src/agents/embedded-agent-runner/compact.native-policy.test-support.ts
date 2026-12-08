@@ -74,9 +74,10 @@ export function registerNativeCompactionPolicyTests(params: {
       }
       accounting.attachCompactionAccountingRecorder(runtimeContext, {
         requestBudget: {
-          contextWindow: 1_500,
+          // Hold the retained-history budget constant but leave room for the summary request.
+          contextWindow: 4_096,
           reserveTokens: 100,
-          fixedTokens: 100,
+          fixedTokens: 2_696,
           pendingTokens: 0,
         },
         recordCompaction: fixture.recordCompaction,
@@ -163,14 +164,18 @@ export function registerNativeCompactionPolicyTests(params: {
     const fixture = await params.createFixture();
     const manager = await sessions.SessionManager.openAsync(fixture.target, workspaceDir);
     await manager.appendResetBoundaryAsync("new");
-    await manager.appendMessageAsync({ role: "user", content: "Earlier task", timestamp: 1 });
+    await manager.appendMessageAsync({
+      role: "user",
+      content: `Earlier task. ${"Historical task context. ".repeat(80)}`,
+      timestamp: 1,
+    });
     await manager.appendMessageAsync({ role: "user", content: "Continue", timestamp: 2 });
     await manager.appendMessageAsync({
       ...createAssistant(testModel, "Ready.", "stop", 4000),
       timestamp: Date.now() + 60_000,
     });
     const result = await delegate({ ...fixture.delegateParams, currentTokenCount: 10_000 });
-    expect(result).toMatchObject({ ok: true, compacted: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
     const restored = await sessions.SessionManager.openAsync(fixture.target, workspaceDir);
     const committed = restored.getBranch().findLast((entry) => entry.type === "compaction");
     const { estimateTokens } =

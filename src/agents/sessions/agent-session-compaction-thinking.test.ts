@@ -34,14 +34,19 @@ it.each([
     const model = {
       ...testModel,
       reasoning: true,
-      contextWindow: 4_096,
+      // Leave room for summary instructions and the transport completion reservation.
+      contextWindow: 16_384,
       maxTokens: 512,
       ...(providerDefault ? { compactionThinkingDefault: providerDefault } : {}),
     };
     const sessionManager = SessionManager.inMemory();
     for (const [index, turn] of ["old", "latest"].entries()) {
       const timestamp = index * 2 + 1;
-      sessionManager.appendMessage({ role: "user", content: `${turn} prompt`, timestamp });
+      sessionManager.appendMessage({
+        role: "user",
+        content: turn === "old" ? "Earlier project context. ".repeat(2_500) : `${turn} prompt`,
+        timestamp,
+      });
       sessionManager.appendMessage({
         ...createAssistant(model, `${turn} answer`),
         timestamp: timestamp + 1,
@@ -51,7 +56,12 @@ it.each([
     streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
       reasoning.push(options?.reasoning);
       const first = reasoning.length === 1;
-      return textStream(activeModel, first ? "reply" : "summary", "stop", first ? 3_900 : 30);
+      return textStream(
+        activeModel,
+        first ? "reply" : "summary",
+        "stop",
+        first ? model.contextWindow - 196 : 30,
+      );
     });
     const { session } = await createTestSession({
       model,
@@ -72,7 +82,9 @@ it.each([
 
     await session.prompt("trigger threshold");
 
-    expect(ends).toMatchObject([{ reason: "threshold", outcome: { status: "completed" } }]);
+    expect(ends, JSON.stringify(ends)).toMatchObject([
+      { reason: "threshold", outcome: { status: "completed" } },
+    ]);
     expect(reasoning).toEqual(["high", expected, expected]);
   },
 );
