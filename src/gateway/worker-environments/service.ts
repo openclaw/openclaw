@@ -709,7 +709,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       forceAbandon?: () => Promise<void>,
       authorize?: () => void,
     ) => {
-      await preparedPool.cancelPreparation(environmentId, authorize);
+      const cancellation = preparedPool.cancelActivePreparation(environmentId, authorize);
+      if (cancellation) {
+        await cancellation;
+      }
       return environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
       );
