@@ -308,6 +308,7 @@ function prepareReferenceScope(
   involvedChildren?: readonly GatewaySessionRow[],
 ) {
   const sourceRows = result?.sessions ?? [];
+  const now = Date.now();
   const visibility = projectSidebarAgentVisibility(
     host,
     agentId,
@@ -320,7 +321,6 @@ function prepareReferenceScope(
     rows: visibility.rows,
     childRowsByParent: visibility.childSessionRowsByParent,
   });
-  const now = Date.now();
   let until = Infinity;
   for (const rows of [
     sourceRows,
