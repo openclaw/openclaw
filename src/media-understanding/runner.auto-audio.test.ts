@@ -245,6 +245,7 @@ describe("runCapability provider options", () => {
     await runAudio({
       cfg: mediaConfig({
         audio: {
+          headers: { Authorization: "Bearer fixture-default" },
           providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
         },
         models: [
@@ -253,6 +254,7 @@ describe("runCapability provider options", () => {
             model: "nova-3",
             capabilities: ["audio"],
             baseUrl: "https://proxy.example/v1",
+            headers: { authorization: "Bearer fixture-proxy" },
             request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
           },
         ],

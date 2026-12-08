@@ -8,6 +8,7 @@ import {
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import {
   mergeModelProviderRequestOverrides,
+  mergeProviderRequestHeaders,
   sanitizeConfiguredModelProviderRequest,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -268,8 +269,8 @@ export async function resolveProviderExecutionAuth(params: {
         ...params,
         config: params.cfg.tools?.media?.audio,
       });
-      const authorization = new Headers(headers).get("authorization");
-      if (authorization === null || authorization === `Bearer ${bearer}`) {
+      const authorization = new Headers(mergeProviderRequestHeaders(headers)).get("authorization");
+      if (authorization === null || /^Bearer +(.+)$/i.exec(authorization)?.[1] === bearer) {
         return { kind: "none", source: "request.auth" };
       }
     }
