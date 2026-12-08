@@ -84,6 +84,41 @@ describe("stable release client validation", () => {
     },
   );
 
+  it("accepts recorded failures only when both failed jobs have exact waivers", () => {
+    const targetVersion = "2099.1.1";
+    const ios = "ios / qualify";
+    const jobs = [
+      { name: gate, status: "completed", conclusion: "failure" },
+      { name: ios, status: "completed", conclusion: "failure" },
+      { name: "android / qualify", status: "completed", conclusion: "success" },
+    ];
+    const waivers = [gate, ios].map((jobName) => ({
+      childRole: role,
+      jobName,
+      targetVersion,
+      targetSha,
+      reason: "Accepted test failure",
+    }));
+    const passes = (evidence = jobs, policy = waivers, sha = targetSha) =>
+      terminalPolicyPass(
+        { key: role, status: "completed", conclusion: "failure", jobs: evidence },
+        targetVersion,
+        sha,
+        policy,
+        [gate],
+      );
+
+    expect(passes()).toBe(true);
+    expect(passes(jobs, waivers.slice(0, 1))).toBe(false);
+    expect(passes(jobs, waivers.slice(1))).toBe(false);
+    expect(passes(jobs, waivers, "a".repeat(40))).toBe(false);
+    expect(passes(jobs.slice(1))).toBe(false);
+    expect(passes([...jobs, jobs[0]!])).toBe(false);
+    expect(
+      passes(jobs.map((job) => (job.name === gate ? { ...job, conclusion: "skipped" } : job))),
+    ).toBe(false);
+  });
+
   it("continues reading sealed phase-three plans that predate stable clients", () => {
     const current = executionPlan(
       { childPhaseVersion: 3, rerunGroup: "ci" },
