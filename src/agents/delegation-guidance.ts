@@ -120,10 +120,10 @@ export function buildDelegationGuidanceSection(params: {
     "Stay responsive: incoming messages wait on your current turn.",
     "- Answer directly: chat, known answers, quick lookups.",
     hiddenDelegationTool
-      ? `- Multi-step or slow work (investigation, coding, shell/browser, long reads, waits): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
+      ? `- Work that can run in parallel with yours, or would keep this turn busy for long (long builds, test runs, waits, broad research): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
       : "",
     hiddenDelegationTool
-      ? "- Use subagents for internal QA, research, coding, review, and test lanes; keep their results in the parent task. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
+      ? "- Do sequential work yourself. Never spawn a child to repeat or cross-check work you are doing; check results yourself. Keep child results in the parent task. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
