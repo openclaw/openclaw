@@ -15,6 +15,20 @@ function canParseAsExpression(source: string): boolean {
   }
 }
 
+function assertValidEvaluateFunctionSource(source: string): void {
+  try {
+    parse(`(${source});`, { ecmaVersion: "latest" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new SyntaxError(`Invalid evaluate function: ${message}`, { cause: error });
+  }
+}
+
+function validatedEvaluateFunctionSource(source: string): string {
+  assertValidEvaluateFunctionSource(source);
+  return source;
+}
+
 export function normalizeBrowserEvaluateFunctionSource(
   source: string,
   params: { argumentName?: string } = {},
@@ -25,20 +39,22 @@ export function normalizeBrowserEvaluateFunctionSource(
   }
   const isExpression = canParseAsExpression(trimmed);
   if (FUNCTION_SOURCE_PATTERN.test(trimmed) && isExpression) {
-    return trimmed;
+    return validatedEvaluateFunctionSource(trimmed);
   }
   const argumentName = params.argumentName;
   const args = argumentName ? `(${argumentName})` : "()";
   if (isExpression) {
     const invokeArgs = argumentName ? argumentName : "";
-    return [
-      `${args} => {`,
-      `const ${EXPRESSION_RESULT_NAME} = (${trimmed});`,
-      `return typeof ${EXPRESSION_RESULT_NAME} === "function" ? ${EXPRESSION_RESULT_NAME}(${invokeArgs}) : ${EXPRESSION_RESULT_NAME};`,
-      "}",
-    ].join("\n");
+    return validatedEvaluateFunctionSource(
+      [
+        `${args} => {`,
+        `const ${EXPRESSION_RESULT_NAME} = (${trimmed});`,
+        `return typeof ${EXPRESSION_RESULT_NAME} === "function" ? ${EXPRESSION_RESULT_NAME}(${invokeArgs}) : ${EXPRESSION_RESULT_NAME};`,
+        "}",
+      ].join("\n"),
+    );
   }
-  return `async ${args} => {\n${trimmed}\n}`;
+  return validatedEvaluateFunctionSource(`async ${args} => {\n${trimmed}\n}`);
 }
 
 /** Wait predicates must parse before any passive wait starts. */

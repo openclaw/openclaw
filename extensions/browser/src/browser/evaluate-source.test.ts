@@ -60,4 +60,16 @@ describe("normalizeBrowserEvaluateFunctionSource", () => {
       }),
     ).toBe("async (el) => {\nconst text = el.textContent; return text;\n}");
   });
+
+  it("accepts escaped regular-expression delimiters", () => {
+    expect(normalizeBrowserEvaluateFunctionSource(String.raw`() => /\//.test("/")`)).toBe(
+      String.raw`() => /\//.test("/")`,
+    );
+  });
+
+  it("rejects malformed JavaScript before browser dispatch", () => {
+    expect(() => normalizeBrowserEvaluateFunctionSource("() => /unterminated")).toThrow(
+      /Invalid evaluate function: Unterminated regular expression/,
+    );
+  });
 });

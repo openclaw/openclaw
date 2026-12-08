@@ -562,6 +562,24 @@ describe("browser control server", () => {
     expect(pw("batchViaPlaywright")).not.toHaveBeenCalled();
   });
 
+  it("classifies malformed evaluate JavaScript before browser dispatch", async () => {
+    const base = await startServerAndBase();
+
+    const response = await postActAndReadError(base, {
+      kind: "evaluate",
+      fn: "() => /unterminated",
+    });
+
+    expect(response).toMatchObject({
+      status: 400,
+      body: {
+        code: "ACT_INVALID_REQUEST",
+        error: expect.stringMatching(/Invalid evaluate function: Unterminated regular expression/),
+      },
+    });
+    expect(pw("executeActViaPlaywright")).not.toHaveBeenCalled();
+  });
+
   it("rejects loose hook and download timeout options before dispatch", async () => {
     await startServerAndBase();
     for (const [route, body, mockName] of [
