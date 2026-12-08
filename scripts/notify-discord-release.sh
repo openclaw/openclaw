@@ -31,9 +31,10 @@ if [[ "$NOTIFICATION_KIND" == npm ]]; then
 fi
 
 [[ "$NOTIFICATION_KIND" == beta && "$channel" == beta ]]
-clawtributors=1458141495701012561
-feedback=1525568346765000804
-beta_role=1503801512294486217
+clawtributors="${DISCORD_CLAWTRIBUTORS_CHANNEL_ID:?Set the DISCORD_CLAWTRIBUTORS_CHANNEL_ID variable}"
+feedback="${DISCORD_RELEASE_FEEDBACK_THREAD_ID:?Set the DISCORD_RELEASE_FEEDBACK_THREAD_ID variable}"
+beta_role="${DISCORD_BETA_ROLE_ID:?Set the DISCORD_BETA_ROLE_ID variable}"
+[[ "$clawtributors" =~ ^[0-9]+$ && "$feedback" =~ ^[0-9]+$ && "$beta_role" =~ ^[0-9]+$ ]]
 printf -v content '%s\n' \
   "<@&$beta_role>  \`$version\` is live!" \
   "" \

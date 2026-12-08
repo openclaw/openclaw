@@ -2861,6 +2861,9 @@ jobs:
         env:
           NOTIFICATION_KIND: beta
           TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          DISCORD_CLAWTRIBUTORS_CHANNEL_ID: ${{ vars.DISCORD_CLAWTRIBUTORS_CHANNEL_ID }}
+          DISCORD_RELEASE_FEEDBACK_THREAD_ID: ${{ vars.DISCORD_RELEASE_FEEDBACK_THREAD_ID }}
+          DISCORD_BETA_ROLE_ID: ${{ vars.DISCORD_BETA_ROLE_ID }}
           RELEASE_TAG: ${{ inputs.tag }}
           NPM_DIST_TAG: ${{ inputs.npm_dist_tag }}
         run: bash scripts/notify-discord-release.sh

@@ -31,6 +31,9 @@ function notify(kind: string, distTag: string, version: string, sourceId = "1234
       TOKEN: "test-token",
       NOTIFICATION_KIND: kind,
       MAINTAINERS_CHANNEL: "1456744319972282449",
+      DISCORD_CLAWTRIBUTORS_CHANNEL_ID: "111111111111111111",
+      DISCORD_RELEASE_FEEDBACK_THREAD_ID: "222222222222222222",
+      DISCORD_BETA_ROLE_ID: "333333333333333333",
       RELEASE_TAG: `v${version}`,
       NPM_DIST_TAG: distTag,
     },
@@ -67,18 +70,20 @@ describe.skipIf(!hasTools)("Discord release notification", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(requests).toEqual([
       {
-        url: "https://discord.com/api/v10/channels/1458141495701012561/messages",
+        url: "https://discord.com/api/v10/channels/111111111111111111/messages",
         payload: expect.objectContaining({
-          content: expect.stringContaining("`2026.12.6-beta.3` is live!"),
-          allowed_mentions: { parse: [], roles: ["1503801512294486217"] },
+          content: expect.stringContaining(
+            "<@&333333333333333333>  `2026.12.6-beta.3` is live!\n\nGive it a spin and post any feedback here!: <#222222222222222222>",
+          ),
+          allowed_mentions: { parse: [], roles: ["333333333333333333"] },
         }),
       },
       {
-        url: "https://discord.com/api/v10/channels/1525568346765000804/messages",
+        url: "https://discord.com/api/v10/channels/222222222222222222/messages",
         payload: expect.objectContaining({
           message_reference: {
             type: 1,
-            channel_id: "1458141495701012561",
+            channel_id: "111111111111111111",
             message_id: "123456789012345678",
           },
           allowed_mentions: { parse: [] },

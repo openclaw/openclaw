@@ -196,6 +196,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TOKEN: ${{ github.repository == 'openclaw/openclaw' && needs.publish.outputs.npm_dist_tag == 'beta' && secrets.TIDECLAW_DISCORD_BOT_TOKEN || '' }}
+          DISCORD_CLAWTRIBUTORS_CHANNEL_ID: ${{ vars.DISCORD_CLAWTRIBUTORS_CHANNEL_ID }}
+          DISCORD_RELEASE_FEEDBACK_THREAD_ID: ${{ vars.DISCORD_RELEASE_FEEDBACK_THREAD_ID }}
+          DISCORD_BETA_ROLE_ID: ${{ vars.DISCORD_BETA_ROLE_ID }}
           RELEASE_TAG: ${{ needs.publish.outputs.release_tag }}
           SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
           RELEASE_NPM_DIST_TAG: ${{ needs.publish.outputs.npm_dist_tag }}
