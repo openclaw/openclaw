@@ -19,11 +19,12 @@ Tail Gateway file logs over RPC. Works in remote mode.
 - `--json`: emit line-delimited JSON events
 - `--plain`: plain text output without styled formatting
 - `--no-color`: disable ANSI colors
-- `--local-time`: render timestamps in your local timezone (default)
-- `--utc`: render timestamps in UTC
+- `--local-time`: render text timestamps in your local timezone (default)
+- `--utc`: render text timestamps in UTC
 
 `--local-time` and `--utc` are mutually exclusive. Passing both fails before a log
-query; omitting both keeps local timestamps.
+query. With `--json`, a parsed log entry's `time` field keeps the source timestamp
+string, including any offset, when a timestamp is present.
 
 `--limit`, `--max-bytes`, and `--interval` require positive integers. Invalid
 values exit with status `1` and name the option and accepted values on stderr,

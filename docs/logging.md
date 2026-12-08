@@ -93,8 +93,8 @@ Options:
 | `--json`            | off      | Line-delimited JSON (one event per line)                                              |
 | `--plain`           | off      | Force plain text in TTY sessions                                                      |
 | `--no-color`        | —        | Disable ANSI colors                                                                   |
-| `--utc`             | off      | Render timestamps in UTC (local time is default)                                      |
-| `--local-time`      | off      | Accepted compatibility spelling for the local-time default; no effect beyond it       |
+| `--utc`             | off      | Render text timestamps in UTC (local time is default)                                 |
+| `--local-time`      | off      | Render text timestamps in your local timezone                                         |
 | `--url` / `--token` | —        | Standard Gateway RPC flags                                                            |
 | `--timeout <ms>`    | `30000`  | Gateway RPC timeout                                                                   |
 | `--expect-final`    | off      | Agent-backed RPC final-response wait flag (accepted here via the shared client layer) |
@@ -111,7 +111,7 @@ environment credentials; include `--token` yourself, or the call fails with
 In JSON mode, the CLI emits `type`-tagged objects:
 
 - `meta`: stream metadata (file, source, sourceKind, service, cursor, size)
-- `log`: parsed log entry
+- `log`: parsed log entry, with the source timestamp string in `time` when present
 - `notice`: truncation / rotation hints
 - `raw`: unparsed log line
 - `error`: gateway connection failures (written to stderr)
