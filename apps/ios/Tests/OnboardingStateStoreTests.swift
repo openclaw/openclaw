@@ -57,8 +57,9 @@ import Testing
         let service = GatewaySettingsStore._testGatewayService
         let account = "gateway-registry"
         let savedRegistry = try #require(GenericPasswordKeychainStore.loadString(service: service, account: account))
-        // Simulate an unavailable persistence read without reporting a committed removal.
         try #require(GenericPasswordKeychainStore.delete(service: service, account: account))
+        #expect(GenericPasswordKeychainStore.loadString(service: service, account: account) == nil)
+        #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == stableID)
         #expect(!OnboardingStateStore.shouldPresentOnLaunch(appModel: appModel, defaults: testDefaults.defaults))
 
         try #require(GenericPasswordKeychainStore.saveString(savedRegistry, service: service, account: account))

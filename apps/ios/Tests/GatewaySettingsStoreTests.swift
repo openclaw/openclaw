@@ -76,7 +76,9 @@ private func withBootstrapSnapshots(_ body: () -> Void) async {
     let defaultsSnapshot = snapshotDefaults(bootstrapDefaultsKeys)
     let keychainSnapshot = snapshotKeychain(
         bootstrapKeychainEntries + [lastGatewayKeychainEntry, gatewayRegistryKeychainEntry])
+    GatewaySettingsStore.clearGatewayRegistry()
     defer {
+        GatewaySettingsStore.clearGatewayRegistry()
         restoreDefaults(defaultsSnapshot)
         restoreKeychain(keychainSnapshot)
         GatewayPersistenceTestGate.shared.release()
@@ -88,7 +90,9 @@ private func withBootstrapSnapshots(_ body: () -> Void) async {
 private func withLastGatewaySnapshot(_ body: () -> Void) async {
     await GatewayPersistenceTestGate.shared.acquire()
     let keychainSnapshot = snapshotKeychain([lastGatewayKeychainEntry, gatewayRegistryKeychainEntry])
+    GatewaySettingsStore.clearGatewayRegistry()
     defer {
+        GatewaySettingsStore.clearGatewayRegistry()
         restoreKeychain(keychainSnapshot)
         GatewayPersistenceTestGate.shared.release()
     }
@@ -738,22 +742,85 @@ private func withLastGatewaySnapshot(_ body: () -> Void) async {
     @Test @MainActor func `registry observers refresh only after successful mutations`() async {
         await withBootstrapSnapshots {
             applyKeychain([gatewayRegistryKeychainEntry: nil, lastGatewayKeychainEntry: nil])
-            let notifications = OSAllocatedUnfairLock(initialState: 0)
+            let notifications = OSAllocatedUnfairLock(initialState: [GatewaySettingsStore.GatewayRegistry]())
             let observer = NotificationCenter.default.addObserver(
                 forName: GatewaySettingsStore.gatewayRegistryDidChange,
                 object: nil,
-                queue: nil) { _ in notifications.withLock { $0 += 1 } }
+                queue: nil)
+            { _ in
+                let registry = GatewaySettingsStore.loadGatewayRegistry()
+                notifications.withLock { $0.append(registry) }
+            }
             defer { NotificationCenter.default.removeObserver(observer) }
 
             #expect(GatewaySettingsStore.saveGatewayRegistry(.empty))
-            #expect(notifications.withLock { $0 } == 1)
+            #expect(notifications.withLock { $0 } == [.empty])
             #expect(GatewaySettingsStore.saveGatewayRegistry(.empty))
             _ = GatewaySettingsStore.currentInstanceID()
-            #expect(notifications.withLock { $0 } == 1)
+            #expect(notifications.withLock { $0 } == [.empty])
             #expect(!GatewaySettingsStore.setActiveGateway(stableID: "missing-gateway"))
-            #expect(notifications.withLock { $0 } == 1)
+            #expect(notifications.withLock { $0 } == [.empty])
             GatewaySettingsStore.clearGatewayRegistry()
-            #expect(notifications.withLock { $0 } == 2)
+            #expect(notifications.withLock { $0 } == [.empty, .empty])
+        }
+    }
+
+    @Test @MainActor func `registry reuses successful reads until an owner mutation`() async {
+        await withLastGatewaySnapshot {
+            #expect(GatewaySettingsStore.loadGatewayRegistry() == .empty)
+            let stored = #"""
+            {"version":1,"activeStableID":"bonjour|alpha","entries":[
+                {"stableID":"bonjour|alpha","kind":"discovered","name":"Alpha",
+                 "useTLS":true,"personalTailscaleAuthentication":true}
+            ]}
+            """#
+            #expect(GenericPasswordKeychainStore.saveString(
+                stored, service: gatewayService, account: "gateway-registry"))
+            let loaded = GatewaySettingsStore.loadGatewayRegistry()
+            #expect(loaded.entries.count == 1)
+            #expect(loaded.activeStableID == "bonjour|alpha")
+            #expect(GenericPasswordKeychainStore.delete(service: gatewayService, account: "gateway-registry"))
+            #expect(GatewaySettingsStore.loadGatewayRegistry() == loaded)
+            #expect(GatewaySettingsStore.activeGatewayEntry()?.name == "Alpha")
+            #expect(GatewaySettingsStore.usesPersonalTailscaleAuthentication(stableID: "bonjour|alpha"))
+
+            var updated = loaded
+            updated.entries[0].name = "Renamed"
+            #expect(GatewaySettingsStore.saveGatewayRegistry(updated))
+            #expect(GatewaySettingsStore.loadGatewayRegistry() == updated)
+            #expect(GatewaySettingsStore.saveGatewayRegistry(updated))
+            #expect(GenericPasswordKeychainStore.delete(service: gatewayService, account: "gateway-registry"))
+            #expect(GatewaySettingsStore.loadGatewayRegistry() == updated)
+            #expect(GatewaySettingsStore.activeGatewayEntry()?.name == "Renamed")
+            #expect(GatewaySettingsStore.usesPersonalTailscaleAuthentication(stableID: "bonjour|alpha"))
+
+            GatewaySettingsStore.clearGatewayRegistry()
+            #expect(GatewaySettingsStore.loadGatewayRegistry() == .empty)
+            #expect(GatewaySettingsStore.activeGatewayEntry() == nil)
+        }
+    }
+
+    @Test @MainActor func `registry rejects invalid persistence without retaining cached data`() async {
+        await withLastGatewaySnapshot {
+            let stored = #"""
+            {"version":1,"activeStableID":"bonjour|alpha","entries":[
+                {"stableID":"bonjour|alpha","kind":"discovered","name":"Alpha","useTLS":true}
+            ]}
+            """#
+            for invalid in ["{", #"{"version":3,"future":["keep-me"]}"#, #"{"entries":[]}"#] {
+                #expect(GenericPasswordKeychainStore.saveString(
+                    stored, service: gatewayService, account: "gateway-registry"))
+                #expect(GatewaySettingsStore.loadGatewayRegistry().activeStableID == "bonjour|alpha")
+                #expect(GenericPasswordKeychainStore.saveString(
+                    invalid, service: gatewayService, account: "gateway-registry"))
+                #expect(!GatewaySettingsStore.saveGatewayRegistry(.empty))
+                #expect(GenericPasswordKeychainStore.loadString(
+                    service: gatewayService, account: "gateway-registry") == invalid)
+                #expect(GatewaySettingsStore.loadGatewayRegistry() == .empty)
+            }
+            #expect(GenericPasswordKeychainStore.saveString(
+                stored, service: gatewayService, account: "gateway-registry"))
+            #expect(GatewaySettingsStore.loadGatewayRegistry().activeStableID == "bonjour|alpha")
         }
     }
 

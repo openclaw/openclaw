@@ -103,12 +103,14 @@ struct GatewayRegistryTestIsolation {
             (account, GenericPasswordKeychainStore.loadString(service: Self.service, account: account))
         })
         self.previousRelay = ShareGatewayRelaySettings.loadConfig()
+        GatewaySettingsStore.clearGatewayRegistry()
         for account in Self.keychainAccounts {
             _ = GenericPasswordKeychainStore.delete(service: Self.service, account: account)
         }
     }
 
     func restore() {
+        GatewaySettingsStore.clearGatewayRegistry()
         for (account, value) in self.previousKeychain {
             _ = GenericPasswordKeychainStore.delete(service: Self.service, account: account)
             if let value {

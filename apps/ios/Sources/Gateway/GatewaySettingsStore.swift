@@ -43,6 +43,7 @@ enum GatewaySettingsStore {
 
     private static let instanceIdAccount = "instanceId"
     private static let gatewayRegistryAccount = "gateway-registry"
+    private static let registryReadCache = OSAllocatedUnfairLock(initialState: [String: GatewayRegistry]())
     private static let lastGatewayConnectionAccount = "lastConnection"
     private static let gatewayCustomHeadersService = "ai.openclawfoundation.app.gateway.custom-headers"
 
@@ -445,13 +446,19 @@ enum GatewaySettingsStore {
     }
 
     static func loadGatewayRegistry() -> GatewayRegistry {
-        guard let json = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount),
-            let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8)),
-            (1...2).contains(registry.version)
-        else { return .empty }
-        return self.normalizedGatewayRegistry(registry)
+        self.registryReadCache.withLock { cache in
+            let service = self.gatewayService
+            if let registry = cache[service] { return registry }
+            guard let json = GenericPasswordKeychainStore.loadString(
+                service: service,
+                account: self.gatewayRegistryAccount),
+                let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8)),
+                (1...2).contains(registry.version)
+            else { return .empty }
+            let normalized = self.normalizedGatewayRegistry(registry)
+            cache[service] = normalized
+            return normalized
+        }
     }
 
     @discardableResult
@@ -923,9 +930,13 @@ extension GatewaySettingsStore {
     static let gatewayRegistryDidChange = Notification.Name("GatewaySettingsStore.gatewayRegistryDidChange")
 
     static func clearGatewayRegistry() {
-        let registryRemoved = GenericPasswordKeychainStore.delete(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
+        let registryRemoved = self.registryReadCache.withLock { cache in
+            let service = self.gatewayService
+            cache.removeValue(forKey: service)
+            return GenericPasswordKeychainStore.delete(
+                service: service,
+                account: self.gatewayRegistryAccount)
+        }
         if registryRemoved {
             NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: nil)
         }
@@ -935,30 +946,39 @@ extension GatewaySettingsStore {
     }
 
     static func saveGatewayRegistry(_ registry: GatewayRegistry) -> Bool {
-        let stored = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
-        if let stored {
-            guard let existing = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(stored.utf8)),
-                  (1...2).contains(existing.version)
-            else { return false }
-        }
         let normalized = self.normalizedGatewayRegistry(registry)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(normalized),
-              let json = String(data: data, encoding: .utf8)
-        else { return false }
-        if let stored, stored.utf8.elementsEqual(json.utf8) {
-            return true
+        let result = self.registryReadCache.withLock { cache -> (success: Bool, changed: Bool) in
+            let service = self.gatewayService
+            cache.removeValue(forKey: service)
+            let stored = GenericPasswordKeychainStore.loadString(
+                service: service,
+                account: self.gatewayRegistryAccount)
+            if let stored {
+                guard let existing = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(stored.utf8)),
+                      (1...2).contains(existing.version)
+                else { return (false, false) }
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard let data = try? encoder.encode(normalized),
+                  let json = String(data: data, encoding: .utf8)
+            else { return (false, false) }
+            if let stored, stored.utf8.elementsEqual(json.utf8) {
+                cache[service] = normalized
+                return (true, false)
+            }
+            guard GenericPasswordKeychainStore.saveString(
+                json,
+                service: service,
+                account: self.gatewayRegistryAccount)
+            else { return (false, false) }
+            cache[service] = normalized
+            return (true, true)
         }
-        guard GenericPasswordKeychainStore.saveString(
-            json,
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
-        else { return false }
-        NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: normalized.activeStableID)
-        return true
+        if result.changed {
+            NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: normalized.activeStableID)
+        }
+        return result.success
     }
 }
 
