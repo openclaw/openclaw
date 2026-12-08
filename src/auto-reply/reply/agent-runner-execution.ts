@@ -19,11 +19,11 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import type { acquireWorktreeRunLease } from "../../agents/worktrees/run-lease.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
 import { logVerbose } from "../../globals.js";
 import {
   captureAgentRunLifecycleGeneration,
@@ -96,6 +96,7 @@ async function executeAgentTurnInternalLoop(
   admittedRunContext: { current?: AdmittedRunContext },
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager,
   compaction: AgentTurnCompaction,
+  retainManagedWorkspace: (() => Promise<void>) | undefined,
   scheduledMessageActionTurnCapability?: string,
 ): Promise<AgentTurnInternalResult> {
   let params = inputParams;
@@ -400,6 +401,7 @@ async function executeAgentTurnInternalLoop(
     try {
       // Settle a memoized preflight refusal here, before continuation or model work.
       await prepareChildSessionPublication(params.followupRun.run);
+      await retainManagedWorkspace?.();
       if (!subagentContinuationPrepared) {
         await prepareReplySubagentContinuation(params, runId, runtimeConfig, preparedRunAdmission);
         subagentContinuationPrepared = true;
@@ -651,26 +653,59 @@ async function executeAgentTurnOutcome(
     const internal = await withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
       try {
         const execution = await prepareReplyTurnExecution(executionParams, runId);
-        let workspaceLease: CronWorkspaceLease | undefined;
+        let workspaceLease:
+          | Pick<Awaited<ReturnType<typeof acquireWorktreeRunLease>>, "release">
+          | undefined;
         try {
           execution.preparedRunAdmission.assertSourceCurrent();
           const run = executionParams.followupRun.run;
+          const entry = executionParams.getActiveSessionEntry();
+          const sessionKey = executionParams.sessionKey ?? run.sessionKey;
+          const assertCurrent = () => {
+            execution.deferredLifecycle.signal?.throwIfAborted();
+            execution.preparedRunAdmission.assertSourceCurrent();
+          };
+          let retainManagedWorkspace: (() => Promise<void>) | undefined;
           if (run.scheduledAutomation) {
             const { prepareCronSessionWorktree } = await import("../../cron/run-workspace.js");
             execution.preparedRunAdmission.assertSourceCurrent();
             const workspace = await prepareCronSessionWorktree({
-              sessionKey: executionParams.sessionKey ?? run.sessionKey ?? run.sessionId,
-              entry: executionParams.getActiveSessionEntry(),
+              sessionKey: sessionKey ?? run.sessionId,
+              entry,
               workspaceDir: run.workspaceDir,
               cwd: run.cwd,
-              assertCurrent: () => {
-                execution.deferredLifecycle.signal?.throwIfAborted();
-                execution.preparedRunAdmission.assertSourceCurrent();
-              },
+              assertCurrent,
             });
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
+          } else if (sessionKey && entry?.worktree) {
+            const binding = entry.worktree;
+            retainManagedWorkspace = async () => {
+              if (workspaceLease) {
+                return;
+              }
+              const { resolveSessionWorktree } =
+                await import("../../agents/worktrees/session-lifecycle.js");
+              const prepared = await resolveSessionWorktree({
+                binding,
+                label: entry.label ?? entry.displayName,
+                sessionKey,
+                createdAt: entry.createdAt,
+                updatedAt: entry.updatedAt,
+                assertCurrent,
+                turn: true,
+              });
+              if (prepared) {
+                const { acquireWorktreeRunLease } =
+                  await import("../../agents/worktrees/run-lease.js");
+                assertCurrent();
+                workspaceLease = await acquireWorktreeRunLease(prepared.worktree.id, {
+                  source: { record: prepared.worktree, context: prepared.context },
+                });
+                assertCurrent();
+              }
+            };
           }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(
@@ -682,6 +717,7 @@ async function executeAgentTurnOutcome(
             execution.admittedRunContext,
             execution.deferredLifecycle,
             compaction,
+            retainManagedWorkspace,
             execution.scheduledMessageActionTurnCapability,
           );
         } finally {

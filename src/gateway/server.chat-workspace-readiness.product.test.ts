@@ -450,12 +450,34 @@ it(
         normal.key,
       );
       expect(initialPrefix).toBe(preparedPrefix);
-      finishText(prepared.response, "Prepared prompt matches.", "normal");
+      const removalDuringTurn = await client
+        .request("worktrees.remove", { id: normal.worktree.id, force: true })
+        .catch((error: unknown) => error);
+      if (!(removalDuringTurn instanceof Error)) {
+        finishText(prepared.response, "Removal unexpectedly succeeded.", "normal-removed");
+      }
+      expect(removalDuringTurn).toMatchObject({
+        message: expect.stringContaining("worktree is busy"),
+      });
+      nextCall = createDeferred<ProviderCall>();
+      prepared.response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvent(prepared.response, "output_item.added", {
+        output_index: 0,
+        item: { ...assistantMessage, content: [], status: "in_progress" },
+      });
+      writeTextEvent(prepared.response, "delta", { delta: partial });
+      finishWithTool(prepared.response, "read", { path: "src/remaining.txt" });
+      const normalToolResult = await wait(nextCall.promise);
+      expect(JSON.stringify(normalToolResult.body.input)).toContain(fileContents.trim());
+      finishText(normalToolResult.response, "Prepared prompt matches.", "normal");
       await expectRun(normalRun.runId);
       expect(
         (await readRegistryWorktrees(process.env)).find((row) => row.id === normal.worktree.id)
           ?.lastActiveAt,
       ).toBeGreaterThanOrEqual(resumedAt);
+      await expect(
+        client.request("worktrees.remove", { id: normal.worktree.id, force: true }),
+      ).resolves.toMatchObject({ removed: true });
 
       for (const toolName of ["write", "message"] as const) {
         for (const revoked of [false, true]) {
