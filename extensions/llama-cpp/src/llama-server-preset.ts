@@ -62,6 +62,7 @@ function readModelSections(contents: string) {
     ),
   ];
   return {
+    headers,
     header: contents.slice(0, headers[0]?.index ?? contents.length),
     sections: new Map(
       headers.map((match, index) => [
@@ -187,6 +188,58 @@ export function hasLlamaCppDraftOverride(
   });
 }
 
+function resolveModelSectionName(sections: Map<string, string>, id: string): string {
+  // Native presets sort raw names before resolving quantization aliases.
+  return (
+    [...sections.keys()]
+      .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
+      .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+      .at(-1) ?? id
+  );
+}
+
+function removeManagedDraft(section: string): string {
+  return section
+    .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
+    .replace(PRESET_SETTING_PATTERN, (line, key: string) =>
+      ["spec-type", "spec-draft-model", "spec-draft-n-max", "spec-draft-ngl"].includes(key)
+        ? ""
+        : line,
+    );
+}
+
+// Only replace the failed chat section. Embedding and sibling-model updates
+// can finish while the router is loading the candidate.
+export function resolveLlamaCppDraftChange(preset: string, id: string) {
+  if (!preset.includes(CATALOG_DRAFT_MARKER)) {
+    return;
+  }
+  const prepared = readModelSections(preset).sections;
+  const name = resolveModelSectionName(prepared, id);
+  const drafted = prepared.get(name)?.replace(/[\r\n]+$/u, "");
+  if (!drafted?.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER)) {
+    return;
+  }
+  const targetOnly = removeManagedDraft(drafted).replace(/[\r\n]+$/u, "");
+  return (current: string, enabled: boolean) => {
+    const { headers, sections } = readModelSections(current);
+    const start = headers.findLast((match) => match[1] === name)?.index;
+    if (start === undefined || resolveModelSectionName(sections, id) !== name) {
+      return;
+    }
+    const section = sections.get(name)?.replace(/[\r\n]+$/u, "");
+    const expected = enabled ? targetOnly : drafted;
+    const desired = enabled ? drafted : targetOnly;
+    if (section === desired) {
+      return current;
+    }
+    if (section === expected) {
+      return current.slice(0, start) + desired + current.slice(start + expected.length);
+    }
+    return undefined;
+  };
+}
+
 function updateModelSection(
   sections: Map<string, string>,
   id: string,
@@ -198,12 +251,7 @@ function updateModelSection(
   if (id.includes("]")) {
     throw new Error("llama.cpp model ids cannot contain ]");
   }
-  // Native presets sort raw names before resolving quantization aliases.
-  const name =
-    [...sections.keys()]
-      .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
-      .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-      .at(-1) ?? id;
+  const name = resolveModelSectionName(sections, id);
   const pending = new Set(Object.keys(values));
   let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
@@ -269,16 +317,7 @@ export function buildLlamaServerPreset(
           path.resolve(draftPath) !==
             path.resolve(path.dirname(model.path), model.draft.recipe.artifact.fileName))
       ) {
-        sections.set(
-          name,
-          section
-            .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
-            .replace(PRESET_SETTING_PATTERN, (line, key: string) =>
-              ["spec-type", "spec-draft-model", "spec-draft-n-max", "spec-draft-ngl"].includes(key)
-                ? ""
-                : line,
-            ),
-        );
+        sections.set(name, removeManagedDraft(section));
       }
     }
     // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel

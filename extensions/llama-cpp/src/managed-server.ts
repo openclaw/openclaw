@@ -41,6 +41,8 @@ import {
 } from "./llama-server-install.js";
 import {
   buildLlamaServerPreset,
+  hasLlamaCppDraftOverride,
+  resolveLlamaCppDraftChange,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
@@ -62,6 +64,7 @@ export type ManagedLlamaServer = {
   baseUrl: string;
   healthUrl: string;
   args: string[];
+  setDraftEnabled?: (enabled: boolean) => Promise<"changed" | "unchanged" | undefined>;
 };
 
 const modelPromises = new Map<string, Promise<string>>();
@@ -389,9 +392,13 @@ async function writePreset(presetPath: string, contents: string): Promise<void> 
 
 async function updatePreset(
   presetPath: string,
-  params: LlamaServerPresetOptions & { reconcileOrigin?: string; initialContents?: string },
-): Promise<void> {
-  await runPresetTransition(async () => {
+  params: LlamaServerPresetOptions & {
+    reconcileOrigin?: string;
+    initialContents?: string;
+    signal?: AbortSignal;
+  },
+): Promise<ManagedLlamaServer["setDraftEnabled"]> {
+  return await runPresetTransition(async () => {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
         return undefined;
@@ -402,10 +409,42 @@ async function updatePreset(
     if (next !== existing) {
       await writePreset(presetPath, next);
     }
-    if (params.reconcileOrigin) {
-      // A revision becomes applied only after llama.cpp acknowledges reload; failures stay dirty.
-      presetState.desiredRevisions.set(params.reconcileOrigin, `${presetPath}\0${next}`);
+    const { reconcileOrigin, chatModel } = params;
+    if (!reconcileOrigin) {
+      return;
     }
+    // A revision becomes applied only after llama.cpp acknowledges reload; failures stay dirty.
+    presetState.desiredRevisions.set(reconcileOrigin, `${presetPath}\0${next}`);
+    if (chatModel.mode !== "configure" || !chatModel.draft) {
+      return;
+    }
+    const changeDraft = resolveLlamaCppDraftChange(next, chatModel.id);
+    if (!changeDraft) {
+      return;
+    }
+    return (enabled) =>
+      runPresetTransition(async () => {
+        const current = await fsp.readFile(presetPath, "utf8");
+        if (!enabled) {
+          params.signal?.throwIfAborted();
+        }
+        if (hasLlamaCppDraftOverride(current, chatModel.id, params.serviceSettings)) {
+          return undefined;
+        }
+        const changed = changeDraft(current, enabled);
+        if (changed === undefined) {
+          return undefined;
+        }
+        if (changed === current) {
+          return "unchanged" as const;
+        }
+        await writePreset(presetPath, changed);
+        presetState.desiredRevisions.set(reconcileOrigin, `${presetPath}\0${changed}`);
+        if (!enabled) {
+          log.warn(`The speed-up model could not start. Retrying ${chatModel.id} alone.`);
+        }
+        return "changed" as const;
+      });
   });
 }
 
@@ -585,9 +624,11 @@ export async function prepareManagedLlamaServer(params: {
         })
       : undefined;
 
+  let setDraftEnabled: ManagedLlamaServer["setDraftEnabled"];
   params.signal?.throwIfAborted();
   try {
-    await updatePreset(presetPath, {
+    setDraftEnabled = await updatePreset(presetPath, {
+      signal: params.signal,
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
@@ -612,6 +653,7 @@ export async function prepareManagedLlamaServer(params: {
   }
   return {
     ...endpoint,
+    ...(setDraftEnabled ? { setDraftEnabled } : {}),
     args:
       params.localService && !params.isolated
         ? (params.localService.args ?? [])
@@ -663,7 +705,7 @@ export async function ensureManagedLlamaServerForChat(params: {
     maxTokens?: number;
   };
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<ManagedLlamaServer["setDraftEnabled"]> {
   if (!params.provider.localService || !params.provider.baseUrl) {
     return;
   }
@@ -714,7 +756,7 @@ export async function ensureManagedLlamaServerForChat(params: {
       },
     ));
   const port = Number(new URL(params.provider.baseUrl).port);
-  await prepareManagedLlamaServer({
+  const managed = await prepareManagedLlamaServer({
     chatModel: {
       mode: "configure",
       id: params.model.id,
@@ -741,4 +783,5 @@ export async function ensureManagedLlamaServerForChat(params: {
     localService: params.provider.localService,
     signal: params.signal,
   });
+  return managed.setDraftEnabled;
 }

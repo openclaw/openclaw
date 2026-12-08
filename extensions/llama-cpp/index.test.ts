@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -10,6 +11,8 @@ import type {
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildOpenAICompletionsParams as buildParams } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -60,12 +63,15 @@ import {
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
 import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
+import * as assets from "./src/llama-server-assets.js";
+import * as modelCatalog from "./src/model-catalog.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 const runtimeFacts = {
   buildInfo: "b10357 (689e227db)",
   endpoints: { health: "ready", metrics: "ready" },
 };
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { create: createEmbedding, resolveIndexIdentity } = llamaCppEmbeddingProviderAdapter;
 let fixture: ReturnType<typeof createFixture>;
 
@@ -370,6 +376,78 @@ describe("llama.cpp provider plugin", () => {
     }
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
+
+  it.each([true, false])(
+    "retries native loading without the managed draft (target loads: %s)",
+    async (targetLoads) => {
+      const { config, model, providerConfig } = fixture;
+      const root = tempDirs.make("llama-draft-load-");
+      const target = path.join(root, "target.gguf");
+      const preset = path.join(root, "models.ini");
+      const recipe = modelCatalog.LLAMA_CPP_MODEL_RECIPES.find((entry) => entry.draft)!;
+      const companion = path.join(root, recipe.draft!.artifact.fileName);
+      await fs.writeFile(target, "GGUF");
+      await fs.writeFile(companion, "GGUF");
+      await fs.writeFile(
+        preset,
+        `version = 1\n[${model.id}]\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\n`,
+      );
+      model.params = { modelPath: target, contextSize: 4096 };
+      providerConfig.params = { modelCacheDir: root };
+      providerConfig.localService!.args = ["--models-preset", preset];
+      using recipeLookup = vi.spyOn(modelCatalog, "findLlamaCppModelRecipe");
+      recipeLookup.mockReturnValue(recipe);
+      using assetLookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
+      assetLookup.mockReturnValue({
+        ...assets.selectLlamaServerAsset("linux", "x64"),
+        backend: "cuda",
+      });
+      const managed =
+        await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+      mocks.ensureChat.mockImplementation(managed.ensureManagedLlamaServerForChat);
+      const embedding = path.join(root, "updated-embedding.gguf");
+      const attempts: boolean[] = [];
+      const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
+        const drafted = (await fs.readFile(preset, "utf8")).includes("spec-draft-model");
+        attempts.push(drafted);
+        const stream = createAssistantMessageEventStream();
+        const reply = makeAgentAssistantMessage({
+          content: [{ type: "text", text: "target reply" }],
+        });
+        if (drafted && targetLoads) {
+          await managed.prepareManagedLlamaServer({
+            chatModel: { mode: "preserve" },
+            embeddingModelPath: embedding,
+            localService: providerConfig.localService,
+            reconcileBaseUrl: providerConfig.baseUrl,
+          });
+        }
+        if (drafted || !targetLoads) {
+          stream.push({
+            type: "error",
+            reason: "error",
+            error: {
+              ...reply,
+              stopReason: "error",
+              errorType: "server_error",
+              errorMessage: "500 model name=<redacted> failed to load",
+            },
+          });
+        } else {
+          stream.push({ type: "done", reason: "stop", message: reply });
+        }
+        return stream;
+      });
+      const reply = await (await wrapped(model, { messages: [] })).result();
+      expect(attempts).toEqual([true, false]);
+      expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
+      const finalPreset = await fs.readFile(preset, "utf8");
+      expect(finalPreset.includes("spec-draft-model")).toBe(!targetLoads);
+      if (targetLoads) {
+        expect(finalPreset).toContain(`model = ${embedding}`);
+      }
+    },
+  );
 
   it("keeps registered text setup chat-capable when local memory is enabled", async () => {
     const method = expectDefined(registerTextProvider().auth[0], "llama.cpp setup method");

@@ -19,18 +19,63 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
   }
   return async (...args) => {
     const { wrapLlamaServerStream } = await import("./external-server/stream.js");
+    const send = wrapLlamaServerStream(ctx);
     if (providerConfig?.localService && selectedModel) {
       const { ensureManagedLlamaServerForChat } = await import("./managed-server.js");
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
-      await ensureManagedLlamaServerForChat({
+      const setDraftEnabled = await ensureManagedLlamaServerForChat({
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
       });
       signal?.throwIfAborted();
+      if (setDraftEnabled) {
+        const open = async () => {
+          const stream = await send(...args);
+          const iterator = stream[Symbol.asyncIterator]();
+          // The native router rejects a load before the first completion event.
+          const first = await iterator.next();
+          return {
+            first: first.done ? undefined : first.value,
+            stream: {
+              result: () => stream.result(),
+              async *[Symbol.asyncIterator]() {
+                if (!first.done) {
+                  yield first.value;
+                  yield* { [Symbol.asyncIterator]: () => iterator };
+                }
+              },
+            },
+          };
+        };
+        const attempt = await open();
+        const first = attempt.first;
+        const fallback =
+          first?.type === "error" &&
+          first.reason === "error" &&
+          first.error.errorType === "server_error" &&
+          // The transport can redact the model name in this native router error.
+          /^500 model name=\S+ failed to load(?:$|;)/u.test(first.error.errorMessage ?? "") &&
+          !signal?.aborted &&
+          (await setDraftEnabled(false));
+        if (fallback) {
+          let loaded = false;
+          try {
+            signal?.throwIfAborted();
+            const retry = await open();
+            loaded = retry.first !== undefined && retry.first.type !== "error";
+            return retry.stream;
+          } finally {
+            if (!loaded && fallback === "changed") {
+              await setDraftEnabled(true);
+            }
+          }
+        }
+        return attempt.stream;
+      }
     }
-    return wrapLlamaServerStream(ctx)(...args);
+    return send(...args);
   };
 }
 
