@@ -234,12 +234,6 @@
       "class": "core-runtime",
       "risk": ["database-query-builder"]
     },
-    "linkedom": {
-      "owner": "plugin:web-readability",
-      "class": "plugin-runtime",
-      "activation": ["tools.web.fetch.readability", "plugins.entries.web-readability.enabled"],
-      "risk": ["parser", "untrusted-html"]
-    },
     "minimatch": {
       "owner": "core:pattern-matching",
       "class": "core-runtime",

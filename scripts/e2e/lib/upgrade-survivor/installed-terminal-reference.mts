@@ -36,7 +36,6 @@ const currentRoots = [
   "iconv-lite",
   "import-meta-resolve",
   "json5",
-  "linkedom",
   "minimatch",
   "p-limit",
   "p-map",
