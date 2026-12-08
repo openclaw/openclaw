@@ -234,6 +234,15 @@ describe("applyJobPatch delivery merge", () => {
 });
 
 describe("applyJobPatch failure alert merge", () => {
+  it.each([
+    ["slack", undefined],
+    ["telegram", "tg-ops"],
+  ] as const)("scopes the alert account when selecting %s", (channel, accountId) => {
+    const job = makeJob({ failureAlert: { channel: "Telegram", accountId: "tg-ops" } });
+    applyJobPatch(job, { failureAlert: { channel } });
+    expect(job.failureAlert).toEqual({ channel, accountId });
+  });
+
   it("clears explicit fields, preserves omitted fields, and persists the result", () => {
     const kept = { channel: "telegram", includeSkipped: true, mode: "announce" as const };
     const cleared = {

@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -201,6 +202,13 @@ export function mergeCronFailureAlert(
   }
   if ("channel" in patch) {
     next.channel = normalizeOptionalString(patch.channel);
+    if (
+      base.channel &&
+      next.channel &&
+      normalizeMessageChannel(base.channel) !== normalizeMessageChannel(next.channel)
+    ) {
+      delete next.accountId;
+    }
   }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
