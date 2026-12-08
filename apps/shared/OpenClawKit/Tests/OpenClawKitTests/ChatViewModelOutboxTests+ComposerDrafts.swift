@@ -74,6 +74,40 @@ private actor ReconnectingDraftTransport: OpenClawChatTransport {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `rejected live send preserves concurrent draft`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendResponseErrors = true
+            $0.sendGate = gate
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        vm.load()
+        await vm.bootstrapTask?.value
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        await settleComposerDraft(vm)
+        vm.input = "first draft"
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.input = "next draft"
+        await gate.release()
+        await send.value
+
+        let expected = "first draft\n\nnext draft"
+        #expect(vm.errorText != nil)
+        #expect(vm.input == expected)
+        #expect(vm.messages.allSatisfy { $0.role != "user" })
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        vm.flushComposerDraftText()
+        await settleComposerDraft(vm)
+        let savedDraft = await store.loadComposerDraft(key: "agent:main:main")
+        #expect(savedDraft?.text == expected)
+    }
+
     @Test @MainActor func `draft and attachment survive a rebuilt view model over the same database`() async throws {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -198,7 +232,8 @@ extension ChatViewModelOutboxTests {
         #expect(vm.input == "stored draft\n\ntyped before load")
     }
 
-    @Test @MainActor func `a draft bound through the agent catalog keeps saving after the catalog resets`() async throws {
+    @Test @MainActor
+    func `a draft bound through the agent catalog keeps saving after the catalog resets`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let vm = await composerDraftModel(store, activeAgentID: nil, sessionRoutingContract: nil)
@@ -296,7 +331,7 @@ extension ChatViewModelOutboxTests {
         ("é", "x", true),
     ])
     @MainActor
-    func editingRecalledSpellingSurvivesSessionSwitch(spellings: (String, String, Bool)) async throws {
+    func `editing recalled spelling survives session switch`(spellings: (String, String, Bool)) async throws {
         let (recalled, typed, leavesRecall) = spellings
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -355,7 +390,7 @@ extension ChatViewModelOutboxTests {
 
     @Test(arguments: [false, true], [false, true])
     @MainActor
-    func acceptedSendRetiresOnlyTheSubmittedRecallStash(edited: Bool, exitWithDown: Bool) async throws {
+    func `accepted send retires only the submitted recall stash`(edited: Bool, exitWithDown: Bool) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = ReconnectingDraftTransport()
