@@ -207,15 +207,44 @@ describe("Control UI lazy LaTeX rendering", () => {
     ["⟹", String.raw`P \implies Q`],
     ["≠", String.raw`a \neq b`],
     ["≠", String.raw`a \ne b`],
+    ["x ≤ y", String.raw`x \leq y`],
   ])("finds %s rendered by %s", async (symbol, equation) => {
     const markdown = `\\(${equation}\\)`;
     const host = mount(markdown);
     await typeset(host);
-    expect(host.querySelector("math")!.textContent).toContain(symbol);
+    expect(host.querySelector("math")!.textContent).toContain(symbol.replaceAll(" ", ""));
     const search = compileTranscriptSearch(symbol);
     expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const match = search.highlightMatcher!.firstMatch(host)!;
     expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
+  });
+
+  it("finds and highlights a visible phrase across equation markup", async () => {
+    const ready = mount(String.raw`\(ready\)`);
+    await typeset(ready);
+    ready.remove();
+    for (const [source, command] of [
+      [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
+      [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
+    ] as const) {
+      const message = { role: "assistant", content: source };
+      expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(true);
+      const host = mount(source);
+      await typeset(host);
+      host.insertAdjacentHTML("afterbegin", "<p hidden>25 ms</p>");
+      for (const query of ["25 ms", "25", command]) {
+        const search = compileTranscriptSearch(query);
+        expect(search.matches!(message), query).toBe(true);
+        expect(search.matches!({ role: "assistant", content: "25 ms" })).toBe(query !== command);
+        const range = search.highlightMatcher!.firstMatch(host)?.range;
+        expect(range?.getBoundingClientRect().width).toBeGreaterThan(0);
+        expect(range?.getBoundingClientRect().height).toBeGreaterThan(0);
+      }
+      const phrase = compileTranscriptSearch("25 ms").highlightMatcher!;
+      expect(phrase.firstMatch(host)!.range.toString().replace(/\s/gu, "")).toBe("25ms");
+      expect(phrase.matchBlock(host).nodes).not.toHaveLength(0);
+      host.remove();
+    }
   });
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {

@@ -7,6 +7,7 @@ export class TranscriptSearchState {
   resumeEarlierHistory?: () => Promise<void>;
   private focusPending = false;
   private restoreFocus: (() => void) | undefined;
+  private releaseQuery: (() => void) | undefined;
 
   get snapshot(): Readonly<TranscriptSearchQuery & { open: boolean }> {
     return this.value;
@@ -58,7 +59,14 @@ export class TranscriptSearchState {
     if (this.value.open === open && this.value.query === query.query) {
       return;
     }
+    this.releaseQuery?.();
     this.value = { open, ...query };
+    this.releaseQuery = open
+      ? query.subscribe?.(() => {
+          this.value = { ...this.value, revision: (this.value.revision ?? 0) + 1 };
+          this.listeners.publish();
+        })
+      : undefined;
     this.listeners.publish();
   }
 }

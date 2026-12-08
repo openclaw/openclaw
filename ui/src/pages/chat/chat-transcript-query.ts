@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
+import { subscribeMarkdownMathReady } from "../../components/markdown-math-element.ts";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
@@ -37,6 +38,8 @@ const mathSymbols = Object.values(
 
 export type TranscriptSearchQuery = {
   query: string;
+  revision?: number;
+  subscribe?: (listener: () => void) => () => void;
   highlightMatcher?: SearchHighlightMatcher;
   matches?: (
     message: unknown,
@@ -116,6 +119,7 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
   };
   return {
     query,
+    subscribe: subscribeMarkdownMathReady,
     highlightMatcher: createSearchHighlightMatcher(phrase),
     matches,
     matchesStreams: (items, prepare) =>

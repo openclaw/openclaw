@@ -1,7 +1,13 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
 
 type SearchTarget = Text | HTMLElement;
-type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
+type BlockText = {
+  text: string;
+  nodes: SearchTarget[];
+  starts: number[];
+  ends: number[];
+  rendered?: BlockText;
+};
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
 type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
@@ -44,6 +50,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const ends: number[] = [];
   const parts: string[] = [];
   let length = 0;
+  let hasMath = false;
   let block: Element | null | undefined;
   const append = (text: string) => {
     parts.push(text);
@@ -60,8 +67,15 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     } else if (math && node instanceof HTMLElement) {
       target = node;
       text = math.source;
+      hasMath = true;
     } else {
-      append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
+      append(
+        node instanceof Element && node.localName === "br"
+          ? "\n"
+          : node instanceof HTMLElement && node.classList.contains("mspace")
+            ? " "
+            : IMAGE_BARRIER,
+      );
       continue;
     }
     const nodeBlock = node.parentElement?.closest(BLOCK_SELECTOR);
@@ -74,7 +88,19 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     append(text);
     ends.push(length);
   }
-  return { text: parts.join(""), nodes, starts, ends };
+  const content: BlockText = { text: parts.join(""), nodes, starts, ends };
+  if (hasMath) {
+    const rendered: BlockText = { text: "", nodes, starts: [], ends: [] };
+    for (const [index, node] of nodes.entries()) {
+      rendered.text += content.text.slice(ends[index - 1] ?? 0, starts[index]);
+      rendered.starts.push(rendered.text.length);
+      rendered.text +=
+        getRenderedMarkdownMathSource(node)?.text ?? content.text.slice(starts[index], ends[index]);
+      rendered.ends.push(rendered.text.length);
+    }
+    content.rendered = rendered;
+  }
+  return content;
 }
 
 function textViewportBounds(
@@ -135,7 +161,12 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchText(
+  content: BlockText,
+  pattern: RegExp,
+  reveal?: Range,
+  matched = new Map<SearchTarget, NodeMatches>(),
+): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -165,7 +196,14 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
     }
     return segment.index + (offset === normalizedPart.length || end ? segment.segment.length : 0);
   };
-  const matched = new Map<SearchTarget, NodeMatches>();
+  const previous = matched.size
+    ? new Map(
+        [...matched].map(([node, entry]) => [
+          node,
+          new Set(entry.matches.map(({ from, to }) => `${from}:${to}`)),
+        ]),
+      )
+    : undefined;
   let first = 0;
   for (const match of normalized.matchAll(pattern)) {
     const start = sourceOffset(match.index, false);
@@ -193,7 +231,9 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
         matched.set(node, entry);
       }
       if (node instanceof Text) {
-        entry.matches.push({ from, to });
+        if (!previous?.get(node)?.has(`${from}:${to}`)) {
+          entry.matches.push({ from, to });
+        }
       } else if (!entry.matches.length) {
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
@@ -216,7 +256,11 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
 function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
-  const matches = matchText(content, pattern, reveal);
+  const matched = new Map<SearchTarget, NodeMatches>();
+  let matches = matchText(content, pattern, reveal, matched);
+  if (!reveal && content.rendered) {
+    matches = matchText(content.rendered, pattern, undefined, matched);
+  }
   // A phrase spanning math and prose already has its outer endpoints.
   if (reveal && matches.length !== 1) {
     return matches;
@@ -228,7 +272,12 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     }
     // Match visible text, not the duplicate accessibility MathML.
     const glyphs = readBlock(node, (child) => {
-      if (child instanceof Text) {
+      if (
+        child instanceof Text ||
+        (child instanceof HTMLElement &&
+          child.classList.contains("mspace") &&
+          Number.parseFloat(child.style.marginRight) > 0)
+      ) {
         return NodeFilter.FILTER_ACCEPT;
       }
       return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
@@ -253,10 +302,26 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
       pendingMatch = callback;
     },
     firstMatch(element: HTMLElement) {
-      const range = element.ownerDocument.createRange();
-      const [first] = matchesFor(readBlock(element), pattern, range);
-      // Keep an unmeasurable match for the transcript's layout retry.
-      return range.collapsed ? null : { range, clip: first?.clip ?? null };
+      const content = readBlock(element);
+      const projections = content.rendered ? [content, content.rendered] : [content];
+      let first: { range: Range; clip: Element | null } | null = null;
+      let firstMeasured = false;
+      for (const projection of projections) {
+        const range = element.ownerDocument.createRange();
+        const [match] = matchesFor(projection, pattern, range);
+        const measured = match !== undefined;
+        if (
+          !range.collapsed &&
+          (!first ||
+            (measured && !firstMeasured) ||
+            (measured === firstMeasured &&
+              range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0))
+        ) {
+          first = { range, clip: match?.clip ?? null };
+          firstMeasured = measured;
+        }
+      }
+      return first;
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);

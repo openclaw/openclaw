@@ -1,14 +1,27 @@
+import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
+
 // Share settled failures as well, so multiple leaves do not start retry storms.
 let runtime: ReturnType<typeof loadMath> | undefined;
-const renderedSources = new WeakMap<Node, { source: string; literal: string }>();
+let loadedRuntime: typeof import("./markdown-math.runtime.ts") | undefined;
+const readyListeners = new Set<() => void>();
+const renderedSources = new WeakMap<Node, { source: string; literal: string; text: string }>();
 
 async function loadMath() {
   try {
-    return (await import("./markdown-math.runtime.ts")).typesetMarkdownMath;
+    const { getMarkdownMathText, renderMarkdownMath, typesetMarkdownMath } =
+      await import("./markdown-math.runtime.ts");
+    loadedRuntime = { getMarkdownMathText, renderMarkdownMath, typesetMarkdownMath };
+    notifyListeners(readyListeners, undefined);
+    return loadedRuntime;
   } catch {
     return null;
   }
 }
+
+export const getLoadedMarkdownMath = () => loadedRuntime;
+export const loadMarkdownMath = () => (runtime ??= loadMath());
+export const subscribeMarkdownMathReady = (listener: () => void) =>
+  registerListener(readyListeners, listener);
 
 export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
@@ -64,7 +77,7 @@ export function selectedRenderedMathParts(selection: Selection) {
 
 export function rememberRenderedMarkdownMathSource(
   node: Node,
-  source: { source: string; literal: string },
+  source: { source: string; literal: string; text: string },
 ): void {
   renderedSources.set(node, source);
 }
@@ -95,9 +108,9 @@ function defineMarkdownMathElement(): void {
           return;
         }
         const displayMode = this.dataset.display === "true";
-        void (runtime ??= loadMath()).then((typesetMarkdownMath) => {
+        void loadMarkdownMath().then((math) => {
           if (generation === this.generation) {
-            typesetMarkdownMath?.(this, literal, displayMode);
+            math?.typesetMarkdownMath(this, literal, displayMode);
           }
         });
       });
