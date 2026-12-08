@@ -47,6 +47,7 @@ import {
 } from "./session-cost-usage-collection.test-support.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { decodeUsageCostRollupEnvelope } from "./session-cost-usage-rollup-codec.js";
+import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import {
   discoverAllSessions,
   loadCostUsageSummary,
@@ -606,24 +607,54 @@ describe("usage archive identity", () => {
     expect(readRollups("main")).toEqual(rows);
   });
 
-  it("preserves rollups when a compressed source becomes unreadable", async () => {
-    const { manager, sessionFile } = await archiveFixture();
+  it("does not load unrelated rollup headers in a targeted archive refresh", async () => {
+    const { sessionFile } = await archiveFixture();
+    const unrelated = await writeArchive(transcript(31));
     await sessionSummary(usageLookup(sessionFile));
-    const rows = readRollups("main");
-    expect(rows).toHaveLength(1);
+    await sessionSummary(usageLookup(unrelated));
+    const unrelatedKey = (await resolveTranscript(unrelated))?.filePath;
+    expect(unrelatedKey).toBeDefined();
+    expect(readRollups("main").map(({ key }) => key)).toContain(unrelatedKey);
     await fs.writeFile(sessionFile, "not a zstd frame");
 
-    // The new bytes have a new identity; only a scan discovers they cannot be decoded.
-    expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
-    expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
-      { sessionId: manager.getSessionId(), sessionFile },
-    ]);
-    // The rest of the batch commits; this archive's last usage moves to its new identity.
-    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
-    const carried = readRollups("main");
-    expect(carried.map((row) => row.key)).toEqual([
-      (await resolveTranscript(sessionFile))?.filePath,
-    ]);
-    expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    const probe = await observeUsageWorkerReads(state.stateDir, [sessionFile]);
+    await probe.run(async () => {
+      await expect(
+        refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] }),
+      ).resolves.toBe("refreshed");
+      const reads = (await probe.read()).flatMap((entry) =>
+        entry.kind === "cache-row" && entry.valueBytes > 0 ? [entry.key] : [],
+      );
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads).not.toContain(unrelatedKey);
+    });
   });
+
+  it.each(["full", "targeted"])(
+    "preserves unreadable archive rollups in a %s refresh",
+    async (kind) => {
+      const { manager, sessionFile } = await archiveFixture();
+      await sessionSummary(usageLookup(sessionFile));
+      const rows = readRollups("main");
+      expect(rows).toHaveLength(1);
+      await fs.writeFile(sessionFile, "not a zstd frame");
+
+      // The new bytes have a new identity; only a scan discovers they cannot be decoded.
+      expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
+      expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
+        { sessionId: manager.getSessionId(), sessionFile },
+      ]);
+      // The rest of the batch commits; this archive's last usage moves to its new identity.
+      await expect(
+        refreshCostUsageCacheForAgent(
+          kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,
+        ),
+      ).resolves.toBe("refreshed");
+      const carried = readRollups("main");
+      expect(carried.map((row) => row.key)).toEqual([
+        (await resolveTranscript(sessionFile))?.filePath,
+      ]);
+      expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    },
+  );
 });
