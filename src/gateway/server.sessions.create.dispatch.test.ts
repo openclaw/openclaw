@@ -78,6 +78,16 @@ type CreatedSessionPayload = {
   runId?: string;
 };
 
+async function openTitleClient() {
+  const { storePath } = await createSessionStoreDir();
+  await upsertSessionEntryCore(
+    { storePath, agentId: "main", sessionKey: "agent:main:main" },
+    sessionStoreEntry("main-session"),
+  );
+  const { ws } = await openClient();
+  return { storePath, ws };
+}
+
 async function createDashboard(ws: WebSocket, key: string) {
   const created = await rpcReq<CreatedSessionPayload>(ws, "sessions.create", {
     agentId: "main",
@@ -156,8 +166,7 @@ function holdTitleDispatch() {
 }
 
 test("chat.send deletes a session before its pending dashboard title finishes", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
+  const { storePath, ws } = await openTitleClient();
   let deletionCleanup: Promise<unknown> | undefined;
   let titleCompletion: Promise<boolean> | undefined;
   let dispatchAdmissionsReleased: Promise<void> | undefined;
@@ -221,8 +230,7 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
 });
 
 test("chat.send names its session before startup or progress", async ({ signal }) => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
+  const { storePath, ws } = await openTitleClient();
   const dispatchStarted = createDeferredCore();
   const titlePersisted = createDeferredCore();
   const dispatchPending = createDeferredCore();
@@ -269,8 +277,7 @@ test.for([false, true])(
   async (gated, { signal }) => {
     using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
     approval.mockReturnValue(gated);
-    const { storePath } = await createSessionStoreDir();
-    const { ws } = await openClient();
+    const { storePath, ws } = await openTitleClient();
     onTestFinished(() => closeGatewayTestWebSocket(ws));
     const scope = {
       storePath,
@@ -278,10 +285,6 @@ test.for([false, true])(
       sessionKey: "agent:main:ios-first-chat",
       sessionId: "prepared-session",
     };
-    await upsertSessionEntryCore(
-      { storePath, agentId: "main", sessionKey: "agent:main:main" },
-      sessionStoreEntry("main-session"),
-    );
     const titlePersisted = createDeferredCore();
     onTestFinished(observeTitle(storePath, scope.sessionKey, titlePersisted));
     const prepared = createDeferredCore();
@@ -339,8 +342,7 @@ test.for([false, true])(
 );
 
 test("chat.send retries a title that failed during its turn once that turn settles", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
+  const { storePath, ws } = await openTitleClient();
   const sessionKey = "agent:main:dashboard:title-retry-after-turn";
   let stopTitleObserver = () => {};
   const dispatch = holdTitleDispatch();
