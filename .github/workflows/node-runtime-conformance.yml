@@ -1,4 +1,5 @@
-name: Node Runtime Conformance
+defaults:
+  name: Node Runtime Conformance
 
 on:
   schedule:

@@ -261,3 +261,112 @@
     padding-inline: 0;
   }
 }
+
+/* Sessions hub (Sessions, Projects, Worktrees): the title block and a tab row with a
+   hairline under its full width and an underline exactly under the active label. */
+.content-header.hub-page-header--stacked.sessions-hub-header {
+  row-gap: 0;
+}
+
+.content-header.hub-page-header--stacked.sessions-hub-header .page-title {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 34px;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.sessions-hub-header .page-subtitle {
+  margin-block-start: 4px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
+  justify-self: stretch;
+  margin-block-start: 20px;
+  padding-block: 0;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs > .hub-tabs {
+  gap: 24px;
+  margin-inline-start: 0;
+  padding-block-end: 0;
+  box-shadow: none;
+}
+
+.sessions-hub-header .hub-tab {
+  position: relative;
+  padding: 10px 0 11px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.sessions-hub-header .hub-tab[active],
+.sessions-hub-header .hub-tab[active]:focus-visible {
+  box-shadow: none;
+}
+
+.sessions-hub-header .hub-tab[active]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--indicator-color);
+}
+
+/* The agent picker keeps its frame: it changes the whole page. */
+.sessions-hub-header .agent-scope-control .agent-select__trigger {
+  gap: 8px;
+  width: auto;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px 0 6px;
+  border-color: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* One centred 840px column for the hub's header and pages, as in the approved design.
+   The page hosts outrank the shell's header column rules. */
+:is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
+  .content-header.hub-page-header--stacked.sessions-hub-header {
+  max-width: 888px;
+  padding-block-start: 24px;
+  padding-inline: 24px;
+  line-height: 20px;
+}
+
+/* The agent picker lines up with the title's top edge. */
+.sessions-hub-header .hub-page-header__actions {
+  align-self: start;
+}
+
+:is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page) .settings-page {
+  max-width: 888px;
+  padding-inline: 24px;
+}
+
+.sessions-hub-header openclaw-agent-select {
+  width: auto;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
+    .content-header.hub-page-header--stacked.sessions-hub-header {
+    padding: 8px 16px 0;
+  }
+
+  :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page) .settings-page {
+    padding-inline: 16px;
+  }
+}

@@ -221,6 +221,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     <>
       <HubPageHeader<SessionHubTab>
         active="worktrees"
+        title={t("tabs.sessions")}
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}
         docsUrl={WORKTREES_DOCS_URL}
         class="sessions-hub-header"
@@ -257,21 +258,21 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
             actions={
               <>
                 <button
-                  class="btn"
+                  class="btn btn--ghost"
+                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
+                  disabled={!model.gateway.connected || !canAdmin() || busy()}
+                  onClick={() => void mutate("gc", () => model.gc())}
+                >
+                  {operation() === "gc" ? t("common.loading") : t("worktrees.cleanNow")}
+                </button>
+                <button
+                  class="btn primary"
                   title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
                   aria-expanded={view().createOpen ? "true" : "false"}
                   disabled={!canAdmin() || operation() === "create"}
                   onClick={() => model.toggleCreate()}
                 >
                   {t("worktrees.newWorktree")}
-                </button>
-                <button
-                  class="btn"
-                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
-                  disabled={!model.gateway.connected || !canAdmin() || busy()}
-                  onClick={() => void mutate("gc", () => model.gc())}
-                >
-                  {operation() === "gc" ? t("common.loading") : t("worktrees.cleanNow")}
                 </button>
               </>
             }
@@ -391,21 +392,27 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                               <span class="worktrees-details worktree-row__line">
                                 <span title={record().branch}>{record().branch}</span>
                                 <span aria-hidden="true">·</span>
+                                {/* A worktree without an owner shows no owner fact. */}
                                 <Show
                                   when={record().ownerKind === "session" && record().ownerId}
                                   fallback={
                                     record().ownerKind === "workboard" ? (
-                                      <span title={record().ownerId ?? ""}>
-                                        {t("worktrees.ownerWorkboard")}
-                                      </span>
-                                    ) : (
-                                      <span>{t("worktrees.ownerManual")}</span>
-                                    )
+                                      <>
+                                        <span title={record().ownerId ?? ""}>
+                                          {t("worktrees.ownerWorkboard")}
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                      </>
+                                    ) : undefined
                                   }
                                 >
-                                  {(key) => <SessionOwnerLink sessionKey={key()} />}
+                                  {(key) => (
+                                    <>
+                                      <SessionOwnerLink sessionKey={key()} />
+                                      <span aria-hidden="true">·</span>
+                                    </>
+                                  )}
                                 </Show>
-                                <span aria-hidden="true">·</span>
                                 <span class="worktrees-updated">
                                   {formatRelativeTimestamp(record().lastActiveAt)}
                                 </span>

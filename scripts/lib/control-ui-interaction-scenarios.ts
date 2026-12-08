@@ -1726,16 +1726,13 @@ async function inventoryReady(
   if (route === "sessions") {
     await gateway.waitForRequest("sessions.list", { match: { source: "sessions-page" } });
     await page
-      .locator(".sessions-table tbody .session-data-row")
+      .locator(".session-list .session-row")
       .first()
       .getByText("Interaction 0000", { exact: true })
       .waitFor();
+    // The list renders the first 50-row step of the loaded window.
     await page.waitForFunction(
-      () =>
-        Number(
-          document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
-            document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
-        ) === 26,
+      () => document.querySelectorAll(".session-list .session-row").length === 50,
     );
   } else {
     await gateway.waitForRequest("cron.list", { match: { offset: 0 } });
@@ -1764,13 +1761,14 @@ async function warmRoute(page: Page, gateway: MockGatewayControls, route: "sessi
 }
 
 async function prepareSessions(page: Page, gateway: MockGatewayControls) {
-  await page.locator(".sessions-table tbody .session-data-row").first().waitFor();
+  await page.locator(".session-list .session-row").first().waitFor();
   const toggle = page.getByRole("button", { name: "Filters", exact: true });
   await toggle.click();
   const filters = page.locator(".sessions-filter-popover:popover-open");
   const after = (
     await gateway.getRequests("sessions.list", { source: "sessions-page", limit: 1000 })
   ).length;
+  await filters.locator(".sessions-filter-popover__more summary").click();
   const limit = filters.getByLabel("Limit", { exact: true });
   await limit.fill("1000");
   await limit.press("Tab");
@@ -1778,32 +1776,35 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
     after,
     match: { source: "sessions-page", limit: 1000 },
   });
-  await page.locator(".data-table-pagination__info").getByText(/1000/).waitFor();
-  if ((await filters.getAttribute("aria-modal")) === "true") {
-    await filters.locator(".oc-sheet__close").click();
-  } else {
-    await toggle.click();
-  }
-  await filters.waitFor({ state: "hidden" });
-  // The owner sorts 1,000 rows; the logical page has 100 even when its DOM is windowed.
-  await page.locator(".data-table-pagination__size").selectOption("100");
+  await closeSessionFilters(page);
+  // The owner sorts 1,000 rows; the list renders them in 50-row steps.
+  await page.locator(".sessions-load-more button").click();
   await page.waitForFunction(
-    () =>
-      Number(
-        document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
-          document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
-      ) === 101,
+    () => document.querySelectorAll(".session-list .session-row").length === 100,
   );
   await frames(page);
 }
 
+async function closeSessionFilters(page: Page) {
+  const filters = page.locator(".sessions-filter-popover:popover-open");
+  if ((await filters.getAttribute("aria-modal")) === "true") {
+    await filters.locator(".oc-sheet__close").click();
+  } else {
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+  }
+  await filters.waitFor({ state: "hidden" });
+}
+
 async function refreshSessions(page: Page, gateway: MockGatewayControls) {
   const after = (await gateway.getRequests("sessions.list", { source: "sessions-page" })).length;
-  await page.locator(".sessions-toolbar__refresh").click();
+  // Explicit refresh lives in Filters; the list itself updates live.
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.locator(".sessions-filter-popover:popover-open .sessions-toolbar__refresh").click();
   await gateway.waitForRequest("sessions.list", { after, match: { source: "sessions-page" } });
   await page.waitForFunction(
     () => !document.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")?.disabled,
   );
+  await closeSessionFilters(page);
   await frames(page);
 }
 
@@ -2807,13 +2808,11 @@ export const interactionScenarios: readonly InteractionScenario[] = [
   {
     id: "sessions-refresh",
     route: pathForRoute("sessions"),
-    expected: "Refreshing retains all visible sessions and expanded detail statistics.",
-    rowSelector: ".sessions-table .session-data-row, .session-detail-stat",
+    expected: "Refreshing retains all visible sessions.",
+    rowSelector: ".session-list .session-row",
     prepare: async (page, gateway) => {
       await prepareSessions(page, gateway);
       await refreshSessions(page, gateway);
-      await page.locator(".session-details-toggle").first().click();
-      await page.locator(".session-detail-stat").first().waitFor();
     },
     run: refreshSessions,
   },
@@ -3337,33 +3336,17 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Sorting the 1,000-session result reverses its Updated order.",
     prepare: async (page, gateway) => {
       await prepareSessions(page, gateway);
-      if (
-        !(await page
-          .locator(".sessions-table")
-          .getByRole("button", { name: "Updated", exact: true })
-          .isVisible())
-      ) {
-        await page.getByRole("button", { name: "Filters", exact: true }).click();
-        await page
-          .locator(".sessions-filter-popover:popover-open")
-          .getByLabel("Direction")
-          .waitFor();
-      }
+      await page.getByRole("button", { name: "Filters", exact: true }).click();
+      await page
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .waitFor();
     },
     run: async (page) => {
-      const header = page
-        .locator(".sessions-table")
-        .getByRole("button", { name: "Updated", exact: true });
-      if (await header.isVisible()) {
-        await header.click();
-      } else {
-        await page
-          .locator(".sessions-filter-popover:popover-open")
-          .getByLabel("Direction")
-          .selectOption("asc");
-      }
       await page
-        .locator(".sessions-table tbody .session-data-row")
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .click();
+      await page
+        .locator(".session-list .session-row")
         .first()
         .getByText(sessionQuery, { exact: true })
         .waitFor();
@@ -3375,26 +3358,16 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Gateway filtering replaces the 1,000-session result with Interaction 0999.",
     prepare: prepareSessions,
     run: async (page, gateway) => {
-      let search = page.locator(".sessions-search input");
-      if (!(await search.isVisible())) {
-        await page.getByRole("button", { name: "Filters", exact: true }).click();
-        const filters = page.locator(".sessions-filter-popover:popover-open");
-        await filters.waitFor({ state: "visible" });
-        const searchToggle = filters.locator(".header-search__toggle");
-        if (await searchToggle.isVisible()) {
-          await searchToggle.click();
-        }
-        search = filters.locator(".sessions-filter-popover__search input");
-      }
+      const search = page.locator(".sessions-search__input");
       const after = (await gateway.getRequests("sessions.list", { search: sessionQuery })).length;
       await search.pressSequentially(sessionQuery);
       await gateway.waitForRequest("sessions.list", { after, match: { search: sessionQuery } });
       await page
-        .locator(".sessions-table tbody .session-data-row")
+        .locator(".session-list .session-row")
         .getByText(sessionQuery, { exact: true })
         .waitFor();
       await page.waitForFunction(
-        () => document.querySelectorAll(".sessions-table tbody .session-data-row").length === 1,
+        () => document.querySelectorAll(".session-list .session-row").length === 1,
       );
     },
   },

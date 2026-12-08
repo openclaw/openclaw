@@ -15,7 +15,13 @@ const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 async function openSessionFilters(page: Page) {
   await page.getByRole("button", { name: "Filters" }).click();
-  await page.locator(".sessions-filter-popover:popover-open").waitFor();
+  const popover = page.locator(".sessions-filter-popover:popover-open");
+  await popover.waitFor();
+  // Updated within and Limit sit under More.
+  const more = popover.locator(".sessions-filter-popover__more");
+  if (!(await more.evaluate((details) => (details as HTMLDetailsElement).open))) {
+    await more.locator("summary").click();
+  }
 }
 
 async function newPage(recordVideo = false) {
@@ -230,13 +236,9 @@ suite.define(() => {
     const sessionsPage = page.locator("openclaw-sessions-page");
     const archivedRow = sessionsPage.getByText(sessionLabel, { exact: true });
     await archivedRow.waitFor();
-    await openSessionFilters(page);
-    const popover = page.locator(".sessions-filter-popover:popover-open");
-    const search = popover.getByRole("searchbox", { name: "Search sessions…" });
+    const search = sessionsPage.getByRole("searchbox", { name: "Search sessions…" });
     await search.fill(query);
     await expect.poll(lastPageQuery).toMatchObject({ ...archivedPageQuery, search: query });
-    await sessionsPage.getByRole("button", { name: "Filters", exact: true }).click();
-    await popover.waitFor({ state: "hidden" });
     await sessionsPage.getByText("No sessions match your filters.", { exact: true }).waitFor();
     const reset = sessionsPage.getByRole("button", { name: "Clear filters", exact: true });
     expect(await reset.count()).toBe(1);
@@ -247,7 +249,6 @@ suite.define(() => {
     expect(resetParams).toMatchObject(archivedPageQuery);
     expect(resetParams).not.toHaveProperty("search");
     expect(new URL(page.url()).search).toBe("?status=archived");
-    await openSessionFilters(page);
     expect(await search.inputValue()).toBe("");
   });
 
@@ -255,7 +256,7 @@ suite.define(() => {
     const page = await newPage();
     await installMockGateway(page, { methodResponses: { "sessions.list": sessionList([]) } });
     await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
-    const emptyState = page.locator(".data-table-empty-state");
+    const emptyState = page.locator(".sessions-empty");
     await emptyState.getByText("No archived sessions.", { exact: true }).waitFor();
     await expectCount(emptyState.getByRole("button"), 0);
   });
@@ -307,12 +308,16 @@ suite.define(() => {
     await expectCount(sessionsPage.getByText(sessionLabel, { exact: true }), 0);
 
     requestCount = (await gateway.getRequests("sessions.list")).length;
+    // The open popover covers the empty state; dismiss it like a user would.
+    await page.keyboard.press("Escape");
+    await page.locator(".sessions-filter-popover:popover-open").waitFor({ state: "detached" });
     await sessionsPage.getByRole("button", { name: "Clear filters", exact: true }).click();
     await waitForList(gateway, requestCount);
     await sessionsPage.getByText(sessionLabel, { exact: true }).waitFor();
     const resetParams = await lastParams(gateway);
     expect(resetParams).toMatchObject({ includeUnknown: false, limit: 50 });
     expect(resetParams).not.toHaveProperty("activeMinutes");
+    await openSessionFilters(page);
     await expect.poll(() => activeMinutes.inputValue()).toBe("");
     await expect.poll(() => limit.inputValue()).toBe("50");
   });

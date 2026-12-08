@@ -280,23 +280,10 @@ suite.define(() => {
         expect(await page.getByRole("slider").count()).toBe(0);
         await expectUnselectedUltraChoice(page, "");
 
+        // The Sessions list no longer edits effort; the chat and New session pickers own it.
         await page.goto(new URL("/sessions", url).href);
         await waitForControlUiGatewayReady(page);
-        const session = page.getByRole("row").filter({ hasText: "Thinking status" });
-        await session.waitFor({ state: "visible" });
-        await session.press("Enter");
-        const thinking = page.locator(".session-details-row select").first();
-        await thinking.waitFor({ state: "visible" });
-        const tableOptions = await thinking
-          .locator("option")
-          .evaluateAll((options) => options.map((option) => option.getAttribute("value")));
-        expect(tableOptions).toEqual(["", "ultra"]);
-        expect(await thinking.inputValue()).toBe("");
-        if (captureUiProof) {
-          await thinking.locator("..").screenshot({
-            path: path.join(suite.artifactDir, "session-thinking.png"),
-          });
-        }
+        await page.locator(".session-row").filter({ hasText: "Thinking status" }).waitFor();
 
         await page.getByRole("link", { name: "New session", exact: true }).first().click();
         await page.waitForURL((current) => current.pathname === "/new");

@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { SessionOwnerOption } from "../../lib/session-owner.ts";
 import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import type { SessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import type { buildSessionsListQuery } from "./list-query.ts";
@@ -18,8 +19,8 @@ export type SessionsPageState = TranscriptSearchState & {
   sortColumn: "key" | "updated";
   sortDir: "asc" | "desc";
   groupBy: SessionsGroupBy;
-  page: number;
-  pageSize: number;
+  /** Top-level rows the list renders; grows by one step per Load more. */
+  visibleRows: number;
   result: SessionsListResult | null;
   roster: Promise<null> | null;
   loading: boolean;
@@ -31,7 +32,12 @@ export type SessionsPageState = TranscriptSearchState & {
   includeUnknown: boolean;
   statusFilter: SessionArchivedFilter;
   searchQuery: string;
-  expandedSessionKey: string | null;
+  /** Exact custom group; null shows every group. */
+  groupFilter: string | null;
+  /** Current owner identity id; null shows every owner. */
+  ownerFilter: string | null;
+  /** Owner facet from the latest read without an owner filter, so the choice stays open. */
+  ownerOptions: readonly SessionOwnerOption[];
   selectedSessions: Map<string, SessionDeleteRow>;
   sessionMenu: SessionsPageMenuProps["menu"] | null;
   sessionMenuWork: SessionsPageMenuProps["work"];

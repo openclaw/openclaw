@@ -161,23 +161,25 @@ async function expandSidebar(page: Page, gateway: MockGatewayControls, count: nu
 }
 
 async function prepareSessions(page: Page, count: number) {
-  await page.locator(".sessions-table tbody .session-data-row").first().waitFor();
+  await page.locator(".session-list .session-row").first().waitFor();
   const toggle = page.getByRole("button", { name: "Filters", exact: true });
   await toggle.click();
   const filters = page.locator(".sessions-filter-popover:popover-open");
+  await filters.locator(".sessions-filter-popover__more summary").click();
   await filters.getByLabel("Limit", { exact: true }).fill(String(count));
   await filters.getByLabel("Limit", { exact: true }).press("Tab");
-  await page
-    .locator(".data-table-pagination__info")
-    .getByText(new RegExp(String(count)))
-    .waitFor();
+  // The list renders loaded rows in 50-row steps behind Load more.
+  await page.locator(".sessions-load-more button").waitFor();
   if ((await filters.getAttribute("aria-modal")) === "true") {
     await filters.locator(".oc-sheet__close").click();
   } else {
     await toggle.click();
   }
   await filters.waitFor({ state: "hidden" });
-  await page.locator(".data-table-pagination__size").selectOption("100");
+  await page.locator(".sessions-load-more button").click();
+  await page.waitForFunction(
+    () => document.querySelectorAll(".session-list .session-row").length === 100,
+  );
   await frames(page);
 }
 

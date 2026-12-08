@@ -75,7 +75,6 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
           commandPending={commandPending()}
           onDeleteSelected={() => presentCommand(view().onDeleteSelected())}
           onDeleteAllArchived={() => presentCommand(view().onDeleteAllArchived())}
-          onPatch={(...args) => presentCommand(view().onPatch(...args))}
           onAssignCategory={(...args) => presentCommand(view().onAssignCategory(...args))}
         />
       </SettingsWorkspace>
