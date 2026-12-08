@@ -9,12 +9,13 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from first_run import role_matches
 from gateway_switch import GatewayOnboardingFixture, GatewaySwitchFixture
 from inline_browser import GatewayFixture
 from stage_onboarding_runtime import stage_onboarding_runtime
+from window_chrome import WindowChromeFixture
 
 
 class GatewayPointerTests(unittest.TestCase):
@@ -315,6 +316,35 @@ class RoleMatchingTests(unittest.TestCase):
         ):
             with self.subTest(attributes=attributes):
                 self.assertFalse(role_matches("article", "heading", attributes))
+
+
+class WindowChromeTests(unittest.TestCase):
+    def test_geometry_uses_absolute_client_coordinates(self):
+        chrome = WindowChromeFixture(None)
+        chrome.command = Mock(return_value=(
+            "Absolute upper-left X: -35\nAbsolute upper-left Y: 140\n"
+            "Relative upper-left X: 7\nRelative upper-left Y: 23\n"
+            "Width: 640\nHeight: 480"
+        ))
+        self.assertEqual(
+            chrome.geometry("0x2a"), {"x": -35, "y": 140, "width": 640, "height": 480},
+        )
+        chrome.command.assert_called_once_with("xwininfo", "-id", "0x2a")
+
+    def test_close_waits_for_the_client_id_to_leave_the_root_list(self):
+        chrome = WindowChromeFixture(None)
+        window = "0x0000002a"
+        chrome.command = Mock(side_effect=[
+            "",
+            "_NET_CLIENT_LIST(WINDOW): window id # 0x2a, 0x2ab",
+            "_NET_CLIENT_LIST(WINDOW): window id # 0x2ab",
+        ])
+        with patch("window_chrome.time.sleep"):
+            chrome.close_window(window)
+        listing = call("xprop", "-root", "_NET_CLIENT_LIST")
+        self.assertEqual(chrome.command.call_args_list, [
+            call("wmctrl", "-ic", window), listing, listing,
+        ])
 
 
 class NativeMenuTests(unittest.TestCase):
