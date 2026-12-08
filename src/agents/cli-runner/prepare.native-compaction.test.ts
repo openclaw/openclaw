@@ -130,11 +130,9 @@ it("reuses the selected reply's prompt and context window only on its model", as
     model: "opus",
     nativeModelId: "claude-opus-5-5[1m]",
     extraSystemPrompt: "First instructions",
-    contextWindow: "1m",
   });
   await run(config, {
-    model: "opus",
-    nativeModelId: "claude-opus-5-5",
+    model: "claude-opus-5-5[1m]",
     extraSystemPrompt: "Later instructions",
     contextWindow: "200k",
   });
@@ -143,13 +141,17 @@ it("reuses the selected reply's prompt and context window only on its model", as
     forkCliSessionOnResume: true,
     cliSessionResumeAt: "reply-1",
   } as const;
-  await run(config, { ...fork, model: "opus-5-5[1m]" });
+  await run(config, { ...fork, model: "opus", nativeModelId: "claude-opus-5-5[1m]" });
+  await run(config, { ...fork, cliSessionResumeAt: "reply-2", model: "opus-5-5[1m]" });
   await run(config, { ...fork, model: "haiku" });
-  const [first, , sameModel, override] = sent;
+  const [first, second, bare, capped, override] = sent;
   expect(first?.systemPrompt).toContain("First instructions");
-  expect(sameModel).toMatchObject({
-    systemPrompt: first?.systemPrompt,
-    modelId: "claude-opus-5-5[1m]",
+  expect(bare).toMatchObject({ systemPrompt: first?.systemPrompt, modelId: "opus" });
+  expect(bare?.env.CLAUDE_CODE_DISABLE_1M_CONTEXT).toBeUndefined();
+  expect(capped).toMatchObject({
+    systemPrompt: second?.systemPrompt,
+    modelId: "claude-opus-5-5",
+    env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" },
   });
   expect(override?.modelId).toBe("haiku");
   expect(override?.systemPrompt).toContain("claude-cli/haiku");

@@ -51,7 +51,7 @@ export function rememberNativeReplyPrompt(
   );
   replyPrompts.set(replyKey(context.backendResolved.id, sessionId, selection.modelId, replyId), {
     systemPrompt: context.systemPrompt,
-    contextWindow: context.params.contextWindow ?? selection.contextWindow,
+    contextWindow: context.params.contextWindow,
   });
 }
 

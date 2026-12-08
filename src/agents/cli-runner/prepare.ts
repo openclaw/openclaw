@@ -583,9 +583,8 @@ async function prepareCliRunContextWithinReadFence(
           params.cliSessionResumeAt,
         )
       : undefined;
-  const contextWindow = forkPrompt
-    ? (selectorWindow ?? forkPrompt.contextWindow)
-    : (params.contextWindow ?? selectorWindow);
+  const contextWindow =
+    (forkPrompt ? forkPrompt.contextWindow : params.contextWindow) ?? selectorWindow;
   if (contextWindow !== params.contextWindow) {
     params = { ...params, contextWindow };
   }
