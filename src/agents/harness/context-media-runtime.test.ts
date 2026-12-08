@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -66,12 +67,32 @@ describe("prepareHarnessContextMedia", () => {
         openclawDisplayContent: blocks,
       };
       const manager = await SessionManager.openAsync(target, state.workspaceDir);
+      const fork = async (sessionKey: string, parentSessionKey = target.sessionKey) => {
+        const result = await forkSessionEntryFromParent({
+          ...target,
+          parentSessionKey,
+          sessionKey,
+          fallbackEntry: { sessionId: sessionKey, updatedAt: 1 },
+        });
+        if (result.status !== "forked") {
+          throw new Error(`Fork failed: ${result.status}`);
+        }
+        return { sessionKey, sessionId: result.fork.sessionId };
+      };
+      const questionId = await manager.appendMessageAsync({
+        role: "user",
+        content: "Make a badge.",
+        timestamp: 1,
+      });
+      const earlierFork = await fork("agent:main:subagent:earlier");
       const messageId = await manager.appendMessageAsync(message);
       expect(messageId).toBeTruthy();
       expect(await attachManagedOutgoingMediaToMessage({ messageId: messageId!, blocks })).toBe(
         true,
       );
-      const [saved] = await SessionManager.readSessionContextAsync(target, (items) => [...items]);
+      const saved = await SessionManager.readSessionContextAsync(target, (items) =>
+        [...items].at(-1),
+      );
       expect(saved?.role).toBe("assistant");
       if (!saved) {
         throw new Error("Saved assistant answer was not reloaded");
@@ -109,6 +130,14 @@ describe("prepareHarnessContextMedia", () => {
       expect(restored.images).toEqual([
         { type: "image", mimeType: "image/png", data: png.toString("base64") },
       ]);
+      expect((await bind(earlierFork)(request)).images).toEqual([]);
+      await manager.appendMessageAsync({ role: "user", content: "Describe it.", timestamp: 2 });
+      const inherited = await fork("agent:main:subagent:inherited");
+      expect((await bind(inherited)(request)).images).toEqual(restored.images);
+      const child = await SessionManager.openAsync({ ...target, ...inherited }, state.workspaceDir);
+      await child.appendLeafControlAsync({ targetId: messageId!, appendParentId: messageId! });
+      const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },
@@ -133,6 +162,8 @@ describe("prepareHarnessContextMedia", () => {
         images: [],
         text: "[Attachment images omitted: this model does not support image input]",
       });
+      await manager.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
+      expect((await bind(inherited)(request)).images).toEqual([]);
       expect(JSON.stringify(saved)).toBe(source);
       active = false;
       await expect(prepare(request)).rejects.toThrow("host closed");

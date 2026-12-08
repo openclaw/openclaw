@@ -26,10 +26,12 @@ import {
   readActiveTranscriptEntryAnchorFromProjection,
   readActiveTranscriptEntryAnchorInTransaction,
 } from "./session-accessor.sqlite-transcript-anchor.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-identity.js";
 import {
   hasSessionTranscriptMessageInDatabase,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
@@ -44,11 +46,13 @@ import {
 } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
   entryIds: readonly string[];
+  inheritedMessage?: { sessionId: string; messageId: string };
   activePathEntryId?: string | null;
   afterSeq?: number;
   /** Payload selection stays in the history lane and shares the anchor snapshot. */
@@ -277,6 +281,25 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         anchors.set(entryId, value);
         return value;
       };
+      const inherited =
+        selection.inheritedMessage &&
+        readInheritedTranscriptEntrySource(
+          readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
+          selection.inheritedMessage.sessionId,
+          readTranscriptHeaderFromDatabase(database, resolved.sessionId),
+          selection.inheritedMessage.messageId,
+          readAnchor,
+          (tips) => {
+            const identities = readTranscriptAppendIdentities(
+              database,
+              resolved.sessionId,
+              tips,
+              [],
+            );
+            const end = identities.reduce((last, row) => Math.max(last, row.seq), -1);
+            return readTranscriptNavigationEvents(database, resolved.sessionId, end);
+          },
+        );
       const selected = selection.entryIds.flatMap((entryId) => readAnchor(entryId) ?? []);
       const activePath =
         selection.activePathEntryId !== undefined && currentProjection
@@ -290,6 +313,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       if (selection.afterSeq === undefined) {
         return {
           anchors: selected,
+          ...(inherited && { inheritedMessageSource: inherited }),
           ...activePath,
           ...validated,
           ...watermark,
@@ -413,6 +437,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         ...watermark,
         ...sessionFacts,
         ...header,
+        ...(inherited && { inheritedMessageSource: inherited }),
         tail: { lastSeq, entries },
       };
     };
@@ -427,6 +452,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       // Complete cold navigation can validate a displayed leaf without restoring bodies.
       const allowCold =
         selection.activePathEntryId !== undefined &&
+        selection.inheritedMessage === undefined &&
         selection.entryIds.length === 0 &&
         selection.afterSeq === undefined &&
         selection.includeMessagesForRunId === undefined &&

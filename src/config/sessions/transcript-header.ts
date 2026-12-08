@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sqliteSessionFileMarkerMatchesSession } from "./legacy-sqlite-marker.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import {
+  selectSessionTranscriptTreePathNodes,
+  scanSessionTranscriptTree,
+} from "./transcript-tree.js";
+import type { SessionEntry } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
 
 export function createSessionTranscriptHeader(
@@ -34,6 +41,49 @@ export function readInheritedThrough(header: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((id): id is string => typeof id === "string" && id.length > 0)
     : [];
+}
+
+export function readInheritedTranscriptEntrySource(
+  entry: Pick<SessionEntry, "sessionId" | "forkSource"> | undefined,
+  sessionId: string,
+  header: unknown,
+  entryId: string,
+  readAnchor: (id: string) => TranscriptEntryAnchor | undefined,
+  readCopiedNavigation: (tips: string[]) => Iterable<unknown>,
+) {
+  const source = entry?.forkSource;
+  const row = asOptionalRecord(header);
+  if (!source || entry.sessionId !== sessionId || row?.type !== "session" || row.id !== sessionId) {
+    return undefined;
+  }
+  if (
+    typeof row.parentSession === "string"
+      ? row.parentSession !== source.sessionId &&
+        !sqliteSessionFileMarkerMatchesSession(row.parentSession, source.sessionId)
+      : !source.entryId
+  ) {
+    return undefined;
+  }
+  const through = readInheritedThrough(row);
+  if (!through.length) {
+    return undefined;
+  }
+  const message = readAnchor(entryId);
+  const tips = through.map(readAnchor);
+  if (message && tips.every((tip) => tip !== undefined)) {
+    return tips.some(
+      (tip) =>
+        message.rawSeq <= tip.rawSeq && message.activeMessagePosition <= tip.activeMessagePosition,
+    )
+      ? source
+      : undefined;
+  }
+  const tree = scanSessionTranscriptTree(readCopiedNavigation(through));
+  return through.some((tip) =>
+    selectSessionTranscriptTreePathNodes(tree, tip).some((node) => node.id === entryId),
+  )
+    ? source
+    : undefined;
 }
 
 /** Retained header fallback for the session's creation boundary. */
