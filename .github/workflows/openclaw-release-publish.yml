@@ -1394,6 +1394,8 @@ jobs:
       clawhub_recovery_run_id: ${{ steps.children.outputs.clawhub_recovery_run_id }}
       clawhub_receipt: ${{ inputs.original_clawhub_run_id != '' && steps.original_clawhub_receipt.outcome || steps.clawhub_receipt.outcome }}
       auth_deferred_plugins: ${{ steps.core_start.outputs.auth_deferred_plugins }}
+      postpublish_evidence_ready: ${{ steps.complete.outputs.postpublish_evidence_ready }}
+      beta_already_public: ${{ steps.complete.outputs.beta_already_public }}
     if: ${{ !inputs.publish_docker_only }}
     env:
       # Artifact bytes may belong to an FRV child; the input run still authorizes npm dispatch.
@@ -2425,6 +2427,11 @@ jobs:
 
           if [[ "${release_target_current}" == "true" && "${openclaw_failed}" == "0" && ( -n "${openclaw_npm_run_id}" || "${openclaw_npm_already_published}" == "true" ) ]]; then
             verify_published_release
+            if [[ "$PUBLISH_OPENCLAW_NPM" == true && "$RELEASE_NPM_DIST_TAG" == beta ]] &&
+              gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease |
+                jq -e '.isDraft == false and .isPrerelease == true' >/dev/null; then
+              echo "beta_already_public=true" >> "$GITHUB_OUTPUT"
+            fi
             record_postpublish_diagnostics assets-start
             upload_dependency_evidence_release_asset
             upload_release_evidence_assets
@@ -2568,6 +2575,39 @@ jobs:
             cleanup_waiting_npm_children || failed=1
             exit "$failed"
           fi
+
+  notify_discord_npm_publication:
+    name: Notify Discord of verified npm publication
+    needs: [publish]
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw' && inputs.publish_openclaw_npm && needs.publish.outputs.postpublish_evidence_ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/notify-discord-release
+      - name: Notify maintainers of the npm release
+        continue-on-error: true
+        uses: ./.github/actions/notify-discord-release
+        with:
+          kind: npm
+          token: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          tag: ${{ inputs.tag }}
+          npm-dist-tag: ${{ inputs.npm_dist_tag }}
+          maintainers-channel: ${{ vars.DISCORD_MAINTAINERS_CHANNEL_ID }}
+      - name: Announce beta when GitHub was already public at npm readback
+        if: ${{ needs.publish.outputs.beta_already_public == 'true' && inputs.openclaw_npm_resume_run_id == '' }}
+        continue-on-error: true
+        uses: ./.github/actions/notify-discord-release
+        with:
+          kind: beta
+          token: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          tag: ${{ inputs.tag }}
+          npm-dist-tag: ${{ inputs.npm_dist_tag }}
 
   notify_gateway_publication:
     name: Notify Windows of published Gateway packages
@@ -2770,7 +2810,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            .github/actions/notify-discord-release
           fetch-depth: 1
           persist-credentials: false
 
@@ -2844,6 +2886,16 @@ jobs:
           if jq -e '.isDraft == true' <<< "$release_json" >/dev/null; then
             echo "newly_published=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Announce the verified public beta
+        if: ${{ github.repository == 'openclaw/openclaw' && inputs.npm_dist_tag == 'beta' && steps.finalize.outputs.newly_published == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/notify-discord-release
+        with:
+          kind: beta
+          token: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          tag: ${{ inputs.tag }}
+          npm-dist-tag: ${{ inputs.npm_dist_tag }}
 
       - name: Retain Linux updater continuity evidence
         if: ${{ always() }}

@@ -1,0 +1,30 @@
+name: Notify Discord of an OpenClaw release
+description: Announce a verified npm publication or a public beta release.
+inputs:
+  kind:
+    description: Notification to send (npm or beta).
+    required: true
+  token:
+    description: Tideclaw Discord bot token.
+    required: true
+  tag:
+    description: Verified OpenClaw release tag.
+    required: true
+  npm-dist-tag:
+    description: Verified npm release selector.
+    required: true
+  maintainers-channel:
+    description: Maintainers channel ID for npm notifications.
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Send release notification
+      shell: bash
+      env:
+        NOTIFICATION_KIND: ${{ inputs.kind }}
+        TOKEN: ${{ inputs.token }}
+        RELEASE_TAG: ${{ inputs.tag }}
+        NPM_DIST_TAG: ${{ inputs.npm-dist-tag }}
+        MAINTAINERS_CHANNEL: ${{ inputs.maintainers-channel }}
+      run: bash "$GITHUB_ACTION_PATH/notify.sh"
