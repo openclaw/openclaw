@@ -15174,9 +15174,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(npmTarget.run).not.toContain(
       "node scripts/openclaw-npm-extended-stable-release.mjs verify-manifest",
     );
-    expect(npmCheckout.with?.["fetch-depth"]).toBe(
-      "${{ (inputs.fast_track_request != '' || inputs.release_evidence_mode == 'authorized-beta-focused-v1') && '0' || (inputs.preflight_run_id != '' && '1' || '0') }}",
-    );
+    expect(npmCheckout.with?.["fetch-depth"]).toBe(1);
 
     const publishSteps = publishJob.steps ?? [];
     const setupIndex = publishSteps.findIndex((step) => step.name === "Setup Node environment");
@@ -16012,7 +16010,10 @@ promote_windows_release_assets
     expect(bootstrapDownload.run).toContain("clawhub-bootstrap-artifact.mjs download");
     expect(bootstrapDownload.run).toContain('--target-sha "${TARGET_SHA}"');
     expect(bootstrapDownload.run).toContain('--workflow-sha "${WORKFLOW_SHA}"');
-    expect(bootstrapTag.run).toContain('rev-parse "${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain("fetch --force --depth=1 --no-tags origin");
+    expect(bootstrapTag.run).toContain('"+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"');
+    expect(bootstrapTag.run).toContain('rev-parse "refs/tags/${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain('[[ "${tag_sha}" == "${TARGET_SHA}" ]]');
     expect(bootstrapSteps.indexOf(bootstrapDownload)).toBeLessThan(
       bootstrapSteps.indexOf(bootstrapRehash),
     );
