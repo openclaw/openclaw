@@ -127,10 +127,8 @@ it("1: a graceful shutdown stops an accepted delegate with one outcome of its ow
   await restartGateway();
   await resumeRoots();
 
-  // The root gets its one generic resume input, which names no child and claims no completion,
-  // and the delegate's requester gets that child's one outcome: different facts, no duplicate.
+  // A stopped child is terminal before startup, so only its outcome reaches the requester.
   expect(messages).toEqual([
-    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
     {
       sessionKey: parent,
       source: "outcome:graceful-delegate",
@@ -196,7 +194,7 @@ it("2: an interrupted delegate's materialized attachments are released", async (
   await expect(fs.stat(attachmentDir)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("2: an in-process restart settles the earlier lifecycle's delegate and leaves a pending kill to its owner", async () => {
+it("2: an in-process restart settles the earlier delegate and retires an old kill", async () => {
   await writeParentSession();
   await addRunningChild("earlier-lifecycle");
   const killIntent = {
@@ -205,6 +203,11 @@ it("2: an in-process restart settles the earlier lifecycle's delegate and leaves
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
   };
   await addRunningChild("earlier-lifecycle-killing", { killIntent });
+  expect(loadSubagentRegistryFromSqlite().get("earlier-lifecycle-killing")).toMatchObject({
+    killIntent,
+    execution: { status: "running" },
+  });
+  await fixture.settle();
   // An in-process restart keeps module state; only the lifecycle generation rotates.
   rotateAgentEventLifecycleGeneration();
   const messages = recordRequesterMessages();
@@ -214,20 +217,21 @@ it("2: an in-process restart settles the earlier lifecycle's delegate and leaves
 
   const durable = loadSubagentRegistryFromSqlite();
   expectInterrupted(durable.get("earlier-lifecycle"));
-  // A retained row's pending kill still has its owner: the sweeper's durable kill reconcile.
-  expect(durable.get("earlier-lifecycle-killing")).toMatchObject({
-    killIntent,
-    execution: { status: "running" },
-  });
+  // The old kill's generation is gone; the sweeper completes it and retires its obligations.
+  expect(durable.has("earlier-lifecycle-killing")).toBe(false);
   expect(fixture.gateway).not.toHaveBeenCalled();
-  // In-process, completion custody stays live, so the settled delegate's one outcome goes out
-  // now rather than waiting for restart completion recovery.
+  // In-process, both settled delegates report one outcome now; the old kill is not relaunched.
   expect(messages).toEqual([
     {
       sessionKey: parent,
       source: "outcome:earlier-lifecycle",
       text: childOutcomeText("earlier-lifecycle", restartInterruptedStatus),
     },
+    expect.objectContaining({
+      sessionKey: parent,
+      source: "outcome:earlier-lifecycle-killing",
+      text: expect.stringContaining("ended without a result: 1 stopped, killed, or deleted"),
+    }),
   ]);
   expect(loadSubagentRegistryFromSqlite().get("earlier-lifecycle")?.delivery).toMatchObject({
     status: "delivered",
@@ -304,7 +308,7 @@ it("4: the parent inspects a crash-settled delegate as interrupted by the restar
   expect(fixture.wake).not.toHaveBeenCalled();
 });
 
-it("3: the root's resume input is not a child outcome; each accepted delegate keeps its own receipt", async () => {
+it("3: each accepted delegate keeps its own receipt without resuming a finished parent", async () => {
   const parentStorePath = await writeParentSession();
   const reached = await addRunningChild("resume-reached");
   // Accepted, but the bounded shutdown kill never reaches it: no execution was live for it in
@@ -316,16 +320,14 @@ it("3: the root's resume input is not a child outcome; each accepted delegate ke
   expect(
     loadExactSessionEntry({ agentId: "main", sessionKey: parent, storePath: parentStorePath })
       ?.entry.resumeAfterRestart,
-  ).toEqual({});
+  ).toBeUndefined();
 
   const messages = recordRequesterMessages();
   await restartGateway();
   await resumeRoots();
 
-  // The root got its one generic resume input, and each delegate its one outcome: the stopped
-  // one its graceful stop, the unreached one its interruption...
+  // The parent has no active work to resume; each delegate still sends its own outcome.
   expect(messages).toEqual([
-    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
     {
       sessionKey: parent,
       source: "outcome:resume-reached",
@@ -343,7 +345,7 @@ it("3: the root's resume input is not a child outcome; each accepted delegate ke
   expectInterrupted(durable.get("resume-unreached"));
   expect(durable.get("resume-reached")?.delivery).toMatchObject({ status: "delivered" });
   expect(durable.get("resume-unreached")?.delivery).toMatchObject({ status: "delivered" });
-  // On its resume turn the root reads each delegate's own outcome.
+  // On its next turn the parent reads each delegate's own outcome.
   const snapshot = await createSubagentsTool({ agentSessionKey: parent }).execute("wait", {
     action: "wait",
     runIds: ["resume-reached", "resume-unreached"],
@@ -415,7 +417,7 @@ it("3: activation settles an earlier process's delegate before the sweeper, so i
   });
   expect(noticeRunIds()).toContain("swept-plain");
   // ...but the delegate keeps the receipt activation wrote, and its requester gets exactly that
-  // one outcome beside the root's one resume input: never the sweeper's second.
+  // one outcome: never the sweeper's second.
   expectInterrupted(durable.get("swept-delegate"));
   expect(durable.get("swept-delegate")?.execution.outcome).toMatchObject({
     error: "subagent run interrupted: the Gateway restarted before it ended",
@@ -434,12 +436,9 @@ it("3: activation settles an earlier process's delegate before the sweeper, so i
       text: childOutcomeText("swept-delegate", restartInterruptedStatus),
     },
   ]);
-  expect(messages.filter(({ source }) => source === "restart")).toEqual([
-    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
-  ]);
+  expect(messages.filter(({ source }) => source === "restart")).toEqual([]);
   // Every child is accounted for once.
   expect(messages.map(({ source }) => source)).toEqual([
-    "restart",
     "outcome:swept-reached",
     "outcome:swept-delegate",
     "outcome:swept-plain",
@@ -487,8 +486,7 @@ it.each(RETURN_MODES)(
     await restartGateway();
     await resumeRoots();
 
-    // Each delegate's outcome travels its own return route, once; the root's resume input stays
-    // the root's.
+    // Each delegate's outcome travels its own return route, once.
     const returned = (runId: string, status: (runId: string) => string) => [
       {
         sessionKey: recipient,
@@ -502,7 +500,6 @@ it.each(RETURN_MODES)(
         : []),
     ];
     expect(messages).toEqual([
-      { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
       ...returned(`${mode}-reached`, gracefulStopStatus),
       ...returned(`${mode}-unreached`, restartInterruptedStatus),
     ]);
@@ -966,8 +963,18 @@ it("7: a later session at an unbound outcome's requester key is not its requeste
     },
     { original: runSubagentStateWorkerOperation },
   );
+  const sweepWarning = vi.spyOn(subagentRegistryLog, "warn");
   try {
-    await expect(testing.sweepOnceForTests()).rejects.toThrow("injected expiry deletion refusal");
+    await testing.sweepOnceForTests();
+    expect(sweepWarning).toHaveBeenCalledWith(
+      "subagent sweep skipped a run; retrying next sweep",
+      expect.objectContaining({
+        runId: delegate.runId,
+        error: expect.objectContaining({
+          cause: expect.objectContaining({ message: "injected expiry deletion refusal" }),
+        }),
+      }),
+    );
     expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
   } finally {
     worker.mockRestore();
@@ -1089,6 +1096,7 @@ it("7: a delegate whose delivery already failed for good keeps that outcome: no 
   const child = await addRunningChild(delegate.runId, {
     childSessionKey: delegate.childSessionKey,
     endedReason: "subagent-error",
+    cleanupCompletedAt: endedAt,
     completion: { required: true, resultText: null, capturedAt: endedAt },
     delivery: { status: "failed", lastError: "requester unreachable" },
     execution: {
@@ -1098,6 +1106,9 @@ it("7: a delegate whose delivery already failed for good keeps that outcome: no 
       lifecycleGeneration: getAgentEventLifecycleGeneration(),
       outcome: { status: "error", error: "Gateway stopped" },
     },
+  });
+  expect(loadSubagentRegistryFromSqlite().get(delegate.runId)?.delivery).toMatchObject({
+    status: "failed",
   });
   await removeChildSession(child);
   const messages = recordRequesterMessages();
