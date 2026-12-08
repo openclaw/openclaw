@@ -17,7 +17,6 @@ function isOwnExtensionStorageOrigin(value) {
   }
   try {
     const url = new URL(value);
-    // Chromium's Storage origin parser unwraps these schemes once.
     return (
       (url.protocol === "blob:" || url.protocol === "filesystem:") &&
       isOwnExtensionUrl(url.href.slice(url.protocol.length))
@@ -27,7 +26,6 @@ function isOwnExtensionStorageOrigin(value) {
   }
 }
 
-/** Keep remote commands from disabling the extension's resource boundary. */
 export function assertExtensionOriginCommand(method, params) {
   if (method === "Network.setBypassServiceWorker" && params?.bypass === true) {
     throw new Error(
@@ -52,14 +50,11 @@ export function assertExtensionOriginCommand(method, params) {
   }
 }
 
-/** Serve privileged extension documents only after their native debugger retires. */
 export function registerExtensionOriginBarrier({ debuggerOwner }) {
   globalThis.addEventListener("fetch", (event) => {
     if (!isOwnExtensionUrl(event.request.url) || event.request.mode !== "navigate") {
       return;
     }
-    // A frame could be reattached through its ordinary parent after a detach.
-    // Extension UI is top-level; ordinary web frames and resources are unaffected.
     if (event.request.destination !== "document") {
       event.respondWith(Response.error());
       return;

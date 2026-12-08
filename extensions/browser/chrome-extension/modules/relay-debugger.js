@@ -96,9 +96,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   }
 
   async function detachForExtensionNavigation() {
-    // Chrome publishes pendingUrl before dispatching a navigation's fetch event.
-    // The policy's ordinary-document checks also prevent a new acquisition while
-    // this privileged navigation is pending.
     const tabs = await chrome.tabs.query({});
     const tabIds = new Set(
       tabs
@@ -110,8 +107,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       if (!target.attached || !tabIds.has(target.tabId) || attachments.has(target.tabId)) {
         continue;
       }
-      // A stopped MV3 worker can leave a native acquisition without JS state.
-      // Use the same exact-target cleanup receipt as inherited startup cleanup.
       attachments.set(target.tabId, {
         tabId: target.tabId,
         targetId: target.id,
@@ -143,8 +138,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
     chrome.debugger.onEvent.addListener(attached);
     let discovering = false;
     try {
-      // A root Page tree excludes out-of-process frames. Briefly discover each
-      // related iframe before handing the physical Target domain to the Gateway.
       for (const sessionId of sessions) {
         const target = sessionId ? { tabId, sessionId } : root;
         const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree", {});
@@ -268,7 +261,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
             throw new Error("Debugger target identity unavailable");
           }
           record.targetId = targetId;
-          // Existing documents can predate this worker/version's resource barrier.
           await assertNoExtensionFrames(tabId);
         }
         await policy.requireTab(tabId, epoch);
