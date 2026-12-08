@@ -15,6 +15,7 @@ import { assertLegacyGatewayStoppedForMaintenance } from "../infra/gateway-lock-
 import { GatewayLockNamespaceError } from "../infra/gateway-lock-payload.js";
 import { GatewayLockError, readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
@@ -567,8 +568,16 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                 });
             observationSignal.throwIfAborted();
             assertCallerCurrent?.();
-            if (admitted) {
-              await readAdmission(admitted.assertCurrent);
+            try {
+              admitted?.assertCurrent();
+            } catch (admissionError) {
+              if (
+                !repairMode.updateInProgress ||
+                !(admissionError instanceof StateDatabaseOfflineMaintenanceError)
+              ) {
+                authorityRefused = true;
+              }
+              throw admissionError;
             }
             if (
               !inspection.running ||

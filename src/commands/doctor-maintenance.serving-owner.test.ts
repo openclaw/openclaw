@@ -14,6 +14,7 @@ import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-c
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService, mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -29,6 +30,8 @@ import {
 import { acquireOpenClawStateLeaseInTransaction } from "../state/openclaw-state-lease-store.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as updateAdmission from "./doctor-maintenance-admission.js";
+import * as inspection from "./doctor-maintenance-inspection.js";
 import * as staleService from "./doctor-maintenance-stale-service.js";
 import { beginDoctorRepair } from "./doctor-maintenance.admission.test-support.js";
 import { useDoctorMaintenanceRuntimeDirectory } from "./doctor-maintenance.test-support.js";
@@ -73,6 +76,7 @@ it.each([
   "cancelled",
   "selected-source",
   "process-exited",
+  "startup-deadline",
 ] as const)("observes the serving Gateway off thread before a service stop: %s", async (kind) => {
   const servingProcess =
     kind === "process-exited"
@@ -87,7 +91,11 @@ it.each([
       { layout: "home", scenario: "minimal", label: "doctor-serving-owner" },
       async (state) => {
         mockSystemAccountHome();
-        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+        const startupDeadline = kind === "startup-deadline";
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", startupDeadline ? "1" : undefined);
+        if (startupDeadline) {
+          tty.set(true);
+        }
         vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
         vi.stubEnv("OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION", undefined);
         const databasePath = state.statePath("state", "openclaw.sqlite");
@@ -185,10 +193,36 @@ it.each([
               },
             );
           }
+          if (startupDeadline) {
+            const hold = new StateDatabaseOfflineMaintenanceError(
+              databasePath,
+              "startup maintenance",
+              servingPid,
+              true,
+            );
+            vi.spyOn(inspection, "readDoctorGatewayOwnerLease").mockRejectedValueOnce(hold);
+            vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+              createMockGatewayService({
+                readRuntime: async () => ({ status: "running", pid: servingPid }),
+              }),
+            );
+            const resolveAdmission = updateAdmission.resolveDoctorUpdateAdmission;
+            vi.spyOn(updateAdmission, "resolveDoctorUpdateAdmission").mockImplementationOnce(
+              (...args) => {
+                const admitted = resolveAdmission(...args);
+                vi.spyOn(admitted, "assertCurrent").mockImplementationOnce(() => {
+                  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 86_400_000);
+                  throw hold;
+                });
+                return admitted;
+              },
+            );
+          }
           const operation = withCommandProcessScope(
             () =>
               beginDoctorRepair({
                 root: state.root,
+                options: { repair: true, nonInteractive: !startupDeadline },
                 assertCurrent: () => {
                   if (!authorized) {
                     throw refused;
@@ -219,13 +253,15 @@ it.each([
               resume.resolve();
             }
             await expect(operation).rejects.toThrow(
-              live
-                ? reachedStop.message
-                : kind === "revoked" || kind === "cancelled"
-                  ? refused.message
-                  : kind === "missing"
-                    ? "Gateway lock owner identity could not be verified"
-                    : "OpenClaw state database is busy",
+              startupDeadline
+                ? "Timed out checking the Gateway service during startup maintenance"
+                : live
+                  ? reachedStop.message
+                  : kind === "revoked" || kind === "cancelled"
+                    ? refused.message
+                    : kind === "missing"
+                      ? "Gateway lock owner identity could not be verified"
+                      : "OpenClaw state database is busy",
             );
           } finally {
             resume.resolve();
