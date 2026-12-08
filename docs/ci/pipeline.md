@@ -519,15 +519,18 @@ test partitions with coverage. `macos-swift (packages)` independently runs the
 OpenClawKit Talk-trait opt-out build, OpenClawKit tests, and Swabble tests. These
 separate package graphs previously ran before the app build in one job; a hosted
 baseline spent 7m57s on them in a 21m48s job. Separating them gives app compilation
-and tests their own 30-minute budget without removing coverage or increasing
-test-process parallelism.
+and tests their own budget without removing coverage or increasing
+test-process parallelism. Current app tests have 40 minutes so a cold build can
+finish the complete test partitions. Trusted pushes and scheduled runs can then
+save reusable products. Independent package jobs and historical app targets retain
+30 minutes.
 
 Package tests and full-validation release compilation start after preflight and do not
 consume the Linux runtime artifact. The release phase shares the independent package
 matrix and its two-worker cap. It no longer waits for Linux build verification;
 all native suites and total job counts are unchanged.
 App tests wait for `build-artifacts` before allocating their macOS runner, so Linux
-runner queueing cannot consume the native test job's 30-minute budget. They download
+runner queueing cannot consume the native test job's budget. They download
 the producer's artifact by its output ID and verify the selected checkout SHA before
 execution. Failed-job reruns retain the successful producer's artifact output.
 The aggregate CI gate still requires the Linux checks and both native phases.
@@ -542,7 +545,8 @@ No host `node_modules` are transferred. The Mac still installs its own dependenc
 and performs native runtime staging, verification, and recovery tests; only the
 duplicate source build is omitted. Older selected sources retain that build.
 Only this full-tier test phase has a 75-minute budget for preparation, staging,
-and native composition; ordinary tests and independent packages retain 30 minutes.
+and native composition; ordinary current-target tests have 40 minutes, while
+independent packages and historical targets retain 30 minutes.
 The proof does not sign or publish an app.
 
 App tests run in three sequential launcher invocations: the default-profile suite,
@@ -572,7 +576,7 @@ Blacksmith registrations. Compare complete hosted timings, including queue and
 setup time, before treating the removed serial work as an observed speedup.
 
 The Xcode 27 rollout preserves the existing hosted placement, job counts,
-30-minute phase budgets, coverage, and Swift 6.3 source-language minimum.
+coverage, and Swift 6.3 source-language minimum.
 Native builds/tests and complete job timings must qualify the new toolchain;
 the earlier package-split measurement does not establish its performance.
 

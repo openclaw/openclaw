@@ -3233,7 +3233,7 @@ describe("ci workflow guards", () => {
       for (const phase of phases) {
         expect(
           evaluateWorkflowExpression(job["timeout-minutes"], { ...context, matrix: { phase } }),
-        ).toBe(full && !historical && phase === "tests" ? 75 : 30);
+        ).toBe(!historical && phase === "tests" ? (full ? 75 : 40) : 30);
       }
 
       expect(selectedPhases("Swabble tests")).toEqual(historical ? [] : ["packages"]);
