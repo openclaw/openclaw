@@ -3,6 +3,7 @@ import { listAgentIds } from "../agents/agent-scope.js";
 import { listSubagentSessionListRunsForControllers } from "../agents/subagents/registry/subagent-registry-read.js";
 import { readResolvedSessionEntriesInWorker } from "../config/sessions/session-accessor.entry.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
+import { readSessionEntryListing } from "../config/sessions/session-entry-read-pages.js";
 import {
   withSessionEntriesFromStoresInWorker,
   withSessionStoreReaderInWorker,
@@ -257,18 +258,15 @@ async function prepareGatewaySessionStoreReadInWorker(
             }
             return withSessionStoreReaderInWorker(
               { agentId: read.agentId ?? agentId, storePath: read.storePath, env: inventory.env },
-              async ({ reader, database, continuation, assertCurrent: assertSourceCurrent }) => {
-                const result = await reader.readEntries(
-                  {
-                    agentId: database.agentId,
-                    storePath: database.path,
-                    env: database.env,
-                    projection: read.options.projection === "list" ? "list" : "full",
-                    sessionKeys: read.options.exactKeys,
-                  },
-                  continuation,
-                );
-                assertSourceCurrent();
+              async (source) => {
+                const { database } = source;
+                const result = await readSessionEntryListing(source, {
+                  agentId: database.agentId,
+                  storePath: database.path,
+                  env: database.env,
+                  projection: read.options.projection === "list" ? "list" : "full",
+                  sessionKeys: read.options.exactKeys,
+                });
                 read.result = createGatewaySessionStore(result.entries);
                 read.readSource = { agentId: database.agentId, path: database.path };
                 read.capturedReadSource = result.source;

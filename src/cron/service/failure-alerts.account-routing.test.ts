@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -8,6 +9,8 @@ import {
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
+import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
+import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
 import type { DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -106,6 +109,50 @@ it.each<RoutingCase>([
       { delivery: { ...primaryDelivery, ...delivery }, failureAlert },
     ),
   ).toMatchObject(expected);
+});
+
+it("persists the account for the effective failure alert channel", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = { failureAlert: { channel: "telegram", to: "42" } };
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "alert-edit",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
+    } as const;
+    for (const [route, patch, accountId] of [
+      [{ channel: "telegram" }, { channel: "slack" }, undefined],
+      [{}, { channel: "telegram" }, "tg-ops"],
+      [{}, { channel: "slack" }, undefined],
+      [{ channel: "slack" }, { channel: null }, undefined],
+      [
+        { mode: "webhook", channel: "telegram", to: "https://example.com/alerts" },
+        { channel: "slack" },
+        "tg-ops",
+      ],
+      [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+      [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
+    ] as const) {
+      const job = await fixture.cron.add(
+        makeCronJob({ id: crypto.randomUUID(), failureAlert: { ...route, accountId: "tg-ops" } }),
+        { operatorSource },
+      );
+      const expected = { ...route, ...patch, channel: patch.channel ?? undefined, accountId };
+      const revision = resolveCronOperatorExecutionRevision({ ...job, failureAlert: expected });
+      await fixture.cron.update(
+        job.id,
+        { failureAlert: patch },
+        {
+          operatorSource,
+          operatorSourceExecutionRevision: revision,
+        },
+      );
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.failureAlert).toEqual(expected);
+      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
+    }
+  });
 });
 
 it("does not inherit the primary account for another channel", () => {

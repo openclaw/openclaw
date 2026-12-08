@@ -20,6 +20,7 @@ import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { clearRetargetedFailureAlertAccount, resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -315,7 +316,27 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+  const plan = await prepareCronJobMutation(
+    state,
+    source,
+    mutation,
+    mutationSnapshot,
+    (previousJob, nextJob) => {
+      if (
+        patch.failureAlert &&
+        nextJob.failureAlert &&
+        nextJob.failureAlert.accountId &&
+        clearRetargetedFailureAlertAccount(
+          nextJob.failureAlert,
+          patch.failureAlert,
+          resolveFailureAlert({ deps: state.deps }, previousJob),
+          resolveFailureAlert({ deps: state.deps }, nextJob),
+        )
+      ) {
+        mutation.patch = { ...patch, failureAlert: { ...patch.failureAlert, accountId: null } };
+      }
+    },
+  );
   const nextJob = plan.job;
   const previousJob = plan.previous.jobs.find((entry) => entry.id === id);
   if (!nextJob || !previousJob) {

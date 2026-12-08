@@ -1,25 +1,32 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { CliHistoryBoundary } from "../../config/sessions/cli-history-boundary.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
 import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
 import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
@@ -31,6 +38,7 @@ import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
 } from "./prepare.test-support.js";
+import { captureCliRunStartTime } from "./types.js";
 
 const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
   buildAnthropicCliBackend: () => CliBackendPlugin;
@@ -66,6 +74,9 @@ beforeEach(() => {
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {
             sent.push(input);
+            if (input.args.includes("missing-picture")) {
+              throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
+            }
             const sessionId = input.args.includes("--fork-session")
               ? "fork-successor"
               : nativeSessionId;
@@ -189,6 +200,93 @@ it("reuses the selected reply's prompt and context window only on its model", as
   } finally {
     await node.preparedBackend.cleanup?.();
   }
+});
+
+it("restores saved screenshots in fresh and retried plugin forks", async ({ onTestFinished }) => {
+  const { dir } = fixture.session;
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  setRuntimeConfigSnapshot({});
+  const manager = SessionManager.inMemory(dir);
+  const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+  const saved = await saveMediaBuffer(png, "image/png");
+  const append = (text: string, id: string) => {
+    const message = {
+      ...makeUserMessage(text, 1),
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    return manager.appendMessageAsync(message);
+  };
+  const blue = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
+  await append("Discarded caption", saved.id);
+  await append(
+    "x".repeat(16_000) + "Partial caption",
+    (await saveMediaBuffer(blue, "image/png")).id,
+  );
+  await append("Missing callout", "missing.png");
+  await manager.appendMessageAsync(makeUserMessage("Earlier text only.", 0));
+  await append("", saved.id);
+  const sessionId = manager.getSessionId();
+  const prepare = async (
+    cliHistoryBoundary?: CliHistoryBoundary,
+    overrides?: Parameters<typeof fixture.prepare>[0],
+  ) => {
+    const context = await fixture.prepare({
+      provider: "claude-cli",
+      model: "opus",
+      cliToolAvailability: { native: [], openClaw: [] },
+      sessionManager: manager,
+      cliForkHistorySource: { sessionId, cliHistoryBoundary },
+      ...overrides,
+    });
+    onTestFinished(() => context.preparedBackend.cleanup?.());
+    return context;
+  };
+  const selected = await prepare();
+  expect(selected.forkImages).toEqual([
+    { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+  ]);
+  expect(selected.openClawHistoryPrompt).toMatch(
+    /User: Earlier text only\.[\s\S]*User: \[Image attachment\]/u,
+  );
+  await expect(
+    prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
+  ).rejects.toThrow("The current Claude account cannot read the selected conversation.");
+
+  const recover = async (boundary?: CliHistoryBoundary) => {
+    const context = await prepare(boundary, {
+      controlOperation: "fork",
+      sessionKey: "agent:main:fork",
+      cliSessionBinding: { sessionId: nativeSessionId, resumeCheckpointId: "missing-picture" },
+      forkCliSessionOnResume: true,
+      cliSessionResumeAt: "missing-picture",
+    });
+    return runPreparedCliAgent({
+      ...context,
+      ...captureCliRunStartTime(),
+      contextWindowInfo: { tokens: 32_000, source: "modelsConfig" },
+    });
+  };
+  await recover();
+  const retry = sent.at(-1);
+  expect(retry?.promptContext?.forkInputImages?.map((image) => image.data)).toEqual([
+    blue.toString("base64"),
+    png.toString("base64"),
+  ]);
+  expect(retry?.prompt.includes("Discarded caption")).toBe(false);
+  expect(retry?.prompt).toMatch(
+    /Partial caption\n\[Screenshot 2\][\s\S]*Missing callout\n\[Screenshot 3\][\s\S]*\[Screenshot 4\]/,
+  );
+  expect(retry?.promptContext?.appendContext).toContain("Attached screenshots in order: 2, 4.");
+  await expect(recover({ sessionId, version: 1, state: "mixed" })).rejects.toThrow(
+    "current Claude account cannot read",
+  );
+  expect(sent.map((input) => input.useResume)).toEqual([true, false, true]);
+
+  await fs.promises.unlink(saved.path);
+  expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
 });
 
 it.each([

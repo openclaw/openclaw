@@ -150,10 +150,9 @@ const enChatSession = {
       morePaths: "+{count} more paths",
       stagedResult: "Staged cloud result",
       eventSender: "Cloud workspace",
-      eventTitleOne: "Cloud result applied with 1 conflict",
-      eventTitleMany: "Cloud result applied with {count} conflicts",
-      eventDescription:
-        "Local versions were kept for these paths; other cloud changes were applied.",
+      eventTitleOne: "1 cloud workspace conflict",
+      eventTitleMany: "{count} cloud workspace conflicts",
+      eventDescription: "OpenClaw kept the local versions where changes conflicted.",
     },
     skillLearned: {},
     asyncQuestions: {

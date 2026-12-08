@@ -143,6 +143,9 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
       ...(client?.internal?.operatorRunAuthority ||
       (client?.connId && !client.internal?.syntheticClient && !callerScope)
         ? {
+            ...(p.mode === "next-heartbeat" && !sessionKey && !callerScope
+              ? { createIfMissing: true as const }
+              : {}),
             captureWakeTarget: async (targetAgentId, targetSessionKey) => {
               const requester = await captureManualWakeRequester({
                 client,

@@ -49,7 +49,10 @@ export type TranscriptSearchQuery = {
   ) => boolean;
 };
 
-export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
+export function compileTranscriptSearch(
+  query: string,
+  readSessionTitle?: (sessionKey: string, href: string) => string | undefined,
+): TranscriptSearchQuery {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const literal = normalizedQuery && phraseQueryPattern(query);
   if (!literal) {
@@ -65,6 +68,12 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
     literal.flags,
   );
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
+  const visibleMatches = ({ texts, sessionLinks }: ReturnType<typeof markdownVisibleTexts>) =>
+    texts.some(phraseMatches) ||
+    sessionLinks.some(({ key, href }) => {
+      const title = readSessionTitle?.(key, href);
+      return title !== undefined && phraseMatches(title.normalize("NFC"));
+    });
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
@@ -96,23 +105,27 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
       return (
         sourceMatches(markdown) ||
-        markdownVisibleTexts(expansion, markdown, {
-          mode: "document",
-          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-          assistant: role === "assistant",
-          userSkillCommands: role === "user" ? skillCommands : undefined,
-        }).some(phraseMatches)
+        visibleMatches(
+          markdownVisibleTexts(expansion, markdown, {
+            mode: "document",
+            prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+            assistant: role === "assistant",
+            userSkillCommands: role === "user" ? skillCommands : undefined,
+          }),
+        )
       );
     }
     if (sourceMatches(extractTextCached(message))) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
-    return markdownVisibleTexts(message, prepared.displayMarkdown, {
-      prepared,
-      assistant: prepared.normalizedMessage.role === "assistant",
-      userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
-    }).some(phraseMatches);
+    return visibleMatches(
+      markdownVisibleTexts(message, prepared.displayMarkdown, {
+        prepared,
+        assistant: prepared.normalizedMessage.role === "assistant",
+        userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
+      }),
+    );
   };
   return {
     query,

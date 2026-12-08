@@ -54,11 +54,14 @@ it("localizes native authentication failures", async () => {
   expect(translate).toHaveBeenCalledWith("runtimeErrors.nativeUnavailable", undefined);
 });
 
-it("localizes notification permission failures without translating the protocol status", async () => {
+it.for([
+  ["denied", "notificationErrors.permissionDenied", undefined],
+  ["default", "notificationErrors.permission", { permission: "default" }],
+] as const)("localizes notification permission failure %s", async ([permission, key, values]) => {
   const translate = vi.spyOn(i18n, "t").mockReturnValue("localized notification failure");
-  vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue("denied") });
+  vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
   await expect(subscribeToWebPush({ request: vi.fn() }, () => {})).rejects.toThrow(
     "localized notification failure",
   );
-  expect(translate).toHaveBeenCalledWith("notificationErrors.permission", { permission: "denied" });
+  expect(translate).toHaveBeenCalledWith(key, values);
 });

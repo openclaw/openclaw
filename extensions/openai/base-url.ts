@@ -32,11 +32,11 @@ export function resolveConfiguredOpenAIImageBaseUrl(
     provider?.models?.find(
       (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
     );
-  return (
+  const baseUrl =
     (entry && entry.baseUrl?.trim()) ||
     normalizeOptionalString(provider?.baseUrl) ||
-    OPENAI_API_BASE_URL
-  );
+    OPENAI_API_BASE_URL;
+  return isOpenAIApiBaseUrl(baseUrl) ? OPENAI_API_BASE_URL : baseUrl;
 }
 
 type OpenAIEndpointKind = "unresolved" | "platform" | "chatgpt" | "custom" | "invalid";

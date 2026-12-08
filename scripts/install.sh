@@ -3389,6 +3389,19 @@ gateway_service_refresh_plan() {
         status_runtime="$BUN_PATH"
     fi
     gateway_service_status_json "$claw" | "$status_runtime" -e '
+function unloadedLaunchAgentPlan(service) {
+  try {
+    const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
+    const overrides = require("node:child_process").execFileSync(
+      "launchctl", ["print-disabled", "gui/" + process.getuid()],
+      {encoding: "utf8", timeout: Number(process.argv[3]) * 1000});
+    const entry = overrides.split("\n").map(line => line.trim()).find(line => line.startsWith(label));
+    const policy = entry?.slice(label.length).trim();
+    if (policy === "=> disabled" || policy === "=> true") return "disabled";
+    if (!entry || policy === "=> enabled" || policy === "=> false") return "load";
+  } catch {}
+  return "policy-unknown";
+}
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
@@ -3396,8 +3409,9 @@ try {
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   const before = service?.layout?.packageRootReal === process.argv[2] && !service?.installationDrift ? process.argv[1] : "";
-  if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") console.log("load");
-  else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
+    console.log(unloadedLaunchAgentPlan(service));
+  } else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
   else if (verifyDisabled) console.log("verify");
   else if (before === "stopped" && service.runtime?.status === "stopped" && service.command && require("fs").existsSync(service.layout.entrypointReal ?? "")) console.log("stopped");
@@ -3408,7 +3422,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${gateway_before_install:-}" "${gateway_install_root:-}"
+' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
 }
 
 resume_macos_gateway() {
@@ -3551,7 +3565,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif [[ -n "$NPM_GATEWAY_RELEASE" ]] || {
+    elif [[ -n "$NPM_GATEWAY_RELEASE" && "$mode" != disabled ]] || {
         if [[ -z "$mode" ]]; then read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown; fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
@@ -4348,7 +4362,14 @@ main() {
         if [[ -n "$claw" ]]; then
             read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown
         fi
-        if [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then verify_mode=resume; fi
+        if [[ "$mode" == policy-unknown ]]; then
+            ui_error "OpenClaw is installed. The Gateway was left stopped because its startup setting could not be checked."
+            return 1
+        elif [[ "$mode" == disabled ]]; then
+            verify_mode=disabled
+        elif [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then
+            verify_mode=resume
+        fi
         if [[ "$mode" == load ]]; then
             resume_macos_gateway "$claw" unloaded || return 1
         elif [[ "$mode" == resume ]]; then

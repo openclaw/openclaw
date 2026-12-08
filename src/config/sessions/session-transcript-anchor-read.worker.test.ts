@@ -236,13 +236,21 @@ it("reads only bounded anchor fields from a compressed reply tail", async ({ sco
   expect(compressed.count).toBe(2);
 
   let largestPayloadFunctionResultBytes = 0;
+  let payloadFieldCalls = 0;
   const registerFunction = nativeDatabase.function.bind(nativeDatabase);
   nativeDatabase.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
     registerFunction(name, { ...options, varargs: true }, (...args: unknown[]) => {
       const value = fn(...args);
       if (
+        name === "openclaw_transcript_payload_field" ||
+        name === "openclaw_transcript_payload_fields"
+      ) {
+        payloadFieldCalls += 1;
+      }
+      if (
         (name === "openclaw_transcript_payload_decode" ||
-          name === "openclaw_transcript_payload_field") &&
+          name === "openclaw_transcript_payload_field" ||
+          name === "openclaw_transcript_payload_fields") &&
         typeof value === "string"
       ) {
         largestPayloadFunctionResultBytes = Math.max(
@@ -261,6 +269,7 @@ it("reads only bounded anchor fields from a compressed reply tail", async ({ sco
       { entryId: "large-followup", role: "assistant" },
     ],
   });
+  expect(payloadFieldCalls).toBe(2);
   expect(largestPayloadFunctionResultBytes).toBeLessThan(1_024);
 });
 
