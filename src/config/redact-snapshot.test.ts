@@ -204,6 +204,52 @@ describe("redactConfigSnapshot", () => {
 });
 
 describe("generated redaction hints", () => {
+  it("redacts and restores skill, sandbox, hook, and exec provider env values", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const env = {
+      IMGFLIP_PASS: "plainpw-skill-7731",
+      REFERENCE: "${REDACTION_TEST_REFERENCE}",
+      EMPTY: "",
+    };
+    const config: OpenClawConfig = {
+      skills: { entries: { "meme-maker": { enabled: true, env } } },
+      agents: {
+        defaults: { sandbox: { docker: { env } } },
+        entries: { main: { sandbox: { docker: { env } } } },
+      },
+      hooks: { internal: { entries: { example: { env, passthrough: "keep-me" } } } },
+      secrets: { providers: { example: { source: "exec", command: "/bin/example", env } } },
+    };
+    const redactedEnv = { ...env, IMGFLIP_PASS: REDACTED_SENTINEL };
+    const redacted = {
+      skills: { entries: { "meme-maker": { enabled: true, env: redactedEnv } } },
+      agents: {
+        defaults: { sandbox: { docker: { env: redactedEnv } } },
+        entries: { main: { sandbox: { docker: { env: redactedEnv } } } },
+      },
+      hooks: { internal: { entries: { example: { env: redactedEnv, passthrough: "keep-me" } } } },
+      secrets: {
+        providers: {
+          example: { source: REDACTED_SENTINEL, command: REDACTED_SENTINEL, env: redactedEnv },
+        },
+      },
+    };
+
+    const result = redactConfigSnapshot(makeSnapshot(config), hints);
+    expectProjections(result, redacted);
+    expect(result.raw).toBe(JSON.stringify(redacted));
+    expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+    const incoming = {
+      ...result.config,
+      skills: { entries: { "meme-maker": { enabled: false, env: redactedEnv } } },
+    };
+    const restored = restoreRedactedValues(incoming, config, hints);
+    expect(restored).toEqual({
+      ...config,
+      skills: { entries: { "meme-maker": { enabled: false, env } } },
+    });
+  });
+
   it("preserves account SecretRef identity via generated channel metadata hints", () => {
     const hints = buildConfigSchemaCore().uiHints;
     expect(hints["channels.matrix.accounts.*.password"]?.sensitive).toBe(true);

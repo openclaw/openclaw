@@ -129,7 +129,7 @@ export const SkillEntrySchema = z.strictObject({
   /** Optional secret made available to the skill runtime through skill env handling. */
   apiKey: SecretInputSchema.optional().register(sensitive),
   /** Plain environment overrides applied when the skill runs. */
-  env: z.record(z.string(), z.string()).optional(),
+  env: z.record(z.string(), z.string().register(sensitive)).optional(),
   /** Skill-specific structured config consumed by the skill runtime. */
   config: z.record(z.string(), z.unknown()).optional(),
 });
