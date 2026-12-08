@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveCronStyleNow } from "../agents/current-time.js";
 import type { ScheduledSessionAutomation } from "../auto-reply/reply/session-event-contract.js";
 import {
@@ -7,8 +6,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { findTranscriptEvent } from "../config/sessions/session-accessor.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { isSessionRunFailureCurrent } from "../config/sessions/session-transcript-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 /** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
@@ -135,29 +133,20 @@ export async function runCronSessionTurn(
     });
     assertCurrent();
     if (isChatRetryJob(job)) {
-      const target = {
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        sessionId: expectedTarget.sessionId,
-        storePath: expectedTarget.storePath,
-      };
-      const entry = await readSessionEntryReadOnlyInWorker(target, assertCurrent);
-      // Inspect one newest persisted record, including internal and display-only events.
-      // Pending input not yet transcribed, or activity after this check, keeps normal queue semantics.
-      const latest = asOptionalRecord(
-        (await findTranscriptEvent(target, { kind: "latest" }, params.abortSignal))?.event,
-      );
-      assertCurrent();
-      const failedRunId = job.declarationKey!.slice("chat-retry:".length);
-      if (
-        entry?.abortedLastRun ||
-        (job.sourceConversation &&
-          (job.sourceConversation.sessionId !== expectedTarget.sessionId ||
-            job.sourceConversation.lifecycleRevision !== expectedTarget.lifecycleRevision)) ||
-        latest?.type !== "custom_message" ||
-        latest.customType !== "run-failed-before-reply" ||
-        asOptionalRecord(latest.details)?.runId !== failedRunId
-      ) {
+      const current = await isSessionRunFailureCurrent({
+        target: {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: expectedTarget.sessionId,
+          storePath: expectedTarget.storePath,
+        },
+        lifecycleRevision: expectedTarget.lifecycleRevision,
+        source: job.sourceConversation,
+        runId: job.declarationKey!.slice("chat-retry:".length),
+        signal: params.abortSignal,
+        assertCurrent,
+      });
+      if (!current) {
         return {
           status: "skipped",
           error: "Scheduled continuation superseded by chat activity or Stop.",

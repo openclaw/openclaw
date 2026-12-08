@@ -1,4 +1,5 @@
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptEventMatch } from "../../sessions/transcript-visible-record.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -12,6 +13,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import { readRestoredSessionTranscriptInWorker } from "./session-cold-storage-read.js";
+import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import type { SessionTranscriptMatchCaller } from "./session-history-read.types.js";
 import { isSessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -75,4 +77,29 @@ export async function findTranscriptEvent(
       assertCurrent();
     }
   });
+}
+
+export async function isSessionRunFailureCurrent(params: {
+  target: SessionTranscriptReadScope;
+  lifecycleRevision?: string;
+  source?: { sessionId: string; lifecycleRevision?: string };
+  runId: string;
+  signal?: AbortSignal;
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  const { target, source } = params;
+  const entry = await readSessionEntryReadOnlyInWorker(target, params.assertCurrent);
+  const latest = asOptionalRecord(
+    (await findTranscriptEvent(target, { kind: "latest" }, params.signal))?.event,
+  );
+  params.assertCurrent();
+  return (
+    !entry?.abortedLastRun &&
+    (!source ||
+      (source.sessionId === target.sessionId &&
+        source.lifecycleRevision === params.lifecycleRevision)) &&
+    latest?.type === "custom_message" &&
+    latest.customType === "run-failed-before-reply" &&
+    asOptionalRecord(latest.details)?.runId === params.runId
+  );
 }
