@@ -1477,6 +1477,9 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity)
       : undefined;
+    if (params.cliForkHistorySource && !cliHistoryAdmission?.replaysHistory) {
+      throw new Error("The current Claude account cannot read the selected conversation.");
+    }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is
     // the session transcript, and its raw-reseed opt-in still decides delivery.
