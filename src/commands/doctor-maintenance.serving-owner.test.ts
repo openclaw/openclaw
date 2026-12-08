@@ -8,6 +8,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promis
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
 import * as gatewayService from "../daemon/service.js";
@@ -16,7 +17,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
@@ -256,6 +257,7 @@ it.for([
   { update: true, managed: true, interactive: true },
   { update: true, managed: false, interactive: false },
   { update: false, managed: true, interactive: false },
+  { update: true, managed: true, interactive: false, interrupt: true },
 ])(
   "admits repair after startup maintenance only for its updating Gateway: %j",
   async (mode, { signal }) => {
@@ -308,8 +310,17 @@ it.for([
           "./doctor-maintenance-stale-service.js",
         );
         vi.spyOn(staleService, "inspectStaleDoctorGateway").mockImplementationOnce(
-          actual.inspectStaleDoctorGateway,
+          async (params) => {
+            const stale = await actual.inspectStaleDoctorGateway(params);
+            if (mode.interactive) {
+              await changeLease("acquire");
+            }
+            return stale;
+          },
         );
+        const interrupt = "interrupt" in mode && mode.interrupt === true;
+        let nativeReadCancelled = false;
+        let drained: Promise<unknown> | undefined;
         let stopped = false;
         const reachedStop = new Error("normal service stop reached after maintenance");
         boundary.stop.mockReset().mockImplementation(async (params) => {
@@ -339,8 +350,16 @@ it.for([
               await changeLease("acquire");
               return null;
             },
-            readRuntime: async () => {
+            readRuntime: async (_env, opts) => {
               expect(fs.readFileSync(databasePath)).toEqual(before);
+              if (interrupt) {
+                drained = waitForSignalExitBarriers(undefined, "startup inspection").catch(
+                  (error: unknown) => error,
+                );
+                nativeReadCancelled = resolveCommandProcessSignal()?.aborted === true;
+              } else if (mode.managed && !mode.interactive) {
+                expect(opts?.timeoutMs).toBeLessThanOrEqual(30_000);
+              }
               if (mode.managed) {
                 await changeLease("release");
               }
@@ -357,14 +376,23 @@ it.for([
             beginDoctorRepair({
               root: state.root,
               options: { repair: true, nonInteractive: !mode.interactive },
+              serviceInspectionDeadlineAtMs: Date.now() + 30_000,
             }),
           ).rejects.toThrow(
-            mode.update && mode.managed ? reachedStop.message : "undergoing offline maintenance",
+            interrupt
+              ? "Doctor interrupted"
+              : mode.update && mode.managed
+                ? reachedStop.message
+                : "undergoing offline maintenance",
           );
-          expect(stopped).toBe(mode.update && mode.managed);
+          expect(stopped).toBe(mode.update && mode.managed && !interrupt);
+          if (interrupt) {
+            expect(nativeReadCancelled).toBe(true);
+          }
         } finally {
           await stopChildProcess(holder, 1_000, { force: true });
           await closed;
+          await drained;
         }
       },
     );

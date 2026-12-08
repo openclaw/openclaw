@@ -496,14 +496,21 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         // An offline service is not proof that no update owns it: the package updater
         // replaces the live tree after its stop, outside the service operation lock.
+        const observationSignal = resolveCommandProcessSignal(exit.signal) ?? exit.signal;
+        const readDuringStartup = async <T>(read: () => T | Promise<T>): Promise<T> => {
+          if (!repairMode.updateInProgress) {
+            return await read();
+          }
+          const { readServiceStartupState } =
+            await import("../cli/daemon-cli/service-start-maintenance.js");
+          return await readServiceStartupState(read, "repair", undefined, {
+            signal: observationSignal,
+            remainingMs: remainingServiceInspectionMs,
+          });
+        };
         const readAdmission = async <T>(read: () => T): Promise<T> => {
           try {
-            if (repairMode.updateInProgress) {
-              const { readServiceStartupState } =
-                await import("../cli/daemon-cli/service-start-maintenance.js");
-              return await readServiceStartupState(read, "repair");
-            }
-            return read();
+            return await readDuringStartup(read);
           } catch (error) {
             authorityRefused = true;
             throw error;
@@ -542,37 +549,41 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             { kind: "data-at-risk", reason: "gateway-state-unverified" },
           );
         }
-        try {
-          await state.acquire(assertDeadline);
-        } catch (error) {
-          if (hasCommandProcessCleanupError(error)) {
-            throw error;
+        const refusal = await readDuringStartup(async () => {
+          try {
+            await state.acquire(assertDeadline);
+          } catch (error) {
+            if (state.owner || hasCommandProcessCleanupError(error)) {
+              return { error };
+            }
+            // A running managed Gateway legitimately owns this state until its
+            // service is stopped. Any other holder is knowable before that mutation.
+            const servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
+            const legacyGatewayLock = servingOwner
+              ? undefined
+              : await readActiveGatewayLockIdentity({
+                  env: inspection.serviceEnv ?? env,
+                  requireInspection: true,
+                });
+            observationSignal.throwIfAborted();
+            assertCallerCurrent?.();
+            if (admitted) {
+              await readAdmission(admitted.assertCurrent);
+            }
+            if (
+              !inspection.running ||
+              !(
+                (servingOwner?.state === "live" && servingOwner.mode === "supervised") ||
+                (inspection.servicePid !== undefined &&
+                  legacyGatewayLock?.pid === inspection.servicePid)
+              )
+            ) {
+              return { error };
+            }
           }
-          // A running managed Gateway legitimately owns this state until its
-          // service is stopped. Any other holder is knowable before that mutation.
-          const observationSignal = resolveCommandProcessSignal(exit.signal) ?? exit.signal;
-          const servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
-          const legacyGatewayLock = servingOwner
-            ? undefined
-            : await readActiveGatewayLockIdentity({
-                env: inspection.serviceEnv ?? env,
-                requireInspection: true,
-              });
-          observationSignal.throwIfAborted();
-          assertCallerCurrent?.();
-          if (admitted) {
-            await readAdmission(admitted.assertCurrent);
-          }
-          if (
-            !inspection.running ||
-            !(
-              (servingOwner?.state === "live" && servingOwner.mode === "supervised") ||
-              (inspection.servicePid !== undefined &&
-                legacyGatewayLock?.pid === inspection.servicePid)
-            )
-          ) {
-            throw error;
-          }
+        });
+        if (refusal) {
+          throw refusal.error;
         }
         if (inspection.serviceUpdateVerdict?.kind === "owned") {
           inspectingActivation = false;
