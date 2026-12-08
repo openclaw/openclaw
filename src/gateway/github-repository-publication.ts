@@ -413,7 +413,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     async requestForSessionV2(
       input: GitHubPublicationSessionRequestV2,
     ): Promise<SessionGitHubPublicationResult> {
-      if (input.selection?.source === "personal") {
+      if (input.selection && input.selection.source !== "shared") {
         throw new Error("My GitHub publication requires direct personal authorization.");
       }
       using selectedSession = await prepareGitHubPublicationSession(input.sessionKey!, {
@@ -540,6 +540,11 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       );
       if (!("request_id" in prepared)) {
         return prepared;
+      }
+      if (action.requireConfirmation) {
+        const source = await preparePersonalStatus(prepared.request_id);
+        using _ = { [Symbol.dispose]: () => source?.release() };
+        return (await personalStatus(prepared, action, action, source)).result;
       }
       return await placements.withWorkspaceExclusion(prepared.session_id, (assertCustody) =>
         execute(prepared, { assertCustody, assertCurrent: action.assertCurrent, action }),

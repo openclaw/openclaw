@@ -105,6 +105,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-private-session.test.ts",
   "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",
+  "src/gateway/github-publication-requester-personal.test.ts",
   "src/gateway/github-publication-requester.members.test.ts",
   "src/gateway/github-publication-requester.test.ts",
   "src/gateway/github-publication-runtime.test.ts",

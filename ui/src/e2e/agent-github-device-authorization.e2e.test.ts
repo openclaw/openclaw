@@ -108,7 +108,7 @@ suite.define(() => {
       {
         locale: "en-US",
         serviceWorkers: "block",
-        viewport: { height: 960, width: 1280 },
+        viewport: { height: 960, width: 390 },
       },
       async ({ page }) => {
         const status = { personal: disconnected, system };
@@ -125,8 +125,10 @@ suite.define(() => {
         const helpButton = section.locator(".settings-section__help-button");
         await helpButton.click();
         const help = page.locator(".settings-section__help-panel");
-        await expect(help).toContainText("My GitHub is used only when");
-        await expect(help).toContainText("Your account when you choose it to publish a PR.");
+        await expect(help).toContainText("My GitHub is used when you choose Publish as me");
+        await expect(help).toContainText(
+          "Your publishing account. Does not change agent shell credentials or sign-in.",
+        );
         await helpButton.click();
         await expect(help).toHaveCount(0);
         const button = (name: string) => section.getByRole("button", { name, exact: true });
@@ -167,6 +169,39 @@ suite.define(() => {
         await expect(connection("system")).toContainText("@system-octocat");
         await expect(section.locator("[data-github-setup]")).toHaveCount(0);
         await expect(button("Continue with GitHub")).toHaveCount(0);
+        const preference = section.getByRole("switch", { name: "Allow conversational publishing" });
+        await expect(preference).not.toBeChecked();
+        const connected = {
+          ...disconnected,
+          state: "connected",
+          generation: "22222222-2222-4222-8222-222222222222",
+          account: { accountId: 2, login: "personal-octocat" },
+          refreshState: "available",
+        };
+        await gateway.deferNext("users.github.publishingPreference");
+        await preference.click();
+        expect((await gateway.waitForRequest("users.github.publishingPreference")).params).toEqual({
+          allowConversationalPublishing: true,
+        });
+        await gateway.resolveDeferred("users.github.publishingPreference", {
+          ...connected,
+          allowConversationalPublishing: true,
+        });
+        await expect(preference).toBeChecked();
+        await gateway.setMethodResponse("users.github.status", {
+          personal: { ...connected, allowConversationalPublishing: true },
+          system,
+        });
+        await page.reload();
+        await expect(preference).toBeChecked();
+        await gateway.deferNext("users.github.publishingPreference");
+        await preference.click();
+        await gateway.rejectDeferred("users.github.publishingPreference", {
+          code: "UNAVAILABLE",
+          message: "Synthetic preference save failed.",
+        });
+        await expect(section).toContainText("Synthetic preference save failed.");
+        await expect(preference).toBeChecked();
         await gateway.setMethodResponse("users.github.status", status);
         await button("Change My GitHub").click();
         await button("Disconnect").click();

@@ -2,7 +2,7 @@ import { readGitHubPublicationSelectionRejectedError } from "@openclaw/gateway-p
 import type { Static } from "typebox";
 import type {
   GitHubPublicationPublisher,
-  GitHubPublicationSelection,
+  GitHubPublicationSelection as PublicationRequestSelection,
   SessionGitHubOptionsParamsSchema,
   SessionGitHubOptionsResultSchema,
   SessionGitHubPublicationResult,
@@ -13,6 +13,8 @@ import { formatUiError } from "../format-error.ts";
 import { generateUUID } from "../uuid.ts";
 
 export type GitHubPublicationOptions = Static<typeof SessionGitHubOptionsResultSchema>;
+// A human-facing selector chooses an account; requester resolution belongs only to agent calls.
+type GitHubPublicationSelection = Exclude<PublicationRequestSelection, { source: "requester" }>;
 type GitHubPublicationPresentation = {
   canPublishShared: boolean;
   canPublishPersonal: boolean;
@@ -143,8 +145,7 @@ export class GitHubPublicationOwner {
   invalidate(): void {
     if (
       this.attempt?.selection.source === "personal" ||
-      this.result?.publisher?.source === "personal" ||
-      (!this.locked && this.selection?.source === "personal")
+      this.result?.publisher?.source === "personal"
     ) {
       return;
     }

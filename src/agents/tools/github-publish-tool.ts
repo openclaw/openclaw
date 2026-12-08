@@ -1,27 +1,18 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { Type } from "typebox";
 import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
-import {
-  GitHubBaseRefreshSchema,
-  GitHubPullRequestInspectSchema,
-  type SessionGitHubPullRequestInspectResult,
-  type SessionGitHubPullRequestPrepareResult,
-  type SessionGitHubBaseRefreshResult,
-  GitHubPublicationActionSchema,
-  GitHubPublicationAddAssigneeSchema,
-  GitHubPublicationEditSchema,
-  type GitHubPublicationEdit,
-  GitHubPublicationEvidenceSchema,
-  type GitHubPublicationEvidence,
-  GitHubPublicationTitleSchema,
-  SessionGitHubPullRequestInspectResultSchema,
-  type GitHubPublicationAction,
-  type SessionGitHubActionResult,
-  type SessionGitHubReadinessResult,
-  type SessionGitHubPublicationResult,
-  type SessionGitHubPublishParams,
-  SessionGitHubPublishParamsSchema,
+import type {
+  SessionGitHubPullRequestInspectResult,
+  SessionGitHubPullRequestPrepareResult,
+  SessionGitHubBaseRefreshResult,
+  GitHubPublicationEdit,
+  GitHubPublicationEvidence,
+  GitHubPublicationAction,
+  SessionGitHubActionResult,
+  SessionGitHubReadinessResult,
+  SessionGitHubPublicationResult,
+  SessionGitHubPublishParams,
 } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
@@ -34,7 +25,6 @@ import {
   canUploadGitHubPublicationEvidence,
 } from "../sandbox/github-publication.js";
 import type { SandboxContext } from "../sandbox/types.js";
-import { stringEnum } from "../schema/string-enum.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -47,51 +37,17 @@ import {
   guidedPrReadResult,
   guidedResult,
 } from "./github-publish-guidance.js";
+import {
+  githubPublicationObservationParameters,
+  githubPublishToolDefinition,
+  publicationOperatorActions,
+  publicationWorkspaceActions,
+  resolveGitHubPublishParameters,
+} from "./github-publish-parameters.js";
 import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
-const publicationOperatorActions = [
-  ...GitHubPublicationActionSchema.properties.action.anyOf.map((action) => action.const),
-  GitHubPublicationAddAssigneeSchema.properties.action.const,
-];
-const publicationWorkspaceActions = [
-  "publish",
-  "readiness",
-  "inspect_pr",
-  "create_issue",
-  "create_comment",
-  "prepare_pr",
-  "refresh_base",
-  "edit",
-  "ready",
-  "request_review",
-  "upload_evidence",
-];
-
-const commentIssueNumber = Type.Optional(
-  SessionGitHubPullRequestInspectResultSchema.properties.number,
-);
-const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.assignee);
 const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
-
-export const githubPublishToolDefinition = {
-  name: "github_publish",
-  parameters: Type.Object(
-    {
-      publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,
-      ...GitHubBaseRefreshSchema.properties,
-      ...GitHubPublicationEditSchema.properties,
-      evidence: Type.Optional(GitHubPublicationEvidenceSchema),
-      action: Type.Optional(stringEnum(publicationWorkspaceActions)),
-      title: Type.Optional(GitHubPublicationTitleSchema),
-      body: GitHubPublicationEditSchema.properties.body,
-      issueNumber: commentIssueNumber,
-      draft: Type.Optional(Type.Boolean()),
-      workspacePath: SessionGitHubPublishParamsSchema.properties.workspacePath,
-    },
-    { additionalProperties: false },
-  ),
-};
 
 /** Describe the schema after policy filtering, without claiming prepared runtime capabilities. */
 export function describeGitHubPublishToolPreview(parameters: unknown): string {
@@ -102,84 +58,6 @@ export function describeGitHubPublishToolPreview(parameters: unknown): string {
   }
   const actions = action.enum.filter((value): value is string => typeof value === "string");
   return `GitHub actions in this preview: ${actions.join(", ")}. Some actions depend on the prepared runtime; previewing them grants no execution authority.`;
-}
-
-// Tool construction runs every turn; one schema object per availability combination keeps
-// identity-keyed schema normalization and prepared-descriptor caches warm.
-const githubPublishParameterSchemas = new Map<string, AnyAgentTool["parameters"]>();
-const githubPublicationObservationParameters = Type.Object(
-  {
-    action: stringEnum(["readiness"]),
-    publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,
-    requestId: GitHubPublicationActionSchema.properties.requestId,
-  },
-  { additionalProperties: false },
-);
-
-function resolveGitHubPublishParameters(params: {
-  publicationAvailable: boolean;
-  prepareAvailable: boolean;
-  refreshBaseAvailable: boolean;
-  evidenceAvailable: boolean;
-  workspacePreparationAvailable: boolean;
-  workspaceActions: readonly string[];
-}): AnyAgentTool["parameters"] {
-  const { publicationAvailable, refreshBaseAvailable, evidenceAvailable, workspaceActions } =
-    params;
-  // workspaceActions derives from the availability flags, so they fully key the schema.
-  const key = [
-    publicationAvailable,
-    params.prepareAvailable,
-    refreshBaseAvailable,
-    evidenceAvailable,
-    params.workspacePreparationAvailable,
-  ].join(":");
-  let schema = githubPublishParameterSchemas.get(key);
-  if (!schema) {
-    schema = publicationAvailable
-      ? Type.Object(
-          {
-            ...GitHubPublicationActionSchema.properties,
-            ...(refreshBaseAvailable ? GitHubBaseRefreshSchema.properties : {}),
-            ...GitHubPublicationEditSchema.properties,
-            ...(evidenceAvailable
-              ? { evidence: Type.Optional(GitHubPublicationEvidenceSchema) }
-              : {}),
-            action: Type.Optional(
-              stringEnum([...new Set([...workspaceActions, ...publicationOperatorActions])]),
-            ),
-            title: Type.Optional(GitHubPublicationTitleSchema),
-            body: GitHubPublicationEditSchema.properties.body,
-            issueNumber: commentIssueNumber,
-            assignee,
-            draft: Type.Optional(Type.Boolean()),
-            ...(params.workspacePreparationAvailable
-              ? { workspacePath: SessionGitHubPublishParamsSchema.properties.workspacePath }
-              : {}),
-          },
-          { additionalProperties: false },
-        )
-      : Type.Object(
-          {
-            ...GitHubPublicationActionSchema.properties,
-            pullRequestUrl: Type.Optional(GitHubPullRequestInspectSchema.properties.pullRequestUrl),
-            action: stringEnum([
-              "readiness",
-              "inspect_pr",
-              "create_issue",
-              "create_comment",
-              ...publicationOperatorActions,
-            ]),
-            title: Type.Optional(GitHubPublicationTitleSchema),
-            body: SessionGitHubPublishParamsSchema.properties.body,
-            issueNumber: commentIssueNumber,
-            assignee,
-          },
-          { additionalProperties: false },
-        );
-    githubPublishParameterSchemas.set(key, schema);
-  }
-  return schema;
 }
 
 export function createGitHubPublishTool(
@@ -223,8 +101,9 @@ export function createGitHubPublishTool(
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
     // Keep handoff actions ordered, whether called directly or through a catalog bridge.
+    // Personal publication hands off even without workspace preparation.
     ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
-    (publicationSupported && workspacePreparationAvailable)
+    publicationSupported
       ? { async: false as const }
       : {}),
     description: options.observationOnly
@@ -275,8 +154,12 @@ export function createGitHubPublishTool(
           evidence?: GitHubPublicationEvidence;
           conflictsResolved?: boolean;
           baseCommit?: string;
+          publisher?: "personal" | "shared";
         };
       const action = input.action ?? "publish";
+      if (input.publisher !== undefined && action !== "publish") {
+        throw new Error("publisher is accepted only with action publish.");
+      }
       if (input.assignee !== undefined && action !== "add_assignee") {
         throw new Error("The assignee field is only accepted with action add_assignee.");
       }
@@ -354,7 +237,9 @@ export function createGitHubPublishTool(
           requestOwners,
           onYield: options.onYield,
           signal,
-          ...(method === "sessions.github.action" || caller.operatorAuthority?.participationCeiling
+          ...(method === "sessions.github.action" ||
+          input.publisher === "personal" ||
+          caller.operatorAuthority?.participationCeiling
             ? { retainRequester: true as const }
             : {}),
           fenceSuccessors: true,
@@ -682,15 +567,28 @@ export function createGitHubPublishTool(
       }
       // The persisted assistant turn keeps replays stable, even when recovery runs them again.
       const assistantTurnId = getAgentToolAssistantTurnId();
+      const requestKey = assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId;
+      // Preserve accepted keys; only personal receipts reject long provider IDs.
+      const idempotencyKey =
+        input.publisher === "personal" && requestKey.length > 128
+          ? createHash("sha256").update(requestKey).digest("hex")
+          : requestKey;
       const publishParams: SessionGitHubPublishParams = {
         sessionKey: caller.sessionKey,
-        idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
+        idempotencyKey,
         ...(input.title ? { title: input.title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
         ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
+        ...(input.publisher !== undefined
+          ? { selection: { source: input.publisher === "personal" ? "requester" : "shared" } }
+          : {}),
       };
-      if (input.workspacePath !== undefined || caller.operatorAuthority?.participationCeiling) {
+      if (
+        input.publisher === "personal" ||
+        input.workspacePath !== undefined ||
+        caller.operatorAuthority?.participationCeiling
+      ) {
         return handoff("GitHub publication", "sessions.github.publish", publishParams);
       }
       const result = await callGateway<SessionGitHubPublicationResult>(

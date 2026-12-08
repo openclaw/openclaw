@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
@@ -8,12 +9,16 @@ import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { jsonResult } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
-import { createGitHubPublishTool, githubPublishToolDefinition } from "./github-publish-tool.js";
+import { githubPublishToolDefinition } from "./github-publish-parameters.js";
+import { createGitHubPublishTool } from "./github-publish-tool.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
+import * as gateway from "./in-process-gateway.js";
+import * as handoff from "./session-tool-handoff.js";
 
 vi.mock("./in-process-gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./in-process-gateway.js")>()),
@@ -471,6 +476,61 @@ it.each(["responseId", "turnId"] as const)(
   },
 );
 
+it("bounds long provider request keys without losing replay identity", async () => {
+  const { callGateway, tool } = setup();
+  const personalRequest = vi
+    .spyOn(gateway, "callAgentToolGatewayRequest")
+    .mockResolvedValue(publication);
+  const personalHandoff = vi
+    .spyOn(handoff, "handoffSessionTool")
+    .mockImplementation(async (input) => {
+      await expectDefined(
+        input.run,
+        "personal handoff work",
+      )({
+        assertCurrent() {},
+        signal: new AbortController().signal,
+      });
+      return jsonResult({ status: "started", async: true, message: "fixture handoff started" });
+    });
+  const responseId = `resp_${"a".repeat(50)}`;
+  const id = `call_${"b".repeat(32)}|fc_${"c".repeat(50)}`;
+  expect(`${responseId}:${id}`).toHaveLength(147);
+  for (const [callId, publisher] of [
+    [id, "personal"],
+    [id, "personal"],
+    [`${id.slice(0, -1)}0`, "personal"],
+    [id, "shared"],
+  ] as const) {
+    const args = { publisher };
+    const toolCall = { type: "toolCall" as const, id: callId, name: tool.name, arguments: args };
+    await withGatewayToolCallerIdentity(caller, () =>
+      runWithAgentToolExecutionContext(
+        {
+          toolCall,
+          assistantMessage: makeAssistantMessageFixture({ responseId, content: [toolCall] }),
+        },
+        () => tool.execute(callId, args),
+      ),
+    );
+  }
+  const keys = personalRequest.mock.calls.map(([{ params }]) =>
+    isRecord(params) ? params.idempotencyKey : undefined,
+  );
+  personalRequest.mockRestore();
+  personalHandoff.mockRestore();
+  expect(callGateway).toHaveBeenCalledWith("sessions.github.publish", {
+    sessionKey: caller.sessionKey,
+    selection: { source: "shared" },
+    idempotencyKey: `${responseId}:${id}`,
+  });
+  for (const key of keys) {
+    expect(String(key).length).toBeLessThanOrEqual(128);
+  }
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
 it.each([undefined, false, true])(
   "preserves the draft choice %s in bounded model intent",
   async (draft) => {
@@ -484,6 +544,31 @@ it.each([undefined, false, true])(
       idempotencyKey: "tool-call-1",
       ...args,
     });
+  },
+);
+
+it("explicitly selects shared publication without changing the default", async () => {
+  const { callGateway, execute, tool } = setup();
+  expect(Value.Check(tool.parameters, { publisher: "shared" })).toBe(true);
+  expect(Value.Check(tool.parameters, { publisher: "personal" })).toBe(true);
+  await execute({ publisher: "shared", title: "Publish the fix", body: "What changed" });
+  expect(callGateway).toHaveBeenCalledWith("sessions.github.publish", {
+    sessionKey: caller.sessionKey,
+    idempotencyKey: "choice",
+    selection: { source: "shared" },
+    title: "Publish the fix",
+    body: "What changed",
+  });
+});
+
+it.each(["readiness", "edit", "create_issue"])(
+  "rejects publisher on %s rather than ignoring the requested identity",
+  async (action) => {
+    const { callGateway, execute } = setup();
+    await expect(execute({ action, publisher: "personal" })).rejects.toThrow(
+      "publisher is accepted only with action publish",
+    );
+    expect(callGateway).not.toHaveBeenCalled();
   },
 );
 

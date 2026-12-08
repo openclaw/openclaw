@@ -6,6 +6,7 @@ import { SettingsDetailsRow } from "../../components/solid/settings-disclosure.t
 import { SettingsSectionHelp } from "../../components/solid/settings-section-help.tsx";
 import {
   SettingsRow,
+  SettingsToggleRow,
   SettingsSection,
   SettingsStatus,
   SettingsValue,
@@ -545,6 +546,18 @@ export function GitHubConnections() {
               }
             />
             {setupFor("personal")}
+            <Show when={view().connected && view().canRead}>
+              <SettingsToggleRow
+                setting="profile.github.allowConversationalPublishing"
+                title={t("githubConnections.allowConversationalPublishing")}
+                description={t("githubConnections.conversationalPublishingDescription")}
+                checked={view().account?.allowConversationalPublishing === true}
+                disabled={view().locked}
+                onChange={(enabled) => {
+                  void personal.setConversationalPublishing(enabled);
+                }}
+              />
+            </Show>
           </div>
           <GitHubConnectionError
             error={personalView().error}
