@@ -25,6 +25,7 @@ Own docs authoring, published links, docs i18n policy.
 
 ## Docs Content Rules
 
+- Apply the [repository source-comment rule](https://github.com/openclaw/openclaw/blob/main/AGENTS.md#runtime-and-code-safeguards) to executable docs tooling. Preserve published examples and fence annotations such as `validate=false`.
 - Runtime-floor changes in `node-version.mjs`, `package.json` engines, `src/infra/runtime-guard.ts` (Bun), or `src/infra/sqlite-runtime-version.ts`: update supported-version/history tables in `docs/install/node-compatibility.md` + `docs/install/bun-compatibility.md`.
 - Alphabetize services/providers in docs, UI copy, pickers, except explicit runtime/auto-detection order.
 - CI schema-checks JSON/JSON5 fences resembling whole `openclaw.json` files (`pnpm docs:check-config-examples`). Deliberately partial/legacy fences: `validate=false`.

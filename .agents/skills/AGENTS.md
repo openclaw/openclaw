@@ -32,6 +32,8 @@ Missing private maintainer skills do not block ordinary contributor work.
 
 ## Keep discovery and instructions small
 
+Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) in skill helper scripts. Keep operator procedures in the owning `SKILL.md` or its references.
+
 Descriptions identify the task. `SKILL.md` contains shared decisions and routes
 to task-specific references. Read each selected reference in full, without
 loading unrelated modes. Keep each procedure in one place.
