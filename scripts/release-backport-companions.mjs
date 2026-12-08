@@ -5,6 +5,7 @@ import { basename, dirname, extname } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { ensureGitCommit } from "./lib/merge-head-diff-base.mjs";
+import { fetchCompleteReleaseRange } from "./lib/release-git-history.mjs";
 
 const SCHEMA = "openclaw.release-backport-companions.v1";
 const compareText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
@@ -16,7 +17,11 @@ const MANUAL_CHECKS = [
 ];
 
 function git(args, { allowEmpty = false } = {}) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: args[0] === "fetch" ? 120_000 : undefined,
+  });
   if (result.error || result.status !== 0) {
     if (allowEmpty && result.status === 1) {
       return "";
@@ -405,9 +410,12 @@ function assessFollowUp({ recorded, pick, correction, candidate, carried }) {
   return { disposition: recorded.disposition, evidence: recorded.reason };
 }
 
-export function findPickFollowUps({ candidate, scanEnd }) {
+export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) {
   const candidateSha = resolveCommit(candidate, "candidate");
   const scanEndSha = resolveCommit(scanEnd, "scan end");
+  if (fetchHistory) {
+    fetchCompleteReleaseRange((...args) => git(args), candidateSha, scanEndSha);
+  }
   const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
   const picks = new Map();
   const decisions = new Map();
@@ -483,7 +491,7 @@ export function formatPickFollowUps(report) {
 }
 
 function parseArgs(argv) {
-  const options = { selected: [], json: false, check: false };
+  const options = { selected: [], json: false, check: false, fetchHistory: false };
   let packageManagerSeparator = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -493,6 +501,10 @@ function parseArgs(argv) {
     }
     if (arg === "--check" || arg === "--json") {
       options[arg.slice(2)] = true;
+      continue;
+    }
+    if (arg === "--fetch-history") {
+      options.fetchHistory = true;
       continue;
     }
     if (["--baseline", "--candidate", "--scan-end", "--selected"].includes(arg)) {
@@ -512,11 +524,11 @@ function parseArgs(argv) {
   const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
   if (
     !options.scanend ||
-    (options.check && !followUps) ||
+    ((options.check || options.fetchHistory) && !followUps) ||
     (!followUps && (!options.baseline || options.selected.length === 0))
   ) {
     throw new Error(
-      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json] [--check]",
+      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json] [--check] [--fetch-history]",
     );
   }
   return {
@@ -526,6 +538,7 @@ function parseArgs(argv) {
     selected: options.selected,
     json: options.json,
     check: options.check,
+    fetchHistory: options.fetchHistory,
   };
 }
 
