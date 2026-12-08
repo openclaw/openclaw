@@ -581,7 +581,9 @@ describe("CI job details", () => {
     );
     await openDetails(h);
     const retry = container.querySelector<HTMLButtonElement>(".chat-ci__retry")!;
-    expect(container.textContent).toContain("rate limit");
+    expect(query(".chat-ci__notice")?.textContent).toContain(
+      "GitHub is limiting requests for CI details. Any CI details shown may be out of date.",
+    );
     expect(retry.disabled).toBe(true);
     await refresh(h);
     expect(h.request).toHaveBeenCalledTimes(1);
