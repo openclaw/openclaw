@@ -29,7 +29,7 @@ export async function appendTalkClientTranscript(
     // Bind before persistence, but start inference only after the user transcript commits.
     scheduleChatDashboardSessionTitle({
       ...scope,
-      sessionId: entry.sessionId,
+      admittedSessionId: entry.sessionId,
       cfg: params.config,
       context,
       request: { rawMessage: params.text, normalizedAttachments: [] },

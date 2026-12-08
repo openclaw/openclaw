@@ -99,10 +99,6 @@ extension ChatSessionSidebarModel {
     private static let sidebarDirectKey = try? NSRegularExpression(
         pattern: #"^agent:[^:]+:([^:]+)(?::([^:]+))?:(?:direct|dm):(.+)$"#)
 
-    private static let sidebarGeneratedChatKey = try? NSRegularExpression(
-        pattern: #"^agent:[^:]+:(?:dashboard:|ios-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$)"#,
-        options: .caseInsensitive)
-
     private static func sidebarKeyTitle(_ key: String) -> (name: String, account: String?) {
         // ui/src/lib/session-display.ts:218: only direct/dm routes accept an account segment.
         if key == "main" || key.range(of: #"^agent:[^:]+:main$"#, options: .regularExpression) != nil {
@@ -127,7 +123,7 @@ extension ChatSessionSidebarModel {
         for channel in self.sidebarChannelNames.keys where key == channel || key.hasPrefix("\(channel):") {
             return (String(format: String(localized: "%@ Session"), self.sidebarChannelName(channel)), nil)
         }
-        if self.sidebarGeneratedChatKey?.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) != nil {
+        if key.range(of: #"^agent:[^:]+:dashboard:"#, options: .regularExpression) != nil {
             return (String(localized: "New session"), nil)
         }
         if let prefix = key.range(of: #"^agent:[^:]+:(?:explicit:)?(?=.+)"#, options: .regularExpression) {

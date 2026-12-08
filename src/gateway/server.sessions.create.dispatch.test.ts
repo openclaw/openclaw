@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test, vi, onTestFinished } from "vitest";
+import { expect, test, vi, onTestFinished } from "vitest";
 import type WebSocket from "ws";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import {
@@ -8,11 +8,12 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { resolveReplySessionInitializationOptions } from "../auto-reply/reply/session-initialization-admission.js";
+import { initSessionState } from "../auto-reply/reply/session.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
-  commitReplySessionInitialization,
-  loadReplySessionInitializationSnapshot,
   loadSessionEntry,
   loadTranscriptEvents,
   resolveSessionEntryAccessTarget,
@@ -66,10 +67,6 @@ const {
   resetConfiguredGlobalAgentSessionStore,
 } = setupSessionCreateTestHarness();
 
-afterEach(() => {
-  dispatchInboundMessageMock.mockReset();
-});
-
 type CreatedSessionPayload = {
   key?: string;
   sessionId?: string;
@@ -77,16 +74,6 @@ type CreatedSessionPayload = {
   runStarted?: boolean;
   runId?: string;
 };
-
-async function openTitleClient() {
-  const { storePath } = await createSessionStoreDir();
-  await upsertSessionEntryCore(
-    { storePath, agentId: "main", sessionKey: "agent:main:main" },
-    sessionStoreEntry("main-session"),
-  );
-  const { ws } = await openClient();
-  return { storePath, ws };
-}
 
 async function createDashboard(ws: WebSocket, key: string) {
   const created = await rpcReq<CreatedSessionPayload>(ws, "sessions.create", {
@@ -166,7 +153,8 @@ function holdTitleDispatch() {
 }
 
 test("chat.send deletes a session before its pending dashboard title finishes", async () => {
-  const { storePath, ws } = await openTitleClient();
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
   let deletionCleanup: Promise<unknown> | undefined;
   let titleCompletion: Promise<boolean> | undefined;
   let dispatchAdmissionsReleased: Promise<void> | undefined;
@@ -175,7 +163,7 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     // Wait for the real reply custody, independently of the pending metadata title.
     dispatchAdmissionsReleased = captureSessionControllerSettlement({
       scope: params.storePath,
-      identities: [params.sessionKey, params.sessionId],
+      identities: [params.sessionKey, params.admittedSessionId],
     });
     scheduleTitle(params, turn);
   });
@@ -230,13 +218,14 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
 });
 
 test("chat.send names its session before startup or progress", async ({ signal }) => {
-  const { storePath, ws } = await openTitleClient();
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
   const dispatchStarted = createDeferredCore();
   const titlePersisted = createDeferredCore();
   const dispatchPending = createDeferredCore();
   let dispatchFinished = false;
   let stopTitleObserver = () => {};
-  const sessionKey = "agent:main:dashboard:title-before-reply";
+  let sessionKey: string | undefined;
   dashboardTitleGenerationMocks.generate.mockResolvedValue("Generated Dashboard Title");
   dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
     dispatchStarted.resolve();
@@ -249,8 +238,8 @@ test("chat.send names its session before startup or progress", async ({ signal }
     return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
   });
   try {
-    const created = await createDashboard(ws, sessionKey);
-    expect(created.payload?.key).toBe(sessionKey);
+    const created = await createDashboard(ws, "agent:main:dashboard:title-before-reply");
+    sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
     stopTitleObserver = observeTitle(storePath, sessionKey, titlePersisted);
     await sendTitleTurn(ws, sessionKey, "dashboard-title-before-reply");
     await dispatchStarted.promise;
@@ -273,76 +262,61 @@ test("chat.send names its session before startup or progress", async ({ signal }
 });
 
 test.for([false, true])(
-  "chat.send names a first-turn iOS session (runtime approval: %s)",
+  "chat.send saves a title on the first iOS turn (runtime approval: %s)",
   async (gated, { signal }) => {
     using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
     approval.mockReturnValue(gated);
-    const { storePath, ws } = await openTitleClient();
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:ios-first-chat";
+    const scope = { storePath, agentId: "main", sessionKey };
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: "agent:main:main" },
+      sessionStoreEntry("main-session"),
+    );
+    const { ws } = await openClient();
     onTestFinished(() => closeGatewayTestWebSocket(ws));
-    const scope = {
-      storePath,
-      agentId: "main",
-      sessionKey: "agent:main:ios-first-chat",
-      sessionId: "prepared-session",
-    };
-    const titlePersisted = createDeferredCore();
-    onTestFinished(observeTitle(storePath, scope.sessionKey, titlePersisted));
-    const prepared = createDeferredCore();
-    dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
+    const saved = createDeferredCore();
+    onTestFinished(observeTitle(storePath, sessionKey, saved));
+    const approved = createDeferredCore();
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ cfg, ctx, replyOptions }) => {
       try {
-        const snapshot = await loadReplySessionInitializationSnapshot(scope);
-        await commitReplySessionInitialization({
-          ...scope,
-          activeSessionKey: scope.sessionKey,
-          databaseSource: snapshot.databaseSource,
-          expectedRevision: snapshot.revision,
-          sessionEntry: { sessionId: scope.sessionId, updatedAt: Date.now() },
-          bindCreation: replyOptions?.bindSessionCreation,
-          onCreated: replyOptions?.onSessionCreated,
+        const binding = await initSessionState({
+          ...resolveReplySessionInitializationOptions(replyOptions),
+          cfg,
+          ctx: finalizeInboundContext(ctx),
+          commandAuthorized: true,
         });
-        replyOptions?.onSessionPrepared?.(scope);
-        const recorder = replyOptions?.userTurnTranscriptRecorder;
-        if (!recorder) {
-          throw new Error("Missing first-turn recorder");
-        }
+        replyOptions?.onSessionPrepared?.(binding);
         expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
-        const committed = await recorder.persistApproved();
-        expect(committed?.admission.sessionId).toBe(scope.sessionId);
-        prepared.resolve();
+        const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+        expect(input?.admission.sessionId).toBe(binding.sessionId);
+        approved.resolve();
       } catch (error) {
-        prepared.reject(error);
+        approved.reject(error);
         throw error;
       }
       return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
     });
-    const source = "Plan the release agenda";
+    const text = "Plan the release agenda";
+    const attachment = { mimeType: "text/plain", content: Buffer.from(text).toString("base64") };
     const sent = await rpcReq(ws, "chat.send", {
-      sessionKey: scope.sessionKey,
+      sessionKey,
       idempotencyKey: `ios-first-send-${gated}`,
-      message: gated ? "" : source,
-      attachments: gated
-        ? [
-            {
-              type: "file",
-              mimeType: "text/plain",
-              fileName: "notes.txt",
-              content: Buffer.from(source).toString("base64"),
-            },
-          ]
-        : [],
+      message: gated ? "" : text,
+      attachments: gated ? [attachment] : [],
     });
     expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
-    await withinTest(prepared.promise, signal);
-    await withinTest(titlePersisted.promise, signal);
+    await withinTest(Promise.all([approved.promise, saved.promise]), signal);
     expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
-      expect.objectContaining({ userMessage: source }),
+      expect.objectContaining({ userMessage: text }),
     );
     expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
   },
 );
 
 test("chat.send retries a title that failed during its turn once that turn settles", async () => {
-  const { storePath, ws } = await openTitleClient();
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
   const sessionKey = "agent:main:dashboard:title-retry-after-turn";
   let stopTitleObserver = () => {};
   const dispatch = holdTitleDispatch();

@@ -112,16 +112,7 @@ describe("resolveSessionDisplayName", () => {
     );
   });
 
-  it("keeps a generated iOS key out of the title while its chat is unnamed", () => {
-    const ios = "agent:main:ios-0f9d5c1e-6d0f-4c9a-9d84-1c2f3a4b5c6d";
-    expect(resolveSessionDisplayName(ios)).toBe("New session");
-    expect(isSessionTitlePending(ios, { titlePending: true })).toBe(true);
-  });
-
   it("names named subsessions after their slug, never the raw agent key", () => {
-    expect(resolveSessionDisplayName("agent:main:node-0f9d5c1e-6d0f-4c9a-9d84-1c2f3a4b5c6d")).toBe(
-      "node-…5c6d",
-    );
     expect(resolveSessionDisplayName("agent:main:node-proof-claude")).toBe("node-proof-claude");
     expect(resolveSessionDisplayName("agent:main:explicit:node-mcp-debug")).toBe("node-mcp-debug");
     expect(

@@ -102,6 +102,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const {
     activeRunAbort,
+    admittedSessionId,
     chatSendTraceAttributes,
     gatewayWorkAdmission,
     messageInjectionTarget,
@@ -314,15 +315,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const scheduleTitle = (
-    sessionId: string,
-    titleStorePath: string,
-    input: Pick<typeof request, "rawMessage" | "normalizedAttachments">,
-  ) =>
-    scheduleChatDashboardSessionTitle(
-      { sessionId, agentId, cfg, context, request: input, sessionKey, storePath: titleStorePath },
-      titleTurn.promise,
-    );
+  const titleScope = { agentId, cfg, context, sessionKey };
   if (userTurn.titleInput) {
     void userTurn.titleInput.then(({ anchor, message }) => {
       if (anchor.sessionKey !== sessionKey) {
@@ -339,17 +332,26 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           const attachment = url && attachmentsByRef.get(url);
           return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
         }) ?? [];
-      scheduleTitle(anchor.sessionId, anchor.storePath, {
-        rawMessage:
-          extractTextFromChatContent(message.content, {
-            joinWith: "\n",
-            normalizeText: (text) => text,
-          }) ?? "",
-        normalizedAttachments,
-      });
+      const rawMessage =
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (text) => text,
+        }) ?? "";
+      scheduleChatDashboardSessionTitle(
+        {
+          ...titleScope,
+          admittedSessionId: anchor.sessionId,
+          storePath: anchor.storePath,
+          request: { rawMessage, normalizedAttachments },
+        },
+        titleTurn.promise,
+      );
     });
   } else {
-    scheduleTitle(admission.admittedSessionId, storePath, request);
+    scheduleChatDashboardSessionTitle(
+      { ...titleScope, admittedSessionId, storePath, request },
+      titleTurn.promise,
+    );
   }
   const dispatch = replyDispatch
     .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>

@@ -173,16 +173,9 @@ function explicitTitle(key: string, row: SessionDisplayRow) {
   return usableTitle(row.label, key) ?? usableTitle(row.displayName, key);
 }
 
-function hasGeneratedChatKey(key: string): boolean {
-  return (
-    isDashboardSessionKey(key) ||
-    /^agent:[^:]+:ios-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(key)
-  );
-}
-
 /** Naming has a separate lifetime from the first reply; a usable name always wins. */
 export function isSessionTitlePending(key: string, row?: SessionDisplayRow): boolean {
-  return Boolean(row?.titlePending && hasGeneratedChatKey(key) && !explicitTitle(key, row));
+  return Boolean(row?.titlePending && isDashboardSessionKey(key) && !explicitTitle(key, row));
 }
 
 /** Title text without worktree, account, or channel decoration. */
@@ -190,7 +183,7 @@ export function resolveSessionTitleText(key: string, row?: SessionDisplayRow): s
   return (
     row &&
     (explicitTitle(key, row) ??
-      (row.titlePending && hasGeneratedChatKey(key)
+      (row.titlePending && isDashboardSessionKey(key)
         ? undefined
         : usableTitle(row.derivedTitle, key)))
   );
@@ -270,7 +263,9 @@ function parseSessionKey(key: string): {
     }
   }
 
-  if (hasGeneratedChatKey(key)) {
+  // Dashboard sessions get generated titles asynchronously; the opaque uuid key
+  // must not flash in the sidebar while that title is pending.
+  if (isDashboardSessionKey(key)) {
     return { prefix: "", fallbackName: "New session" };
   }
 

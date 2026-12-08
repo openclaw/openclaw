@@ -669,8 +669,6 @@ struct ChatSessionSidebarModelTests {
         (#"{"key":"agent:ops:main"}"#, "Main Session"),
         (#"{"key":"agent:subagent:main","label":"Subagent: named main"}"#, "Subagent: named main"),
         (#"{"key":"agent:ops:dashboard:00f9d5c1-e6d0-4c9a-9d84-1c2f3a4b5c6d"}"#, "New session"),
-        (#"{"key":"agent:ops:ios-00f9d5c1-e6d0-4c9a-9d84-1c2f3a4b5c6d"}"#, "New session"),
-        (#"{"key":"agent:ops:node-00f9d5c1-e6d0-4c9a-9d84-1c2f3a4b5c6d"}"#, "node-…5c6d"),
         (#"{"key":"agent:ops:explicit:task-0f9d5c1e-6d0f-4c9a-9d84-1c2f3a4b5c6d"}"#, "task-…5c6d"),
         (#"{"key":"agent:ops:node-4de003fbff138fcb9239c9378b2e"}"#, "node-…8b2e"),
         (#"{"key":"agent:ops:task-123456789"}"#, "task-123456789"),
