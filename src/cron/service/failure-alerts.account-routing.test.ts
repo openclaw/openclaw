@@ -112,6 +112,11 @@ it.each<RoutingCase>([
 it.each([
   [{ channel: "telegram" }, { channel: "slack" }, undefined],
   [{}, { channel: "telegram" }, "tg-ops"],
+  [
+    { mode: "webhook", channel: "telegram", to: "https://example.com/alerts" },
+    { channel: "slack" },
+    "tg-ops",
+  ],
   [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
   [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
 ] as const)("scopes the alert account when editing %j with %j", (route, patch, accountId) => {

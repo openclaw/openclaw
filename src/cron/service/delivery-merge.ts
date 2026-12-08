@@ -228,7 +228,11 @@ export function mergeCronFailureAlert(
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
-  } else if (base.accountId && (next.channel !== base.channel || next.to !== base.to)) {
+  } else if (
+    base.accountId &&
+    next.mode !== "webhook" &&
+    (next.channel !== base.channel || next.to !== base.to)
+  ) {
     const previousChannel = resolveAnnounceChannel(base);
     const nextChannel = resolveAnnounceChannel(next);
     if (previousChannel !== "last" && nextChannel !== "last" && previousChannel !== nextChannel) {
