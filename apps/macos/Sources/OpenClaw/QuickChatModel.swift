@@ -187,7 +187,9 @@ final class QuickChatModel {
             if !newValue.isEmpty, self.sendState == .sent {
                 self.sendState = .idle
             }
-            if self.sendTask == nil, let retryIdentity = self.retryIdentity, retryIdentity.draft != newValue {
+            if self.sendTask == nil, let retryIdentity,
+               retryIdentity.route == self.conversationTarget, retryIdentity.draft != newValue
+            {
                 self.retryIdentity = nil
             }
             if !self.isDictating, !self.isStartingDictation, self.dictationTextSession == nil {
