@@ -48,6 +48,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { owesRequesterCompletion } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, latestSubagentRun } from "./subagent-run-generation.js";
 import {
+  hasSubagentRunEnded,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -66,6 +67,15 @@ export type SubagentRootRequester = {
 /** A logical session key may exist in more than one physical store. */
 export function restartSessionOwnerKey(owner: Required<SubagentRootRequester>): string {
   return JSON.stringify([owner.agentId, owner.storePath, owner.sessionKey]);
+}
+
+/** A shutdown-settled child has an outcome to deliver, not work to resume. */
+export function hasTerminalSubagentRunForChildSession(
+  sessionKey: string,
+  agentId: string,
+): boolean {
+  const latest = latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId));
+  return latest !== undefined && hasSubagentRunEnded(latest);
 }
 
 /** Follow delegated ancestry until the exact owner of an independent turn. */

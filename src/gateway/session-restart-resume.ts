@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import {
+  hasTerminalSubagentRunForChildSession,
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
@@ -456,6 +457,16 @@ async function resumeRestartStore(
               return { result: undefined };
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
+            if (skip === "subagent" && hasTerminalSubagentRunForChildSession(sessionKey, agentId)) {
+              // Shutdown can persist a resume marker before its child settles. The terminal
+              // registry receipt owns the outcome; starting that child would run it twice.
+              return {
+                result: undefined,
+                replacements: selected.resumeAfterRestart
+                  ? [{ sessionKey, entry: { ...selected, resumeAfterRestart: undefined } }]
+                  : undefined,
+              };
+            }
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
             if (!parked && !skip && selected.lifecycleRunId) {
               const queued = await readQueuedWriterInputForYieldedSession(
