@@ -635,25 +635,32 @@ export function prepareReplyToolAuthority(
           }
         };
         const grant = await readGrant();
+        const assertPolicyMatch = (readFingerprint: (input: ReplyToolAuthorityInput) => string) => {
+          for (const input of policyInputs) {
+            if (readFingerprint(input) !== expected) {
+              throw new MessageInjectionPolicyMismatchError(
+                "tool_authority_mismatch",
+                input === snapshot
+                  ? "Active turn policy does not match the active execution"
+                  : "Incoming sender policy does not match the active execution",
+              );
+            }
+          }
+        };
         assertCallerCurrent();
         if (readMemoryEntry) {
           const policy = await prepareSessionCapabilityRead(() => {
             assertCallerCurrent();
-            if (
-              !policyInputs.every(
-                (input) =>
-                  resolvePreparedReplyToolAuthorityFingerprint(
-                    input,
-                    route,
-                    readMemoryEntry(),
-                    undefined,
-                    memoryCapabilities,
-                    grant,
-                  ) === expected,
-              )
-            ) {
-              throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
-            }
+            assertPolicyMatch((input) =>
+              resolvePreparedReplyToolAuthorityFingerprint(
+                input,
+                route,
+                readMemoryEntry(),
+                undefined,
+                memoryCapabilities,
+                grant,
+              ),
+            );
             return true;
           });
           releases.add(policy.release);
@@ -694,20 +701,16 @@ export function prepareReplyToolAuthority(
               "Tool authority classification session changed (caller session identity)",
             );
           }
-          for (const input of policyInputs) {
-            if (
-              resolvePreparedReplyToolAuthorityFingerprint(
-                input,
-                route,
-                entry,
-                narrow,
-                undefined,
-                grant,
-              ) !== expected
-            ) {
-              throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
-            }
-          }
+          assertPolicyMatch((input) =>
+            resolvePreparedReplyToolAuthorityFingerprint(
+              input,
+              route,
+              entry,
+              narrow,
+              undefined,
+              grant,
+            ),
+          );
           assertSources();
         };
         const reads = plan?.reads ?? [];
