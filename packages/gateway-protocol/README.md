@@ -66,12 +66,13 @@ their fixed validators do not require string code generation.
 The compiled validators are callable type guards. Their `errors` property contains
 the most recent validation errors.
 
-Fixed protocol checks are generated from their canonical schemas during development
+Fixed protocol checks are generated from their canonical schemas at build time
 and shipped as JavaScript; starting a client or validating its first request does
 not compile validator source. Invalid input still receives the same schema-based
 diagnostics, and each validator exposes its original `schema`. After changing a
-protocol schema, run `pnpm gateway:validators:gen` from the workspace root;
-`pnpm gateway:validators:check` verifies that the checked-in validators are current.
+protocol schema, `pnpm protocol:validators:prepare` refreshes the ignored output
+from the workspace root. `pnpm gateway:validators:check` verifies that the generated
+validators are current.
 
 ```ts
 import { formatValidationErrors, validateRequestFrame } from "@openclaw/gateway-protocol";

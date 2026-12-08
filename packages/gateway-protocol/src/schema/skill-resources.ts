@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { SkillLibraryFileSchema, SKILL_LIBRARY_MAX_FILES } from "./skill-library.js";
+import { SkillLibraryFileSchema, SKILL_LIBRARY_MAX_FILES } from "./skill-library-schemas.js";
 
 export const SKILL_RESOURCE_MAX_SKILLS = 256;
 

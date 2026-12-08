@@ -55,6 +55,10 @@ dist-runtime
 openclaw-path-alias-*
 
 # build artifacts
+/packages/gateway-protocol/src/compiled/protocol.generated/
+/packages/gateway-protocol/src/compiled/sender-identity.d.ts
+/packages/gateway-protocol/src/compiled/sender-identity.js
+/ui/src/lib/protocol-validators.generated/
 dist
 **/dist
 apps/macos/.build

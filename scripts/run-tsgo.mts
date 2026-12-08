@@ -24,6 +24,7 @@ import {
   getSparseTsgoGuardError,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
+import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
 // Declared locally, as sibling scripts do, rather than imported from packages/:
 // a static import there resolves before the sparse-checkout guard can report a
@@ -99,7 +100,14 @@ export async function runPreparedTsgoCommand(
   evidence: { evidenceId?: string; onEvidence?: () => void } = {},
 ): Promise<number> {
   try {
-    await ensureKyselyTypes(findRepoRoot(command.cwd) ?? command.cwd);
+    const root = findRepoRoot(command.cwd) ?? command.cwd;
+    if (
+      fs.existsSync(path.join(root, "packages/gateway-protocol/src/schema/protocol-schemas.ts")) &&
+      fs.existsSync(path.join(root, "ui/src/pages/chat/chat-transcript-metadata.ts"))
+    ) {
+      prepareProtocolValidators("all", root);
+    }
+    await ensureKyselyTypes(root);
     const tsBuildInfoFile = readFlagValue(command.args, "--tsBuildInfoFile");
     if (tsBuildInfoFile) {
       fs.mkdirSync(path.dirname(path.resolve(command.cwd, tsBuildInfoFile)), { recursive: true });
