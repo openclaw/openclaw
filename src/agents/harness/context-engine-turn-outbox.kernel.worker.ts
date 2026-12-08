@@ -272,11 +272,16 @@ export function recoverContextEngineTurnOutbox(params: {
     params.database.db,
     db
       .selectFrom("context_engine_turn_outbox")
-      .select([
+      .select((eb) => [
         "advancement_key",
-        sql<string | null>`CASE WHEN payload_state = 'ready' THEN NULL ELSE payload_json END`.as(
-          "payload_json",
-        ),
+        // Ready bodies stay unread here; the drain hydrates them in bounded batches.
+        eb
+          .case()
+          .when("payload_state", "=", "ready")
+          .then(null)
+          .else(eb.ref("payload_json"))
+          .end()
+          .as("payload_json"),
       ])
       .where("engine_id", "=", params.engineId)
       .where("owner_plugin_id", params.ownerPluginId ? "=" : "is", params.ownerPluginId ?? null)

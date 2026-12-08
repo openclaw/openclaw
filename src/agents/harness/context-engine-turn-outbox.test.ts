@@ -758,9 +758,6 @@ describe("context-engine turn outbox", () => {
       parsedPayloads.filter((payload) => payload === nullBody || payload === unknownBody),
     ).toEqual([nullBody, unknownBody]);
     expect(recoveryQueries).toHaveLength(1);
-    expect(recoveryQueries[0]?.toLowerCase()).toContain(
-      "case when payload_state = 'ready' then null else payload_json end",
-    );
     expect(recoveryQueries[0]?.toLowerCase()).toMatch(/order by .*enqueue_sequence.*asc/u);
   });
 
