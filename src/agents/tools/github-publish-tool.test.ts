@@ -9,13 +9,13 @@ import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { jsonResult } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
 import { githubPublishToolDefinition } from "./github-publish-parameters.js";
 import { createGitHubPublishTool } from "./github-publish-tool.js";
-import { jsonResult } from "./common.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
 import * as gateway from "./in-process-gateway.js";
 import * as handoff from "./session-tool-handoff.js";
@@ -484,7 +484,10 @@ it("bounds long provider request keys without losing replay identity", async () 
   const personalHandoff = vi
     .spyOn(handoff, "handoffSessionTool")
     .mockImplementation(async (input) => {
-      await expectDefined(input.run, "personal handoff work")({
+      await expectDefined(
+        input.run,
+        "personal handoff work",
+      )({
         assertCurrent() {},
         signal: new AbortController().signal,
       });
