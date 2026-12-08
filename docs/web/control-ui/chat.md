@@ -1252,16 +1252,11 @@ designation, and the Gateway checks installation status; the agent cannot assign
 those badges. A search with no official match or an unavailable catalog returns
 an explanation in chat.
 
-For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. An
-official plugin whose title names the app comes first: **Gmail for OpenClaw**
+For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. Only an
+official plugin whose title names the app is offered: **Gmail for OpenClaw**
 qualifies, but a mention of Gmail in another plugin's description does not.
-If no such title is found in the search results, ClawHub can identify a
-verified connector. The chat explains which plugin connects the app and shows
-its normal card. If the connector is already installed, the chat says so
-instead of offering to install it again. An incomplete connection lookup is
-reported separately from a search with no matches. The app lookup uses the name
-ClawHub resolves for an alias, such as **Google Calendar** for `gcal`. Its
-outcome appears alongside any message the agent sent with the search.
+If no such title is found in the search results, the chat says so and shows no
+card. That outcome appears alongside any message the agent sent with the search.
 
 Only `kind: "app"` selects title matching. A plugin search for a capability
 such as **email automation** still includes matches from descriptions, even if
