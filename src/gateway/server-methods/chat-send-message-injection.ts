@@ -17,7 +17,10 @@ import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { hasInboundAudio } from "../../auto-reply/reply/inbound-media.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
@@ -163,21 +166,33 @@ export function createChatSendMessageInjectionStarter(params: {
       delivery.release();
     };
     try {
+      const warnDeliveryRejected = (error: unknown) => {
+        const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
+        params.logGateway.warn(rejectionMessage, {
+          reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
+          runId: clientRunId,
+          activeRunId: target.runId,
+          sessionKey,
+          error:
+            policyMismatch || error instanceof MessageInjectionTargetUnavailableError
+              ? error.message
+              : String(error),
+        });
+      };
       const canAdmit = () => {
         try {
           delivery.assertCurrent();
           return true;
         } catch (error) {
-          if (!(error instanceof MessageInjectionTargetUnavailableError)) {
+          if (
+            !(
+              error instanceof MessageInjectionTargetUnavailableError ||
+              error instanceof MessageInjectionPolicyMismatchError
+            )
+          ) {
             throw error;
           }
-          params.logGateway.warn(rejectionMessage, {
-            reason: "terminal-delivery-unavailable",
-            runId: clientRunId,
-            activeRunId: target.runId,
-            sessionKey,
-            error: error.message,
-          });
+          warnDeliveryRejected(error);
           return false;
         }
       };
@@ -274,13 +289,7 @@ export function createChatSendMessageInjectionStarter(params: {
         await delivery.prepareCurrent();
       } catch (error) {
         assertCurrent();
-        params.logGateway.warn(rejectionMessage, {
-          reason: "terminal-delivery-unavailable",
-          runId: clientRunId,
-          activeRunId: target.runId,
-          sessionKey,
-          error: String(error),
-        });
+        warnDeliveryRejected(error);
         return undefined;
       }
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {

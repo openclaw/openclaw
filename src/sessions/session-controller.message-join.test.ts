@@ -115,6 +115,7 @@ type JoinCase = {
     bot?: true;
   };
   sessionOnly?: true;
+  stored?: "settings" | "settings-ended";
 };
 type Outcome = "accepted" | "deferred" | "rejected" | "stopped" | "failed";
 const uiTarget = (connId: string, profileId = "join-owner") => ({ connId, profileId });
@@ -150,6 +151,8 @@ it.each<[string, Outcome, JoinCase?]>([
   ["stopped after preparation", "stopped", { after: "stop" }],
   ["replaced backend", "rejected", { after: "backend" }],
   ["saved settings after preparation", "rejected", { after: "settings" }],
+  ["stored settings drifted before preparation", "deferred", { stored: "settings" }],
+  ["stored settings drifted after owner ended", "deferred", { stored: "settings-ended" }],
   ["activity after preparation", "accepted", { after: "activity" }],
   ["delivery closed before final submission", "rejected", { after: "delivery" }],
   ["linked channel guides WebUI authority", "accepted", { crossSurface: "incoming" }],
@@ -606,6 +609,21 @@ it.each<[string, Outcome, JoinCase?]>([
             bindCommandOwnerAuthority(caller, { isCurrent: () => channelOwnerCurrent });
           }
         }
+        if (c.stored) {
+          const updated = await patchSessionEntryCore(address, () => ({ elevatedLevel: "full" }));
+          expect(updated).toMatchObject({
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+            elevatedLevel: "full",
+          });
+          if (c.stored === "settings-ended") {
+            operation.abortByUser();
+            expect(operation.result).not.toBeNull();
+          } else {
+            expect(operation.result).toBeNull();
+            expect(operation.abortSignal.aborted).toBe(false);
+          }
+        }
         const delivery = prepareSteeringDelivery({
           ...address,
           entry: currentEntry,
@@ -643,7 +661,22 @@ it.each<[string, Outcome, JoinCase?]>([
         if (c.crossSurface === "incoming" && c.mismatch === "model") {
           expect(joined).toMatchObject({ kind: "deferred", reason: "model-fallback-changed" });
         }
-        assertFrozen();
+        if (c.stored === "settings") {
+          expect(joined).toMatchObject({
+            kind: "deferred",
+            reason: "execution-settings-changed",
+            errorMessage: "Execution settings changed during steering preparation",
+          });
+        }
+        if (c.stored === "settings-ended") {
+          expect(joined).toMatchObject({
+            kind: "deferred",
+            reason: "reply-owner-ended",
+          });
+        }
+        if (c.stored !== "settings-ended") {
+          assertFrozen();
+        }
         if (joined.kind !== "prepared") {
           expect(delivered).not.toHaveBeenCalled();
           return;
@@ -725,7 +758,22 @@ it.each<[string, Outcome, JoinCase?]>([
             ),
           });
           const attempt = await admission;
-          expect((await attempt.outcome).status).toBe(outcome);
+          const finalOutcome = await attempt.outcome;
+          expect(finalOutcome.status).toBe(outcome);
+          if (c.after === "settings") {
+            expect(finalOutcome).toMatchObject({
+              status: "rejected",
+              reason: "tool_authority_mismatch",
+              errorMessage: "Execution settings changed during steering preparation",
+            });
+          }
+          if (c.after === "delivery") {
+            expect(finalOutcome).toMatchObject({
+              status: "rejected",
+              reason: "injection_unavailable",
+              errorMessage: "Steering target changed",
+            });
+          }
           expect(delivered).toHaveBeenCalledTimes(outcome === "accepted" ? 1 : 0);
           expect(replacement).not.toHaveBeenCalled();
           assertFrozen();

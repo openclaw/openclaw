@@ -8,6 +8,7 @@ import {
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
@@ -17,12 +18,15 @@ import {
   transferRequesterProfile,
 } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  patchSessionEntryCore,
   recordSessionParticipant,
   updateSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { logMessageProcessed } from "../../logging/diagnostic.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendMessageInjectionV2,
@@ -124,6 +128,9 @@ const {
 } = await vi.importActual<typeof import("../../sessions/session-controller.message-injection.js")>(
   "../../sessions/session-controller.message-injection.js",
 );
+const actualMessageJoin = await vi.importActual<
+  typeof import("../../sessions/session-controller.message-join.js")
+>("../../sessions/session-controller.message-join.js");
 const actualToolAuthority = await vi.importActual<
   typeof import("../../auto-reply/reply/reply-tool-authority.js")
 >("../../auto-reply/reply/reply-tool-authority.js");
@@ -558,6 +565,137 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
       );
     });
   });
+
+  it.each(["before-continuation", "before-delivery", "before-admit"] as const)(
+    "reports execution-settings-changed instead of reply-owner-ended when stored settings drift (%s)",
+    async (stage) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const sessionKey = `agent:main:webchat-drift-${stage}`;
+        const cfg = { agents: { entries: { main: {} } } };
+        setRuntimeConfigSnapshot(cfg);
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
+        const address = { agentId: "main", sessionKey, storePath };
+        const entry = {
+          sessionId: "session-1",
+          lifecycleRevision: "rev-1",
+          updatedAt: 1,
+          permissionMode: "full" as const,
+        };
+        await upsertSessionEntryCore({ agentId: "main", sessionKey }, entry);
+        const operatorAuthority = createTestOperatorAuthority({
+          profileId: "webchat-owner",
+          scopes: ["operator.admin"],
+          gatewayAccessGrant: null,
+          modelPolicy: prepareOperatorModelPolicy({ cfg, policy: {} }),
+        });
+        const incumbent = createQueueTestRun({
+          prompt: "active work",
+          originatingChannel: "webchat",
+        });
+        incumbent.operatorAuthority = operatorAuthority;
+        Object.assign(incumbent.run, {
+          agentId: "main",
+          agentDir: state.agentDir(),
+          sessionKey,
+          sessionId: entry.sessionId,
+          workspaceDir: state.workspaceDir,
+          messageProvider: "webchat",
+          senderIsOwner: true,
+          permissionMode: "full",
+          config: cfg,
+          provider: "openai",
+          model: "test-model",
+          traceAuthorized: false,
+        });
+        const driftStoredSettings = async () => {
+          const updated = await patchSessionEntryCore(address, () => ({ elevatedLevel: "full" }));
+          expect(updated).toMatchObject({
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+            elevatedLevel: "full",
+          });
+        };
+        await withSessionTurn({ ...address, sessionId: entry.sessionId }, async (operation) => {
+          if (!operation) {
+            throw new Error("Expected active reply operation");
+          }
+          await operation.bindToolAuthoritySnapshotAsync(
+            actualToolAuthority.prepareReplyRunToolAuthority(incumbent, entry),
+          );
+          const fingerprint = await operation.bindToolAuthorityRouteAsync(incumbent.run);
+          operation.attachBackend({
+            kind: "embedded",
+            runId: "active-run-1",
+            toolAuthorityFingerprint: fingerprint,
+            terminalReplyExpectation: "required",
+            cancel() {},
+            messageInjectionV2: {
+              version: 2,
+              isAvailable: () => true,
+              queueMessage: vi.fn(async () => undefined),
+            },
+          });
+          operation.setPhase("running");
+          const target = expectDefined(
+            captureReplyMessageInjectionTarget(operation),
+            "active steering target",
+          );
+          vi.mocked(resolveInboundReplyToolAuthorityOverlay).mockImplementationOnce(
+            actualToolAuthority.resolveInboundReplyToolAuthorityOverlay,
+          );
+          if (stage === "before-continuation") {
+            await driftStoredSettings();
+          } else if (stage === "before-delivery") {
+            vi.mocked(prepareReplyMessageContinuation).mockImplementationOnce(async (input) => {
+              const joined = await actualMessageJoin.prepareReplyMessageContinuation(input);
+              await driftStoredSettings();
+              return joined;
+            });
+          } else {
+            vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
+              async (injectionTarget, _text, options) => {
+                await driftStoredSettings();
+                const admitted = options?.canAdmit?.() !== false;
+                return {
+                  targetRunId: injectionTarget.runId,
+                  acceptance: Promise.resolve(admitted),
+                  outcome: Promise.resolve(
+                    admitted
+                      ? { status: "accepted" }
+                      : { status: "rejected", reason: "injection_unavailable" },
+                  ),
+                };
+              },
+            );
+          }
+          const params = makeStarterParams({ entry, sessionKey, storePath });
+          params.session.cfg = cfg;
+          params.operatorAuthority = operatorAuthority;
+          params.admittedSessionSettings = { permissionMode: "full" };
+          params.target = target;
+          Object.assign(params.turn.ctx, {
+            Provider: "webchat",
+            OriginatingChannel: "webchat",
+          });
+
+          await expect(createChatSendMessageInjectionStarter(params)()).resolves.toBeUndefined();
+          expect(operation.result).toBeNull();
+          expect(operation.abortSignal.aborted).toBe(false);
+          if (stage !== "before-admit") {
+            expect(beginReplyMessageInjectionTarget).not.toHaveBeenCalled();
+          }
+          expect(params.logGateway.warn).toHaveBeenCalledWith(
+            "chat steering rejected; falling back to follow-up dispatch",
+            expect.objectContaining({
+              reason: "execution-settings-changed",
+              error: "Execution settings changed during steering preparation",
+              activeRunId: "active-run-1",
+            }),
+          );
+        });
+      });
+    },
+  );
 });
 
 describe("gateway steer contract after the injection-start fence", () => {
