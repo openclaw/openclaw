@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import { createEffect, createMemo, Errored, For, Loading, Show } from "solid-js";
 import type {
   MemoryMigrationItem,
   MemoryMigrationProviderPlan,
@@ -34,6 +34,7 @@ import type { MemoryImportViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerMemoryImportEnglish);
 
 type MemoryCollection = {
+  id: string;
   label: string;
   items: MemoryMigrationItem[];
 };
@@ -60,7 +61,7 @@ function groupMemoryItems(items: readonly MemoryMigrationItem[]): MemoryCollecti
       detailString(item, "collectionLabel") ??
       detailString(item, "sourceLabel") ??
       t("memoryImport.unknownCollection");
-    const group = groups.get(id) ?? { label, items: [] };
+    const group = groups.get(id) ?? { id, label, items: [] };
     group.items.push(item);
     groups.set(id, group);
   }
@@ -105,6 +106,7 @@ function Collection(props: {
   collection: MemoryCollection;
   selectedIds: ReadonlySet<string>;
   onToggle: MemoryImportViewProps["onToggleCollection"];
+  readers: MemoryImportViewProps["collectionReaders"];
   disabled: boolean;
 }) {
   const selectableIds = createMemo(() =>
@@ -114,6 +116,36 @@ function Collection(props: {
     selectableIds().length > 0 && selectableIds().every((id) => props.selectedIds.has(id));
   const conflicts = () =>
     props.collection.items.filter((item) => item.status === "conflict").length;
+  const initiallyOpen = () => props.collection.items.length <= 4;
+  let details!: HTMLDetailsElement;
+  let list!: HTMLUListElement;
+  const fingerprint = createMemo(() => props.provider.planFingerprint);
+  createEffect(
+    () => {
+      const readers = props.readers;
+      const plan = fingerprint();
+      return readers && plan
+        ? {
+            readers,
+            entry: readers.entryKey(),
+            scope: readers.scopeKey(),
+            plan,
+            open: initiallyOpen(),
+          }
+        : undefined;
+    },
+    (position) =>
+      position?.readers.present({
+        entry: position.entry,
+        scope: position.scope,
+        providerId: props.provider.providerId,
+        collectionId: props.collection.id,
+        fingerprint: position.plan,
+        defaultOpen: position.open,
+        details,
+        list,
+      }),
+  );
   return (
     <div class="settings-row settings-row--stacked memory-import__collection">
       <div class="memory-import__collection-header">
@@ -141,9 +173,19 @@ function Collection(props: {
           />
         </Show>
       </div>
-      <details open={props.collection.items.length <= 4}>
+      <details
+        ref={(element) => {
+          details = element;
+        }}
+        open={initiallyOpen()}
+      >
         <summary>{t("memoryImport.reviewFiles")}</summary>
-        <ul class="memory-import__files">
+        <ul
+          ref={(element) => {
+            list = element;
+          }}
+          class="memory-import__files"
+        >
           <For each={props.collection.items} keyed={(item) => item.id}>
             {(item) => (
               <li>
@@ -334,6 +376,7 @@ function Provider(props: { view: MemoryImportViewProps; provider: MemoryMigratio
                   collection={group}
                   selectedIds={selectedIds()}
                   onToggle={props.view.onToggleCollection}
+                  readers={props.view.collectionReaders}
                   disabled={disabled()}
                 />
               )}

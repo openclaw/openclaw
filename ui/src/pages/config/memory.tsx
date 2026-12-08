@@ -184,12 +184,14 @@ function SettingsLinkRow(props: {
   title: string;
   description?: string;
   href: string;
+  appRoute?: boolean;
 }) {
   return (
     <a
       id={props.setting}
       class="settings-row settings-row--nav memory-page__nav-row"
       href={props.href}
+      data-app-route={props.appRoute ? "" : undefined}
     >
       <span class="settings-row__text">
         <span class="settings-row__title">{props.title}</span>
@@ -441,6 +443,7 @@ function SettingsTab(props: MemoryViewProps) {
               title={t("tabs.memoryImport")}
               description={t("subtitles.memoryImport")}
               href={props.memoryImportHref}
+              appRoute
             />
           ) : (
             <SettingsRow

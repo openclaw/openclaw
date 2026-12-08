@@ -39,6 +39,89 @@ const plan: MigrationsMemoryPlanResult = {
 };
 
 suite.define(() => {
+  it("restores the open file list and its scroll position only for the same history entry and plan", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const items = Array.from({ length: 45 }, (_, index) => ({
+        id: `note-${index + 1}`,
+        status: "planned" as const,
+        details: { collectionId: "notes", collectionLabel: "Notes" },
+      }));
+      const provider = {
+        providerId: "codex",
+        label: "Codex",
+        found: true,
+        planFingerprint: "a".repeat(64),
+        summary: { ...summary, total: items.length, planned: items.length },
+        items,
+      };
+      const preview = { ...plan, providers: [provider] };
+      const gateway = await installMockGateway(page, {
+        methodResponses: { "migrations.memory.plan": preview },
+      });
+      await page.goto(new URL("settings/memory/settings", suite.server.baseUrl).href);
+      const launcher = page.getByRole("link", { name: /^Import memory/u });
+      const details = page.locator(".memory-import__collection details");
+      const review = details.locator("summary");
+      const list = details.locator(".memory-import__files");
+      const selectCollection = page.locator(".memory-import__collection input[type=checkbox]");
+      const isOpen = () => details.evaluate((element) => element.hasAttribute("open"));
+      const offset = () => list.evaluate((element) => element.scrollTop);
+
+      const settingsUrl = page.url();
+      const documentIdentity = await page.evaluate(() => performance.timeOrigin);
+      const [newTab] = await Promise.all([
+        page.context().waitForEvent("page"),
+        launcher.click({ modifiers: ["ControlOrMeta"] }),
+      ]);
+      await newTab.waitForURL("**/memory-import?agent=main");
+      await newTab.close();
+      expect(page.url()).toBe(settingsUrl);
+      await launcher.click();
+      await review.click();
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentIdentity);
+      await list.hover();
+      await page.mouse.wheel(0, 440);
+      await expect.poll(offset).toBe(440);
+      await selectCollection.uncheck();
+
+      await page.goBack();
+      await launcher.waitFor();
+      await page.goForward();
+      await expect.poll(isOpen).toBe(true);
+      await expect.poll(offset).toBe(440);
+      expect(await selectCollection.isChecked()).toBe(true);
+
+      await page.goBack();
+      await launcher.press("Enter");
+      await expect.poll(isOpen).toBe(false);
+      await review.click();
+      await expect.poll(offset).toBe(0);
+      await list.hover();
+      await page.mouse.wheel(0, 440);
+      await expect.poll(offset).toBe(440);
+
+      await page.goBack();
+      await launcher.waitFor();
+      const changedItems = items.slice(1);
+      await gateway.setMethodResponse("migrations.memory.plan", {
+        ...preview,
+        providers: [
+          {
+            ...provider,
+            planFingerprint: "b".repeat(64),
+            summary: { ...summary, total: changedItems.length, planned: changedItems.length },
+            items: changedItems,
+          },
+        ],
+      });
+      await page.goForward();
+      await expect.poll(() => list.locator("li").count()).toBe(changedItems.length);
+      await expect.poll(isOpen).toBe(false);
+      await review.click();
+      await expect.poll(offset).toBe(0);
+    });
+  });
+
   it.each(["agents/main/memory", "memory/settings"])(
     "plans for the Settings agent when launched from %s",
     async (entry) => {
