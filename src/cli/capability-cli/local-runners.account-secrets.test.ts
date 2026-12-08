@@ -124,13 +124,17 @@ it("authenticates the default image model without requiring an unused model's se
     const describe = vi
       .spyOn(imageRuntime, "describeImageWithModel")
       .mockResolvedValue({ text: "image received", model: "vision" });
-    const model = (id: string, header: string) => ({
+    const model = (id: string, secretId: string) => ({
       provider: "ollama",
       model: id,
       capabilities: ["image" as const],
       baseUrl: "http://127.0.0.1:11434",
       request: {
-        headers: { Authorization: { source: "env" as const, provider: "default", id: header } },
+        headers: { "X-Vision": { source: "env" as const, provider: "default", id: secretId } },
+        auth: {
+          mode: "authorization-bearer" as const,
+          token: { source: "env" as const, provider: "default", id: secretId },
+        },
       },
     });
     const cfg: OpenClawConfig = {
@@ -146,7 +150,10 @@ it("authenticates the default image model without requiring an unused model's se
     expect(describe).toHaveBeenCalledWith(
       expect.objectContaining({
         model: "vision",
-        requestEndpoint: { baseUrl: "http://127.0.0.1:11434", headers: { Authorization: apiKey } },
+        requestEndpoint: {
+          baseUrl: "http://127.0.0.1:11434",
+          headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
+        },
       }),
     );
   }));

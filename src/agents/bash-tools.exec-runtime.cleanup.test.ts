@@ -41,7 +41,10 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
+vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
+  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
 }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({

@@ -3,7 +3,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 
-type SessionIdMatch = [string, SessionEntry];
+type SessionIdMatch = [string, Pick<SessionEntry, "updatedAt">];
 type SessionIdMatchSelection =
   | { kind: "none" }
   | { kind: "ambiguous"; sessionKeys: string[] }
