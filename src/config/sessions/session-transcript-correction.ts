@@ -5,7 +5,6 @@ import type {
   SessionTranscriptWriteScope,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
-import { loadTranscriptEventRowsAfterSeqSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -23,6 +22,7 @@ import {
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionMessageRewriteOperation } from "./session-message-rewrite-domain.js";
+import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcript-correction-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import type { SessionTranscriptCorrectionCommitted } from "./session-transcript-mutation.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
@@ -156,7 +156,7 @@ async function runPreparedTranscriptCorrection<T>(
   }
   const runNative = async (native: typeof scope) => {
     if (afterSeq !== undefined) {
-      const rows = loadTranscriptEventRowsAfterSeqSync(native, afterSeq);
+      const rows = loadTranscriptCorrectionEventRowsAfterSeqSync(native, afterSeq);
       const context: TranscriptCorrectionContext = {
         generation: readSessionTranscriptWatermark(native).generation,
         readEvents: async () => rows.map((row) => row.event),
