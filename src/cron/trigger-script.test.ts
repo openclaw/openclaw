@@ -7,9 +7,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { createAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -252,6 +254,34 @@ it("projects typed exec details into trigger scripts without content wrappers", 
       `,
     }),
   ).resolves.toEqual({ kind: "evaluated", fire: true });
+});
+
+it("runs a scheduled trigger tool after the requesting turn closes", async () => {
+  const evaluate = execEvaluator("gateway");
+  const runScheduled = createScheduledGatewayRunner();
+  const requester = createAgentPluginRuntimeRefresh();
+  const start = createDeferred();
+  const evaluation = requester.run(() =>
+    runScheduled(async () => {
+      await start.promise;
+      return await evaluate({
+        ...INPUT,
+        toolsAllow: ["exec"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        script: `
+          const result = await exec({ command: "printf scheduled-ready" });
+          return { fire: false, state: result.aggregated };
+        `,
+      });
+    }),
+  );
+  requester.close();
+  start.resolve();
+  await expect(evaluation).resolves.toEqual({
+    kind: "evaluated",
+    fire: false,
+    state: "scheduled-ready",
+  });
 });
 
 it.skipIf(process.platform === "win32")(

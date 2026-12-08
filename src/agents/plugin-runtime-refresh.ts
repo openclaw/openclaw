@@ -18,6 +18,10 @@ type Refresh = {
 
 const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginRuntimeRefresh"));
 
+export function withoutAgentPluginRuntimeRefresh<T>(run: () => T): T {
+  return refreshScope.exit(run);
+}
+
 /** Captured host control survives plugin callbacks without becoming run authority. */
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();

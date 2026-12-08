@@ -18,7 +18,7 @@ it(
       let sessionKey = "";
       let jobId = "";
       let calls = 0;
-      let disabled = false;
+      let scenario: "run" | "disabled" | "trigger" = "run";
       let finished = createDeferredCore<Record<string, unknown>>();
       let notice = createDeferredCore();
       const fixture = createChatFixture("cron-after-turn", {
@@ -26,8 +26,13 @@ it(
           ...config,
           agents: { ...config.agents, ownership: "explicit", entries: { main: {} } },
           plugins: { slots: { memory: "none" } },
-          tools: { profile: "coding", codeMode: false, toolSearch: false },
-          cron: { enabled: false, triggers: { enabled: false } },
+          tools: {
+            profile: "coding",
+            codeMode: false,
+            toolSearch: false,
+            exec: { host: "gateway", security: "full", ask: "off" },
+          },
+          cron: { enabled: false, triggers: { enabled: true } },
         }),
         onEvent: ({ event, payload }) => {
           const value = asOptionalRecord(payload);
@@ -57,10 +62,21 @@ it(
                 schedule: { kind: "every", everyMs: 86_400_000 },
                 sessionTarget: `session:${sessionKey}`,
                 wakeMode: "now",
+                ...(scenario === "trigger"
+                  ? {
+                      trigger: {
+                        script: [
+                          'const r = await exec({command: "echo ok"});',
+                          'if (r.status !== "completed" || r.exitCode !== 0 || r.aggregated.trim() !== "ok") throw new Error("Expected echo ok");',
+                          "return {fire: false};",
+                        ].join("\n"),
+                      },
+                    }
+                  : {}),
                 payload: {
                   kind: "agentTurn",
                   message: "Return AFTER_TURN_STARTED",
-                  toolsAllow: [],
+                  toolsAllow: scenario === "trigger" ? ["exec"] : [],
                 },
                 delivery: { mode: "none" },
               },
@@ -78,7 +94,7 @@ it(
           } else if (calls === 4) {
             expect(body).toContain("enqueued");
             expect(body).toContain("starts after this turn");
-            if (disabled) {
+            if (scenario === "disabled") {
               await fixture.client.request("cron.update", { id: jobId, patch: { enabled: false } });
             }
             return "Queued for after this turn.";
@@ -92,7 +108,7 @@ it(
       await runQaGatewayFixture(
         async () => {
           await fixture.start();
-          for (disabled of [false, true]) {
+          for (scenario of ["run", "disabled", "trigger"] as const) {
             calls = 0;
             finished = createDeferredCore<Record<string, unknown>>();
             notice = createDeferredCore();
@@ -108,12 +124,14 @@ it(
             const outcome = await withinTest(finished.promise, signal);
             const history = await fixture.client.request("cron.runs", { id: jobId, limit: 1 });
             expect(outcome, JSON.stringify({ outcome, history, calls })).toMatchObject({
-              status: disabled ? "skipped" : "ok",
+              status: scenario === "run" ? "ok" : "skipped",
             });
-            expect(calls).toBe(disabled ? 4 : 5);
-            if (disabled) {
+            expect(calls).toBe(scenario === "run" ? 5 : 4);
+            if (scenario === "disabled") {
               expect(outcome.error).toContain("disabled");
               await withinTest(notice.promise, signal);
+            } else if (scenario === "trigger") {
+              expect(outcome.error).toContain("trigger condition not met");
             }
             const transcript = await fixture.client.request<{ messages: unknown[] }>(
               "chat.history",
@@ -123,8 +141,8 @@ it(
               transcript.messages.filter((message) =>
                 JSON.stringify(message).includes("did not start:"),
               ),
-            ).toHaveLength(disabled ? 1 : 0);
-            if (!disabled) {
+            ).toHaveLength(scenario === "disabled" ? 1 : 0);
+            if (scenario === "run") {
               expect(JSON.stringify(transcript)).toContain('"text":"AFTER_TURN_STARTED"');
             }
           }

@@ -6,6 +6,7 @@
  * no context and fail mid-run. RPC admission keeps its caller scope; accepted
  * scheduler-owned execution replaces that scope for work that can outlive the request.
  */
+import { withoutAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { withoutGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
@@ -69,7 +70,9 @@ export function createScheduledGatewayRunner(
           const runWithRegistry = () =>
             withPluginRuntimeRegistryScope(resolvePluginRegistry?.(), () =>
               runWithReadOnlyWorkers(() =>
-                withGatewayServiceInstallation(installationContext, run),
+                withGatewayServiceInstallation(installationContext, () =>
+                  withoutAgentPluginRuntimeRefresh(run),
+                ),
               ),
             );
           if (!resolveGatewayContext) {
