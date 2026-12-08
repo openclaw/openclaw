@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { prepareRunningBackgroundProcessCount } from "../agents/bash-process-observation.js";
+import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { addSession, deleteSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
@@ -72,7 +72,7 @@ test.each([
     expect(
       presentSessionRow(materialized, {
         ...presentation,
-        backgroundProcessCount: prepareRunningBackgroundProcessCount()(
+        backgroundProcessActivity: prepareBackgroundProcessActivity()(
           materialized.source.backgroundProcessScope,
         ),
       }),
@@ -90,6 +90,19 @@ afterEach(() => {
   resetConfigRuntimeState();
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
+});
+
+test("includes the selected model name only when its catalog entry is prepared", () => {
+  const model = { provider: "fixture", id: "selected", name: "Selected Model" };
+  const params = rowParams(BASE_ENTRY, {
+    cfg: { agents: { defaults: { model: "fixture/selected" } } },
+  });
+  expect(buildGatewaySessionRow({ ...params, modelCatalog: [model] }).modelDisplayName).toBe(
+    model.name,
+  );
+  expect(buildGatewaySessionRow({ ...params, modelCatalog: [] })).not.toHaveProperty(
+    "modelDisplayName",
+  );
 });
 
 test("projects the configured reasoning default a session inherits", () => {

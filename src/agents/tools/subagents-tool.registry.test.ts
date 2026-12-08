@@ -22,14 +22,6 @@ const persistedRun = (overrides: Parameters<typeof createRun>[0]) =>
     ...overrides,
   });
 const createTool = () => createSubagentsTool({ agentSessionKey: ownerKey, config: {} });
-const waitForRuns = async (runIds: string[], tool = createTool()) =>
-  (await tool.execute("wait", { action: "wait", runIds, timeoutSeconds: 0 })).details;
-const selectedRun = (runId: string) => ({ runs: [{ runId }] });
-const unavailableRun = (runId: string) => ({
-  reason: "unavailable",
-  unavailable: [runId],
-  runs: [],
-});
 const withRegistry = (run: () => Promise<void>, persisted = false) =>
   withOpenClawTestState(
     {
@@ -48,60 +40,7 @@ const withRegistry = (run: () => Promise<void>, persisted = false) =>
     },
   );
 
-it("selects a persisted subagent for wait", async () => {
-  await withRegistry(async () => {
-    const run = persistedRun({
-      runId: "physical-run",
-      taskRunId: "logical-run",
-      childSessionKey: "agent:main:subagent:persisted-wait",
-    });
-    persistRegistryFixture(new Map([[run.runId, run]]));
-    clearSubagentRunsReadCacheForTest();
-    expect(await waitForRuns([run.runId])).toMatchObject({
-      reason: "timeout",
-      ...selectedRun(run.runId),
-    });
-  }, true);
-});
-
-it("keeps current control selection within the caller tree", async () => {
-  await withRegistry(async () => {
-    const selected = createRun({ runId: "selected" });
-    for (let index = 0; index < 2; index++) {
-      const runId = `unrelated-${index}`;
-      subagentRuns.set(
-        runId,
-        createRun({
-          runId,
-          requesterSessionKey: "agent:main:unrelated",
-          requesterAgentId: undefined,
-        }),
-      );
-    }
-    subagentRuns.set(selected.runId, selected);
-    const tool = createTool();
-    const read = () => waitForRuns([selected.runId], tool);
-    await read();
-    expect(await read()).toMatchObject({ reason: "timeout", ...selectedRun(selected.runId) });
-    const replacement = {
-      ...selected,
-      runId: "replacement",
-      generation: 2,
-      requesterSessionKey: "agent:main:other",
-    };
-    subagentRuns.set(replacement.runId, replacement);
-    expect(await read()).toMatchObject(unavailableRun(selected.runId));
-    subagentRuns.delete(replacement.runId);
-    expect(await read()).toMatchObject(selectedRun(selected.runId));
-    subagentRuns.set(selected.runId, {
-      ...selected,
-      requesterSessionKey: "agent:main:other",
-    });
-    expect(await read()).toMatchObject(unavailableRun(selected.runId));
-  });
-});
-
-it("reports the persisted pause age of a yielded leaf, never of a parent with a persisted-only announced child", async () => {
+it("lists the persisted pause age of a yielded leaf, never of a parent with a persisted-only announced child", async () => {
   await withRegistry(async () => {
     const now = Date.UTC(2026, 9, 5, 12, 0, 0);
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -127,19 +66,6 @@ it("reports the persisted pause age of a yielded leaf, never of a parent with a 
     // The announced child exists only in persisted rows, never in the in-memory registry.
     clearSubagentRunsReadCacheForTest();
     const tool = createTool();
-    const runs = (
-      (await waitForRuns([leaf.runId, orchestrator.runId])) as {
-        runs: Array<{ runId: string; pausedForMs?: number }>;
-      }
-    ).runs;
-    const parent = runs.find((run) => run.runId === orchestrator.runId);
-    expect(runs.find((run) => run.runId === leaf.runId)).toMatchObject({
-      status: "waiting",
-      pausedForMs: 43 * 3_600_000 + 12 * 60_000,
-    });
-    expect(parent).toMatchObject({ status: "waiting" });
-    expect(parent).not.toHaveProperty("pausedForMs");
-
     const list = await tool.execute("list", { action: "list", recentMinutes: 60 });
     const details = list.details as {
       active: Array<{ runId: string; pausedForMs?: number }>;

@@ -3,9 +3,12 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { getFileLockProcessStartTime, getProcessStartTime } from "../shared/pid-alive.js";
 import { isLiveStateRead } from "../state/artifact-preserving-state-reads.js";
-import { readAgentDatabaseLeaseProvenance } from "../state/openclaw-agent-db-lease-provenance.js";
+import {
+  prepareAgentDatabaseLeaseProvenance,
+  readAgentDatabaseLeaseProvenance,
+} from "../state/openclaw-agent-db-lease-provenance.js";
 import type { OpenClawStateSchemaReadAdmission } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
@@ -34,9 +37,11 @@ import {
 } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
+import { isTruthyEnvValue } from "./env.js";
 import {
   classifyGatewayOwnerProcessNamespace,
   describeGatewayLockHolder,
+  GATEWAY_OWNER_HEARTBEAT_MS,
   GatewayLockNamespaceError,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
@@ -62,7 +67,10 @@ import {
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-checkpoint.js";
-import { readStateLeaseProcessOwnerStatus } from "./state-lease-process-owner.js";
+import {
+  readSameNamespaceProcessOwnerStatus,
+  readStateLeaseProcessOwnerStatus,
+} from "./state-lease-process-owner.js";
 
 const log = createSubsystemLogger("gateway");
 
@@ -79,12 +87,26 @@ function resolveStoppedGatewayOwnerLease(previous: GatewayOwnerLeaseIdentity | u
   if (!previous) {
     return undefined;
   }
-  if (previous.state === "dead") {
+  if (
+    previous.state === "dead" ||
+    // Physical custody precedes this check. For a legacy Windows lease, also
+    // verify the recorded process on its own host; expiry alone cannot retire it.
+    (previous.processNamespace === undefined &&
+      typeof previous.expiresAt === "number" &&
+      previous.expiresAt <= Date.now() &&
+      !isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF) &&
+      !isStatePostgres() &&
+      (process.platform === "linux" ||
+        (process.platform === "win32" &&
+          previous.host === hostname() &&
+          readSameNamespaceProcessOwnerStatus(previous) === "dead")))
+  ) {
     return previous;
   }
   const namespace = classifyGatewayOwnerProcessNamespace(previous.processNamespace, {
     ownerHost: previous.host,
     machineIdentity: previous.machineIdentity,
+    readGatewayHeartbeat: () => previous.heartbeatAt,
   });
   if (namespace === "dead") {
     return previous;
@@ -320,6 +342,7 @@ export function acquireGatewayOwnerLease(params: {
   };
   const payload = {
     owner: processOwner,
+    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
     port: params.port,
     mode: params.mode,
     supervisor: params.supervisor,
@@ -394,8 +417,7 @@ export function acquireGatewayOwnerLease(params: {
         leaseMs: STARTUP_MIGRATION_LEASE_TTL_MS,
         acquiredAt: expiresAt - STARTUP_MIGRATION_LEASE_TTL_MS,
         expiresAt,
-        // Heartbeat age is diagnostic; process evidence, not age, governs recovery.
-        heartbeatMs: Math.floor(STARTUP_MIGRATION_LEASE_TTL_MS / 3),
+        heartbeatMs: GATEWAY_OWNER_HEARTBEAT_MS,
         ...(processOwner.startedAt === null
           ? { processOwner: { identity: processOwner, env: resolveDiagnosticProcessEnv(env) } }
           : {}),
@@ -410,7 +432,9 @@ export function acquireGatewayOwnerLease(params: {
       constructionFailure = { error };
       throw error;
     }
-    await heartbeat.ready;
+    // On Windows the optional boot-identity probe can time out. Do not run it
+    // synchronously in markListening or while holding the SQLite writer.
+    await Promise.all([heartbeat.ready, prepareAgentDatabaseLeaseProvenance()]);
   })();
   let released = false;
   return {

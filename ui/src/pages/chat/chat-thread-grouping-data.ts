@@ -29,6 +29,7 @@ import {
 } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
+import { extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 type GroupingPreparation = {
   resolveMessageDisplayMarkdown: typeof import("../../lib/chat/message-display.ts").resolveMessageDisplayMarkdown;
@@ -333,6 +334,13 @@ export function groupPreparedChatMessages(
       if (currentSource) {
         item.replyCurrentSource = currentSource;
       }
+      // A completion receipt keeps its place in the turn without answering the prompt.
+      if (
+        shared &&
+        item.messages.every((entry) => messageSubagentCompletions(entry.message).length > 0)
+      ) {
+        continue;
+      }
     } else if (item.kind !== "stream") {
       continue;
     }
@@ -343,6 +351,24 @@ export function groupPreparedChatMessages(
   }
   let activityBoundary = false;
   return result.flatMap((item) => {
+    if (item.kind === "compaction") {
+      const startsActivityGroup = activityBoundary;
+      activityBoundary = false;
+      return [
+        {
+          kind: "group" as const,
+          key: `group:${item.key}`,
+          role: "tool",
+          messages: [],
+          compaction: item,
+          timestamp: item.timestamp,
+          visibleContent: "none" as const,
+          isStreaming: false,
+          ...(item.runId ? { runId: item.runId } : {}),
+          ...(startsActivityGroup ? { startsActivityGroup: true as const } : {}),
+        },
+      ];
+    }
     if (item.kind === "notice" && item.activityBoundary) {
       activityBoundary = true;
       return [];
@@ -367,7 +393,8 @@ function groupChatItemSegment(
   let currentUserTurnIdentity: string | null = null;
   let currentReplyTargetKey: string | null = null;
 
-  for (const prepared of prepareMessagesForGrouping(items)) {
+  const preparedItems = prepareMessagesForGrouping(items);
+  for (const [index, prepared] of preparedItems.entries()) {
     if (prepared.kind !== "message") {
       if (currentGroup) {
         result.push(currentGroup);
@@ -401,7 +428,7 @@ function groupChatItemSegment(
     // Classify after content projection; prepared outcomes may outlive their blocks.
     const visibleContent = resolveMessageVisibleContent(item.message, normalized);
     const hasPreparedActivity =
-      normalizedRole === "assistant" &&
+      (normalizedRole === "assistant" || record?.customType === "subagent-delivery-failed") &&
       visibleContent === "none" &&
       preparation.hasVisiblePreparedActivity(item.message);
     const role =
@@ -434,6 +461,7 @@ function groupChatItemSegment(
     const senderLabel =
       role === "user" || role === "assistant" ? (normalized.senderLabel ?? null) : null;
     const sender = role === "user" ? normalized.sender : undefined;
+    const suggestedBy = role === "user" ? normalized.suggestedBy : undefined;
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
@@ -457,8 +485,21 @@ function groupChatItemSegment(
         currentGroup.visibleContent,
       ) !== preparation.assistantMessageKind(item.message, visibleContent);
 
+    // Keep the tool that produced the following view out of the preceding activity log.
+    const next = preparedItems[index + 1];
+    const nextMessage = next?.kind === "message" ? next : undefined;
+    const view = nextMessage?.normalized.content[0];
+    const startsViewActivity =
+      role === "tool" &&
+      view?.type === "plugin_view" &&
+      extractToolMessageRefs(item.message).some(
+        (ref) =>
+          ref.id === view.toolCallId && ref.runId === transcriptRunId(nextMessage?.item.message),
+      );
+
     if (
       !currentGroup ||
+      startsViewActivity ||
       startsProjectedTurn ||
       // Each automation input owns a turn, including old rows without a projected marker.
       Boolean(
@@ -482,7 +523,8 @@ function groupChatItemSegment(
           currentGroup.senderSession?.sessionKey !== normalized.senderSession?.sessionKey ||
           currentGroup.senderSession?.label !== normalized.senderSession?.label ||
           currentGroup.senderSession?.agentId !== normalized.senderSession?.agentId ||
-          senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender)))
+          senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender) ||
+          senderIdentityKey(currentGroup.suggestedBy) !== senderIdentityKey(suggestedBy)))
     ) {
       if (currentGroup) {
         result.push(currentGroup);
@@ -492,10 +534,12 @@ function groupChatItemSegment(
       currentGroup = {
         kind: "group",
         key: `group:${role}:${item.key}`,
+        ...(startsViewActivity ? { startsActivityGroup: true as const } : {}),
         role,
         senderLabel,
         ...(normalized.senderSession ? { senderSession: normalized.senderSession } : {}),
         ...(sender ? { sender } : {}),
+        ...(suggestedBy ? { suggestedBy } : {}),
         ...(normalized.sourceClients ? { sourceClients: normalized.sourceClients } : {}),
         messages: [source],
         visibleContent,

@@ -363,6 +363,21 @@ describe("SMS outbound hosted media", () => {
     },
   );
 
+  it("rejects long interior slash runs before serving hosted media promptly", async () => {
+    const response = createMockResponse();
+    const started = performance.now();
+    const handled = await tryHandleHostedSmsMediaRequest(
+      {
+        method: "GET",
+        url: `/internal${"/".repeat(100_000)}sms?__openclaw_mms_token_${"a".repeat(24)}=wrong`,
+      } as never,
+      response.res as never,
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(handled).toBe(true);
+    expect(response.res.statusCode).toBe(404);
+  });
+
   it("rejects hosted media requests with the wrong token", async () => {
     const hostedUrl = await preparePhotoUrl();
     const tokenEntry = [...hostedUrl.searchParams.entries()].find(([key]) =>

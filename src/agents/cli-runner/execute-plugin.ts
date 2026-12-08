@@ -17,14 +17,14 @@ import type {
   CliBackendUserInputRequest,
   CliBackendUserInputResult,
 } from "../../plugins/cli-backend.types.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
-import {
-  recordAdjustedParamsForToolCall,
-  runBeforeToolCallHook,
-} from "../agent-tools.before-tool-call.js";
+import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
+import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
 import type { CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
@@ -43,6 +43,7 @@ import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
+import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -119,31 +120,34 @@ function createPluginToolPermissionHandler(params: {
     }
 
     const requester = buildHarnessHostRequester(run);
-    const hookResult = await runBeforeToolCallHook({
-      toolName: canonicalToolName,
-      params: policyInput,
-      ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-      signal,
-      ctx: {
-        ...(run.agentId ? { agentId: run.agentId } : {}),
-        ...(run.config ? { config: run.config } : {}),
-        cwd: params.context.cwd ?? params.context.workspaceDir,
-        workspaceDir: params.context.workspaceDir,
-        ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-        sessionId: run.sessionId,
-        runId: run.runId,
-        ...(run.trigger ? { trigger: run.trigger } : {}),
-        ...(run.approvalReviewerDeviceId
-          ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-          : {}),
-        ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-        ...(Object.keys(requester).length > 0 ? { requester } : {}),
-        turnSourceChannel: run.messageChannel ?? run.messageProvider,
-        turnSourceTo: run.chatId ?? run.currentChannelId,
-        turnSourceAccountId: run.agentAccountId,
-        turnSourceThreadId: run.currentThreadTs,
+    const hookResult = await runBeforeToolCallHookForRun(
+      {
+        toolName: canonicalToolName,
+        params: policyInput,
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        signal,
+        ctx: {
+          ...(run.agentId ? { agentId: run.agentId } : {}),
+          ...(run.config ? { config: run.config } : {}),
+          cwd: params.context.cwd ?? params.context.workspaceDir,
+          workspaceDir: params.context.workspaceDir,
+          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+          sessionId: run.sessionId,
+          runId: run.runId,
+          ...(run.trigger ? { trigger: run.trigger } : {}),
+          ...(run.approvalReviewerDeviceId
+            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+            : {}),
+          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+          ...(Object.keys(requester).length > 0 ? { requester } : {}),
+          turnSourceChannel: run.messageChannel ?? run.messageProvider,
+          turnSourceTo: run.chatId ?? run.currentChannelId,
+          turnSourceAccountId: run.agentAccountId,
+          turnSourceThreadId: run.currentThreadTs,
+        },
       },
-    });
+      run.admittedRunContext?.operationalRunInstance,
+    );
     if (hookResult.blocked) {
       return denyTool(hookResult.reason);
     }
@@ -217,6 +221,7 @@ function createPluginUserInputHandler(params: {
     const toolName = request.toolName.trim();
     if (
       !toolName ||
+      run.toolExecutionAllow ||
       (run.cliToolAvailability && !run.cliToolAvailability.native.includes(toolName))
     ) {
       return cancelUserInput(
@@ -382,18 +387,32 @@ export async function executePluginOwnedProcess(params: {
     run,
     () => {
       termination.reason = "manual-cancel";
-      controller.abort(createCliAbortError());
+      controller.abort(createCliAbortError(run.abortSignal));
     },
     {
       get turnStatus() {
         return turnStatus;
+      },
+      get supportsQueueMessageImages() {
+        // A fresh turn runs the image policy with the incoming sender's context.
+        // Native steering has no equivalent before_agent_run gate.
+        return messageInjection?.acceptsImages === true && !hasGlobalHooks("before_agent_run");
       },
       supportsTranscriptCommitWait: true,
       messageInjectionV2: createSteeredCliMessageInjection({
         getInjection: () => messageInjection,
         signal,
         context: params.context,
-        onInputSubmitted: params.mcpCapture?.onInputSubmitted,
+        onInputSubmitted: (recorder) => {
+          if (run.senderIsOwner) {
+            recordCliSubmittedInput(
+              run.admittedRunContext.operationalRunInstance,
+              run.replyOperation?.requesterPrincipalKey,
+              recorder && getUserTurnTranscriptAdmissionOwner(recorder),
+            );
+          }
+          params.mcpCapture?.onInputSubmitted?.();
+        },
       }),
     },
   );
@@ -472,7 +491,12 @@ export async function executePluginOwnedProcess(params: {
       env: params.env,
       prompt: params.prompt,
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
-      ...(isHostGeneratedInputProvenance(params.context.params.inputProvenance)
+      // The recorded fork task owns its chat row, including when the native image receipt
+      // is too large for history import to recover the task text.
+      ...(run.promptOrigin === "host" ||
+      isHostGeneratedInputProvenance(run.inputProvenance) ||
+      (params.promptContext?.forkInputImages?.length &&
+        run.userTurnTranscriptRecorder?.getAdmissionReceipt())
         ? { promptOrigin: "host" as const }
         : {}),
       modelId: params.context.normalizedModel,
@@ -572,7 +596,7 @@ export async function executePluginOwnedProcess(params: {
     if (run.abortSignal?.aborted || termination.reason === "manual-cancel") {
       const reason = isSignalTimeoutReason(run.abortSignal?.reason) ? "timeout" : "aborted";
       if (!params.onInterrupted?.(reason)) {
-        throw createCliAbortError();
+        throw createCliAbortError(run.abortSignal);
       }
       termination.reason = "manual-cancel";
     }

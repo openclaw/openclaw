@@ -110,7 +110,6 @@ import { nativeWorkerTestEntrypoint } from "../../src/worker/native-worker-entry
 import { workerBackgroundExecEntrypoints } from "../../src/worker/worker-runtime-background-exec-entrypoints.test-support.ts";
 import { qaOtelSmokeEntrypoint } from "../../test/e2e/qa-lab/runtime/qa-otel-smoke-entrypoint.test-support.ts";
 import { channelIngressGatewayRestartEntrypoint } from "../../test/fixtures/channel-ingress-gateway-restart-entrypoint.ts";
-import { toolingNativeRuntimeEntrypoints } from "../../test/scripts/tooling-native-runtime.test-support.ts";
 import { toolingProbeRuntimeEntrypoints } from "../../test/scripts/tooling-probe-runtime.test-support.mts";
 import { benchSessionHistoryEntrypoint } from "../bench-session-history-runtime.test-support.ts";
 import { runtimeProcessBuildEntrypoints } from "./runtime-process-build-entries.mts";
@@ -163,6 +162,7 @@ export const preservedModuleBuildSources = [
   "scripts/check-memory-fd-repro.mts",
   "scripts/sparkle-build.ts",
   "scripts/crabbox-wrapper.mts",
+  "scripts/crabbox-staging-writer-owner.mts",
   "scripts/crabbox-source-capsule.mts",
   "scripts/crabbox-staging.mts",
   "scripts/crabbox-staging-claims.mts",
@@ -198,8 +198,12 @@ export const preservedModuleBuildSources = [
   "src/config/sessions/session-sqlite-target.ts",
   "src/commands/sessions-display-model.ts",
   "scripts/build-all.mts",
+  "scripts/ci-failed-tests.mts",
   "scripts/ci-refit-test-timings.mts",
   "scripts/test-group-report.mts",
+  "src/system-agent/setup-inference-detect.ts",
+  "src/agents/simple-completion-runtime.ts",
+  "src/agents/simple-completion-execution.ts",
   "src/agents/mcp-ui-resource.ts",
   "src/agents/agent-bundle-mcp-runtime.ts",
   "src/agents/agent-bundle-mcp-manager.ts",
@@ -322,7 +326,6 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(externalProxyTestEntrypoints),
     ...Object.values(workspaceProcessTestEntrypoints),
     clackPrompterProcessEntrypoint,
-    ...Object.values(toolingNativeRuntimeEntrypoints),
     toolingProbeRuntimeEntrypoints.buildArtifactCache,
     toolingProbeRuntimeEntrypoints.buildIdentity,
     ...Object.values(discordAudioTestEntrypoints),
@@ -420,8 +423,6 @@ export const vitestWorkerBuildEntries = {
   // The journaled kill sweep seals the built recovery helper, which only a compiled graph has.
   "infra/package-update-release-switch.process.test-support":
     "src/infra/package-update-release-switch.process.test-support.ts",
-  // The killed updater claims its lease and opens state through the same compiled workers.
-  "infra/update-run-kill.process.test-support": "src/infra/update-run-kill.process.test-support.ts",
   // Keep provider preparation in the same compiled graph as payload rendering;
   // a source-injected plugin would miss duplicated registry scope state.
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",

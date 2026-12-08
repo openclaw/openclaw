@@ -5,7 +5,7 @@ import {
   type PreparedAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
-import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
+import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -17,11 +17,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { CronInferenceBinding } from "../cron/inference-binding.js";
-import {
-  acquireCronInferenceAuthorization,
-  captureCronInferenceBinding,
-} from "../cron/inference-binding.runtime.js";
+import { resolveCronLegacyPinnedProfileId } from "../cron/inference-binding.js";
 import {
   decodePluginCommandSchedule,
   resolvePluginCommandScheduleBinding,
@@ -37,6 +33,7 @@ import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { logWarn } from "../logger.js";
 import { getPluginInstanceCodeIdentity } from "../plugins/plugin-code-identity.js";
 import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "../plugins/plugin-command-registry.js";
@@ -50,7 +47,6 @@ import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
-import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
@@ -60,14 +56,12 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 type ScheduledRequest = Parameters<CronServiceDeps["runIsolatedAgentJob"]>[0];
 type ScheduledResult = Awaited<ReturnType<CronServiceDeps["runIsolatedAgentJob"]>>;
 
-/** Host-only dispatch owner contract. It must throw failures, fence every runtime effect,
- * and disable ambient completion/account fallback (or bind completion to this exact account).
+/** Host-only dispatch owner contract. It must throw failures and fence every runtime effect.
  * Ordinary channel dispatch intentionally does not satisfy this stricter contract. */
 export type ScheduledPluginCommandDispatch = (
   dispatch: commandRuntime.PluginCommandDispatch,
   context: commandRuntime.PluginCommandDispatchContext & {
     abortSignal: AbortSignal;
-    inferenceBinding?: CronInferenceBinding;
   },
 ) => Promise<PluginCommandResult>;
 
@@ -257,7 +251,6 @@ export async function runPluginCommandScheduledTurn(params: {
       isActive: () => active && !request.abortSignal?.aborted,
     });
     let restored: RestoredGatewayOperatorAuthority | undefined;
-    let inference: Awaited<ReturnType<typeof acquireCronInferenceAuthorization>> | undefined;
     let modelLease: ReturnType<typeof bindOperatorModelExecution>;
     let admission: ReturnType<typeof prepareCronRunAdmission> | undefined;
     try {
@@ -287,8 +280,6 @@ export async function runPluginCommandScheduledTurn(params: {
       restored = await restoreScheduledAutomationOperator({
         agentId: params.agentId,
         source: schedule.operatorSource,
-        operatorSource:
-          job.operatorSource && decodeGatewayOperatorRecoverySource(job.operatorSource.source),
         context,
         assertCurrent: () => {
           if (
@@ -303,45 +294,32 @@ export async function runPluginCommandScheduledTurn(params: {
       const operatorAuthority = restored.authority;
       const assertCurrent = composeSessionSourceAssertion([assertParent], (assertSources) => {
         assertSources();
-        inference?.assertCurrent();
         modelLease?.assertCurrent();
       });
       assertCurrent();
       const model = resolveSessionModelRef(cfg, entry, schedule.parent.agentId);
       modelLease = bindOperatorModelExecution(operatorAuthority, model);
       assertCurrent();
-      if (job.inferenceBinding) {
-        if (!model) {
-          throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
-        }
-        if (job.inferenceBinding.provider !== model.provider) {
-          throw new Error("Scheduled plugin command provider route changed.");
-        }
-        inference = await acquireCronInferenceAuthorization({
-          binding: job.inferenceBinding,
-          cfg,
-          agentDir: resolveAgentDir(cfg, schedule.parent.agentId),
-        });
-        assertCurrent();
-        await inference.revalidate();
-        assertCurrent();
-        const route = await captureCronInferenceBinding({
-          cfg,
-          agentId: schedule.parent.agentId,
-          sessionEntry: entry,
-          model: model.provider + "/" + model.model + "@" + job.inferenceBinding.profileId,
-        });
-        assertCurrent();
-        if (
-          !route ||
-          route.provider !== job.inferenceBinding.provider ||
-          route.profileId !== job.inferenceBinding.profileId ||
-          route.authorizationId !== job.inferenceBinding.authorizationId ||
-          route.authRequirement !== job.inferenceBinding.authRequirement
-        ) {
-          throw new Error("Scheduled plugin command inference route or account changed.");
-        }
+      const legacyProfileId = model
+        ? resolveCronLegacyPinnedProfileId(job, model.provider)
+        : undefined;
+      // An account an older release recorded applies only while its profile exists.
+      const authProfileId =
+        legacyProfileId &&
+        (
+          await ensureAuthProfileStoreAsync(resolveAgentDir(cfg, schedule.parent.agentId), {
+            allowKeychainPrompt: false,
+            profileId: legacyProfileId,
+          })
+        ).profiles[legacyProfileId]
+          ? legacyProfileId
+          : undefined;
+      if (legacyProfileId && !authProfileId) {
+        logWarn(
+          `[cron:${job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
       }
+      assertCurrent();
       const signals = [request.abortSignal, operatorAuthority.signal, modelLease?.signal].filter(
         (signal): signal is AbortSignal => Boolean(signal),
       );
@@ -520,12 +498,11 @@ export async function runPluginCommandScheduledTurn(params: {
                     assertOwnerCurrent: assertTurn,
                     gatewayClientScopes: [...operatorAuthority.scopes],
                     ...parent,
-                    authProfileId: job.inferenceBinding?.profileId,
+                    ...(authProfileId ? { authProfileId } : {}),
                     commandBody,
                     config: cfg,
                     runtimeContext: { createSubagents },
                     abortSignal: signal,
-                    inferenceBinding: job.inferenceBinding,
                   }),
                   signal,
                 ),
@@ -586,7 +563,6 @@ export async function runPluginCommandScheduledTurn(params: {
         await admission?.finish();
       } finally {
         modelLease?.release();
-        inference?.dispose();
         restored?.release();
         currentSession.release();
       }

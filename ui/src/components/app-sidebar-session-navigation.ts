@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
@@ -25,6 +26,7 @@ import {
 import {
   projectSidebarAgentSessionRows,
   type SidebarHomeSession,
+  type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
 import { AppSidebarBase } from "./app-sidebar-base.ts";
 import { resolveSidebarDisplayAgent } from "./app-sidebar-display-agent.ts";
@@ -133,7 +135,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return null;
     }
     // Cache release and row projection read the same owner before the child renders.
-    const { result, cards } = rosterActivityStore(context).snapshot;
+    const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
+    const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
@@ -164,6 +167,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly sessionProjection = new SidebarSessionProjection();
   private readonly navigationMemo = new SidebarProjectionMemo<SidebarSessionNavigationState>();
   private readonly rowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
+  private referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
   private readonly catalogsMemo = new SidebarProjectionMemo<SidebarSessionCatalog[]>();
   private readonly catalogRowsMemo = new SidebarProjectionMemo<
     ReadonlyMap<string, SidebarRecentSession>
@@ -215,7 +219,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   effectiveSessionsGrouping(): SidebarSessionsGrouping {
-    return this.sessionsGrouping;
+    return this.sidebarAgentsMode === "roster" ? "none" : this.sessionsGrouping;
   }
 
   setSessionSortMode(mode: SidebarSessionSortMode) {
@@ -494,7 +498,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return this.readSnapshotNavigation(this.sidebarSnapshot).zone;
     }
     const liveRows = rows ?? this.selectedAgentSessionRows(this.getSessionNavigationState());
-    return personalSidebarZone(this, liveRows);
+    return personalSidebarZone(
+      this,
+      liveRows,
+      this.sidebarAgentsMode === "roster" && this.sessionInvolvingMeFilterActive
+        ? (this.rosterSessionSource?.result ?? null)
+        : undefined,
+      this.referenceMemo,
+    );
   }
 
   /** Explicit personal unpins remove a reference, never shared session metadata. */
@@ -524,7 +535,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
-    handleSidebarSessionRowClick(event, session, this.sessionSelection, this.selectSession);
+    handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
+      this.selectSession(key, undefined, session),
+    );
   }
 
   /** Chip switching selects the agent for the application. */
@@ -572,7 +585,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     // Skills uses the shared agent selection in place; opening chat would
     // discard the discovery page instead of updating its workspace scope.
     if (this.activeRouteId !== "skills") {
-      if (this.connected) {
+      // The last hello still supplies routing defaults for this Gateway during reconnect.
+      // Chat owns loading and send readiness; switching here only changes navigation.
+      if (this.connected || this.context.gateway.snapshot.hello) {
         this.selectSession(
           resolveKey({
             agentId,
@@ -594,8 +609,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  readonly knownSectionOrder = () =>
-    this.sessionData.sessionsResult ? [...(this.context.sessions.state.sectionOrder ?? [])] : [];
+  readonly knownSectionOrder = () => {
+    if (!this.sessionData.sessionsResult) {
+      return [];
+    }
+    const sessions = this.context.sessions;
+    return [...(sessions.pendingSectionOrder ?? sessions.state.sectionOrder ?? [])];
+  };
 
   knownSessionCatalogIds(): string[] {
     return collectKnownSidebarSessionCatalogIds({
@@ -644,6 +664,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.rowsMemo.read(
       () => [...sidebarRowsInputs(this, navigationState), this.sidebarEntries],
       () => {
+        // Pins, presence and narration consume the same admitted row projection.
+        this.referenceMemo = new SidebarProjectionMemo();
         const roster = this.rosterSessionSource;
         const selected = this.expandedAgentId();
         const projected = projectSidebarAgentSessionRows({
@@ -667,21 +689,44 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
             this.sessionData,
             this.selectedAgentSessionResult(),
             navigationState,
-          ),
+          ).filter((row) => this.gatewayTimeForSavedPin(row) === undefined),
         );
-        if (roster) {
-          return rows;
-        }
-        const adopted = adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
-        return rows.filter((row) => !adopted.has(row.key));
+        const adopted = this.catalogOnlySessionKeys(roster);
+        return adopted ? rows.filter((row) => !adopted.has(row.key)) : rows;
       },
     );
+  }
+
+  protected catalogOnlySessionKeys(roster = this.rosterSessionSource) {
+    return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
   private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
     const roster = this.rosterSessionSource;
     return roster ? roster.result : this.sessionData.resultForAgent(agentId);
   }
+
+  // Chip and all-agent mode observe different windows. Their own list owners
+  // reread at activityExpiresAt; never borrow the table or another agent's ts.
+  get gatewayPinWindow(): SessionsListResult | null | undefined {
+    if (this.sidebarSnapshot || !usesGatewayTimedSessionPins(this.context.gateway.snapshot)) {
+      return undefined;
+    }
+    return this.sidebarAgentsMode === "roster"
+      ? (this.rosterSessionSource?.result ?? null)
+      : this.selectedAgentSessionResult();
+  }
+
+  get gatewayPinTime(): number | undefined {
+    const result = this.gatewayPinWindow;
+    // A descriptor may arrive first. Keep a dated pin asleep until its window has a receipt.
+    return result === undefined ? undefined : (result?.ts ?? 0);
+  }
+
+  readonly gatewayTimeForSavedPin = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
+    row.snoozedUntil !== undefined && this.sessionOrganizer.isPersonalSessionPin(row.key)
+      ? this.gatewayPinTime
+      : undefined;
 
   selectedAgentMainSessionKey(agentId?: string): string {
     return resolveSidebarMainSessionKey({
@@ -732,7 +777,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean {
-    return this.sessionProjection.children.isExpanded(session.key);
+    return this.sessionProjection.children.isExpanded(
+      session.key,
+      Boolean(session.snapshot && session.containsActiveDescendant),
+    );
   }
 
   isSessionChildrenFullyShown(sessionKey: string): boolean {

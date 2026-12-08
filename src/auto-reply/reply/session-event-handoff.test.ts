@@ -31,6 +31,12 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingRecord,
+} from "../../infra/outbound/session-binding-service.js";
 import {
   enqueueRequiredSystemEventEntry,
   isSystemEventTurnOwned,
@@ -56,6 +62,7 @@ import {
   enqueueSessionEventForHost as enqueueEvent,
 } from "./session-event-handoff.js";
 import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 // These cases stop before turn admission. Unexpected dispatch is a failure,
 // never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
@@ -193,7 +200,7 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it("retains scheduled creation restrictions and private skill pins only for absent targets", async ({
+  it("retains scheduled sandbox restrictions for every target and private skill pins only for absent ones", async ({
     state: _state,
   }) => {
     const profile = ensureProfileForEmail("scheduled-creator@example.test");
@@ -239,11 +246,13 @@ describe("session event target custody", () => {
         target: { sessionId: targetSessionId, generation: "captured-generation" },
         assertCurrent: () => {},
       });
-      expect(ctx.SessionCreation).toEqual(
-        targetSessionId
-          ? undefined
-          : { via: "cron", actor, sandbox: "required", skillLibrarySelections: skills },
-      );
+      // Session admission compares an existing target's stamp with the owner's required sandbox.
+      expect(ctx.SessionCreation).toEqual({
+        via: "cron",
+        actor,
+        sandbox: "required",
+        ...(targetSessionId ? {} : { skillLibrarySelections: skills }),
+      });
     }
   });
 
@@ -568,6 +577,59 @@ describe("session event target custody", () => {
     }
   });
 
+  it.for([
+    ["a hidden subagent", "agent:main:subagent:helper", {}, false, false],
+    ["a thread-bound subagent", "agent:main:subagent:helper", {}, true, undefined],
+    [
+      "a visible spawned session",
+      "agent:main:dashboard:helper",
+      { createdVia: "spawn", spawnDepth: 1, spawnedBy: sessionKey },
+      false,
+      undefined,
+    ],
+  ] as const)(
+    "routes %s's event turns to the chat only when the user sees that session",
+    async ([, childKey, spawn, bound, deliver], { state: { env }, onTestFinished }) => {
+      // A hidden subagent reports through its completion handoff; its exec wake must not post too.
+      if (bound) {
+        const adapter = {
+          channel: "telegram",
+          accountId: "event-account",
+          listBySession: (key: string): SessionBindingRecord[] =>
+            key === childKey
+              ? [
+                  {
+                    bindingId: "telegram:thread",
+                    targetSessionKey: childKey,
+                    targetKind: "subagent",
+                    conversation: {
+                      channel: "telegram",
+                      accountId: "event-account",
+                      conversationId: "42",
+                    },
+                    status: "active",
+                    boundAt: 1,
+                  },
+                ]
+              : [],
+          resolveByConversation: () => null,
+        };
+        registerSessionBindingAdapter(adapter);
+        onTestFinished(() => unregisterSessionBindingAdapter({ ...adapter, adapter }));
+      }
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, childKey, {
+        sessionId: "child-session",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        ...spawn,
+      });
+      const target = await captureTarget("main", childKey, { env });
+      expect(target.deliveryContext).toEqual(route);
+      expect(target.deliver).toBe(deliver);
+    },
+  );
+
   it("retains store, route and producer limits across lookup", async ({
     state: { env, path: fixturePath, storePath },
   }) => {
@@ -680,6 +742,54 @@ describe("session event target custody", () => {
     } finally {
       suspension?.release();
     }
+  });
+
+  it("keeps declined private exec output with its retry owner, not the next turn", async ({
+    state: { env },
+  }) => {
+    const check = async (
+      target: Awaited<ReturnType<typeof captureTarget>>,
+      options: Parameters<typeof enqueueCompletion>[1],
+      attempts: number,
+      passive: boolean,
+    ) => {
+      let refusals = 0;
+      const receipt = enqueueCompletion(target, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          if (
+            peekSystemEventEntries(sessionKey).some((e) => isSystemEventTurnOwned(sessionKey, e))
+          ) {
+            refusals++;
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      await expectStopped(receipt, "failed");
+      const nextInput = await drainFormattedSystemEvents({
+        ...eventScope,
+        cfg: {},
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextInput?.includes("Process completed") ?? false).toBe(passive);
+      expect(refusals).toBe(attempts);
+    };
+    const channel = await captureTarget("main", sessionKey, { env });
+    await check(
+      channel,
+      { execResultStored: true, deliveryContext: { channel: "webchat", to: sessionKey } },
+      1,
+      false,
+    );
+    await check(channel, { deliver: false }, 2, false);
+    await check(channel, { execResultStored: true }, 1, true);
+
+    await replaceSessionEntry(eventScope, { sessionId: "internal-chat", updatedAt: 1 });
+    const internal = await captureTarget("main", sessionKey, { env });
+    expect(internal.deliveryContext).toBeUndefined();
+    await check(internal, { execResultStored: true }, 1, false);
+    await check(internal, {}, 2, false);
   });
 
   it.for(["reject", "cancel", "removed"] as const)(

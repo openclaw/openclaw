@@ -145,6 +145,24 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("shares roster visibility across repeated saved-pin consumers", async () => {
+    const pins = [session("first-pin"), session("second-pin"), session("third-pin")];
+    const other = session("not-pinned");
+    const { sidebar, sessions } = await mount([...pins, other]);
+    await update(sidebar, { sidebarEntries: pins.map((pin) => `session:${pin.key}`) });
+    const visibility = vi.spyOn(sessions.sessions, "archiveVisibility");
+
+    for (let consumer = 0; consumer < 3; consumer++) {
+      const zone = sidebar.reconciledSidebarZone([]);
+      expect(pins.map((pin) => zone.sessionRows.get(pin.key)?.label)).toEqual(
+        pins.map((pin) => pin.label),
+      );
+    }
+    expect(visibility.mock.calls.filter(([sessionKey]) => sessionKey === other.key)).toHaveLength(
+      1,
+    );
+  });
+
   it("keeps a saved group collapsed when opening its top-level session", async () => {
     const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
     const saved = JSON.stringify(["category:Alpha"]);

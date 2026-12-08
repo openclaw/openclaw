@@ -16,6 +16,8 @@ const enPermissionErrors = {
       "usage details": "usage details",
       "agent list": "agent list",
       "effective tools": "effective tools",
+      "web search": "web search settings",
+      "gateway diagnostics": "Gateway diagnostics",
     },
   },
 } satisfies TranslationMap;

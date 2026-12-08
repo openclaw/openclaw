@@ -1,5 +1,6 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { isCronRunSessionKey, isCronSessionKey } from "../sessions/session-key-utils.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
@@ -34,9 +35,11 @@ export function createRequesterYieldCallback(params: {
   requesterTurnRunId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
 }): YieldCompletionClaim | undefined {
+  const participationCeiling = params.pluginExecutionAuthority?.participationCeiling;
   // A collector result is read by an explicit wait, never delivered by a requester
   // continuation, so a collector yield can only park the run its waiter is blocked
   // on. Reject before any claim source runs so no durable yield intent is recorded.
@@ -44,23 +47,47 @@ export function createRequesterYieldCallback(params: {
     return () => ({ error: SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR });
   }
   // The scheduler owns child output and delivery for every automation placement.
-  // End the model turn without arming an interactive requester continuation.
-  if (isSchedulerOwnedRequesterYield(params)) {
-    // The cron run executor resumes a yield on this run chat's wake-armed commands in place.
-    const resumesInPlace = isCronRunSessionKey(params.requesterSessionKey);
-    return () => {
-      const execs =
-        resumesInPlace && params.requesterSessionKey
-          ? listYieldAwaitableExecs({
-              agentId: params.requesterAgentId,
-              sessionKey: params.requesterSessionKey,
-            })
-          : [];
-      if (execs.length === 0) {
+  // End the model turn without arming an interactive requester continuation —
+  // but only when something can actually resume it. A yield with no pending
+  // child, no wake-armed command, and no runtime completion claim is
+  // nothing_pending, not scheduler-owned. Participant runs are bounded by the
+  // participation ceiling below instead of the scheduler-owned branch.
+  if (!participationCeiling && isSchedulerOwnedRequesterYield(params)) {
+    const requesterChat = params.requesterSessionKey
+      ? { agentId: params.requesterAgentId, sessionKey: params.requesterSessionKey }
+      : undefined;
+    return async () => {
+      // Check wake-armed commands for every placement, not just cron-run.
+      const execs = listYieldAwaitableExecs(requesterChat);
+      if (execs.length > 0) {
+        awaitExecsForYield(execs);
+        return isCronRunSessionKey(params.requesterSessionKey)
+          ? { resumesInPlace: true }
+          : { execWakeArmed: true };
+      }
+      // Check runtime completion claims (e.g. Codex native children).
+      const runtimeClaim = (await params.claimYieldCompletion?.()) ?? false;
+      if (runtimeClaim === true) {
         return { schedulerOwned: true };
       }
-      awaitExecsForYield(execs);
-      return { resumesInPlace: true };
+      // Account for runtime-reported pending children from earlier turns.
+      if (typeof runtimeClaim === "object" && runtimeClaim.pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      if (!params.requesterSessionKey) {
+        return { schedulerOwned: true };
+      }
+      // Check OpenClaw registry children.
+      const { listUnsettledRequesterChildren } =
+        await import("./subagents/registry/subagent-registry.js");
+      const pendingChildren = await listUnsettledRequesterChildren({
+        requesterSessionKey: params.requesterSessionKey,
+        requesterAgentId: params.requesterAgentId,
+      });
+      if (pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      return false;
     };
   }
   const requesterSessionKey = params.requesterSessionKey?.trim() || undefined;
@@ -80,10 +107,13 @@ export function createRequesterYieldCallback(params: {
   return async (intent) => {
     // Runtime claims are observational. Check them before durable registry state
     // so a runtime failure cannot record a yield that never reaches onYield.
-    const runtimeClaim = (await params.claimYieldCompletion?.()) ?? false;
+    const runtimeClaim = participationCeiling
+      ? false
+      : ((await params.claimYieldCompletion?.()) ?? false);
     // The chat's wake-armed commands resume it on exit, bounded by their deadlines.
     const runtimeClaimed =
-      runtimeClaim === true || listYieldAwaitableExecs(requesterChat).length > 0;
+      runtimeClaim === true ||
+      (!participationCeiling && listYieldAwaitableExecs(requesterChat).length > 0);
     let registryClaimed = false;
     if (hasRegistryClaim) {
       const { markRequesterTurnYielded } =
@@ -96,6 +126,11 @@ export function createRequesterYieldCallback(params: {
         });
       registryClaimed =
         (await (withCronAuthority ? withCronAuthority(markYielded) : markYielded())) > 0;
+    }
+    // A participant only hands off this turn's accepted children. Session-wide
+    // runtime wakes, prior turns' children, and message waits have separate owners.
+    if (participationCeiling) {
+      return registryClaimed;
     }
     const completionClaimed = runtimeClaimed || registryClaimed;
     if (requesterSessionKey && params.requesterTurnRunId) {

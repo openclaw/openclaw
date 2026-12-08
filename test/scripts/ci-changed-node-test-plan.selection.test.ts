@@ -136,28 +136,37 @@ it.each(
   }
 });
 
-it.each([30, 31])(
-  "uses stems instead of broad directory ownership at %i adjacent tests",
-  (count) => {
-    const source = "src/infra/foo.ts";
-    const matching = ["foo", "foo.extra", "foo-more"].map((stem) => `src/infra/${stem}.test.ts`);
-    const unrelated = Array.from(
-      { length: count - matching.length },
-      (_, index) => `src/infra/unrelated-${index}.test.ts`,
-    );
-    const nested = "src/infra/nested/other.test.ts";
-    const cwd = fixture([source, ...matching, ...unrelated, nested]);
-    const selected = select(cwd, [source]);
-    expect(selected).toEqual((count <= 30 ? [...matching, ...unrelated] : matching).toSorted());
-    expect(selected).not.toContain(nested);
-    expect(select(cwd, [source, unrelated[0]!])).toContain(unrelated[0]);
-  },
-);
+it.each([30, 31])("keeps named test families without adjacent noise at %i tests", (count) => {
+  const source = "src/infra/foo.ts";
+  const matching = ["foo", "foo.extra", "foo-more"].map((stem) => `src/infra/${stem}.test.ts`);
+  const unrelated = Array.from(
+    { length: count - matching.length },
+    (_, index) => `src/infra/unrelated-${index}.test.ts`,
+  );
+  const nested = "src/infra/nested/other.test.ts";
+  const withoutFamily = "src/infra/no-family.ts";
+  const cwd = fixture([source, withoutFamily, ...matching, ...unrelated, nested]);
+  const selected = resolveChangedNodeTestTargets([source], {
+    cwd,
+    selectionMode: "aggressive",
+    preferNamedTestFamilies: true,
+  });
+  expect(selected).toEqual(matching.toSorted());
+  expect(selected).not.toContain(nested);
+  expect(select(cwd, [source, unrelated[0]!])).toContain(unrelated[0]);
+  expect(
+    resolveChangedNodeTestTargets([withoutFamily], {
+      cwd,
+      selectionMode: "aggressive",
+      preferNamedTestFamilies: true,
+    }),
+  ).toEqual(count <= 30 ? [...matching, ...unrelated].toSorted() : []);
+});
 
 it.each(["aggressive", "full"] as const)(
   "keeps opt-in tests outside PR test roots out of %s selection",
   (selectionMode) => {
-    // #182101: the retention census imports this helper but has its own opt-in config.
+    // The retention census imports this helper but has its own opt-in config.
     const helper = "ui/src/test-helpers/control-ui-e2e.ts";
     const optIn = "scripts/control-ui-retention/dependency-retention.test.ts";
     const consumer = "ui/src/test-helpers/control-ui-e2e.test.ts";

@@ -132,8 +132,9 @@ enum AuthenticatedControlUI {
     {
         guard let config, let pageURL else { return nil }
         var payload: [String: Any] = ["gatewayUrl": config.url.absoluteString]
-        let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = config.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credentials = config.operatorCredentials
+        let token = credentials.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = credentials.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedToken = storedOperatorToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesNativeConnectAuth = Self.storedOperatorAuthorization(
             config: config,
@@ -168,24 +169,22 @@ enum AuthenticatedControlUI {
     /// Basic proxy credentials stay native and are reread from their existing owner for each challenge.
     static func basicProxyCredential(config: GatewayConnectConfig?) -> URLCredential? {
         guard let config,
-              config.ingressAuthorization == nil,
+              config.ingressAuthorization?.requiresForegroundSignIn != true,
               ["wss", "https"].contains(config.url.scheme?.lowercased() ?? "")
         else { return nil }
+        if config.ingressAuthorization?.basicLogin != nil {
+            guard let login = GatewaySettingsStore.loadGatewayBasicProxyLogin(
+                gatewayStableID: config.effectiveStableID),
+                login.contains(config.url), let password = login.password
+            else { return nil }
+            return URLCredential(user: login.username, password: password, persistence: .none)
+        }
         let authorizations = GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: config.effectiveStableID)
-            .filter { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }
-            .map(\.value)
-        guard authorizations.count == 1 else { return nil }
-        let fields = authorizations[0].split(whereSeparator: { $0.isWhitespace })
-        guard fields.count == 2,
-              fields[0].caseInsensitiveCompare("Basic") == .orderedSame,
-              let data = Data(base64Encoded: String(fields[1])),
-              let decoded = String(data: data, encoding: .utf8),
-              let separator = decoded.firstIndex(of: ":")
+            .filter { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }.map(\.value)
+        guard authorizations.count == 1,
+              let credential = GatewayBasicProxyLogin.decodeHeader(authorizations[0])
         else { return nil }
-        return URLCredential(
-            user: String(decoded[..<separator]),
-            password: String(decoded[decoded.index(after: separator)...]),
-            persistence: .none)
+        return URLCredential(user: credential.username, password: credential.password, persistence: .none)
     }
 
     @MainActor
@@ -277,20 +276,39 @@ enum AuthenticatedControlUI {
 /// WebKit cookies ignore ports. Match the macOS Dashboard's resource-layer rule
 /// before the Access cookie is installed, so another port cannot receive it.
 enum AuthenticatedControlUIAccessCookieBoundary {
-    static func rules(for url: URL) -> String? {
+    static func rules(for url: URL, restrictToMount: Bool = false) -> String? {
         guard let authority = GatewayTLSAuthority(url: url),
               authority.scheme == "https",
               let host = url.host
         else { return nil }
         let escapedHost = NSRegularExpression.escapedPattern(for: host)
         let port = authority.port == 443 ? "(:443)?" : ":\(authority.port)"
-        let rules: [[String: Any]] = [
-            ["trigger": ["url-filter": ".*"], "action": ["type": "block-cookies"]],
-        ] + ["https", "wss"].map { scheme in
-            [
-                "trigger": ["url-filter": "^\(scheme)://\(escapedHost)\(port)/"],
-                "action": ["type": "ignore-previous-rules"],
-            ]
+        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
+        let mount = path.hasSuffix("/") ? String(path.dropLast()) : path
+        // WebKit's content-rule regular expressions do not support alternation.
+        let pathFilters = restrictToMount && !mount.isEmpty
+            ? ["/", "\\?", "$"].map { NSRegularExpression.escapedPattern(for: mount) + $0 } : ["/"]
+        var rules: [[String: Any]] = [
+            ["trigger": ["url-filter": ".*"], "action": ["type": restrictToMount ? "block" : "block-cookies"]],
+        ] + ["https", "wss"].flatMap { scheme in
+            pathFilters.map { pathFilter in
+                [
+                    "trigger": [
+                        "url-filter": "^\(scheme)://\(escapedHost)\(port)\(pathFilter)",
+                        "url-filter-is-case-sensitive": restrictToMount,
+                    ],
+                    "action": ["type": "ignore-previous-rules"],
+                ]
+            }
+        }
+        if restrictToMount {
+            // Match the native request owner's rejection of ambiguous, decoded paths.
+            rules += ["%2e", "%2f", "%5c", "%25", "%00", "%0a", "%0d", "//"].map { unsafe in
+                [
+                    "trigger": ["url-filter": "^[a-z]+://[^/]+/[^?]*" + unsafe],
+                    "action": ["type": "block"],
+                ]
+            }
         }
         guard let data = try? JSONSerialization.data(withJSONObject: rules) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -450,6 +468,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     private let accessResponseCheck: (@Sendable (HTTPURLResponse) async throws -> Void)?
     private let onAccessCookieBoundaryFailure: (@MainActor () -> Void)?
     private let basicProxyCredentialProvider: (() -> URLCredential?)?
+    private let basicProxyDestination: URL?
     private var hasExitedNavigationScope = false
     private var hasRetiredAccess = false
     private var activeNavigation: WKNavigation?
@@ -458,6 +477,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         url: URL,
         tls: GatewayTLSParams?,
         basicProxyCredentialProvider: (() -> URLCredential?)? = nil,
+        basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
         authScript: String? = nil,
@@ -491,9 +511,13 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.accessResponseCheck = accessResponseCheck
         self.onAccessCookieBoundaryFailure = onAccessCookieBoundaryFailure
         self.basicProxyCredentialProvider = basicProxyCredentialProvider
+        self.basicProxyDestination = basicProxyDestination
     }
 
     func isAccessAdmissionCurrent() -> Bool {
+        if self.basicProxyDestination != nil {
+            return !self.hasRetiredAccess && self.accessAdmissionIsCurrent?() == true
+        }
         guard let accessCookie = self.accessCookie else { return true }
         return !self.hasRetiredAccess &&
             accessCookie.isSecure &&
@@ -503,7 +527,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     }
 
     func retireAccess(in webView: WKWebView) {
-        guard self.accessCookie != nil, !self.hasRetiredAccess else { return }
+        guard self.accessCookie != nil || self.basicProxyDestination != nil, !self.hasRetiredAccess else { return }
         self.hasRetiredAccess = true
         self.nativeAuth.document.retire()
         self.nativeAuth.webView = nil
@@ -519,7 +543,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     }
 
     func failAccessCookieBoundary(in webView: WKWebView) {
-        guard self.accessCookie != nil else { return }
+        guard self.accessCookie != nil || self.basicProxyDestination != nil else { return }
         let shouldReportFailure = self.isAccessAdmissionCurrent()
         self.retireAccess(in: webView)
         if shouldReportFailure { self.onAccessCookieBoundaryFailure?() }
@@ -646,7 +670,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         let httpErrorStatus = self.mainFrameHTTPErrorStatus(
             navigationResponse.response,
             isMainFrame: navigationResponse.isForMainFrame)
-        guard self.accessCookie != nil else {
+        guard self.accessCookie != nil || self.basicProxyDestination != nil else {
             self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             return
         }
@@ -718,6 +742,10 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
                host: challenge.protectionSpace.host,
                port: challenge.protectionSpace.port),
            challenge.previousFailureCount == 0,
+           self.basicProxyDestination.map({ destination in
+               challenge.failureResponse?.url.map { GatewayBasicProxyLogin.contains($0, destination: destination) }
+                   ?? true
+           }) ?? true,
            let credential = self.basicProxyCredentialProvider?()
         {
             // Let WebKit authenticate document, resource, and WebSocket requests. Injecting
@@ -832,6 +860,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let tls: GatewayTLSParams?
     let nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider?
     let basicProxyCredentialProvider: (() -> URLCredential?)?
+    let basicProxyDestination: URL?
     let allowedMainFramePathPrefix: String?
     let onMainFrameNavigationOutsideScope: (() -> Void)?
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
@@ -849,6 +878,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         authScriptProvider: (@MainActor () async -> String?)? = nil,
         nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider? = nil,
         basicProxyCredentialProvider: (() -> URLCredential?)? = nil,
+        basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
@@ -865,6 +895,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         self.tls = tls
         self.nativeGatewayAuthProvider = nativeGatewayAuthProvider
         self.basicProxyCredentialProvider = basicProxyCredentialProvider
+        self.basicProxyDestination = basicProxyDestination
         self.allowedMainFramePathPrefix = allowedMainFramePathPrefix
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
         self.deviceSettingsBridge = deviceSettingsBridge
@@ -881,6 +912,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             url: self.url,
             tls: self.tls,
             basicProxyCredentialProvider: self.basicProxyCredentialProvider,
+            basicProxyDestination: self.basicProxyDestination,
             allowedMainFramePathPrefix: self.allowedMainFramePathPrefix,
             onMainFrameNavigationOutsideScope: self.onMainFrameNavigationOutsideScope,
             authScript: self.authScript,
@@ -939,6 +971,27 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             guard await coordinator.prepareInitialLoad() else {
                 coordinator.retireAccess(in: webView)
                 return
+            }
+            if let destination = self.basicProxyDestination {
+                guard GatewayBasicProxyLogin.contains(self.url, destination: destination),
+                      let rules = AuthenticatedControlUIAccessCookieBoundary.rules(
+                          for: destination, restrictToMount: true)
+                else {
+                    coordinator.failAccessCookieBoundary(in: webView)
+                    return
+                }
+                do {
+                    guard let rule = try await WKContentRuleListStore.default().compileContentRuleList(
+                        forIdentifier: "openclaw.gateway-basic-mount", encodedContentRuleList: rules)
+                    else {
+                        coordinator.failAccessCookieBoundary(in: webView)
+                        return
+                    }
+                    webView.configuration.userContentController.add(rule)
+                } catch {
+                    coordinator.failAccessCookieBoundary(in: webView)
+                    return
+                }
             }
             guard let accessCookie = self.accessCookie else {
                 _ = webView.load(request)

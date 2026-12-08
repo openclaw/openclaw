@@ -5,17 +5,25 @@ import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-pro
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+  NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { ensureTerminalUploadCleanup } from "../infra/terminal-file-upload.js";
 import { logDebug } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
 import { BoundedBuffer } from "../shared/bounded-buffer.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
@@ -64,6 +72,7 @@ export type { NodeHostInventory } from "./runtime-manifest.js";
 
 const DEFAULT_NODE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const WORKER_INITIALIZATION_RETRY_MS = 5_000;
+const workerLog = createSubsystemLogger("node/worker");
 
 function createNodeHostUpdatePause(params: {
   hasLocalActiveWork: () => boolean;
@@ -104,6 +113,7 @@ type ActiveNodeInvoke = {
 };
 
 const MAX_PENDING_INVOKE_INPUT_BYTES = 64 * 1024;
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 function ensureNodePathEnv(): string {
   ensureOpenClawCliOnPath();
@@ -182,8 +192,13 @@ export async function prepareNodeHostRuntime(params?: {
     ? captureNodeWorkerManagedIdentityTransport(env)
     : undefined;
   const platformTrust = dedicatedNodeExecution ? captureNodeWorkerPlatformTrust(env) : undefined;
+  const executionContext = dedicatedNodeExecution
+    ? parseNodeExecutionContext(env[NODE_WORKER_EXECUTION_ENV])
+    : undefined;
   const workspaceOptions = {
     env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
+    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
     platformTrust,
@@ -235,9 +250,7 @@ export async function prepareNodeHostRuntime(params?: {
         capacity: config.nodeHost?.workerRuns?.capacity,
         workspace: preparedWorkerWorkspace,
         containerEngine,
-        ...(config.nodeHost?.workerRuns?.containerImage
-          ? { containerImage: config.nodeHost.workerRuns.containerImage }
-          : {}),
+        containerImage: config.nodeHost?.workerRuns?.containerImage || undefined,
         onCapacityChanged: (capacity) => {
           preparedContainerCapacity = capacity;
           publishContainerCapacity?.(capacity);
@@ -271,10 +284,20 @@ export async function prepareNodeHostRuntime(params?: {
       : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
+  // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
+  const systemRunPty =
+    platform === "linux" &&
+    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
+    (!commandAllowlist || commandAllowlist.has("system.run")) &&
+    (await import("@lydell/node-pty").then(
+      () => true,
+      () => false,
+    ));
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
       commandAllowlist,
+      systemRunPty,
       claudeEnabled: Boolean(claudePath),
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,
@@ -331,6 +354,8 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
+              executionContext,
+              filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
               managedIdentityTransport,
               platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
@@ -377,6 +402,8 @@ export async function prepareNodeHostRuntime(params?: {
       let skillBins = new SkillBinsCache(client, pathEnv);
       const activeInvokes = new Map<string, ActiveNodeInvoke>();
       const pendingInvokes = new Set<Promise<void>>();
+      let provisioningInvokes = 0;
+      let manifestChangePending = false;
       let disconnectCleanup: Promise<void> = Promise.resolve();
       let pendingDisconnectCleanups = 0;
       let disconnectCleanupFailed = false;
@@ -430,6 +457,11 @@ export async function prepareNodeHostRuntime(params?: {
         const nextManifest = buildManifest(nextPluginNodeHost);
         currentPluginNodeHost = nextPluginNodeHost;
         if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+          // Manifest publication reconnects the socket; settle provisioning responses first.
+          if (provisioningInvokes > 0) {
+            manifestChangePending = true;
+            return;
+          }
           currentManifest = nextManifest;
           onManifestChanged?.(nextManifest);
         }
@@ -466,6 +498,13 @@ export async function prepareNodeHostRuntime(params?: {
       });
       return {
         async invoke(frame: NodeInvokeRequestPayload) {
+          if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+            workerLog.debug("Worker launch phase", {
+              phase: "rpc-received",
+              invokeId: frame.id,
+              launchId: frame.idempotencyKey,
+            });
+          }
           if (closing) {
             return;
           }
@@ -480,6 +519,12 @@ export async function prepareNodeHostRuntime(params?: {
           // not release update ownership before the original command settles.
           const settled = createDeferredCore();
           pendingInvokes.add(settled.promise);
+          const provisioning =
+            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+          if (provisioning) {
+            provisioningInvokes++;
+          }
           // A queued launch cannot inherit a later generation's MCP permission.
           const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
           try {
@@ -635,6 +680,10 @@ export async function prepareNodeHostRuntime(params?: {
           } finally {
             pendingInvokes.delete(settled.promise);
             settled.resolve();
+            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+              manifestChangePending = false;
+              refreshAvailability();
+            }
           }
         },
         handleInput(invokeId: string, seq: number, payloadJSON: string) {

@@ -3,7 +3,7 @@ import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-iden
 import {
   inheritSessionEventToolPolicy,
   narrowSessionEventSettings,
-} from "../../auto-reply/reply/session-event-policy.js";
+} from "../../auto-reply/reply/session-event-policy-inheritance.js";
 import type { SessionEntriesCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import {
   composeSessionSourceAssertion,
@@ -12,7 +12,10 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
-import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import type {
+  GatewayContextResolver,
+  TrustedAgentToolCaller,
+} from "../../gateway/server-methods/types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { WorkerSessionTurnClaim } from "../../gateway/worker-environments/placement-record.js";
 import type { WorkerTurnExecutionIdentityCapability } from "../../gateway/worker-environments/placement-turn-claim-events.js";
@@ -24,6 +27,7 @@ import {
   captureGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../plugins/runtime/gateway-context-binding.js";
+import { assertParticipationToolUser } from "../../security/dangerous-tools.js";
 import type { ReplyTurnParticipants } from "../../sessions/session-controller.contracts.js";
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 // Ambient trusted caller context for model-mediated Gateway tool calls.
@@ -37,11 +41,14 @@ import {
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
+import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
+import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
   requesterCreatorProfileId,
@@ -52,6 +59,8 @@ import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js"
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
+  /** Exact direct-turn owner captured before private harness state is projected away. */
+  webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   personalToolParticipants?: ReplyTurnParticipants;
   personalToolUser?: string;
@@ -59,20 +68,31 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
+  /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
+  userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
   /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
   sessionEventToolsAllowSessionScoped?: true;
+  /** The surface is a host-prepared capture, so it travels the producer-policy trust rule. */
+  sessionEventToolsAllowHostPrepared?: true;
   /** An object with no mode retains the producer's default permission posture. */
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
+  /** Host-recorded session mode consent, never inferred from executable access. */
+  sessionFullAccessConsent?: boolean;
+  /** Exact session selected by a verified direct permission command, never model input. */
+  permissionSelectionSessionId?: string;
   /** Host-held current delegation grant. A posture boolean alone never authorizes a write. */
-  assertAutoApproveChangesCurrent?: () => void;
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
   embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
   /** Exact run authority used to fence delegated system-agent approvals. */
@@ -159,7 +179,11 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
+  userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
+  runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -194,6 +218,8 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    userTurnEntryId: params.userTurnEntryId,
+    runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
@@ -210,6 +236,7 @@ export function createAdmittedGatewayToolCallerIdentity(
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -224,6 +251,37 @@ export function createAdmittedGatewayToolCallerIdentity(
 
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
   return gatewayToolCallerStorage.getStore();
+}
+
+export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
+  const caller = getGatewayToolCallerIdentity();
+  if (caller?.sessionKey !== sessionKey) {
+    return undefined;
+  }
+  const entry = caller.userTurnEntryId;
+  const userEntryId = typeof entry === "function" ? entry() : entry;
+  if (!userEntryId) {
+    return undefined;
+  }
+  return {
+    userEntryId,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
+  };
+}
+
+/** The requester a retained continuation re-entered, for its next agent admission. */
+export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | undefined {
+  const caller = getGatewayToolCallerIdentity();
+  const selection = caller?.personalToolIdentityScoped ? caller.personalToolSelection : undefined;
+  return caller && selection
+    ? {
+        agentId: caller.agentId,
+        sessionKey: caller.sessionKey,
+        runtimePolicySessionKey: caller.runtimePolicySessionKey,
+        requesterOrigin: selection.requesterOrigin,
+        assertCurrent: selection.assertCurrent,
+      }
+    : undefined;
 }
 
 /** Selection is model input; only the turn's host-owned participants grant a target. */
@@ -259,6 +317,7 @@ export function resolveGatewayToolOperatorSelection(options?: {
   if (!selection) {
     const participant =
       caller?.personalToolUser !== undefined ? resolveGatewayPersonalToolParticipant() : undefined;
+    assertParticipationToolUser(participant?.profileId, caller?.operatorAuthority);
     const selectedParticipant =
       participant?.profileId !== caller?.operatorAuthority?.profileId ? participant : undefined;
     const operatorAuthority = selectedParticipant?.operatorAuthority ?? caller?.operatorAuthority;
@@ -306,6 +365,7 @@ export function withGatewayToolOperatorContinuation<T>(
     {
       ...caller,
       personalToolParticipants: undefined,
+      webchatMcpRequester: undefined,
       personalToolUser: undefined,
       personalToolIdentityScoped: true,
       // The accepting collector holds this source; no participant is selected here.
@@ -402,7 +462,7 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
 
 /** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
-  return gatewayToolCallerStorage.exit(run);
+  return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
 
 export async function withGatewayToolCallerIdentity<T>(
@@ -470,6 +530,8 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
+      userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
@@ -483,6 +545,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
@@ -490,6 +553,9 @@ export async function withGatewayToolCallerIdentity<T>(
       workspacePublicationPolicy: inheritedValue("workspacePublicationPolicy"),
       workspaceEvidenceSandbox: inheritedValue("workspaceEvidenceSandbox"),
       personalToolParticipants: inheritedValue("personalToolParticipants"),
+      webchatMcpRequester: Object.hasOwn(identity, "webchatMcpRequester")
+        ? identity.webchatMcpRequester
+        : inheritedOwner?.webchatMcpRequester,
       personalToolUser: inheritedValue("personalToolUser"),
       personalToolIdentityScoped: inheritedValue("personalToolIdentityScoped"),
       personalToolSelection: inheritedValue("personalToolSelection"),
@@ -498,11 +564,19 @@ export async function withGatewayToolCallerIdentity<T>(
         inheritedOwner?.fullPermission === false || identity.fullPermission === false
           ? false
           : inheritedValue("fullPermission"),
+      sessionFullAccessConsent:
+        inheritedOwner?.sessionFullAccessConsent === false ||
+        identity.sessionFullAccessConsent === false
+          ? false
+          : inheritedValue("sessionFullAccessConsent"),
+      permissionSelectionSessionId: inheritedValue("permissionSelectionSessionId"),
       assertAutoApproveChangesCurrent:
         inheritedOwner?.assertAutoApproveChangesCurrent || identity.assertAutoApproveChangesCurrent
           ? () => {
-              inheritedOwner?.assertAutoApproveChangesCurrent?.();
-              identity.assertAutoApproveChangesCurrent?.();
+              const inheritedApproval = inheritedOwner?.assertAutoApproveChangesCurrent?.();
+              return inheritedApproval instanceof Promise
+                ? inheritedApproval.then(() => identity.assertAutoApproveChangesCurrent?.())
+                : identity.assertAutoApproveChangesCurrent?.();
             }
           : undefined,
       operationalRunInstance: inheritedValue("operationalRunInstance"),

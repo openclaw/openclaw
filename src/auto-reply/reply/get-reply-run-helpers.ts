@@ -4,11 +4,24 @@ import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agen
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { CommandAuthorization } from "../command-auth.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { TypingController } from "./typing.js";
+
+/** A false owner flag alone cannot identify the sender of an anonymous room event. */
+export function resolveProviderFailureAudience(
+  command: Pick<CommandAuthorization, "ownerList" | "senderId" | "senderIsOwner">,
+  channel: string | undefined,
+): "owner" | "member" | undefined {
+  if (!channel || isInternalMessageChannel(channel) || !command.ownerList.length) {
+    return undefined;
+  }
+  return command.senderIsOwner ? "owner" : command.senderId ? "member" : undefined;
+}
 
 export function buildPersistedMediaImageLayout(params: {
   ctx: MsgContext;
@@ -168,6 +181,17 @@ export async function prewarmReplyRunRuntimes(): Promise<void> {
 export const loadEmbeddedAgentRuntime = embeddedAgentRuntimeLoader.load;
 export const loadAgentRunnerRuntime = agentRunnerRuntimeLoader.load;
 export const loadSessionUpdatesRuntime = sessionUpdatesRuntimeLoader.load;
+
+export function formatRoomEventLine(context: TemplateContext, body: string): string {
+  const messageId =
+    normalizeOptionalString(context.MessageSid) ?? normalizeOptionalString(context.MessageSidFull);
+  const sender =
+    normalizeOptionalString(context.SenderName) ??
+    normalizeOptionalString(context.SenderUsername) ??
+    normalizeOptionalString(context.SenderId);
+  const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
+  return prefix ? `${prefix}: ${body}` : body;
+}
 
 export function hasInboundHistoryBody(ctx: TemplateContext): boolean {
   return (

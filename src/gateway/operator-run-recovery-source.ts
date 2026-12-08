@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -18,7 +19,7 @@ import {
   type OperatorRunRecoverySnapshot,
   type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
-import { resolveGatewayUiAdminSource } from "./operator-scopes.js";
+import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
 /** Durable evidence when serializable; same-process starts also pass their original live facts. */
@@ -30,8 +31,28 @@ export function captureQueuedOperatorRecoverySource(
   }
   assertAdmittedRunOperatorAuthority(authority);
   let captured: QueuedOperatorRecoverySource;
-  if (authority.recoverySnapshot) {
-    const snapshot = authority.recoverySnapshot;
+  const snapshot = authority.recoverySnapshot;
+  if (authority.participationCeiling && !snapshot) {
+    return { kind: "unavailable", reason: "decode-failed" };
+  }
+  if (authority.channelOwner) {
+    // Only the sender is saved: each start admits it again from `commands.ownerAllowFrom`.
+    const { channelId, accountId, senderId } = authority.channelOwner;
+    captured = { kind: "channel-owner", sender: { channelId, accountId, senderId } };
+  } else if (authority.localOwner) {
+    const modelPolicy = captureOperatorModelPolicySnapshot(authority.modelPolicy);
+    if (authority.modelPolicy && !modelPolicy) {
+      return { kind: "unavailable", reason: "model-policy" };
+    }
+    captured = {
+      kind: "local-owner",
+      snapshot: {
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: [...authority.scopes],
+        ...(modelPolicy ? { modelPolicy } : {}),
+      },
+    };
+  } else if (snapshot) {
     captured = {
       kind: "gateway",
       snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
@@ -200,7 +221,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
       generation: "",
       fallbackCredentialGeneration: authPolicy.fallbackCredentialGeneration,
     },
-    automationAdmin: resolveGatewayUiAdminSource(client) !== undefined,
+    automationAdmin: isGatewayUiAdmin(client),
     controlUiAdmin: client.internal?.controlUiAdmin === true,
     localOperator: client.internal?.isLocalClient === true,
     sourceIngress: isBrowserOperatorUiClient(client.connect.client) ? "control-ui" : "internal",

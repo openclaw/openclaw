@@ -1,3 +1,4 @@
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
@@ -27,6 +28,7 @@ export type IncompleteTurnAttempt = Pick<
   | "inputAlreadyDelivered"
   | "preparedTerminalReply"
   | "textToolCallAttempt"
+  | "textToolCallName"
   | "clientToolCalls"
   | "currentAttemptAssistant"
   | "currentAttemptCompletedAssistant"
@@ -200,17 +202,11 @@ export function isOllamaIncompleteTurnProvider(params: {
 }
 // Model APIs eligible for the non-visible turn retry guard.  OpenAI Responses
 // family can produce reasoning-only turns where usage.output > 0 but no visible
-// text is emitted; without the guard these pass through as successful. (#85364)
+// text is emitted; without the guard these pass through as successful.
 const RETRY_GUARD_MODEL_APIS = new Set([
   "openai-completions",
   "anthropic-messages",
   "bedrock-converse-stream",
-  "openai-responses",
-  "openai-chatgpt-responses",
-  "azure-openai-responses",
-  "openclaw-openai-responses-transport",
-  "openclaw-openai-chatgpt-responses-transport",
-  "openclaw-azure-openai-responses-transport",
 ]);
 export function joinAssistantTexts(assistantTexts?: readonly string[]): string {
   return (assistantTexts ?? []).join("\n\n");
@@ -231,6 +227,7 @@ export function shouldApplyNonVisibleTurnRetryGuard(params: {
     ) &&
       GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN.test(stripProviderPrefix(params.modelId ?? ""))) ||
     RETRY_GUARD_MODEL_APIS.has(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
+    isOpenAIResponsesApi(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
     isOllamaIncompleteTurnProvider(params)
   );
 }
@@ -276,6 +273,7 @@ export function classifyAssistantTurn(params: {
     assistant,
     visibleText,
     silent:
+      !params.attempt.textToolCallAttempt &&
       prepared.terminalReply.disposition === "silent" &&
       assistant?.stopReason === "stop" &&
       !assistant.content.some((block) => block.type === "toolCall"),

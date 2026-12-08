@@ -6,7 +6,12 @@ import * as updateCheck from "../../infra/update-check.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import { readGitRuntimeArtifactIdentity } from "../../infra/update-git-runtime.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
-import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
+import { upsertStep } from "../../infra/update-run-step-upsert.js";
+import {
+  updateRunStepsFromResultStep,
+  updateRunWarningMessages,
+} from "../../infra/update-run-step.js";
 import * as pluginRecords from "../../plugins/installed-plugin-index-records.js";
 import * as pluginLifecycle from "../../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
@@ -58,6 +63,7 @@ import * as shared from "./shared.js";
 import * as pluginConfig from "./update-command-config.js";
 import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
+import * as postCoreDoctor from "./update-command-fresh-doctor.js";
 import * as plugins from "./update-command-plugins.js";
 import * as postCore from "./update-command-post-core.js";
 import * as sourceRuntime from "./update-command-runtime.js";
@@ -134,11 +140,33 @@ function doctorOperation(args: string[]) {
 }
 
 describe("candidate convergence Doctor dispatch authority", () => {
+  it("retains plugin advisories within the bounded update ledger", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("candidate-advisories-"));
+    vi.mocked(shared.readPackageVersion).mockResolvedValue(VERSION);
+    vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
+    const warnings = Array.from({ length: 140 }, (_, index) => ({
+      pluginId: `fixture-${index}`,
+      reason: "doctor-advisory" as const,
+      message: `Plugin ${index} needs attention.`,
+      guidance: [],
+    }));
+    vi.spyOn(postCoreDoctor, "completePostCorePluginUpdate").mockResolvedValue(
+      candidateResult({ status: "warning", warnings }),
+    );
+    const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
+    const record = createUpdateRunRecordFixture("advisories", { status: "running" });
+    for (const step of resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep)) {
+      upsertStep(record, step);
+    }
+    expect(record.steps.length).toBeLessThanOrEqual(128);
+    expect(
+      updateRunWarningMessages(resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep)),
+    ).toEqual(warnings.map(({ message }) => message));
+  });
+
   it.each([false, true])("reports only final candidate warnings (pending=%s)", async (pending) => {
     const migrations = await import("../../infra/deferred-plugin-migrations.js");
     const freshDoctor = await import("./update-command-fresh-doctor.js");
-    const { renderUpdateRunReport, updateRunReportInputFromResult } =
-      await import("../../infra/update-run-report.js");
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("candidate-warnings-"));
     vi.mocked(shared.readPackageVersion).mockResolvedValue(VERSION);
     vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
@@ -175,12 +203,9 @@ describe("candidate convergence Doctor dispatch authority", () => {
     });
     const { resultWithPostUpdate } = await converge({ candidateRuntime: true });
     expect(resultWithPostUpdate.status).toBe("ok");
-    const report = renderUpdateRunReport(updateRunReportInputFromResult(resultWithPostUpdate));
-    expect(report.lines.filter((line) => line.startsWith("Warning: "))).toEqual([
-      `Warning: ${advisory}`,
-      ...(pending ? [`Warning: ${finalWarning}`] : []),
-    ]);
-    expect(report.markdown).not.toContain("Let the current update or repair finish.");
+    const steps = resultWithPostUpdate.steps.flatMap(updateRunStepsFromResultStep);
+    expect(updateRunWarningMessages(steps)).toEqual([advisory, ...(pending ? [finalWarning] : [])]);
+    expect(JSON.stringify(steps)).not.toContain("Let the current update or repair finish.");
   });
   it("converges plugins for a switched Git release in the updater, without Doctor", async () => {
     const { createGitReleaseDirs, publishGitRelease } = await import("../../infra/git-release.js");

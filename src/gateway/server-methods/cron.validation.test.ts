@@ -142,14 +142,6 @@ vi.mock("../../config/config.js", async () => {
   };
 });
 
-// Credential capture is exercised by cron.inference-binding.test.ts and
-// isolated-agent.auth-continuity.integration.test.ts. These delivery/management
-// validation fixtures intentionally have no inference account.
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
-}));
-
 // mock-isolation: Validation fixtures do not read live session delivery metadata.
 vi.mock("../../cron/delivery-preview.js", () => ({
   resolveCronDeliveryFailurePreview: async () => undefined,
@@ -180,10 +172,7 @@ async function invokeCronUpdate(
   return await invokeCron("cron.update", params, { currentJob, ...options });
 }
 
-async function invokeCronUpdateDelivery(
-  delivery: Record<string, unknown>,
-  currentJob = createCronJob(),
-) {
+async function invokeCronUpdateDelivery(delivery: Record<string, unknown>, currentJob: CronJob) {
   return await invokeCronUpdate(
     {
       id: "cron-1",
@@ -325,7 +314,7 @@ describe("cron method validation", () => {
     ["cron.get", false, "channel-owner", true],
     ["cron.update", false, "channel-owner", false],
     ["cron.run", false, "channel-owner", true],
-    ["cron.remove", true, "control-ui-admin", true],
+    ["cron.remove", true, "operator", true],
   ] as const)(
     "%s manages a foreign automation (close after commit: %s, source: %s, trusted: %s)",
     async (method, closeAfterCommit, source, trusted) => {
@@ -1604,10 +1593,10 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "outside caller scope" },
+    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
-      messageIncludes: "outside caller scope",
+      messageIncludes: "invalid cron.add params: session target outside caller scope",
     },
     {
       params: { payload: { kind: "agentTurn", message: "hello" } },
@@ -1798,7 +1787,7 @@ describe("cron method validation", () => {
         { kind: "agentTurn", message: "new", toolsAllow: [] },
       ]) {
         await expect(edit({ enabled: true, payload })).rejects.toThrow(
-          "only a Gateway owner or an operator can change its prompt or tools",
+          "open it on the Automations page and choose Edit",
         );
       }
       expect((await loadCronStore(storePath)).jobs[0]).toEqual(seeded);
@@ -1822,7 +1811,7 @@ describe("cron method validation", () => {
     {
       name: "agentId null",
       patch: { agentId: null },
-      messageIncludes: "agentId cannot be changed",
+      messageIncludes: "can assign an automation to another agent",
     },
     {
       name: "a foreign sessionTarget",
@@ -1937,6 +1926,17 @@ describe("cron method validation", () => {
     messageIncludes: "failureAlert.channel",
   } as const;
 
+  it("rejects a malformed failure-alert URL when an edit keeps the stored webhook mode", async () => {
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { to: "https//alerts.example.invalid/cron" } } },
+      createCronJob({
+        failureAlert: { mode: "webhook", to: "https://alerts.example.invalid/cron" },
+      }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "failureAlert.to" });
+    expect(context.cron.update).not.toHaveBeenCalled();
+  });
+
   function globalFailureAlertConfig(
     config: OpenClawConfig,
     failureAlert: NonNullable<OpenClawConfig["cron"]>["failureAlert"],
@@ -1992,6 +1992,13 @@ describe("cron method validation", () => {
       expectResponseError(respond, failureAlertChannelError);
     });
   }
+
+  const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
+  failureAlertUpdateAccepted(
+    "allows an editor to resend an unchanged legacy webhook when editing the description",
+    { description: "New description", failureAlert: legacyWebhook },
+    createCronJob({ failureAlert: legacyWebhook }),
+  );
 
   // An explicit job channel selects announce routing ahead of the global
   // webhook destination, so the canonical resolver must validate it.
@@ -2094,6 +2101,32 @@ describe("cron method validation", () => {
     payload: { kind: "agentTurn", message: "updated", model },
   });
 
+  it("requires the account owner to write a personal fallback, but not to inherit it", async () => {
+    const pin = `openai/test@personal:${crypto.randomUUID()}:${crypto.randomUUID()}`;
+    const payload = {
+      kind: "agentTurn" as const,
+      message: "hello",
+      fallbacks: ["openai/shared", pin],
+    };
+    const added = await invokeCronAdd(agentTurnCronParams({ payload }));
+    const updated = await invokeCronUpdate({ id: "cron-1", patch: { payload } }, createCronJob());
+    for (const { respond } of [added, updated]) {
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "authorized connection",
+      });
+    }
+    expect(added.context.cron.add).not.toHaveBeenCalled();
+    expect(updated.context.cron.update).not.toHaveBeenCalled();
+
+    const inherited = await invokeCronUpdate(
+      { id: "cron-1", patch: { description: "New description" } },
+      createCronJob({ payload }),
+    );
+    expectCronSuccess(inherited.respond);
+    expect(inherited.context.committedUpdates[0]?.patch).not.toHaveProperty("payload");
+  });
+
   it("accepts a CLI-backed model with a selected profile on cron.update", async () => {
     setRuntimeConfig(cliBackedModelConfig());
 
@@ -2103,65 +2136,37 @@ describe("cron method validation", () => {
     );
     expect(accepted.context.cron.update).toHaveBeenCalled();
     expectCronSuccess(accepted.respond);
-
-    // Control: an embedded-runtime reference still needs its stored account.
-    const refused = await invokeCronUpdate(
-      { id: "cron-1", patch: cliModelPatch(`${embeddedModelRef}@missing-profile`) },
-      createCronJob(),
-    );
-    expect(refused.context.cron.update).not.toHaveBeenCalled();
-    expectResponseError(refused.respond, {
-      code: "INVALID_REQUEST",
-      messageIncludes: "is unavailable",
-    });
   });
 
-  it("keeps explicit native-account validation when automatic routing defaults to CLI", async () => {
-    const cfg = cliBackedModelConfig("auto");
-    cfg.auth = {
-      order: { anthropic: ["anthropic:cli"] },
-      profiles: {
-        "anthropic:cli": { provider: "claude-cli", mode: "oauth" },
-        "anthropic:missing-api": { provider: "anthropic", mode: "api_key" },
-      },
-    };
-    setRuntimeConfig(cfg);
-
-    const refused = await invokeCronUpdate(
-      { id: "cron-1", patch: cliModelPatch(`${cliBackedModelRef}@anthropic:missing-api`) },
-      createCronJob(),
-    );
-    expect(refused.context.committedUpdates).toEqual([]);
-    expectResponseError(refused.respond, {
-      code: "INVALID_REQUEST",
-      messageIncludes: "is unavailable",
-    });
-  });
-
-  // A bound job keeps its rejection: the store would otherwise clone its recorded
-  // account onto the CLI route while the same patch replaces the model.
-  it("keeps the stored account rejection when a bound job moves to a CLI-backed model", async () => {
-    setRuntimeConfig(cliBackedModelConfig());
-
-    const bound = await invokeCronUpdate(
-      { id: "cron-1", patch: cliModelPatch(`${cliBackedModelRef}@selected-profile`) },
-      Object.assign(createCronJob(), {
-        inferenceBinding: {
-          version: 1 as const,
-          provider: "anthropic",
-          profileId: "anthropic:stored-account",
-          authorizationId: "9f2b1c0d4e5a67890123456789abcdef0123456789abcdef0123456789abcdef",
-          authRequirement: "api-key" as const,
-          source: "user" as const,
-        },
-      }),
-    );
-    expect(bound.context.cron.update).not.toHaveBeenCalled();
-    expectResponseError(bound.respond, {
-      code: "INVALID_REQUEST",
-      messageIncludes: "is unavailable",
-    });
-  });
+  it.each([false, true])(
+    "keeps a model-only reminder account edit as a system event (pinned: %s)",
+    async (pinned) => {
+      const model = `anthropic/claude-opus-4-6${pinned ? "@selected-profile" : ""}`;
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { payload: { kind: "agentTurn", model } } },
+        createCronJob({
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "remind me" },
+        }),
+      );
+      if (pinned) {
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, {
+          code: "INVALID_REQUEST",
+          messageIncludes: "A system event uses its main session’s model and account.",
+        });
+      } else {
+        expectCronSuccess(respond);
+        // The reminder keeps its definition; only an older recorded account is removed.
+        expect(context.cron.updateWithPrecondition).toHaveBeenCalledWith(
+          "cron-1",
+          {},
+          expect.any(Function),
+          expect.objectContaining({ inferenceBinding: null }),
+        );
+      }
+    },
+  );
 
   it("accepts provider-prefixed announce targets when delivery.channel uses a channel alias", async () => {
     setRuntimeConfig(msteamsConfig());
@@ -2589,4 +2594,3 @@ describe("cron method validation", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

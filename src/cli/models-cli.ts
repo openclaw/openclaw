@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
-import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
@@ -146,6 +147,12 @@ export function runAuthModelCommand<T extends object>(
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
+      }
+      // The Gateway logged these in its own process; older Gateways omit the field.
+      for (const line of Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings
+        : []) {
+        defaultRuntime.error(sanitizeTerminalText(line));
       }
       defaultRuntime.log(
         `Auth profile: ${sanitizeTerminalText(result.profileId)} (${sanitizeTerminalText(result.provider)}/api_key)`,
@@ -422,8 +429,8 @@ export function registerModelsCli(program: Command) {
       .description(`List ${noun} models`)
       .option("--json", "Output JSON", false)
       .option("--plain", "Plain output", false)
-      .action(async (opts) => {
-        await withModelsRuntime(async ({ defaultRuntime }) => {
+      .action(async (opts, command: Command) => {
+        await withGlobalModelsRuntime(command, `${name} list`, async ({ defaultRuntime }) => {
           const { listFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
           await listFallbacksCommand(
             params,
@@ -585,7 +592,7 @@ export function registerModelsCli(program: Command) {
     )
     .action(async ({ deviceCode, ...opts }: ModelsAuthLoginOptions, command) => {
       if (deviceCode && typeof opts.method === "string" && opts.method !== "device-code") {
-        throw new Error(
+        throwExpectedCliError(
           "--device-code cannot be combined with --method unless method is device-code.",
         );
       }

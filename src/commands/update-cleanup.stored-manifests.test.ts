@@ -8,35 +8,20 @@ import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-mi
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
+import {
+  cleanupUpdateCleanupTestState,
+  prepareUpdateCleanupTestState,
+} from "./update-cleanup.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 let env: NodeJS.ProcessEnv;
 let stateDir: string;
 beforeEach(() => {
-  const home = fs.realpathSync(dirs.make("stored-manifests-"));
-  stateDir = path.join(home, "state");
-  fs.mkdirSync(stateDir);
-  for (const [key, value] of Object.entries({
-    HOME: home,
-    OPENCLAW_HOME: "",
-    OPENCLAW_PROFILE: "",
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-  })) {
-    vi.stubEnv(key, value);
-  }
-  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  env = { ...process.env };
+  ({ stateDir, env } = prepareUpdateCleanupTestState(dirs.make("stored-manifests-")));
 });
-afterEach(async () => {
-  await cleanupSessionStateForTest();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCleanupTestState);
 
 type Disposal = { state: string; claimPath?: string; intendedAt?: string; phase?: string };
 

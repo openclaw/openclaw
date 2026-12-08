@@ -15,9 +15,20 @@ import { isPendingExpired } from "./invite-expiry.js";
 /** Decodes unsigned local invite metadata at either Gateway transport boundary. */
 export function decodeInviteProfile(
   value: unknown,
-): { existingProfileId?: string } | AuthorityRefusal {
+  placeholder?: unknown,
+): { existingProfileId?: string; placeholder?: true } | AuthorityRefusal {
+  if (placeholder !== undefined && placeholder !== true) {
+    return { ok: false, code: "malformed", detail: "placeholder must be true when present" };
+  }
   if (value === undefined) {
-    return {};
+    return placeholder ? { placeholder } : {};
+  }
+  if (placeholder) {
+    return {
+      ok: false,
+      code: "malformed",
+      detail: "an invite binds either an existing profile or a new placeholder, not both",
+    };
   }
   return typeof value === "string" && value.trim()
     ? { existingProfileId: value }

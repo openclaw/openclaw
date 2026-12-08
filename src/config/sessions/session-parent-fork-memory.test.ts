@@ -140,7 +140,7 @@ it("publishes memory replacements after projection without exposing private fact
       ...scope,
       facts: {
         kind: "replacement",
-        communicationBinding: JSON.stringify([entry.sessionId, ...Array(12).fill(null)]),
+        communicationBinding: JSON.stringify([entry.sessionId, ...Array(14).fill(null)]),
         membership: [scope.sessionKey, null, [], {}, entry.sessionId],
         lifecycleChanged: false,
       },

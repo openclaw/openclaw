@@ -4,26 +4,23 @@
  * its id, or when it is withheld with a cause.
  */
 import { randomUUID } from "node:crypto";
-import type {
-  CommandOwnerRequester,
-  SessionEventRequesterOwner,
-} from "../auto-reply/reply/session-event-target.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
+import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import { readOwedKind, type OwedKind } from "../config/sessions/session-pending-input-value.js";
+import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
 
 /**
- * Who produced the result, saved as data. Consumption does not read it yet; a later slice
- * intersects it with current policy without a migration.
+ * Who produced the result, saved as data: the requester's recorded source. Restart recovery
+ * admits it again; a row without it can only be retired as display-only output.
  */
-export type OwedOriginFacts = Readonly<{
-  requester?: SessionEventRequesterOwner["requester"];
-  commandOwner?: CommandOwnerRequester;
-  operatorProfileId?: string;
+type OwedOriginFacts = Readonly<{
+  operatorSource?: QueuedOperatorRecoverySource;
+  sourceRunId?: string;
 }>;
 
 export type Owed = {
@@ -143,6 +140,19 @@ export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   await opened?.store.release();
   const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
   return typeof content === "string" ? { ...item, text: content } : undefined;
+}
+
+/** An adopted pre-custody command may finish live; use the same atomic owner as restart replay. */
+export async function retireOwedOutput(
+  item: Owed,
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  await retireLegacyOwedOutput(
+    { ...item.to, sessionId },
+    { idempotencyKey: item.id },
+    assertCurrent,
+  );
 }
 
 /**

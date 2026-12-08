@@ -21,10 +21,18 @@ import {
   SHORT_FINAL_TEXT,
   assertSlackSteeringTransportTrace,
   collectSlackWireTexts,
+  createSlackHttpRecorder,
   createSlackTsNormalizer,
   assertSlackProgressMentionHttpTrace,
 } from "./delivery-trace.test-support.js";
 import { noteSlackDraftConversationMessage } from "./draft-message-boundaries.js";
+import { registerSlackMessageEvents } from "./monitor/events/messages.js";
+import { createSlackSystemEventTestHarness } from "./monitor/events/system-event-test-harness.js";
+import { createSlackMessageHandler } from "./monitor/message-handler.js";
+import {
+  createInboundSlackTestContext,
+  createSlackSessionStoreFixture,
+} from "./monitor/message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./monitor/message-handler/types.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { markSlackStreamsStopped } from "./streaming.js";
@@ -40,6 +48,7 @@ type CapturedTurn = Parameters<
   typeof import("openclaw/plugin-sdk/channel-inbound").dispatchChannelInboundTurn
 >[0];
 type TurnCounts = Record<ReplyDispatchKind, number>;
+type TurnOutcome = { queuedFinal: boolean; counts: TurnCounts };
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
 
@@ -48,7 +57,8 @@ type SlackTraceState = {
   client: Record<string, unknown> | null;
   turn: CapturedTurn | null;
   turnStarted: Deferred<void> | null;
-  turnOutcome: Deferred<{ queuedFinal: boolean; counts: TurnCounts }> | null;
+  turnOutcome: Deferred<TurnOutcome> | null;
+  scriptTurn?: (turn: CapturedTurn) => Promise<TurnOutcome>;
   dispatchDone: Promise<void> | null;
   tsCounter: number;
   /** Scripted benign rejection for the next chat.startStream call (scenario-owned). */
@@ -77,7 +87,8 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
     dispatchChannelInboundTurn: async (params: CapturedTurn) => {
       traceState.turn = params;
       traceState.turnStarted?.resolve();
-      if (!traceState.turnOutcome) {
+      const outcome = traceState.scriptTurn?.(params) ?? traceState.turnOutcome?.promise;
+      if (!outcome) {
         throw new Error("trace turn outcome gate not initialized");
       }
       return {
@@ -85,7 +96,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
         dispatched: true,
         ctxPayload: params.ctxPayload,
         routeSessionKey: params.route.sessionKey,
-        dispatchResult: await traceState.turnOutcome.promise,
+        dispatchResult: await outcome,
       };
     },
   };
@@ -128,6 +139,7 @@ afterEach(async () => {
   traceState.turn = null;
   traceState.turnStarted = null;
   traceState.turnOutcome = null;
+  traceState.scriptTurn = undefined;
   traceState.dispatchDone = null;
   traceState.rejectStartStreamCode = undefined;
   traceState.rejectStreamCode = undefined;
@@ -607,6 +619,125 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 }
 
 describe("slack delivery trace goldens", () => {
+  const store = createSlackSessionStoreFixture("slack-progress-clarification-");
+  const cases = [
+    { channelType: "channel", progress: { style: "compact" }, replyToMode: "off" },
+    { channelType: "channel", progress: { style: "card", toolProgress: true }, replyToMode: "off" },
+    { channelType: "mpim", progress: { style: "compact" }, replyToMode: "off" },
+    { channelType: "mpim", progress: { style: "compact" }, replyToMode: "all" },
+  ] as const;
+
+  it.each(cases)("keeps replies under $progress.style ($channelType/$replyToMode)", async (c) => {
+    const { channelType, progress, replyToMode } = c;
+    const channel =
+      channelType === "mpim" ? `G${replyToMode.toUpperCase()}` : `C${progress.style.toUpperCase()}`;
+    const { client, requests } = createSlackHttpRecorder();
+    traceState.client = client as unknown as Record<string, unknown>;
+    const ingress = createSlackSystemEventTestHarness();
+    const ctx = createInboundSlackTestContext({
+      app: Object.assign(ingress.ctx.app, { client }),
+      cfg: {
+        session: { store: store.makeTmpStorePath().storePath },
+        messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
+        channels: {
+          slack: {
+            dm: { groupEnabled: true, groupChannels: [channel] },
+            replyToMode: "off",
+            replyToModeByChatType: { group: replyToMode },
+            streaming: { mode: "progress", progress },
+          },
+        },
+      },
+    });
+    ctx.readRuntimeContext = async () => ctx;
+    ctx.isRuntimePolicyCurrent = () => true;
+    ctx.resolveChannelName = async () => ({ name: "progress-test", type: channelType });
+    ctx.resolveUserName = async (id) => ({ name: id });
+    ctx.runtime.error = traceRuntimeError.mockClear();
+    const handle = createSlackMessageHandler({ ctx });
+    registerSlackMessageEvents({
+      ctx,
+      handleSlackMessage: (event, opts) => handle(event, { ...opts, awaitDispatch: true }),
+    });
+    const send = (text: string, ts: string, threadTs?: string) =>
+      ingress.getHandler("message")!({
+        body: { api_app_id: "A1", team_id: "T1" },
+        event: {
+          type: "message",
+          channel,
+          channel_type: threadTs && replyToMode === "all" ? undefined : channelType,
+          user: USER_ID,
+          text: threadTs === INBOUND_TS ? text : `<@B1> ${text}`,
+          ts,
+          thread_ts: threadTs,
+        },
+      });
+    const sessions: Array<string | undefined> = [];
+    let rootTs: string | undefined;
+    traceState.scriptTurn = async (turn) => {
+      await turn.replyOptions?.turnAdoptionLifecycle?.onAdopted();
+      sessions.push(turn.ctxPayload.SessionKey);
+      const original = sessions.length === 1;
+      if (original) {
+        await turn.replyOptions?.onItemEvent?.({
+          kind: "preamble",
+          itemId: "progress",
+          phase: "end",
+          progressText: COMPACT_COMMENTARY_TEXT,
+        });
+        // A preamble alone does not open compact progress: the tool starts the grace period.
+        await turn.replyOptions?.onItemEvent?.(
+          projectAgentToolActivity({ name: "read", toolCallId: "read-1", phase: "start" }),
+        );
+        await vi.advanceTimersByTimeAsync(2000);
+        const root = requests.find(
+          (r) =>
+            r.method === "chat.postMessage" &&
+            r.body.get("text")?.includes(COMPACT_COMMENTARY_TEXT),
+        );
+        expect(root, "the held turn must post its progress before the clarification").toBeDefined();
+        const replyThread = root!.body.get("thread_ts");
+        expect(replyThread).toBe(replyToMode === "all" ? INBOUND_TS : null);
+        rootTs = replyThread ?? root!.ts;
+        await send("One clarification", "1767225602.000001", rootTs);
+        if (channelType === "mpim" && replyToMode === "off") {
+          await send("Correction under my request", "1767225602.000002", INBOUND_TS);
+        }
+        await turn.delivery.deliver({ text: COMPACT_FINAL_TEXT }, { kind: "final" });
+      }
+      return { queuedFinal: original, counts: { tool: 0, block: 0, final: Number(original) } };
+    };
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    try {
+      await send("Start work", INBOUND_TS);
+      if (channelType === "mpim") {
+        await send("After the task", "1767225603.000001", INBOUND_TS);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(traceRuntimeError).not.toHaveBeenCalled();
+    const peer = channelType === "mpim" ? "group" : "channel";
+    const channelSession = `agent:main:slack:${peer}:${channel.toLowerCase()}`;
+    expect
+      .soft(sessions)
+      .toEqual([
+        channelSession,
+        channelSession,
+        ...(channelType === "mpim" && replyToMode === "off" ? [channelSession] : []),
+        ...(channelType === "mpim" ? [`${channelSession}:thread:${INBOUND_TS}`] : []),
+      ]);
+    expect
+      .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))
+      .toBe(false);
+    const final = requests.find(
+      (r) => r.method === "chat.postMessage" && r.body.get("text") === COMPACT_FINAL_TEXT,
+    );
+    expect(final?.body.get("thread_ts")).toBe(replyToMode === "all" ? INBOUND_TS : null);
+  });
+
   it.each(["compact", "inferred-compact", "partial", "card"] as const)(
     "keeps native mention policy through serialized %s posts and edits",
     async (mode) => {
@@ -818,11 +949,8 @@ describe("slack delivery trace goldens", () => {
     });
   }
 
-  it.each([
-    ["start", "message_not_in_streaming_state"],
-    ["append", "message_not_in_streaming_state"],
-    ["append", "stream_timeout"],
-  ] as const)("keeps progress editable after native %s rejects with %s", async (method, code) => {
+  it("keeps progress editable after native start rejects with message_not_in_streaming_state", async () => {
+    const code = "message_not_in_streaming_state";
     const events = await runSlackTrace("progress-native-unified", {
       steps: turnSteps(
         { kind: "partial", text: "Checking the first file." },
@@ -837,32 +965,17 @@ describe("slack delivery trace goldens", () => {
         { kind: "final", text: "All files checked." },
       ),
       beforeStep: async (step) => {
-        if (step.kind === "partial") {
-          if (step.text === "Checking the first file." && method === "start") {
-            traceState.rejectStartStreamCode = code;
-          }
-          if (step.text === "Checking the second file." && method === "append") {
-            await traceState.turn?.replyOptions?.onReasoningStream?.({
-              text: "Waiting for checks.",
-            });
-            traceState.rejectStreamCode = code;
-          }
+        if (step.kind === "partial" && step.text === "Checking the first file.") {
+          traceState.rejectStartStreamCode = code;
         }
       },
     });
     expect(events).toContainEqual(
       expect.objectContaining({
-        kind: method === "start" ? "chat.startStream" : "chat.appendStream",
+        kind: "chat.startStream",
         data: expect.objectContaining({ result: { ok: false, error: code } }),
       }),
     );
-    if (method === "append") {
-      expect(wirePayloads(events, "chat.appendStream").at(-1)).toMatchObject({
-        chunks: expect.arrayContaining([
-          expect.objectContaining({ title: "🧠 Waiting for checks." }),
-        ]),
-      });
-    }
     const posts = wirePayloads(events, "chat.postMessage");
     const edits = wirePayloads(events, "chat.update");
     expect(posts).toContainEqual(
@@ -877,6 +990,75 @@ describe("slack delivery trace goldens", () => {
     ).toHaveLength(1);
     expect(wirePayloads(events, "chat.delete")).toHaveLength(1);
   });
+
+  it.each(["message_not_in_streaming_state", "stream_timeout"] as const)(
+    "continues the native card on a new stream after an append rejects with %s",
+    async (code) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        steps: turnSteps(
+          { kind: "partial", text: "Checking the first file." },
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the second file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the third file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "final", text: "All files checked." },
+        ),
+        beforeStep: async (step) => {
+          if (step.kind !== "partial") {
+            return;
+          }
+          if (step.text === "Checking the second file.") {
+            await traceState.turn?.replyOptions?.onReasoningStream?.({
+              text: "Waiting for checks.",
+            });
+            // Slack ends this stream: its appends and stop fail from now on.
+            traceState.rejectStreamCode = code;
+          }
+          if (step.text === "Checking the third file.") {
+            // Only the ended stream rejects; the continuation is a new stream.
+            traceState.rejectStreamCode = undefined;
+          }
+        },
+      });
+      const methods = events.map((event) => event.kind);
+      const rejected = events.findIndex(
+        (event) =>
+          event.kind === "chat.appendStream" &&
+          JSON.stringify(event.data).includes(`"error":"${code}"`),
+      );
+      expect(rejected).toBeGreaterThan(-1);
+      // The card continues on a new stream in the thread, carrying the row the
+      // ended stream never showed; no stop is sent to the ended stream.
+      const reopened = methods.indexOf("chat.startStream", rejected);
+      expect(reopened).toBeGreaterThan(rejected);
+      expect(methods.slice(rejected, reopened)).not.toContain("chat.stopStream");
+      expect(events[reopened]).toMatchObject({
+        data: expect.objectContaining({
+          payload: expect.objectContaining({
+            chunks: expect.arrayContaining([
+              expect.objectContaining({ title: "🧠 Waiting for checks." }),
+            ]),
+          }),
+        }),
+      });
+      // No draft card stands in for the native one.
+      expect(wirePayloads(events, "chat.update")).toEqual([]);
+      expect(
+        collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
+      ).toHaveLength(1);
+      // The finished card lands on the new stream, which is then stopped.
+      expect(wirePayloads(events.slice(reopened), "chat.appendStream")).toContainEqual(
+        expect.objectContaining({
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: "🧠 Waiting for checks.", status: "complete" }),
+          ]),
+        }),
+      );
+      expect(methods.slice(reopened)).toContain("chat.stopStream");
+    },
+  );
 
   it("discards a Slack-stopped native stream without a duplicate final or stop request", async () => {
     let streamTs: string | undefined;
@@ -913,14 +1095,24 @@ describe("slack delivery trace goldens", () => {
     expect(traceRuntimeError).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "keeps top-level native output below later ingress (Slack Stop: %s)",
-    async (stoppedBySlack) =>
+  it.each([
+    { stoppedBySlack: false, clarificationThreadTs: undefined },
+    { stoppedBySlack: true, clarificationThreadTs: undefined },
+    { stoppedBySlack: false, clarificationThreadTs: INBOUND_TS },
+  ])(
+    "keeps top-level native output below later ingress (thread: $clarificationThreadTs, Slack Stop: $stoppedBySlack)",
+    async ({ stoppedBySlack, clarificationThreadTs }) =>
       assertSlackSteeringTransportTrace({
         stoppedBySlack,
+        clarificationThreadTs,
+        nextMessageTs: nextSlackTs,
         channelId: CHANNEL_ID,
         inboundTs: INBOUND_TS,
-        setup: (recorder) => setupSlackTrace(recorder, "streaming-happy-native"),
+        setup: (recorder) =>
+          setupSlackTrace(
+            recorder,
+            clarificationThreadTs ? "progress-native-unified" : "streaming-happy-native",
+          ),
         getClient: () => traceState.client as unknown as WebClient,
         assertNoRuntimeError: () => expect(traceRuntimeError).not.toHaveBeenCalled(),
       }),

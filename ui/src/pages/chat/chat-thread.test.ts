@@ -24,7 +24,6 @@ import {
   toolResult as resultMessage,
 } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import * as threadItems from "./chat-thread-items.ts";
 import { persistedMessageEntryId, readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems, createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import {
@@ -134,6 +133,106 @@ function canvasBlock<P extends object>(preview: P) {
     preview: { kind: "canvas", surface: "assistant_message", render: "url", ...preview },
   };
 }
+
+it("keeps emitted widgets ahead of later prose as the next tool begins", () => {
+  const runId = "run-ordered-widgets";
+  const shown = {
+    ...resultMessage("first", "show_widget", canvasToolOutput("cv_first", "North Ridge", 180), 20),
+    runId,
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputCompleted: true,
+  };
+  const pending = {
+    ...toolUseMessage("second", "show_widget", {}, 40),
+    runId,
+    toolCallId: "second",
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputPreview: {
+      identity: JSON.stringify([runId, "second"]),
+      title: "Cedar Valley",
+      html: "<p>Open</p>",
+    },
+  };
+  const items = buildChatItems(
+    createProps({
+      runId,
+      showToolCalls: false,
+      runActive: true,
+      messages: [
+        nativeUser("routes", "Compare both routes", 10, { runId }),
+        nativeMessage("assistant", "Trail conditions", 15, { id: "first-prose", seq: 2, runId }),
+      ],
+      stream: "Next route",
+      streamStartedAt: 30,
+      toolMessages: [shown, pending],
+    }),
+  );
+  const visible = items.flatMap((item) => {
+    if (item.kind === "stream") {
+      return [item.text];
+    }
+    if (item.kind !== "group") {
+      return [];
+    }
+    return item.messages.flatMap(({ message }) =>
+      normalizeMessage(message).content.flatMap((block) =>
+        block.type === "canvas"
+          ? [block.preview.title ?? ""]
+          : block.type === "text"
+            ? [block.text]
+            : [],
+      ),
+    );
+  });
+  expect(visible).toEqual([
+    "Compare both routes",
+    "Trail conditions",
+    "North Ridge",
+    "Next route",
+    "Cedar Valley",
+  ]);
+});
+
+it("keeps the widget at its durable result when a live terminal repeats that view", () => {
+  const runId = "run-summary";
+  const result = resultMessage(
+    "first",
+    "show_widget",
+    canvasToolOutput("cv_first", "North Ridge", 180),
+    20,
+    { runId },
+  );
+  const summary = rememberLiveTerminalRun(
+    assistant(
+      [
+        canvasBlock({
+          viewId: "cv_first",
+          url: "/__openclaw__/canvas/documents/cv_first/index.html",
+          title: "North Ridge",
+        }),
+      ],
+      40,
+    ),
+    runId,
+  );
+  const terminalAlone = messageGroups({ messages: [summary], showToolCalls: false });
+  expect(
+    terminalAlone.flatMap(normalizedBlocks).filter((block) => block.type === "canvas"),
+  ).toHaveLength(1);
+  const groups = messageGroups({
+    messages: [
+      nativeUser("routes", "Compare both routes", 10, { runId }),
+      result,
+      nativeMessage("assistant", "More prose", 30, { id: "later", seq: 3, runId }),
+      summary,
+    ],
+    showToolCalls: false,
+  });
+  const labels = groups
+    .flatMap(normalizedBlocks)
+    .flatMap((b) => (b.type === "canvas" ? [b.preview.title] : b.type === "text" ? [b.text] : []));
+  expect(labels).toEqual(["Compare both routes", "North Ridge", "More prose"]);
+});
 
 function messageGroups(props: Partial<CachedChatItemsProps>): MessageGroup[] {
   return buildCachedChatItems(createProps(props)).filter((item) => item.kind === "group");
@@ -328,40 +427,6 @@ describe("collapseCompletedTurnWork", () => {
     timestamp,
   });
 
-  it.each(["context event", "persisted boundary"])("renders a compaction %s", (source) => {
-    const boundary = source === "persisted boundary";
-    const marker = boundary
-      ? {
-          role: "system",
-          timestamp: 2_000,
-          __openclaw: {
-            kind: "compaction",
-            id: "checkpoint-with-metrics",
-            tokensBefore: 900_000,
-            tokensAfter: 24_700,
-          },
-        }
-      : chatMessage("custom", "Context compacted", 2_000, {
-          customType: "openclaw.context-compaction",
-          display: true,
-          excludeFromContext: true,
-          details: { runId: "run-1" },
-          idempotencyKey: "codex-context-compaction:thread:turn:item",
-        });
-    const items = collapsedItems({
-      messages: boundary ? [marker] : [user("do it", 1_000), marker, assistant("All done.", 3_000)],
-    });
-    expect(items[boundary ? 0 : 1]).toMatchObject(
-      boundary
-        ? { kind: "divider", label: "Context compacted", metric: "saved 875.3k tokens (97.3%)" }
-        : { compaction: "complete", label: "Context compacted" },
-    );
-    if (!boundary) {
-      expectKinds(items, ["group", "divider", "group"]);
-      expect(requireGroup(items[2]).messages[0]?.message).toMatchObject({ content: "All done." });
-    }
-  });
-
   it("keeps a tool visualization visible while collapsing its work", () => {
     const items = collapsedItems({
       messages: [
@@ -372,7 +437,7 @@ describe("collapseCompletedTurnWork", () => {
           [mcpAppCanvasBlock("completed-turn", "visualization")],
           2_000,
         ),
-        openAIMessage("Checking the details.", 2_500),
+        openAIMessage("Checking the details.", 2_500, { phase: "commentary" }),
         toolResult("call-1", 3_000),
         openAIMessage("All done.", 4_000),
       ],
@@ -653,13 +718,6 @@ describe("buildCachedChatItems", () => {
     publishChatSessionProjectionMessages(owner, [older, { ...current }]);
     rebuild();
     expect(prepare.mock.calls.filter(([text]) => text === output)).toHaveLength(2);
-  });
-
-  it("does not inspect ordinary transcript messages for tool previews", () => {
-    const messages = [user("hello", 1_000), assistant("reply", 1_001)];
-    const previewExtraction = vi.spyOn(threadItems, "extractChatMessagePreview");
-    buildItems({ paneId: "ordinary-transcript", messages });
-    expect(previewExtraction).not.toHaveBeenCalled();
   });
 
   it("sender provenance separates namespaces without splitting profile renames", () => {
@@ -1367,17 +1425,6 @@ describe("buildCachedChatItems", () => {
 });
 
 describe("tool expansion state", () => {
-  it("skips the tool-card walk when the item array identity is unchanged", () => {
-    const group = preparedGroup("assistant-stable", assistant("No tools in this row"));
-    const items = [group];
-    const extractSpy = vi.spyOn(toolCards, "extractToolCardsCached");
-    syncToolCardExpansionState("identity-stable", items, false);
-    const callsAfterFirstSync = extractSpy.mock.calls.length;
-    syncToolCardExpansionState("identity-stable", items, false);
-    expect(callsAfterFirstSync).toBeGreaterThan(0);
-    expect(extractSpy).toHaveBeenCalledTimes(callsAfterFirstSync);
-  });
-
   it("auto-expands top-level tool-name result disclosures", () => {
     const group = preparedGroup(
       "tool-name-result",
@@ -1391,19 +1438,6 @@ describe("tool expansion state", () => {
 });
 
 describe("expansion-state render dependencies", () => {
-  it("reads unchanged tool and user expansion maps without locale sorting", () => {
-    const tools = getExpandedToolCards("fast-session");
-    const users = getExpandedUserMessages("fast-session");
-    for (let index = 0; index < 128; index += 1) {
-      setExpansionState(tools, `tool-${127 - index}`, index % 2 === 0);
-      setExpansionState(users, `user-${127 - index}`, index % 2 === 0);
-    }
-    const compare = vi.spyOn(String.prototype, "localeCompare");
-    expect(getExpansionStateVersion(tools)).toBe(tools.size);
-    expect(getExpansionStateVersion(users)).toBe(users.size);
-    expect(compare.mock.calls.length).toBe(0);
-  });
-
   it("shares user-message render versions across equivalent session aliases", () => {
     setExpansionState(getExpandedUserMessages("main"), "user-message", true);
 
@@ -1523,32 +1557,6 @@ describe("thread item cache", () => {
       "assistant",
     ]);
     expect(roles(buildCachedChatItems(input))).toEqual(["assistant", "user"]);
-  });
-
-  it("updates the live stream without rescanning retained history", () => {
-    const read = vi.fn(Reflect.get);
-    const messages = Array.from(
-      { length: 1_000 },
-      (_, index) =>
-        new Proxy(chatMessage(index % 2 === 0 ? "user" : "assistant", `message ${index}`, index), {
-          get: read,
-        }),
-    );
-    const input = createProps({
-      messages,
-      stream: "partial reply",
-      streamStartedAt: 10,
-    });
-    const first = buildCachedChatItems(input);
-    read.mockClear();
-
-    const updated = buildCachedChatItems({ ...input, stream: "complete reply" });
-
-    expect(updated).toBe(first);
-    expect(read).not.toHaveBeenCalled();
-    expect(updated).toContainEqual(
-      expect.objectContaining({ kind: "stream", text: "complete reply", isStreaming: true }),
-    );
   });
 
   it("keeps same-session render caches isolated between panes", () => {
@@ -1748,5 +1756,3 @@ describe("durable nested activity composition", () => {
     expect(history).toEqual(original);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

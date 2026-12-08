@@ -18,7 +18,13 @@ import {
 export function sendGatewayHttpAuthFailure(
   res: ServerResponse,
   authResult: GatewayAuthResult,
-  { retryable = true }: { retryable?: boolean } = {},
+  {
+    retryable = true,
+    dedicatedAuthorizationRejected = false,
+  }: {
+    retryable?: boolean;
+    dedicatedAuthorizationRejected?: boolean;
+  } = {},
 ): void {
   if (authResult.reason === "operator_access_unavailable") {
     if (prepareGatewayHttpErrorResponse(res, "Service Unavailable")) {
@@ -35,7 +41,11 @@ export function sendGatewayHttpAuthFailure(
     return;
   }
   if (authResult.reason !== "operator_access_denied") {
-    sendGatewayAuthFailure(res, authResult);
+    if (dedicatedAuthorizationRejected) {
+      sendGatewayAuthFailure(res, authResult, true);
+    } else {
+      sendGatewayAuthFailure(res, authResult);
+    }
     return;
   }
   if (!prepareGatewayHttpErrorResponse(res, "Forbidden")) {

@@ -130,6 +130,8 @@ type OpenClawPluginToolContextBase = {
   nativeChannelId?: string;
   /** Trusted sender id from inbound context (runtime-provided, not tool args). */
   requesterSenderId?: string;
+  /** Person who initiated the admitted Control UI turn. Attribution, not a permission grant. */
+  requesterProfile?: Readonly<{ id: string }>;
   /** Trusted owner bit from inbound context (runtime-provided, not tool args). */
   senderIsOwner?: boolean;
   /** Host-resolved memory partition for this turn. Providers must not reconstruct it. */
@@ -190,6 +192,8 @@ export type OpenClawPluginToolOptions = {
   name?: string;
   names?: string[];
   optional?: boolean;
+  /** Host-distributed tools may confirm a manifest-declared read on their own result. */
+  verifyRead?: (result: object) => boolean;
   /** False: independent; execute: pure factory with workspace use; true/omitted: factory may use it. */
   workspaceAccess?: boolean | "execute";
   /**

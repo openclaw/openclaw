@@ -3,11 +3,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -56,26 +58,36 @@ async function resolveTools(
 }
 const toolNames = (result: { tools: { name: string }[] }) => result.tools.map(({ name }) => name);
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
 it.each([
-  ["webchat", false, true],
-  ["whatsapp", false, false],
-  ["webchat", true, false],
-] as const)(
-  "gates ask_user in %s (deny: %s, available: %s)",
-  async (messageProvider, deny, available) => {
-    const result = await resolveTools({
-      cfg: {
-        plugins: { enabled: false },
-        tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
-      },
-      messageProvider,
-      senderIsOwner: true,
-    });
-    expect(toolNames(result).includes("ask_user")).toBe(available);
-  },
-);
+  ["webchat", false, "callable"],
+  ["whatsapp", false, "refused"],
+  ["webchat", true, "absent"],
+] as const)("gates ask_user in %s (deny: %s): %s", async (messageProvider, deny, expected) => {
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
+    },
+    messageProvider,
+    senderIsOwner: true,
+  });
+  const askUser = result.tools.find((tool) => tool.name === "ask_user");
+  if (expected === "absent") {
+    // Config policy still removes it; only per-turn facts keep a session's listing.
+    expect(askUser).toBeUndefined();
+    return;
+  }
+  assert(askUser);
+  expect(isAgentToolExecutionAvailable(askUser)).toBe(expected === "callable");
+  if (expected === "refused") {
+    const refused = await askUser.execute("whatsapp-question", { question: "Which one?" });
+    expect(JSON.stringify(refused.content)).toContain("Ask the question in your reply instead.");
+  }
+});
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
@@ -397,11 +409,8 @@ it("applies sandbox tool denies to sandboxed loopback turns", async () => {
 
 // The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
 it("bounds an owner's loopback file tools to the session root of a mode-set session", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mode-root-"));
-  const outside = path.join(
-    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mode-out-")),
-    "x.txt",
-  );
+  const root = tempDirs.make("openclaw-mode-root-");
+  const outside = path.join(tempDirs.make("openclaw-mode-out-"), "x.txt");
   await fs.writeFile(outside, "outside\n");
   const context = { sessionKey: "agent:main:mode-owner", workspaceDir: root, senderIsOwner: true };
   const readOutside = async (sessionPermissionPolicy?: { mode: "read-only"; root: string }) => {

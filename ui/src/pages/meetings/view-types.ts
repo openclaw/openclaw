@@ -23,7 +23,7 @@ export type TranscriptsViewProps = {
   search: string;
   drafts: Readonly<Record<string, string>>;
   onDraft: (key: string, value: string) => void;
-  connected: boolean;
+  connection: "connecting" | "connected" | "unavailable";
   allowed: boolean;
   list: TranscriptsListResult | null;
   listRead: () => void;

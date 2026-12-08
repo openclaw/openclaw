@@ -60,9 +60,21 @@ refused, aborted before admission, or the requester's delivery path fails),
 OpenClaw appends the child's end state to the requester transcript once, as
 model-visible history, and settles the delivery. This applies on the first
 failure to every child that owes a completion, including legacy rows without an
-explicit completion mode. There is no retry ladder, suspension, expiry or
-user-visible delivery error. The entry is not shown as a chat row; the user sees
-the parent's own reply and the child card.
+explicit completion mode. There is no retry ladder, suspension or expiry. The
+entry is not shown as a chat row.
+
+The same fallback preserves a paused child's unanswered request for instructions
+when its pause notice cannot reach the parent. The child stays paused and still
+owes its completion; only the notice is consumed. The parent can answer the
+request with `sessions_send`. The idle notice says the task needs your input and
+prompts you to send a message. It does not repeat internal delivery errors.
+
+If no requester turn is running at that moment, nothing else would wake the
+parent, so the chat also shows one short line: `Child "<label>" finished, but
+its result couldn't reach this chat: <reason>. Send a message to continue.` The
+line is chat-only (the model reads the entry instead) and carries no result. A
+running requester turn reads the entry on its next model call, so it gets no
+line.
 
 The entry names the child label, session and run, and its status:
 
@@ -74,11 +86,21 @@ The entry names the child label, session and run, and its status:
   with sessions_spawn.";
 - `killed`.
 
+A paused request uses `waiting for instructions`, followed by the child's
+acknowledgment and guidance to reply to it.
+
 The parent reads the entry on its next turn and decides whether to tell the user,
 resume the child, start a new child or ignore it. A yielded requester whose
 continuation never ran ends as an ordinary run; the entry is in its history.
 Stopping the parent's turn does not discard a finished child's entry; a deleted
 requester receives nothing.
+
+A completion turn that fails before it starts still gives the user a visible
+outcome. When the turn delivers to the requester's channel, OpenClaw sends one
+failure notice there. A direct-message completion that owes the user a reply
+sends the child's result as text instead; it does the same when the model ends
+without a usable response. A turn that started and then failed gets neither,
+because its reply may already have been sent.
 
 Completion rows that older builds parked as suspended are settled the same way
 once, on the next registry sweep, without a wake.

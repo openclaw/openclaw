@@ -23,7 +23,7 @@ const createGoal = () =>
   });
 const enqueue = (run: FollowupRun, policy = settings) => enqueueFollowupRun(key, run, policy);
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 
@@ -95,4 +95,19 @@ it("deduplicates a source retry without displacing goal work", () => {
   enqueue(goal, policy);
   expect(enqueue({ ...user }, policy)).toBe(false);
   expect(getExistingFollowupQueue(key)?.items).toEqual([user, goal]);
+});
+it("lets user input displace a queued plan follow-up, but not automatic work displace another", () => {
+  const policy = { ...settings, cap: 2 };
+  const plan = createRun({
+    prompt: "Check the plan",
+    messageId: "plan-nudge",
+    planFollowup: { sessionId: "sess" },
+  });
+  const goal = createGoal();
+  expect(enqueue(plan, policy)).toBe(true);
+  expect(enqueue(goal, policy)).toBe(true);
+  expect(getExistingFollowupQueue(key)?.items).toEqual([plan, goal]);
+  const user = createRun({ prompt: "New user instruction", messageId: "user-1" });
+  expect(enqueue(user, policy)).toBe(true);
+  expect(getExistingFollowupQueue(key)?.items).toEqual([user]);
 });

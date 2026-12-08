@@ -17,10 +17,6 @@ import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work
 import type { SkillSnapshot } from "../../skills/types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { OPENCLAW_AGENT_RUNTIME_ID, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
-import {
-  applyAgentAutoCompactionGuard,
-  resolveEffectiveCompactionMode,
-} from "../agent-settings.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import { clearCliSessionInStore } from "../cli-session-store.js";
 import { exceedsContextWindow } from "../context-pressure.js";
@@ -39,6 +35,7 @@ import {
   type AcceptedCompactionSuccessor,
 } from "../embedded-agent-runner/compaction-successor.js";
 import { runContextEngineMaintenance } from "../embedded-agent-runner/context-engine-maintenance.js";
+import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { shouldPreemptivelyCompactBeforePrompt } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { resolveLiveToolResultMaxChars } from "../embedded-agent-runner/tool-result-truncation.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
@@ -307,11 +304,6 @@ export async function runCliTurnCompactionLifecycle(
           initialize: ensureContextEnginesInitialized,
         });
         resolvedContextEngine = contextEngine;
-        applyAgentAutoCompactionGuard({
-          settingsManager,
-          contextEngineInfo: contextEngine.info,
-          compactionMode: resolveEffectiveCompactionMode(params.cfg),
-        });
         if (nativeSessionEntry) {
           const nativeEntry = nativeSessionEntry;
           const tokenBudget = contextTokenBudget;
@@ -457,6 +449,7 @@ export async function runCliTurnCompactionLifecycle(
               currentTokenCount,
               trigger: "cli_budget",
             });
+            attachCompactionAccountingRecorder(runtimeContext, { operatorAuthority });
             const runtimeSettings = buildContextEngineRuntimeSettings({
               contextEngineHost: buildGenericCliContextEngineHostSupport({
                 backendId: params.provider,
@@ -487,6 +480,7 @@ export async function runCliTurnCompactionLifecycle(
                   tokenBudget,
                   currentTokenCount,
                   force: true,
+                  reason: "budget",
                   compactionTarget: "budget",
                   runtimeContext,
                   runtimeSettings,
