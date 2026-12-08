@@ -43,7 +43,7 @@ automation for that session. It reports an error if no eligible automation exist
 Omit `--session-key` to queue a deferred event before the first main chat.
 Accepting it creates the conversation. If an earlier webhook is waiting for its
 reminder to open main after an upgrade, let that reminder run before retrying.
-You can change its schedule if it cannot run.
+If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
 When that automation is due, your event starts a separate turn with your
 permissions. The scheduled automation keeps its own permissions and instructions.
 A one-shot reminder can receive the event even if it must wait for its active

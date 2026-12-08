@@ -355,7 +355,7 @@ export function createGatewayCronTargetResolver(
         ) {
           if (incoming.notice.custody?.kind === "manual") {
             throw new Error(
-              "An earlier notice is waiting for its reminder. Retry after it runs. You can reschedule the reminder to deliver that notice sooner, or disable it to discard the notice.",
+              "An earlier notice is waiting for its reminder. Retry after it runs. If it cannot run, edit its active hours or schedule. Disabling the reminder discards the notice.",
             );
           }
           return accept();
@@ -398,7 +398,9 @@ export function createGatewayCronTargetResolver(
         target.sessionId = created.entry.sessionId;
         target.lifecycleRevision = created.entry.lifecycleRevision;
       } catch (error) {
-        if (reserved && !hasSqliteWorkerOutcomeUnknown(error)) {
+        if (reserved && hasSqliteWorkerOutcomeUnknown(error)) {
+          withdrawAutomationSystemEvents("durableKey", incoming.id);
+        } else if (reserved) {
           const { readSessionEntryReadOnlyInWorker } =
             await import("../config/sessions/session-entry-read-runtime.js");
           const current = await readSessionEntryReadOnlyInWorker({

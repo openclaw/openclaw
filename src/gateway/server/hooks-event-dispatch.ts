@@ -114,11 +114,7 @@ export function createHookWakeDispatcher(
       );
       assertAcceptanceCurrent();
       if (value.mode === "next-heartbeat") {
-        const defaultMain =
-          !expectedTarget.sessionId &&
-          (!value.sessionKey ||
-            target.eventSessionKey ===
-              resolveHookEventTarget({ cfg, resolvedAgentId: agentId }).eventSessionKey);
+        const defaultMain = !value.sessionKey && !expectedTarget.sessionId;
         const assertRoute = defaultMain
           ? captureSessionMutationRouting(cfg, () => changedConfig, [
               { agentId: target.agentId, sessionKey: target.eventSessionKey },

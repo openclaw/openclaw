@@ -383,18 +383,18 @@ describe("gateway server cron", () => {
     );
     {
       let refused = false;
-      using _ = sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+      using _ = sqliteWorkerOwnerProbe.admission(admission, (writeRequest, grant, admit) => {
         if (
-          request.stage === "commit" &&
-          isRecord(request.facts) &&
-          isRecord(request.facts.publication) &&
-          request.facts.publication.kind === "session-entry-replacements" &&
+          writeRequest.stage === "commit" &&
+          isRecord(writeRequest.facts) &&
+          isRecord(writeRequest.facts.publication) &&
+          writeRequest.facts.publication.kind === "session-entry-replacements" &&
           savedNotice.get("No destination")
         ) {
           refused = true;
           throw new Error("synthetic session commit refusal");
         }
-        admit(request, grant);
+        admit(writeRequest, grant);
       });
       expect((await wake("No destination")).ok).toBe(false);
       expect(refused).toBe(true);
