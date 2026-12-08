@@ -211,7 +211,8 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
-  const parkIdleLaunchAgent = opts.stageOnly && process.platform === "darwin" && opts.runtime !== "bun";
+  const parkIdleLaunchAgent =
+    opts.stageOnly && process.platform === "darwin" && opts.runtime !== "bun";
   if (
     opts.stageOnly &&
     (!opts.force ||

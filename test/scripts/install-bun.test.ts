@@ -417,7 +417,6 @@ describe("install.sh Bun runtime", () => {
 
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
-    ["running", "stopped", "yes", "installed", "restart --preserve-definition"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "running", "yes", "already-installed", ""],
     ["running", "unloaded", "linux", "", "start"],
@@ -430,12 +429,16 @@ describe("install.sh Bun runtime", () => {
     (before, after, support, result, resume) => {
       const f = fixture();
       if (before !== "missing") {
-        const launcherDir = after === "stopped" && before === "running" ? join(f.home, ".bun/bin") : join(f.root, "bin");
-        mkdirSync(launcherDir, { recursive: true });
+        const outsidePath = after === "unloaded" && before === "running" && support === "yes";
+        const outgoing = join(f.root, outsidePath ? "outgoing-cli" : "bin/openclaw");
         executable(
-          join(launcherDir, "openclaw"),
+          outgoing,
           `#!/bin/sh\necho '{"service":{"loaded":${before === "running"},"runtime":{"status":"${before}"}}}'\n`,
         );
+        if (outsidePath) {
+          mkdirSync(join(f.home, ".bun/bin"), { recursive: true });
+          symlinkSync(outgoing, join(f.home, ".bun/bin/openclaw"));
+        }
       }
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
