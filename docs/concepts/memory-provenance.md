@@ -320,6 +320,12 @@ what an `untrusted` write produced. To restore it, review the file and save
 any edit in the Control UI or an editor. Saving identical content does not
 restore it; a one-character change does.
 
+Sandbox writes update these records only when they change the actual file on
+the Gateway host. Shared mounts keep the same provenance behavior. Writing,
+renaming, or deleting a separate remote copy leaves the local file's record
+unchanged, even when the paths match. Supported imports and synchronization
+continue to record local changes through their existing rules.
+
 Daily `memory/*.md` files stay quarantined: once a memory flush records a
 daily file as `untrusted`, its lines stay out of promotion even after an edit.
 

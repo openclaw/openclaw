@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
+import { resolveSandboxHostFileIdentity } from "./sandbox/file-mutation-identity.js";
 import {
   createSandbox,
   createSandboxFsBridge,
@@ -399,8 +399,8 @@ it("prepares patch-only workspace admission and preserves the admitted container
     const observer = createMemoryWriteProvenanceObserver({
       mutationRoot: workspaceDir,
       workspaceDir,
-      resolvePath: (filePath) =>
-        resolveSandboxFileIdentity({ bridge, filePath, cwd: workspaceDir }),
+      resolveHostPath: (filePath) =>
+        resolveSandboxHostFileIdentity({ bridge, filePath, cwd: workspaceDir }),
       resolveOriginClass: () => "agent",
     });
     expect(await observer.classifies("/workspace/memory/2026-09-14.md")).toBe(true);

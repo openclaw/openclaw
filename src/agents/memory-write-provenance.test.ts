@@ -42,7 +42,7 @@ function wrappedReadFailure(code: string, message: string) {
       },
       writeFile,
     },
-    { classifies: async () => true, write, clearAfterDelete: async () => {} },
+    { classifies: async () => true, write, remove: async ({ commit }) => commit() },
   );
   const run = (target: string, content: string) =>
     withGatewayToolCallerIdentity(
@@ -68,7 +68,7 @@ it.each(["write", "remove"] as const)(
         {
           classifies: async () => true,
           write: async ({ commit }) => commit(),
-          clearAfterDelete: async () => {},
+          remove: async ({ commit }) => commit(),
         },
       );
       if (operation === "remove") {
@@ -123,3 +123,53 @@ it("does not treat a wrapped boundary read error as a missing path", async () =>
   expect(write).not.toHaveBeenCalled();
   expect(writeFile).not.toHaveBeenCalled();
 });
+
+it.each(["write", "remove"] as const)(
+  "records the actual local %s when later synchronization fails",
+  async (operation) => {
+    await withStateDirEnv("openclaw-memory-provenance-sync-", async ({ tempRoot }) => {
+      const target = path.join(tempRoot, "MEMORY.md");
+      const observer = createMemoryWriteProvenanceObserver({
+        mutationRoot: tempRoot,
+        workspaceDir: tempRoot,
+        resolveHostPath: (filePath) => filePath,
+        resolveOriginClass: () => "untrusted",
+      });
+      await observer.write({
+        absolutePath: target,
+        contentBefore: "",
+        contentAfter: "before",
+        commit: () => fs.writeFile(target, "before"),
+      });
+      const failure = new Error("remote synchronization failed");
+      const operations = withMemoryWriteProvenance(
+        {
+          readFile: (file: string) => fs.readFile(file),
+          writeFile: async (file: string, content: string) => {
+            await fs.writeFile(file, content);
+            throw failure;
+          },
+          remove: async (file: string) => {
+            await fs.rm(file);
+            throw failure;
+          },
+        },
+        observer,
+      );
+      await expect(
+        operation === "write" ? operations.writeFile(target, "after") : operations.remove(target),
+      ).rejects.toBe(failure);
+      const provenance = await readMemoryArtifactProvenance({
+        workspaceDir: tempRoot,
+        relativePath: "MEMORY.md",
+      });
+      if (operation === "write") {
+        expect(await fs.readFile(target, "utf8")).toBe("after");
+        expect(provenance?.originClass).toBe("untrusted");
+      } else {
+        await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(provenance).toBeUndefined();
+      }
+    });
+  },
+);

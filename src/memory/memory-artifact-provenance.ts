@@ -138,7 +138,7 @@ export async function recordMemoryArtifactWriteProvenance(params: {
   workspaceDir: string;
   relativePath: string;
   contentBefore: string | Uint8Array;
-  contentAfter: string;
+  contentAfter: string | Uint8Array;
   originClass: MemoryArtifactOriginClass;
   observedAt: number;
   sessionId?: string;
@@ -258,7 +258,7 @@ async function readCurrentBytes(workspaceDir: string, relativePath: string): Pro
 export async function clearMemoryArtifactProvenance(params: {
   workspaceDir: string;
   relativePath: string;
-  contentBefore: string;
+  contentBefore: string | Uint8Array;
 }): Promise<void> {
   const address = resolveAddress(params);
   if (!address) {
