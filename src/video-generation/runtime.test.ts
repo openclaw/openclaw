@@ -229,7 +229,11 @@ it("falls back when the primary model catalog rejects the requested mode", async
     inputVideos,
   });
   expect(result.model).toBe("video");
-  expectSkipped(result, "video-plugin", /does not support video-to-video generation/u);
+  expectSkipped(
+    result,
+    "video-plugin",
+    /does not support video-to-video generation; remove the reference video, or choose a video-to-video model/u,
+  );
 });
 
 it("forwards mixed image, video, and audio references when explicitly supported", async () => {

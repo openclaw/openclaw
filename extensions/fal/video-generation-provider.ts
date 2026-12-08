@@ -166,8 +166,6 @@ function isFalHeygenVideoModel(model: string): boolean {
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
-  // fal's HeyGen video-agent input schema has no image field, so reference
-  // images must be rejected instead of being sent as an unknown image_url.
   if (isFalHeygenVideoModel(model)) {
     return { generate: PROMPT_ONLY_CONTROLS, imageToVideo: { enabled: false } };
   }

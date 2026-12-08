@@ -104,7 +104,9 @@ describe("fal video generation provider", () => {
         },
         runtimeWithProvider(provider),
       ),
-    ).rejects.toThrow(`fal/${model} does not support image-to-video generation`);
+    ).rejects.toThrow(
+      `fal/${model} does not support image-to-video generation; remove the reference image, or choose an image-to-video model`,
+    );
     await expectRejected(
       { model, inputImages: [{ url: "https://example.com/frame.png" }] },
       `fal ${model} does not accept reference images. Remove the image, or choose an image-to-video model.`,

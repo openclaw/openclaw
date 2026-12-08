@@ -211,13 +211,22 @@ async function runVideoGeneration(
         const label = `${candidate.provider}/${candidate.model}`;
         const catalogModes = activeProvider.catalogByModel?.[candidate.model]?.modes;
         if (mode && catalogModes && !catalogModes.includes(mode)) {
-          const modeLabel =
+          const [modeLabel, recovery] =
             mode === "generate"
-              ? "text-to-video generation"
+              ? [
+                  "text-to-video generation",
+                  "add a reference image or video, or choose a text-to-video model",
+                ]
               : mode === "imageToVideo"
-                ? "image-to-video generation"
-                : "video-to-video generation";
-          return `${label} does not support ${modeLabel}; skipping`;
+                ? [
+                    "image-to-video generation",
+                    "remove the reference image, or choose an image-to-video model",
+                  ]
+                : [
+                    "video-to-video generation",
+                    "remove the reference video, or choose a video-to-video model",
+                  ];
+          return `${label} does not support ${modeLabel}; ${recovery}; skipping`;
         }
         if (inputImageCount > 0 || inputVideoCount > 0) {
           // Reference inputs must be explicitly supported; never silently drop assets.
