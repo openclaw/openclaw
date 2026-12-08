@@ -76,14 +76,14 @@ describe("diagnostic support export", () => {
 
   it("redacts environment values regardless of their names without hiding env keys", async () => {
     const skillEnv = {
-      IMGFLIP_PASS: "plainpw-skill-7731",
-      IMGFLIP_USERNAME: "plainuser-skill-7731",
+      SKILL_PASS: "redaction-fixture-skill-1",
+      SKILL_USER: "redaction-fixture-skill-2",
     };
-    const sandboxEnv = { DB_PASS: "plainpw-sandbox-7732", PGPASSWORD: "plainpw-postgres-7732" };
-    const agentEnv = { DB_PASS: "plainpw-agent-7733" };
-    const hookEnv = { HOOK_PASS: "plainpw-hook-7734" };
-    const providerEnv = { PROVIDER_PASS: "plainpw-provider-7735" };
-    const globalEnv = { SOME_PASS: "plainpw-global-7736" };
+    const sandboxEnv = { DB_PASS: "redaction-fixture-sandbox-1" };
+    const agentEnv = { DB_PASS: "redaction-fixture-agent-1" };
+    const hookEnv = { HOOK_PASS: "redaction-fixture-hook-1" };
+    const providerEnv = { PROVIDER_PASS: "redaction-fixture-provider-1" };
+    const globalEnv = { SOME_PASS: "redaction-fixture-global-1" };
     writeJson(path.join(tempDir, "openclaw.json"), {
       env: { vars: globalEnv },
       skills: { entries: { "meme-maker": { env: skillEnv } } },

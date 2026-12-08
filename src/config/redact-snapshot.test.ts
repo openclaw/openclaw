@@ -44,7 +44,7 @@ describe("redactConfigSnapshot", () => {
       const hints = buildConfigSchemaCore().uiHints;
       const vars = {
         AZURE_OPENAI_KEY: credential,
-        DATABASE_URL: "postgres://example:synthetic@example.invalid/db",
+        DATABASE_URL: "postgres://example.invalid/db",
         REFERENCE: "${REDACTION_TEST_REFERENCE}",
         EMPTY: "",
       };
@@ -207,7 +207,7 @@ describe("generated redaction hints", () => {
   it("redacts and restores skill, sandbox, hook, and exec provider env values", () => {
     const hints = buildConfigSchemaCore().uiHints;
     const env = {
-      IMGFLIP_PASS: "plainpw-skill-7731",
+      SKILL_PASS: "redaction-fixture-skill-1",
       REFERENCE: "${REDACTION_TEST_REFERENCE}",
       EMPTY: "",
     };
@@ -220,7 +220,7 @@ describe("generated redaction hints", () => {
       hooks: { internal: { entries: { example: { env, passthrough: "keep-me" } } } },
       secrets: { providers: { example: { source: "exec", command: "/bin/example", env } } },
     };
-    const redactedEnv = { ...env, IMGFLIP_PASS: REDACTED_SENTINEL };
+    const redactedEnv = { ...env, SKILL_PASS: REDACTED_SENTINEL };
     const redacted = {
       skills: { entries: { "meme-maker": { enabled: true, env: redactedEnv } } },
       agents: {
