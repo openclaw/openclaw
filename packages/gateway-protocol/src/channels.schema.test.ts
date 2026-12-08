@@ -59,7 +59,7 @@ it("keeps channel sampling intervals integral while accepting fractional metrics
   }
 });
 
-it("validates dictation recovery opt-in and acknowledgement bounds", () => {
+it("validates dictation recovery opt-in and exact lookup", () => {
   const sessionKey = "agent:main:dictation";
   expect(
     validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: true }),
@@ -67,27 +67,22 @@ it("validates dictation recovery opt-in and acknowledgement bounds", () => {
   expect(
     validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: false }),
   ).toBe(false);
-  expect(validateTalkDictationRecoveryParams({ sessionKey })).toBe(true);
-  expect(validateTalkDictationRecoveryParams({ sessionKey, acknowledge: ["recording-1"] })).toBe(
-    true,
-  );
-  for (const acknowledge of [[""], [" "], ["x".repeat(129)], Array(65).fill("recording-1")]) {
-    expect(validateTalkDictationRecoveryParams({ sessionKey, acknowledge })).toBe(false);
+  const lookup = { sessionKey, recordingId: "recording-1" };
+  expect(validateTalkDictationRecoveryParams(lookup)).toBe(true);
+  for (const invalid of [
+    { sessionKey },
+    { ...lookup, recordingId: "" },
+    { ...lookup, recordingId: " " },
+    { ...lookup, recordingId: "x".repeat(129) },
+    { ...lookup, acknowledge: [lookup.recordingId] },
+    { ...lookup, recoveryScope: "foreign-owner" },
+  ]) {
+    expect(validateTalkDictationRecoveryParams(invalid)).toBe(false);
   }
-  expect(validateTalkDictationRecoveryParams({ sessionKey, recoveryScope: "foreign-owner" })).toBe(
-    false,
-  );
   const recovery = Compile(TalkDictationRecoveryResultSchema);
-  expect(
-    recovery.Check({
-      recordings: [
-        { recordingId: "one", status: "pending" },
-        { recordingId: "two", status: "ready", text: "final" },
-      ],
-    }),
-  ).toBe(true);
-  expect(
-    recovery.Check({ recordings: [{ recordingId: "one", status: "pending", text: "partial" }] }),
-  ).toBe(false);
-  expect(recovery.Check({ recordings: [{ recordingId: "two", status: "ready" }] })).toBe(false);
+  expect(recovery.Check({ status: "pending" })).toBe(true);
+  expect(recovery.Check({ status: "ready", text: "final" })).toBe(true);
+  expect(recovery.Check({ status: "unavailable" })).toBe(true);
+  expect(recovery.Check({ status: "pending", text: "partial" })).toBe(false);
+  expect(recovery.Check({ status: "ready" })).toBe(false);
 });

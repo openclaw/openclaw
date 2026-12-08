@@ -33,7 +33,12 @@ type ComposerDictationOwnerOptions = {
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
   onRecovered?: () => void;
-  onCommit: (text: string, late?: true, preservePreview?: true, recordingId?: string) => void;
+  onCommit: (
+    text: string,
+    late?: true,
+    preservePreview?: true,
+    recording?: { id: string; canSave: () => boolean },
+  ) => void | boolean | Promise<boolean>;
   onError: (message: string, failure: ComposerDictationFailure) => void;
   onOpenDictationSettings?: () => void;
 };
@@ -103,20 +108,25 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   insertRecovered(): void {
-    this.recovery?.insert();
+    this.recovery?.act("insert");
+  }
+
+  dismissRecovered(): void {
+    this.recovery?.act("dismiss");
   }
 
   // Returns the stop promise so the confirming control can remain tied to the
   // session that actually inserted text into the draft.
-  finishActive(): Promise<boolean> {
-    return this.stop({ commit: true });
+  async finishActive(): Promise<boolean> {
+    return (await this.stop({ commit: true })) === true;
   }
 
   async finishForSend(): Promise<boolean> {
     const { client, draftKey } = this.options;
     const generation = client?.connectionGeneration;
-    await this.finishActive();
+    const result = await this.stop({ commit: true });
     return (
+      result !== "deferred" &&
       !this.disposed &&
       this.options.connected &&
       this.options.draftKey === draftKey &&
@@ -147,7 +157,7 @@ export class ComposerDictationOwner extends EventTarget {
         this.session?.markGatewayDisconnected();
         this.commits?.markGatewayDisconnected();
       }
-      this.cancel();
+      this.cancel(true);
     }
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
@@ -183,7 +193,7 @@ export class ComposerDictationOwner extends EventTarget {
   dispose(): void {
     this.disposed = true;
     this.recovery?.dispose();
-    this.cancel();
+    this.cancel(true);
   }
 
   private syncRecovery(): void {
@@ -196,7 +206,8 @@ export class ComposerDictationOwner extends EventTarget {
       !sessionKey ||
       existing?.client !== client ||
       existing.sessionKey !== sessionKey ||
-      existing.sessionId !== recovery.sessionId ||
+      existing.target.sessionId !== recovery.sessionId ||
+      existing.target.scopeIdentity !== recovery.scopeIdentity ||
       existing.generation !== client.connectionGeneration
     ) {
       existing?.dispose();
@@ -205,7 +216,6 @@ export class ComposerDictationOwner extends EventTarget {
           ? new ComposerDictationRecovery(
               client,
               sessionKey,
-              recovery.sessionId,
               recovery,
               () =>
                 this.options.realtimeTalkActive !== true &&
@@ -224,13 +234,13 @@ export class ComposerDictationOwner extends EventTarget {
     this.recovery?.resume();
   }
 
-  cancel(): void {
+  cancel(preserveRecovery = false): void {
     this.playback.stop();
     if (this.commits?.size) {
-      this.commits.retire();
+      this.commits.retire(preserveRecovery);
       this.pendingCommitsChanged();
     }
-    void this.stop({ commit: false });
+    void this.stop({ commit: false, preserveRecovery });
   }
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
@@ -326,7 +336,7 @@ export class ComposerDictationOwner extends EventTarget {
         {
           sessionKey,
           fastFirstFrame: true,
-          ...(this.options.recovery ? { recoverDraft: true } : {}),
+          recovery: this.options.recovery,
         },
       );
       this.session = session;
@@ -341,7 +351,10 @@ export class ComposerDictationOwner extends EventTarget {
     }
   }
 
-  private stop(options: { commit: boolean }): Promise<boolean> {
+  private stop(options: {
+    commit: boolean;
+    preserveRecovery?: boolean;
+  }): Promise<boolean | "deferred"> {
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);
@@ -358,38 +371,44 @@ export class ComposerDictationOwner extends EventTarget {
     this.setPhase("idle");
     if (!options.commit) {
       this.releasePlayback();
-      void session.cancel().catch(() => undefined);
+      void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
     // Capture and typing unlock immediately. Stopped recordings retain ownership
     // and commit in capture order, even when a later provider finishes first.
-    const committed = this.commits!.add(session, (lateTranscript) => {
-      this.releasePlayback();
-      this.pendingCommitsChanged();
+    const committed = this.commits!.add(session, async (lateTranscript) => {
       if (
         !lateTranscript ||
         !wasActive ||
         this.disposed ||
         !this.options.enabled ||
         this.options.realtimeTalkActive ||
-        session.recoveryInterrupted
+        !session.canDeliver
       ) {
         return false;
       }
       if (session.recoveryRecordingId) {
-        this.options.onCommit(
+        const saved = await this.options.onCommit(
           lateTranscript,
           true,
           this.active ? true : undefined,
-          session.recoveryRecordingId,
+          { id: session.recoveryRecordingId, canSave: () => session.canDeliver },
         );
-      } else if (this.active) {
-        this.options.onCommit(lateTranscript, true, true);
+        if (saved === false) {
+          void this.recovery?.fetch();
+          return "deferred";
+        }
       } else {
-        this.options.onCommit(lateTranscript, true);
+        await (this.active
+          ? this.options.onCommit(lateTranscript, true, true)
+          : this.options.onCommit(lateTranscript, true));
       }
-      this.dispatchEvent(new Event("change"));
       return true;
+    }).then((result) => {
+      this.releasePlayback();
+      this.pendingCommitsChanged();
+      this.recovery?.resume();
+      return result;
     });
     this.pendingCommitsChanged();
     return committed;

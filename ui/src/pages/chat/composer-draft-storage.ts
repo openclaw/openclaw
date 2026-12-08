@@ -1,5 +1,4 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { mergeDraftDictationReceipts } from "../../lib/chat/draft-dictation-receipts.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
@@ -46,7 +45,6 @@ export function loadCapturedChatComposerState(
 ): {
   snapshot: StoredChatComposerSnapshot | null;
   revisions: ChatComposerDraftRevisionState;
-  dictationRecordingIds?: readonly string[];
 } {
   const empty = { snapshot: null, revisions: { committed: 0, latestAttempt: 0 } };
   const storage = getSafeSessionStorage();
@@ -91,11 +89,10 @@ export function loadCapturedChatComposerState(
         !session.replyTarget &&
         !session.queue?.length)
     ) {
-      return { snapshot: null, revisions, dictationRecordingIds: session?.dictationRecordingIds };
+      return { snapshot: null, revisions };
     }
     return {
       revisions,
-      dictationRecordingIds: session.dictationRecordingIds,
       snapshot: {
         draft,
         ...(session.draftAttachmentVersion !== undefined
@@ -197,12 +194,8 @@ export function persistCapturedChatComposerStateResult(
       Object.hasOwn(options, "mentions") ? options.mentions : state.chatMentions,
     );
     const attachmentVersion = incognito ? undefined : options.attachmentVersion;
-    const dictationRecordingIds = incognito
-      ? undefined
-      : mergeDraftDictationReceipts(session?.dictationRecordingIds, options.dictationRecordingIds);
     const matchesDraftMetadata = (saved: typeof session) =>
       saved?.draftAttachmentVersion === attachmentVersion &&
-      JSON.stringify(saved?.dictationRecordingIds) === JSON.stringify(dictationRecordingIds) &&
       JSON.stringify(saved?.draftMentions ?? []) === JSON.stringify(mentions ?? []) &&
       JSON.stringify(saved?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
       JSON.stringify(saved?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null);
@@ -243,7 +236,6 @@ export function persistCapturedChatComposerStateResult(
       ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
       draftRevision,
       ...(attachmentVersion !== undefined ? { draftAttachmentVersion: attachmentVersion } : {}),
-      ...(dictationRecordingIds ? { dictationRecordingIds } : {}),
       ...(session?.queue?.length ? { queue: session.queue } : {}),
       updatedAt: Date.now(),
     };

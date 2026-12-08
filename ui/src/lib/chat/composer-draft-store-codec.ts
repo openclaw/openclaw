@@ -17,6 +17,7 @@ export type StoredDurableComposerDraft = DurableComposerDraft &
     ownerKey: string;
     updatedAt: number;
     writeId: string;
+    pendingDictationIds?: readonly string[];
   };
 
 function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
@@ -77,7 +78,7 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     (record.replyTarget !== undefined && !isChatReplyTarget(record.replyTarget)) ||
     typeof record.revision !== "number" ||
     !Number.isSafeInteger(record.revision) ||
-    record.revision <= 0 ||
+    record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
     (record.questionDrafts !== undefined &&
@@ -99,8 +100,8 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   if (record.permissionMode !== undefined && !isSessionPermissionMode(record.permissionMode)) {
     record.permissionMode = undefined;
   }
-  if (!isStringArray(record.dictationRecordingIds)) {
-    record.dictationRecordingIds = undefined;
+  if (!isStringArray(record.pendingDictationIds)) {
+    record.pendingDictationIds = undefined;
   }
   const selection = record.modelSelection;
   if (

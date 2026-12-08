@@ -10,39 +10,122 @@ import * as scopes from "./outbox-store-scope.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
 
-it("persists a recording receipt with the draft and preserves it when the draft is cleared", async () => {
+it("atomically consumes pending dictation with the draft across competing tabs", async () => {
   const scope = {
     gatewayOwner: namespace,
     recoveryScope: "dictation-owner",
     scopeKey: "chat:v3:agent:main:dictation",
   };
-  await expect(
-    draftApi.writeDurableComposerDraft(
-      scope,
-      {
-        revision: 1,
-        text: "Recovered words",
-        attachments: [],
-        dictationRecordingIds: ["recording"],
-      },
-      { expectedRevision: 0, writeId: "dictation" },
-    ),
-  ).resolves.toMatchObject({ status: "persisted" });
-  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
-    status: "found",
-    draft: { text: "Recovered words", dictationRecordingIds: ["recording"] },
-  });
-  await expect(
-    draftApi.writeDurableComposerDraft(
-      scope,
-      { revision: 2, text: "", attachments: [] },
-      { expectedRevision: 1, writeId: "clear" },
-    ),
-  ).resolves.toMatchObject({ status: "persisted" });
+  for (const id of ["first", "second", "discarded"]) {
+    await expect(
+      draftApi.updatePendingComposerDictation(scope, { add: id, isCurrent: () => true }),
+    ).resolves.toEqual({ status: "persisted" });
+  }
   await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
     status: "not-found",
-    dictationRecordingIds: ["recording"],
+    pendingDictationIds: ["first", "second", "discarded"],
   });
+  await expect(
+    draftApi.readDurableComposerDraft({ ...scope, recoveryScope: "other-account" }),
+  ).resolves.toEqual({ status: "not-found" });
+  const write = (revision: number, text: string, expectedRevision: number, consume?: string) =>
+    draftApi.writeDurableComposerDraft(
+      scope,
+      { revision, text, attachments: [] },
+      {
+        expectedRevision,
+        writeId: text || "clear",
+        ...(consume ? { consumeDictation: { recordingId: consume, isCurrent: () => true } } : {}),
+      },
+    );
+  await write(1, "Other tab's edit", 0);
+  await expect(write(2, "Stale transcript overwrite", 0, "first")).resolves.toEqual({
+    status: "conflict",
+  });
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { text: "Other tab's edit" },
+    pendingDictationIds: ["first", "second", "discarded"],
+  });
+  const outcomes = await Promise.all([
+    write(2, "Other tab's edit\n\nOne transcript", 1, "first"),
+    write(3, "Duplicate transcript", 1, "first"),
+  ]);
+  expect(outcomes.map(({ status }) => status)).toEqual(["persisted", "dictation-missing"]);
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { text: "Other tab's edit\n\nOne transcript" },
+    pendingDictationIds: ["second", "discarded"],
+  });
+  await draftApi.updatePendingComposerDictation(scope, { remove: "discarded" });
+  await write(4, "", 2);
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "not-found",
+    pendingDictationIds: ["second"],
+  });
+  await draftApi.retireDurableComposerDraft(scope, 4);
+  expect(await draftApi.readDurableComposerDraft(scope)).not.toHaveProperty("pendingDictationIds");
+});
+
+it("reconciles recovery against the winning tab and inserts after an explicit choice", async () => {
+  type State = NonNullable<
+    ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+  >;
+  const state: State = {
+    settings: { gatewayUrl: namespace + ":dictation-reconcile" },
+    sessionKey: "agent:main:dictation-reconcile",
+    chatMessage: "",
+    chatAttachments: [],
+    chatQueue: [],
+    client: { recoveryScope: "dictation-owner", recoveryScopeReady: true },
+    connected: true,
+    selectedChatSessionIncognito: false,
+  };
+  const persistence = new composer.ChatComposerPersistence(() => state);
+  persistence.start();
+  onTestFinished(() => persistence.stop());
+  await persistence.restoring;
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  const scope = persistence.durableScope!;
+  await recovery.track("first", () => true);
+  await recovery.track("second", () => true);
+  const first = (draft: string) => (draft ? draft + "\n\nFirst recovery" : "First recovery");
+  await draftApi.writeDurableComposerDraft(
+    scope,
+    { revision: 1, text: "Newer draft from another tab", attachments: [] },
+    {
+      expectedRevision: 0,
+      writeId: "other-tab",
+    },
+  );
+  await expect(recovery.commit("first", first, () => true)).resolves.toBeUndefined();
+  await persistence.restoring;
+  expect(state.chatMessage).toBe("Newer draft from another tab");
+  await expect(recovery.commit("first", first, () => true)).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Newer draft from another tab\n\nFirst recovery");
+  await expect(recovery.commit("first", first, () => true)).resolves.toBe("handled");
+  expect(await recovery.list()).toEqual(["second"]);
+  state.chatMessage = "";
+  persistence.schedule();
+  await expect(
+    recovery.commit(
+      "second",
+      () => "Second recovery",
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Second recovery");
+  expect(await recovery.list()).toEqual([]);
+  await recovery.track("normal", () => true);
+  await expect(
+    recovery.commit(
+      "normal",
+      () => "Second recovery and live dictated text",
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Second recovery and live dictated text");
+  expect(await recovery.list()).toEqual([]);
 });
 
 it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {

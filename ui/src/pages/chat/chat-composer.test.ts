@@ -71,6 +71,7 @@ async function mountTalk(
     {
       gatewayClient: {
         request,
+        connected: true,
         ...(session ? { addEventListener: vi.fn(() => () => undefined) } : {}),
       } as unknown as GatewayBrowserClient,
       onToggleRealtimeTalk: vi.fn(),
@@ -430,70 +431,104 @@ it("keeps send and dictation distinct for attachment-only drafts", () => {
   expect(voiceButton(container)).not.toBeNull();
 });
 
-it("offers recovered dictation on a cold composer open without typing or sending", async () => {
-  const recording = { recordingId: "recording", status: "ready", text: "Recovered notes" };
-  const acknowledgment = Promise.withResolvers<void>();
-  const request = vi.fn(async (method: string, params?: { acknowledge?: readonly string[] }) => {
-    if (method === "talk.dictation.recovery") {
-      return params?.acknowledge ? acknowledgment.promise : { recordings: [recording] };
-    }
-    return {};
-  });
-  const restore = vi.fn<ComposerDictationRecoveryTarget["restore"]>(
-    async (_recordings, _canRestore, insert) =>
-      insert
-        ? { status: "handled", acknowledge: [recording.recordingId], restored: true }
-        : { status: "needs-insert" },
-  );
-  const onSend = vi.fn();
-  const onTypingChange = vi.fn();
-  const onDraftChange = vi.fn();
-  const view = renderComposer(
-    {
-      draft: "A typed draft",
-      gatewayClient: {
-        request,
-        connected: true,
-        connectionGeneration: 1,
-      } as unknown as GatewayBrowserClient,
-      dictationRecovery: { sessionId: "session-id", save: async () => true, restore },
-      onSend,
-      onTypingChange,
-      onDraftChange,
-    },
-    true,
-  );
-  getChatComposerState(view.props.paneId).updatePresentation((current) => {
-    current.dictationError = t("chat.composer.dictationDisconnected");
-  });
-  const insertButton = () =>
-    Array.from(view.container.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === "Insert recovered dictation",
+it.each(["insert", "dismiss"])(
+  "offers recovered dictation without typing or sending (%s)",
+  async (action) => {
+    const recording = { recordingId: "recording", text: "Recovered notes" };
+    let pending = true;
+    const request = vi.fn(async () => ({ status: "ready", text: recording.text }));
+    const restore = vi.fn<ComposerDictationRecoveryTarget["commit"]>(async (_id, prepare) => {
+      if (prepare("A typed draft")) {
+        pending = false;
+        return "saved";
+      }
+    });
+    const discard = vi.fn(async () => {
+      pending = false;
+      return true;
+    });
+    const onSend = vi.fn();
+    const onTypingChange = vi.fn();
+    const onDraftChange = vi.fn();
+    const view = renderComposer(
+      {
+        draft: "A typed draft",
+        gatewayClient: {
+          request,
+          connected: true,
+          connectionGeneration: 1,
+        } as unknown as GatewayBrowserClient,
+        dictationRecovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          list: async () => (pending ? [recording.recordingId] : []),
+          track: async () => true,
+          commit: restore,
+          discard,
+        },
+        onSend,
+        onTypingChange,
+        onDraftChange,
+      },
+      true,
     );
-  await vi.waitFor(() => expect(insertButton()).toBeDefined());
-  expect(request).toHaveBeenCalledWith("talk.dictation.recovery", { sessionKey: "main" });
-  expect(request).not.toHaveBeenCalledWith("talk.session.create", expect.anything());
-  expect(view.textarea.value).toBe("A typed draft");
-  expect(onDraftChange).not.toHaveBeenCalled();
-  expect(view.container.textContent).toContain(t("chat.composer.dictationDisconnected"));
+    getChatComposerState(view.props.paneId).updatePresentation((current) => {
+      current.dictationError = t("chat.composer.dictationDisconnected");
+    });
+    const insertButton = () =>
+      Array.from(view.container.querySelectorAll("button")).find(
+        (candidate) =>
+          candidate.textContent?.trim() === t("chat.composer.dictationInsertRecovered"),
+      );
+    await vi.waitFor(() => expect(insertButton()).toBeDefined());
+    expect(request).toHaveBeenCalledWith("talk.dictation.recovery", {
+      sessionKey: "main",
+      recordingId: recording.recordingId,
+    });
+    expect(view.textarea.value).toBe("A typed draft");
+    expect(onDraftChange).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain(t("chat.composer.dictationDisconnected"));
 
-  view.textarea.focus();
-  onTypingChange.mockClear();
-  const pointerFocus = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
-  insertButton()?.dispatchEvent(pointerFocus);
-  expect(pointerFocus.defaultPrevented).toBe(true);
-  insertButton()?.click();
-  await vi.waitFor(() => expect(insertButton()).toBeUndefined());
-  expect(restore).toHaveBeenLastCalledWith([recording], expect.any(Function), true);
-  expect(request).toHaveBeenCalledWith("talk.dictation.recovery", {
-    sessionKey: "main",
-    acknowledge: [recording.recordingId],
-  });
-  expect(view.container.textContent).not.toContain(t("chat.composer.dictationDisconnected"));
-  expect(onSend).not.toHaveBeenCalled();
-  expect(onTypingChange).not.toHaveBeenCalled();
-  acknowledgment.reject(new Error("Gateway acknowledgment lost"));
-});
+    view.textarea.focus();
+    onTypingChange.mockClear();
+    if (action === "insert") {
+      const pointerFocus = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      });
+      insertButton()?.dispatchEvent(pointerFocus);
+      expect(pointerFocus.defaultPrevented).toBe(true);
+      insertButton()?.click();
+    } else {
+      const dismiss = Array.from(view.container.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent?.trim() === t("common.dismiss"),
+      );
+      expect(dismiss).toBeDefined();
+      dismiss?.click();
+    }
+    await vi.waitFor(() => expect(insertButton()).toBeUndefined());
+    expect(restore.mock.calls.map(([id, prepare]) => [id, prepare("A typed draft")])).toEqual(
+      action === "insert"
+        ? [
+            [recording.recordingId, undefined],
+            [recording.recordingId, "A typed draft\n\nRecovered notes"],
+          ]
+        : [[recording.recordingId, undefined]],
+    );
+    if (action === "dismiss") {
+      expect(discard).toHaveBeenCalledExactlyOnceWith(recording.recordingId);
+    } else {
+      expect(discard).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain(t("chat.composer.dictationDisconnected"));
+    }
+    expect(
+      request.mock.calls.filter(([method]) => method === "talk.dictation.recovery"),
+    ).toHaveLength(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onTypingChange).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");

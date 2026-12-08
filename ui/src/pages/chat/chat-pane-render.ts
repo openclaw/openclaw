@@ -310,17 +310,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state.client.recoveryScopeReady &&
       isGatewayMethodAdvertised(gatewaySnapshot, "talk.dictation.recovery") === true &&
       dictationEligible()
-        ? {
-            sessionId: dictationSessionId,
-            save: (ids, update) => persistence.saveDictationDraft(ids, update),
-            restore: (recordings, canRestore, insert) =>
-              persistence.restoreDictationDraft(
-                recordings,
-                () => canRestore() && dictationEligible(),
-                state.handleChatDraftChange,
-                insert,
-              ),
-          }
+        ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
         : undefined;
     // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation

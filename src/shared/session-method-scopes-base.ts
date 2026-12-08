@@ -129,7 +129,9 @@ export function resolveSessionMethodScope(
       (isRecord(params) &&
         typeof params.sessionKey === "string" &&
         params.sessionKey.trim().length > 0 &&
-        Object.keys(params).every((key) => key === "sessionKey" || key === "acknowledge"))
+        typeof params.recordingId === "string" &&
+        params.recordingId.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey" || key === "recordingId"))
       ? "operator.sessions.write"
       : undefined;
   }

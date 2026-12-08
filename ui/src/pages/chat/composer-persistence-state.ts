@@ -52,7 +52,6 @@ export type ChatComposerPersistOptions = {
   draftRevision?: number;
   expectedDraftRevision?: number;
   attachmentVersion?: string;
-  dictationRecordingIds?: readonly string[];
 };
 
 export type ChatComposerPersistenceState = ChatComposerScope &

@@ -343,6 +343,7 @@ describe("configured file transcription through Talk RPCs", () => {
             { sessionKey, recoverDraft: true },
             { recoverDraft: true },
           );
+          const lookup = { sessionKey, recordingId };
           expectRespondOk(await append(recordingId));
           const closing = start("talk.session.close", { sessionId: recordingId });
           try {
@@ -353,8 +354,8 @@ describe("configured file transcription through Talk RPCs", () => {
             );
             cleanupTalkConnection(client.connId, context.logGateway);
             expect(requests[0]?.signal?.aborted).toBe(false);
-            expectRespondOk(await call("talk.dictation.recovery", { sessionKey }, replacement), {
-              recordings: [{ recordingId, status: "pending" }],
+            expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+              status: "pending",
             });
           } finally {
             release.resolve();
@@ -363,29 +364,23 @@ describe("configured file transcription through Talk RPCs", () => {
           expect(events.filter((event) => event.text)).toEqual([]);
           expect(requests).toHaveLength(1);
           expectRespondOk(
-            await call(
-              "talk.dictation.recovery",
-              { sessionKey, acknowledge: [recordingId] },
-              {
-                ...replacement,
-                recoveryScope: "different-authenticated-owner",
-              },
-            ),
-            { recordings: [] },
+            await call("talk.dictation.recovery", lookup, {
+              ...replacement,
+              recoveryScope: "different-authenticated-owner",
+            }),
+            { status: "unavailable" },
           );
-          expectRespondOk(await call("talk.dictation.recovery", { sessionKey }, replacement), {
-            recordings: [{ recordingId, status: "ready", text: "Turn the lights on" }],
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "ready",
+            text: "Turn the lights on",
           });
-          expectRespondOk(
-            await call(
-              "talk.dictation.recovery",
-              { sessionKey, acknowledge: [recordingId] },
-              replacement,
-            ),
-            {
-              recordings: [],
-            },
+          await replaceSessionEntry(
+            { sessionKey, agentId: "main" },
+            { sessionId: "replacement-session", updatedAt: 2 },
           );
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "unavailable",
+          });
         },
         async () => {
           entered.resolve();

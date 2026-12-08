@@ -97,90 +97,22 @@ afterEach(async () => {
   }
 });
 
-it("keeps recovered dictation in the draft and acks only after a write; replays leave edits alone", async () => {
-  const read = draftRead().mockResolvedValue(missing);
-  const settings = { gatewayUrl: "ws://dictation.test/control" };
-  const state = createState({ settings });
-  const persistence = persistenceFor(state);
-  await persistence.restoring;
-  const update = (text: string) => {
-    state.chatMessage = text;
-    persistence.schedule();
-  };
-  update("Typed while offline");
-  const recordings = [
-    { recordingId: "one", text: "First final" },
-    { recordingId: "two", text: "Second final" },
-  ];
-  await expect(
-    persistence.restoreDictationDraft(recordings, () => true, update, false),
-  ).resolves.toEqual({ status: "needs-insert" });
-  expect(state.chatMessage).toBe("Typed while offline");
-  expect(write).not.toHaveBeenCalled();
-  vi.mocked(write).mockResolvedValueOnce({ status: "storage-failed" });
-  await expect(
-    persistence.restoreDictationDraft(recordings, () => true, update, true),
-  ).resolves.toEqual({ status: "handled", acknowledge: [], restored: true });
-  expect(state.chatMessage).toBe("Typed while offline\n\nFirst final\n\nSecond final");
-  expectWrite(ownerScope, {
-    text: state.chatMessage,
-    dictationRecordingIds: ["one", "two"],
-  });
-  const fallbackState = createState({ settings });
-  const fallback = new ChatComposerPersistence(() => fallbackState);
-  cleanups.push(() => fallback.stop());
-  fallback.restore();
-  fallback.start();
-  await fallback.restoring;
-  const noDuplicate = vi.fn();
-  vi.mocked(write).mockResolvedValueOnce({ status: "storage-failed" });
-  await expect(
-    fallback.restoreDictationDraft(recordings, () => true, noDuplicate, false),
-  ).resolves.toEqual({ status: "handled", acknowledge: [], restored: false });
-  expect(fallbackState.chatMessage).toBe("Typed while offline\n\nFirst final\n\nSecond final");
-  expect(noDuplicate).not.toHaveBeenCalled();
-
-  update("I edited the dictation");
-  await expect(
-    persistence.restoreDictationDraft(recordings, () => true, update, false),
-  ).resolves.toEqual({ status: "handled", acknowledge: ["one", "two"], restored: false });
-  expect(state.chatMessage).toBe("I edited the dictation");
-  expectWrite(ownerScope, { text: state.chatMessage, dictationRecordingIds: ["one", "two"] });
-
-  read.mockResolvedValue(
-    foundDraft("I edited the dictation", {
-      revision: persistence.draftRevision,
-      dictationRecordingIds: ["one", "two"],
-    }),
-  );
-  const reopenedState = createState({ settings });
-  const reopened = persistenceFor(reopenedState);
-  await reopened.restoring;
-  const append = vi.fn();
-  await expect(
-    reopened.restoreDictationDraft(recordings, () => true, append, false),
-  ).resolves.toEqual({ status: "handled", acknowledge: ["one", "two"], restored: false });
-  expect(append).not.toHaveBeenCalled();
-});
-
-it("auto-fills an empty draft even when browser storage is unavailable, without acknowledging", async () => {
-  const read = draftRead().mockResolvedValue(missing);
+it("keeps recovered dictation out of presentation when its draft write fails", async () => {
+  draftRead().mockResolvedValue({ ...missing, pendingDictationIds: ["recording"] });
   const state = createState({ settings: { gatewayUrl: "ws://dictation-empty.test/control" } });
   const persistence = persistenceFor(state);
   await persistence.restoring;
-  read.mockResolvedValue({ status: "storage-failed" });
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
   await expect(
-    persistence.restoreDictationDraft(
-      [{ recordingId: "empty", text: "Keep these words" }],
+    recovery.commit(
+      "recording",
+      () => "Keep these words",
       () => true,
-      (text) => {
-        state.chatMessage = text;
-      },
-      false,
     ),
-  ).resolves.toEqual({ status: "handled", acknowledge: [], restored: true });
-  expect(state.chatMessage).toBe("Keep these words");
+  ).resolves.toBeUndefined();
+  expect(state.chatMessage).toBe("");
+  expect(await recovery.list()).toEqual(["recording"]);
 });
 
 it.each([

@@ -17,6 +17,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const transcript = "Please save these notes for the next planning meeting.";
 let instance: OpenClawTestInstance;
@@ -104,7 +105,9 @@ async function observeAudio(context: BrowserContext) {
   const reconnect = createDeferred();
   let connected = 0;
   let acknowledgedAudio = 0;
-  let recoveryEnabled = false;
+  let recordingId: string | undefined;
+  const recoveredIds = new Set<string | undefined>();
+  let recoveryReads = 0;
   let sends = 0;
   let cut: (() => Promise<void>) | undefined;
   await context.routeWebSocket(wsOrigin.origin + "/**", async (socket) => {
@@ -131,13 +134,17 @@ async function observeAudio(context: BrowserContext) {
       const frame = JSON.parse(message.toString()) as {
         id?: string;
         method?: string;
-        params?: { audioBase64?: string };
+        params?: { audioBase64?: string; recordingId?: string };
       };
       if (frame.id && frame.method === "talk.session.appendAudio" && frame.params?.audioBase64) {
         appended.set(frame.id, Buffer.from(frame.params.audioBase64, "base64").length);
       }
       if (frame.method === "talk.session.create") {
         createId = frame.id;
+      }
+      if (frame.method === "talk.dictation.recovery") {
+        recoveryReads += 1;
+        recoveredIds.add(frame.params?.recordingId);
       }
       if (frame.method === "chat.send") {
         sends += 1;
@@ -152,11 +159,13 @@ async function observeAudio(context: BrowserContext) {
         type?: string;
         id?: string;
         ok?: boolean;
-        payload?: { recoverDraft?: boolean };
+        payload?: { recoverDraft?: boolean; transcriptionSessionId?: string };
       };
       if (frame.type === "res" && frame.id) {
         if (frame.id === createId) {
-          recoveryEnabled = frame.ok === true && frame.payload?.recoverDraft === true;
+          if (frame.ok && frame.payload?.recoverDraft) {
+            recordingId = frame.payload.transcriptionSessionId;
+          }
         }
         const bytes = appended.get(frame.id);
         if (frame.ok && bytes) {
@@ -175,7 +184,9 @@ async function observeAudio(context: BrowserContext) {
   });
   return {
     acknowledgedAudio: () => acknowledgedAudio,
-    recoveryEnabled: () => recoveryEnabled,
+    recordingId: () => recordingId,
+    recoveredIds: () => [...recoveredIds],
+    recoveryReads: () => recoveryReads,
     sends: () => sends,
     cut: async () => {
       if (!cut) {
@@ -196,7 +207,7 @@ async function attachChat(page: Page, url: string) {
 }
 
 suite.define(() => {
-  it.each(["reconnect", "reopen", "reconnect with edits"] as const)(
+  it.each(["reconnect", "reopen", "reconnect with edits", "disconnect after Stop"] as const)(
     "restores buffered dictation without sending after %s",
     async (mode) => {
       await fs.rm(startedPath, { force: true });
@@ -228,18 +239,27 @@ suite.define(() => {
           try {
             await microphone.tap();
             await expect.poll(transport.acknowledgedAudio).toBeGreaterThan(4_096);
-            expect(transport.recoveryEnabled()).toBe(true);
+            expect(transport.recordingId()).toEqual(expect.any(String));
             const { pane, composer } = chatControls(page);
-            await pane.getByRole("button", { name: "Stop and keep text", exact: true }).waitFor();
+            const stop = pane.getByRole("button", { name: "Stop and keep text", exact: true });
+            await stop.waitFor();
             expect(await composer.inputValue()).toBe("");
+            const waitForTranscriber = () =>
+              expect
+                .poll(async () => Number(await fs.readFile(startedPath, "utf8").catch(() => 0)))
+                .toBeGreaterThan(1_024);
+            if (mode === "disconnect after Stop") {
+              await stop.tap();
+              await waitForTranscriber();
+            }
             if (mode === "reconnect" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page.screenshot({
                 path: path.join(suite.artifactDir, "dictation-recording.png"),
                 animations: "disabled",
               });
             }
+            await transport.cut();
             if (mode !== "reopen") {
-              await transport.cut();
               await waitForControlUiGatewayReconnecting(page);
               if (mode === "reconnect" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
                 await pane
@@ -253,11 +273,9 @@ suite.define(() => {
             } else {
               await page.close();
             }
-            // Recognition must begin while the recording browser is absent, not
-            // because a restored page asked the Gateway to transcribe new audio.
-            await expect
-              .poll(async () => Number(await fs.readFile(startedPath, "utf8").catch(() => 0)))
-              .toBeGreaterThan(1_024);
+            // A new page must not be needed to start recognition. The test also
+            // holds the final result so disconnect can hit an in-flight Stop.
+            await waitForTranscriber();
             transport.allowReconnect();
             if (mode === "reopen") {
               active = await context.newPage();
@@ -290,6 +308,7 @@ suite.define(() => {
             }
             const expected = edited ? typed + "\n\n" + transcript : transcript;
             await expect.poll(() => restoredComposer.inputValue()).toBe(expected);
+            expect(transport.recoveredIds()).toEqual([transport.recordingId()]);
             expect(transport.sends()).toBe(0);
             if (mode === "reconnect" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await active.screenshot({
@@ -300,6 +319,19 @@ suite.define(() => {
             await active.reload();
             await waitForControlUiGatewayReady(active);
             await expect.poll(() => chatControls(active).composer.inputValue()).toBe(expected);
+            if (mode === "reopen") {
+              // The Gateway result is still readable, but clearing a committed
+              // draft must not let the browser pick up the consumed ID again.
+              const reads = transport.recoveryReads();
+              const scope = `chat:v3:${sessionKey}\u0000agent:main`;
+              await chatControls(active).composer.fill("");
+              await waitForCommittedComposerDraft(active, scope, null, 0);
+              await active.reload();
+              await waitForControlUiGatewayReady(active);
+              await waitForCommittedComposerDraft(active, scope, null, 0);
+              expect(await chatControls(active).composer.inputValue()).toBe("");
+              expect(transport.recoveryReads()).toBe(reads);
+            }
             expect(transport.sends()).toBe(0);
           } finally {
             transport.allowReconnect();

@@ -8,6 +8,7 @@ import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import {
   floatToG711Ulaw,
   measureRealtimeTalkAudioFrame,
@@ -81,8 +82,8 @@ export class ComposerDictationCommits {
   /** Delivers once earlier recordings settle; a retired recording resolves false. */
   add(
     session: ComposerDictationSession,
-    deliver: (transcript: string) => boolean,
-  ): Promise<boolean> {
+    deliver: (transcript: string) => boolean | "deferred" | Promise<boolean | "deferred">,
+  ): Promise<boolean | "deferred"> {
     const previous = this.tail;
     this.sessions.add(session);
     const settled = session
@@ -90,7 +91,11 @@ export class ComposerDictationCommits {
       .catch(() => "")
       .then(async (transcript) => {
         await previous;
-        return this.sessions.delete(session) && deliver(transcript);
+        try {
+          return this.sessions.has(session) && (await deliver(transcript));
+        } finally {
+          this.sessions.delete(session);
+        }
       })
       .catch(() => false);
     this.tail = settled;
@@ -106,9 +111,9 @@ export class ComposerDictationCommits {
     return recovering;
   }
 
-  retire(): void {
+  retire(preserveRecovery: boolean): void {
     for (const session of this.sessions) {
-      void session.cancel().catch(() => undefined);
+      void session.cancel(preserveRecovery).catch(() => undefined);
     }
     this.sessions.clear();
   }
@@ -208,6 +213,7 @@ export class ComposerDictationSession {
   private closeRequest: { discard: boolean; promise: Promise<void> } | null = null;
   private stopped = false;
   private discarded = false;
+  private preserveRecovery = false;
   private failed = false;
   private gatewayDisconnected = false;
   private settleLateFinalDrain: ((discard: boolean) => void) | null = null;
@@ -227,7 +233,7 @@ export class ComposerDictationSession {
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
       fastFirstFrame?: boolean;
-      recoverDraft?: true;
+      recovery?: ComposerDictationRecoveryTarget;
     },
   ) {
     this.connectionGeneration = client.connectionGeneration;
@@ -240,6 +246,10 @@ export class ComposerDictationSession {
         !this.client.connected ||
         this.connectionGeneration !== this.client.connectionGeneration),
     );
+  }
+
+  get canDeliver(): boolean {
+    return !this.discarded && !this.recoveryInterrupted;
   }
 
   start(): Promise<void> {
@@ -267,11 +277,10 @@ export class ComposerDictationSession {
       transport: "gateway-relay",
       brain: "none",
       ...(this.options?.sessionKey ? { sessionKey: this.options.sessionKey } : {}),
-      ...(this.options?.recoverDraft ? { recoverDraft: true } : {}),
+      ...(this.options?.recovery ? { recoverDraft: true } : {}),
     });
     this.sessionId = result.sessionId;
     this.transcriptionSessionId = result.transcriptionSessionId ?? result.sessionId;
-    this.recoveryRecordingId = result.recoverDraft ? result.transcriptionSessionId : undefined;
     if (this.stopped) {
       return;
     }
@@ -320,6 +329,33 @@ export class ComposerDictationSession {
         this.reportFailure(t("chat.composer.dictationDisconnected"));
       }
     });
+    const recovery = this.options?.recovery;
+    const recordingId = result.recoverDraft ? result.transcriptionSessionId : undefined;
+    if (
+      recovery &&
+      recordingId &&
+      (await recovery.track(
+        recordingId,
+        () =>
+          !this.stopped &&
+          this.client.connected &&
+          this.client.connectionGeneration === this.connectionGeneration,
+      ))
+    ) {
+      this.recoveryRecordingId = recordingId;
+      if (this.discarded && !this.preserveRecovery) {
+        await recovery.discard(recordingId);
+      }
+    }
+    if (
+      this.stopped ||
+      this.failed ||
+      this.gatewayDisconnected ||
+      !this.client.connected ||
+      this.client.connectionGeneration !== this.connectionGeneration
+    ) {
+      return;
+    }
     const media = await this.input.open(inputDeviceId);
     if (this.stopped || this.failed) {
       return;
@@ -398,8 +434,12 @@ export class ComposerDictationSession {
     return text;
   }
 
-  async cancel(): Promise<void> {
+  async cancel(preserveRecovery = false): Promise<void> {
     this.discarded = true;
+    this.preserveRecovery = preserveRecovery;
+    if (this.recoveryRecordingId && !preserveRecovery) {
+      void this.options?.recovery?.discard(this.recoveryRecordingId);
+    }
     this.settleLateFinalDrain?.(true);
     if (this.recoveryRecordingId && this.client.connected && !this.gatewayDisconnected) {
       void this.closeRemote();
@@ -504,11 +544,11 @@ export class ComposerDictationSession {
     if (!this.sessionId || this.recoveryInterrupted) {
       return Promise.resolve();
     }
-    if (!this.closeRequest || (this.discarded && !this.closeRequest.discard)) {
+    const discard = this.discarded && !(this.preserveRecovery && this.recoveryRecordingId);
+    if (!this.closeRequest || (discard && !this.closeRequest.discard)) {
       // Buffered STT finalizes during close; its media owner bounds the request.
       // The browser's late-event grace starts only after that work completes.
       this.pauseFinalDrain?.();
-      const discard = this.discarded;
       const promise = this.client
         .request(
           "talk.session.close",

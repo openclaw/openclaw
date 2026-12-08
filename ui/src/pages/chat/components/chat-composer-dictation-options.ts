@@ -29,46 +29,67 @@ export function createComposerDictationOptions(
         }
       });
     },
-    onCommit: (transcript: string, late?: true, preservePreview?: true, recordingId?: string) => {
-      const target = state.composerTextarea;
-      const captured = state.dictationSelection;
-      // A newer recording may be painting a partial over its captured draft.
-      const liveValue = preservePreview
-        ? (captured?.value ?? props.getDraft?.() ?? props.draft)
-        : (target?.value ?? props.getDraft?.() ?? props.draft);
-      const insertion = state.dictation?.placeTranscript(
-        transcript,
-        captured,
-        {
-          start: target?.selectionStart ?? liveValue.length,
-          end: target?.selectionEnd ?? liveValue.length,
-          value: liveValue,
-        },
-        late,
-        preservePreview,
-      );
-      if (!insertion) {
-        return;
+    onCommit: async (
+      transcript: string,
+      late?: true,
+      preservePreview?: true,
+      recording?: { id: string; canSave: () => boolean },
+    ) => {
+      const prepare = () => {
+        const target = state.composerTextarea;
+        const captured = state.dictationSelection;
+        const liveValue = preservePreview
+          ? (captured?.value ?? props.getDraft?.() ?? props.draft)
+          : (target?.value ?? props.getDraft?.() ?? props.draft);
+        return state.dictation?.placeTranscript(
+          transcript,
+          captured,
+          {
+            start: target?.selectionStart ?? liveValue.length,
+            end: target?.selectionEnd ?? liveValue.length,
+            value: liveValue,
+          },
+          late,
+          preservePreview,
+        );
+      };
+      let insertion: ReturnType<typeof prepare> = undefined;
+      if (recording) {
+        const result = await props.dictationRecovery?.commit(
+          recording.id,
+          () => (insertion = prepare())?.value,
+          recording.canSave,
+        );
+        if (result !== "saved") {
+          return false;
+        }
+      } else {
+        insertion = prepare();
       }
+      if (!insertion) {
+        return false;
+      }
+      const { value, captured, caret } = insertion;
+      const target = state.composerTextarea;
       if (target) {
-        target.value = insertion.value;
+        target.value = value;
         adjustTextareaHeight(target);
       }
-      const update = () => commitComposerDraft(props, insertion.value);
-      if (recordingId && props.dictationRecovery) {
-        void props.dictationRecovery.save([recordingId], update);
+      if (recording) {
+        state.editRevision += 1;
       } else {
-        update();
+        commitComposerDraft(props, value);
       }
-      state.dictationSelection = insertion.captured;
+      state.dictationSelection = captured;
       queueMicrotask(() => {
         const textarea = state.composerTextarea;
         if (!textarea) {
           return;
         }
         focusComposerInput(textarea, { preventScroll: true });
-        selectComposerInput(textarea, insertion.caret, insertion.caret);
+        selectComposerInput(textarea, caret, caret);
       });
+      return true;
     },
     onError: (
       message: string,

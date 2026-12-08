@@ -104,7 +104,6 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
-  dictationRecordingIds?: readonly string[];
   questionDrafts?: DurableQuestionDraft[];
   /** Context-only comments have no uploaded file payload. */
   selectionAnnotations?: ChatSelectionAnnotation[];

@@ -1,5 +1,5 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readNonBlankString as normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
@@ -58,7 +58,6 @@ export type StoredComposerSession = {
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
   draftAttachmentVersion?: string;
-  dictationRecordingIds?: readonly string[];
   queue?: ChatQueueItem[];
   updatedAt: number;
 };
@@ -371,9 +370,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     ...(draftRevision !== undefined ? { draftRevision } : {}),
     ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
       ? { draftAttachmentVersion: entry.draftAttachmentVersion }
-      : {}),
-    ...(isStringArray(entry.dictationRecordingIds)
-      ? { dictationRecordingIds: entry.dictationRecordingIds }
       : {}),
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,

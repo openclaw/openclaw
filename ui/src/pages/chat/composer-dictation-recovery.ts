@@ -1,43 +1,36 @@
+import type { TalkDictationRecoveryResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
-type ReadyDictation = { recordingId: string; status: "ready"; text: string };
-type RecoveryResult = {
-  recordings: ({ recordingId: string; status: "pending" } | ReadyDictation)[];
-};
+type ReadyDictation = { recordingId: string; text: string };
+export type DictationDraftResult = "saved" | "handled" | undefined;
 
 export type ComposerDictationRecoveryTarget = {
   sessionId: string;
-  save: (recordingIds: readonly string[], update: () => void) => Promise<boolean>;
-  restore: (
-    recordings: readonly ReadyDictation[],
-    canRestore: () => boolean,
-    insert: boolean,
-  ) => Promise<
-    | { status: "needs-insert" }
-    | { status: "handled"; acknowledge: readonly string[]; restored: boolean }
-    | undefined
-  >;
+  scopeIdentity: string;
+  list: () => Promise<readonly string[]>;
+  track: (recordingId: string, isCurrent: () => boolean) => Promise<boolean>;
+  discard: (recordingId: string) => Promise<boolean>;
+  commit: (
+    recordingId: string,
+    prepare: (draft: string) => string | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<DictationDraftResult>;
 };
 
-const RECOVERY_INTERVAL_MS = 2_000;
-const RECOVERY_POLL_LIMIT = 64;
-
 export class ComposerDictationRecovery {
-  private remaining = RECOVERY_POLL_LIMIT;
+  private remaining = 64;
   private timer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  private ready: ReadyDictation[] = [];
-  private pending = false;
-  private applying = false;
+  private ready?: ReadyDictation;
+  private busy = false;
   private awaitingInsert = false;
   private disposed = false;
 
   constructor(
     readonly client: GatewayBrowserClient,
     readonly sessionKey: string,
-    readonly sessionId: string,
-    private readonly target: ComposerDictationRecoveryTarget,
+    readonly target: ComposerDictationRecoveryTarget,
     private readonly canApply: () => boolean,
-    private readonly onChange: (restored: boolean) => void,
+    private readonly onChange: (settled: boolean) => void,
     readonly generation = client.connectionGeneration,
   ) {
     void this.fetch();
@@ -45,7 +38,6 @@ export class ComposerDictationRecovery {
 
   private readonly isCurrent = () =>
     !this.disposed && this.client.connected && this.client.connectionGeneration === this.generation;
-
   private readonly canRestore = () => this.isCurrent() && this.canApply();
 
   get insertOffered(): boolean {
@@ -53,91 +45,97 @@ export class ComposerDictationRecovery {
   }
 
   get canInsert(): boolean {
-    return this.insertOffered && !this.applying && this.canApply();
+    return this.insertOffered && !this.busy && this.canApply();
   }
 
-  insert(): void {
+  act(action: "insert" | "dismiss"): void {
     if (this.canInsert) {
-      void this.apply(true);
+      void this.apply(action);
     }
   }
 
-  dispose() {
+  dispose(): void {
     this.disposed = true;
     globalThis.clearTimeout(this.timer);
-    this.ready = [];
   }
 
-  private async fetch() {
-    if (!this.isCurrent()) {
+  async fetch(): Promise<void> {
+    if (!this.isCurrent() || this.busy || this.ready) {
       return;
     }
-    const result = await this.client
-      .request<RecoveryResult>("talk.dictation.recovery", { sessionKey: this.sessionKey })
-      .catch(() => undefined);
-    if (!this.isCurrent() || !result) {
-      return;
-    }
-    this.pending = false;
-    for (const recording of result.recordings) {
-      if (recording.status === "pending") {
-        this.pending = true;
-        break;
+    globalThis.clearTimeout(this.timer);
+    this.busy = true;
+    try {
+      for (const recordingId of await this.target.list()) {
+        if (!this.isCurrent()) {
+          return;
+        }
+        const result = await this.client
+          .request<TalkDictationRecoveryResult>("talk.dictation.recovery", {
+            sessionKey: this.sessionKey,
+            recordingId,
+          })
+          .catch(() => undefined);
+        if (!this.isCurrent()) {
+          return;
+        }
+        if (!result || result.status === "pending") {
+          if (this.remaining-- > 0) {
+            this.timer = globalThis.setTimeout(() => void this.fetch(), 2_000);
+          }
+          return;
+        }
+        if (result.status === "ready" && result.text) {
+          this.ready = { recordingId, text: result.text };
+          return;
+        }
+        await this.target.discard(recordingId);
       }
-      this.ready.push(recording);
+    } finally {
+      this.busy = false;
+      this.resume();
     }
-    this.resume();
   }
 
   resume(): void {
-    if (!this.isCurrent() || this.applying || this.awaitingInsert) {
-      return;
-    }
-    if (this.ready.length > 0) {
-      if (this.canApply()) {
-        void this.apply(false);
-      }
-      return;
-    }
-    if (this.pending && this.timer === undefined && this.remaining > 0) {
-      this.remaining -= 1;
-      this.timer = globalThis.setTimeout(() => {
-        this.timer = undefined;
-        this.pending = false;
-        void this.fetch();
-      }, RECOVERY_INTERVAL_MS);
+    if (this.ready && !this.busy && !this.awaitingInsert && this.canRestore()) {
+      void this.apply("auto");
     }
   }
 
-  private async apply(insert: boolean) {
-    this.applying = true;
-    if (insert) {
+  private async apply(action: "auto" | "insert" | "dismiss"): Promise<void> {
+    const recording = this.ready!;
+    this.busy = true;
+    if (action !== "auto") {
       this.onChange(false);
     }
+    let settled = false;
     try {
-      const result = await this.target.restore(this.ready, this.canRestore, insert);
-      if (!this.isCurrent() || result === undefined) {
-        return;
-      }
-      this.awaitingInsert = result.status === "needs-insert";
-      if (result.status === "needs-insert") {
-        return;
-      }
-      this.ready = [];
-      const { acknowledge } = result;
-      this.onChange(result.restored || acknowledge.length > 0);
-      if (acknowledge.length > 0) {
-        await this.client
-          .request("talk.dictation.recovery", { sessionKey: this.sessionKey, acknowledge })
-          .catch(() => undefined);
-      }
+      settled =
+        action === "dismiss"
+          ? await this.target.discard(recording.recordingId)
+          : Boolean(
+              await this.target.commit(
+                recording.recordingId,
+                (draft) =>
+                  draft
+                    ? action === "insert"
+                      ? draft + "\n\n" + recording.text
+                      : undefined
+                    : recording.text,
+                this.canRestore,
+              ),
+            );
     } finally {
-      this.applying = false;
-      if (this.isCurrent() && this.awaitingInsert) {
-        this.onChange(false);
-      }
-      if (this.ready.length === 0) {
-        this.resume();
+      this.busy = false;
+      if (this.isCurrent()) {
+        this.awaitingInsert = !settled;
+        if (settled) {
+          this.ready = undefined;
+          this.remaining = 64;
+          void this.fetch();
+        }
+        this.onChange(settled);
       }
     }
   }

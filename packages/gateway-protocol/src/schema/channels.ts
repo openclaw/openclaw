@@ -397,26 +397,16 @@ export const TalkSessionCreateResultSchema = closedObject({
   expiresAt: Type.Optional(Type.Number()),
 });
 
-const DictationRecordingId = Type.String({ minLength: 1, maxLength: 128, pattern: "^\\S+$" });
-
 export const TalkDictationRecoveryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
-  acknowledge: Type.Optional(Type.Array(DictationRecordingId, { maxItems: 64 })),
+  recordingId: Type.String({ minLength: 1, maxLength: 128, pattern: "^\\S+$" }),
 });
 
-export const TalkDictationRecoveryResultSchema = closedObject({
-  recordings: Type.Array(
-    Type.Union([
-      closedObject({ recordingId: DictationRecordingId, status: Type.Literal("pending") }),
-      closedObject({
-        recordingId: DictationRecordingId,
-        status: Type.Literal("ready"),
-        text: NonEmptyString,
-      }),
-    ]),
-    { maxItems: 64 },
-  ),
-});
+export const TalkDictationRecoveryResultSchema = Type.Union([
+  closedObject({ status: Type.Literal("pending") }),
+  closedObject({ status: Type.Literal("ready"), text: NonEmptyString }),
+  closedObject({ status: Type.Literal("unavailable") }),
+]);
 
 /** Generic success result for Talk session lifecycle calls. */
 export const TalkSessionOkResultSchema = closedObject({

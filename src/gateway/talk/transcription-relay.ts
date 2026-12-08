@@ -30,7 +30,7 @@ const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 // bounded interval so a graceful close can still deliver its final transcript.
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
 const FILE_RECOVERY_FINAL_DRAIN_MS = 120_000;
-const DICTATION_RECOVERY_TTL_MS = 5 * 60_000;
+const DICTATION_RECOVERY_TTL_MS = 30 * 60_000;
 const MAX_DICTATION_RECOVERIES = 64;
 const MAX_DICTATION_RECOVERY_TEXT_LENGTH = 32_768;
 const MAX_AUDIO_BASE64_BYTES = 512 * 1024;
@@ -66,7 +66,7 @@ type TranscriptionRelaySession = {
   receivedAudio: boolean;
   draining: boolean;
   detached: boolean;
-  recovery?: { key: string; order: number; text: string };
+  recovery?: { key: string; text: string };
   releaseAuthority?: () => void;
 };
 
@@ -87,45 +87,57 @@ type CreateTalkTranscriptionRelaySessionParams = {
 );
 
 const transcriptionSessions = new Map<string, TranscriptionRelaySession>();
-type DictationRecovery = {
+type CompletedDictation = {
   key: string;
-  connId: string;
-  order: number;
-  available: boolean;
-  text?: string;
+  text: string;
+  expiresAtMs: number;
   timer: ReturnType<typeof setTimeout>;
 };
-const dictationRecoveries = new WeakMap<GatewayRequestContext, Map<string, DictationRecovery>>();
-let nextDictationOrder = 0;
-
-function removeDictationRecovery(records: Map<string, DictationRecovery>, recordingId: string) {
-  clearTimeout(records.get(recordingId)?.timer);
-  records.delete(recordingId);
-}
+const completedDictations = new WeakMap<GatewayRequestContext, Map<string, CompletedDictation>>();
 
 export function readTalkDictationRecovery(
   context: GatewayRequestContext,
   key: string,
-  acknowledge: readonly string[] = [],
+  recordingId: string,
 ): TalkDictationRecoveryResult {
-  const records = dictationRecoveries.get(context);
+  const session = transcriptionSessions.get(recordingId);
+  if (session?.context === context && session.recovery?.key === key) {
+    return { status: "pending" };
+  }
+  const completed = completedDictations.get(context)?.get(recordingId);
+  if (completed?.key === key && Date.now() < completed.expiresAtMs) {
+    return { status: "ready", text: completed.text };
+  }
+  return { status: "unavailable" };
+}
+
+function retainCompletedDictation(session: TranscriptionRelaySession): void {
+  const { id, context, recovery } = session;
+  if (!session.receivedAudio || !recovery?.text) {
+    return;
+  }
+  try {
+    session.assertCurrent();
+  } catch {
+    return;
+  }
+  let records = completedDictations.get(context);
   if (!records) {
-    return { recordings: [] };
+    records = new Map();
+    completedDictations.set(context, records);
   }
-  for (const id of acknowledge) {
-    if (records.get(id)?.key === key) {
-      removeDictationRecovery(records, id);
-    }
+  const oldest = records.size >= MAX_DICTATION_RECOVERIES ? records.keys().next().value : undefined;
+  if (oldest !== undefined) {
+    clearTimeout(records.get(oldest)?.timer);
+    records.delete(oldest);
   }
-  const recordings: TalkDictationRecoveryResult["recordings"] = [...records]
-    .filter(([, recording]) => recording.key === key && recording.available)
-    .toSorted(([, left], [, right]) => left.order - right.order)
-    .map(([recordingId, recording]) =>
-      recording.text === undefined
-        ? { recordingId, status: "pending" }
-        : { recordingId, status: "ready", text: recording.text },
-    );
-  return { recordings };
+  const completed = records;
+  completed.set(id, {
+    key: recovery.key,
+    text: recovery.text,
+    expiresAtMs: Date.now() + DICTATION_RECOVERY_TTL_MS,
+    timer: setTimeout(() => completed.delete(id), DICTATION_RECOVERY_TTL_MS).unref(),
+  });
 }
 
 /** Verifies provider config matches the audio format the browser relay emits. */
@@ -204,21 +216,7 @@ function closeTranscriptionSession(
   if (transcriptionSessions.get(session.id) !== session) {
     return;
   }
-  const records = dictationRecoveries.get(session.context);
-  const recovery = records?.get(session.id);
-  if (records && recovery) {
-    try {
-      session.assertCurrent();
-      const text = session.recovery?.text;
-      if (text) {
-        recovery.text = text;
-      } else {
-        removeDictationRecovery(records, session.id);
-      }
-    } catch {
-      removeDictationRecovery(records, session.id);
-    }
-  }
+  retainCompletedDictation(session);
   transcriptionSessions.delete(session.id);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
@@ -260,15 +258,7 @@ function failTranscriptionSession(session: TranscriptionRelaySession, message: s
 }
 
 /** Releases every transcription relay owned by a disconnected gateway connection. */
-function closeTalkTranscriptionRelaySessionsForConnection(
-  context: GatewayRequestContext,
-  connId: string,
-): Promise<void> {
-  for (const record of dictationRecoveries.get(context)?.values() ?? []) {
-    if (record.connId === connId) {
-      record.available = true;
-    }
-  }
+function closeTalkTranscriptionRelaySessionsForConnection(connId: string): Promise<void> {
   return closeTalkRelaySessionsForConnection({
     sessions: transcriptionSessions.values(),
     connId,
@@ -443,9 +433,7 @@ export function createTalkTranscriptionRelaySession(
     receivedAudio: false,
     draining: false,
     detached: false,
-    ...(params.recoveryKey
-      ? { recovery: { key: params.recoveryKey, text: "", order: nextDictationOrder++ } }
-      : {}),
+    ...(params.recoveryKey ? { recovery: { key: params.recoveryKey, text: "" } } : {}),
     releaseAuthority: () => {
       params.signal?.removeEventListener("abort", onAbort);
       params.releaseAuthority?.();
@@ -455,7 +443,7 @@ export function createTalkTranscriptionRelaySession(
   transcriptionSessions.set(transcriptionSessionId, relay);
   params.signal?.addEventListener("abort", onAbort, { once: true });
   registerTalkConnectionCleanup(params.connId, "transcription-relay", () =>
-    closeTalkTranscriptionRelaySessionsForConnection(params.context, params.connId),
+    closeTalkTranscriptionRelaySessionsForConnection(params.connId),
   );
   sttSession
     .connect()
@@ -547,10 +535,7 @@ export function stopTalkTranscriptionRelaySession(params: {
     params.discard,
   );
   if (params.discard) {
-    const records = dictationRecoveries.get(session.context);
-    if (records) {
-      removeDictationRecovery(records, session.id);
-    }
+    session.recovery = undefined;
     closeTranscriptionSession(session, "completed");
     return;
   }
@@ -578,28 +563,6 @@ function finishTranscriptionSession(session: TranscriptionRelaySession): void | 
     return;
   }
   assertTranscriptionAuthority(session);
-  if (session.recovery && session.receivedAudio) {
-    const records =
-      dictationRecoveries.get(session.context) ?? new Map<string, DictationRecovery>();
-    dictationRecoveries.set(session.context, records);
-    if (records.size >= MAX_DICTATION_RECOVERIES) {
-      const oldest = records.keys().next().value;
-      if (oldest !== undefined) {
-        removeDictationRecovery(records, oldest);
-      }
-    }
-    const id = session.id;
-    records.set(id, {
-      key: session.recovery.key,
-      connId: session.connId,
-      order: session.recovery.order,
-      available: session.detached,
-      timer: setTimeout(
-        () => removeDictationRecovery(records, id),
-        DICTATION_RECOVERY_TTL_MS,
-      ).unref(),
-    });
-  }
   if (turnId && !session.detached) {
     broadcastToOwner(session, {
       type: "transcript",

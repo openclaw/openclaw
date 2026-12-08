@@ -898,30 +898,39 @@ describe("ComposerDictationOwner", () => {
   it.each(["recording", "awaiting Send"])(
     "recovers after disconnect while %s without committing a preview",
     async (phase) => {
-      const saved = createDeferred<{
-        status: "handled";
-        acknowledge: string[];
-        restored: boolean;
-      }>();
-      const restore = vi.fn(() => saved.promise);
-      const ready = { recordingId: "dictation-1", status: "ready", text: "Recovered final" };
-      let reconnecting = false;
+      const saved = createDeferred<"saved">();
+      const restore = vi.fn<NonNullable<ControllerOptions["recovery"]>["commit"]>(
+        () => saved.promise,
+      );
+      const ready = { recordingId: "dictation-1", text: "Recovered final" };
+      const pending = new Set<string>();
       let reads = 0;
       request.mockImplementation(async (method, params) => {
         if (method === "talk.session.create") {
           return { ...sessionResult(), recoverDraft: true };
         }
-        if (method === "talk.dictation.recovery" && reconnecting && !params.acknowledge) {
-          return {
-            recordings: [reads++ === 0 ? { recordingId: "dictation-1", status: "pending" } : ready],
-          };
+        if (method === "talk.dictation.recovery" && params.recordingId === ready.recordingId) {
+          return reads++ === 0 ? { status: "pending" } : { status: "ready", text: ready.text };
         }
-        return { recordings: [] };
+        return {};
       });
       const onRecovered = vi.fn();
       const { controller, options, onCommit } = controllerFixture({
         sessionKey: "agent:main:dictation",
-        recovery: { sessionId: "session-id", save: async () => true, restore },
+        recovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          list: async () => [...pending],
+          track: async (id) => {
+            pending.add(id);
+            return true;
+          },
+          discard: async (id) => {
+            pending.delete(id);
+            return true;
+          },
+          commit: restore,
+        },
         onRecovered,
       });
       controller.update(options);
@@ -946,24 +955,72 @@ describe("ComposerDictationOwner", () => {
       expect(controller.transcript).toBe("");
       expect(controller.active).toBe(false);
       Object.assign(options.client, { connected: true });
-      reconnecting = true;
       controller.update(options);
       if (pendingSend) {
         await expect(pendingSend).resolves.toBe(false);
       }
       expect(onCommit).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2000);
-      expect(restore).toHaveBeenCalledExactlyOnceWith([ready], expect.any(Function), false);
-      expect(request.mock.calls.filter(([, params]) => params.acknowledge)).toHaveLength(0);
-      saved.resolve({ status: "handled", acknowledge: [ready.recordingId], restored: true });
+      expect(restore).toHaveBeenCalledExactlyOnceWith(
+        ready.recordingId,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(restore.mock.calls[0]?.[1]("")).toBe(ready.text);
+      pending.delete(ready.recordingId);
+      saved.resolve("saved");
       await vi.advanceTimersByTimeAsync(0);
       expect(request).toHaveBeenLastCalledWith("talk.dictation.recovery", {
         sessionKey: "agent:main:dictation",
-        acknowledge: [ready.recordingId],
+        recordingId: ready.recordingId,
       });
       expect(onRecovered).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(reads).toBe(2);
+    },
+  );
+
+  it.each([true, false])(
+    "waits for draft tracking before opening the microphone (available: %s)",
+    async (persisted) => {
+      const tracking = createDeferred<boolean>();
+      const track = vi.fn(() => tracking.promise);
+      const discard = vi.fn(async () => true);
+      request.mockImplementation(async (method) =>
+        method === "talk.session.create" ? { ...sessionResult(), recoverDraft: true } : {},
+      );
+      const { controller, onCommit } = controllerFixture({
+        sessionKey: "agent:main:dictation",
+        recovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          track,
+          discard,
+          list: async () => [],
+          commit: async () => "handled",
+        },
+      });
+      controller.startDirect();
+      await waitForFast(() =>
+        expect(track).toHaveBeenCalledExactlyOnceWith("dictation-1", expect.any(Function)),
+      );
+      expect(getUserMedia).not.toHaveBeenCalled();
+      tracking.resolve(persisted);
+      await waitForFast(() => expect(getUserMedia).toHaveBeenCalledOnce());
+      captureAudio();
+      if (persisted) {
+        controller.cancel();
+        expect(discard).toHaveBeenCalledExactlyOnceWith("dictation-1");
+        expect(onCommit).not.toHaveBeenCalled();
+      } else {
+        const final = controller.finishActive();
+        await vi.advanceTimersByTimeAsync(0);
+        emit({ type: "transcript", text: "Normal dictation", final: true });
+        emit({ type: "close" });
+        await expect(final).resolves.toBe(true);
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith("Normal dictation", true);
+        expect(discard).not.toHaveBeenCalled();
+      }
     },
   );
 

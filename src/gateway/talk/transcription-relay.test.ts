@@ -655,9 +655,10 @@ describe("talk transcription gateway relay", () => {
     expect(unrelated.close).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])(
-    "drains captured audio on disconnect (stop already requested: %s)",
-    async (stopFirst) => {
+  it.each(["before-stop", "during-stop", "after-stop"])(
+    "recovers the exact recording when the owner disconnects %s",
+    async (disconnectAt) => {
+      vi.useFakeTimers();
       const { context, events, logGateway } = createBroadcastContext();
       const stt = createSttSessionMock();
       const releaseAuthority = vi.fn();
@@ -676,35 +677,67 @@ describe("talk transcription gateway relay", () => {
       await Promise.resolve();
       sendAudio(session, "AQI=", connectionId);
       request.onTranscript?.("First segment.");
-      if (stopFirst) {
+      if (disconnectAt !== "before-stop") {
         await stop(session, { connId: connectionId });
       }
-      const connectedEventCount = events.length;
       const recordingId = session.transcriptionSessionId;
-      expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({ recordings: [] });
+      const read = () => readTalkDictationRecovery(context, recoveryKey, recordingId);
+      expect(read()).toEqual({ status: "pending" });
+      expect(readTalkDictationRecovery(context, recoveryKey, "unknown-recording")).toEqual({
+        status: "unavailable",
+      });
+      const finish = () => {
+        request.onPartial?.("Never recover a partial");
+        request.onTranscript?.("Second segment.");
+        request.onClose?.();
+      };
+      if (disconnectAt === "after-stop") {
+        await vi.advanceTimersByTimeAsync(4_000);
+        finish();
+      }
 
+      const connectedEventCount = events.length;
       cleanupTalkConnection(connectionId, logGateway);
       expect(stt.close).toHaveBeenCalledOnce();
-      expect(releaseAuthority).not.toHaveBeenCalled();
-      expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({
-        recordings: [{ recordingId, status: "pending" }],
-      });
-      request.onPartial?.("Never recover a partial");
-      request.onTranscript?.("Second segment.");
-      request.onClose?.();
+      if (disconnectAt !== "after-stop") {
+        expect(releaseAuthority).not.toHaveBeenCalled();
+        expect(read()).toEqual({ status: "pending" });
+        finish();
+      }
       expect(releaseAuthority).toHaveBeenCalledOnce();
       expect(events).toHaveLength(connectedEventCount);
-      expect(readTalkDictationRecovery(context, "other-owner", [recordingId])).toEqual({
-        recordings: [],
-      });
-      expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({
-        recordings: [{ recordingId, status: "ready", text: "First segment. Second segment." }],
-      });
-      expect(readTalkDictationRecovery(context, recoveryKey, [recordingId])).toEqual({
-        recordings: [],
-      });
+      const ready = { status: "ready", text: "First segment. Second segment." };
+      expect(read()).toEqual(ready);
+      if (disconnectAt === "after-stop") {
+        await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+        expect(read()).toEqual(ready);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(read()).toEqual({ status: "unavailable" });
+      }
     },
   );
+
+  it("stops reporting a starting recording after an audio-less disconnect", async () => {
+    const { context, events, logGateway } = createBroadcastContext();
+    const stt = createSttSessionMock();
+    const connId = "dictation-starting";
+    const recoveryKey = "owner-session-incarnation";
+    const { transcriptionSessionId } = createTalkTranscriptionRelaySession({
+      context,
+      connId,
+      provider: createTranscriptionProvider(stt),
+      providerConfig: {},
+      assertCurrent: () => {},
+      recoveryKey,
+    });
+    const read = () => readTalkDictationRecovery(context, recoveryKey, transcriptionSessionId);
+    expect(read()).toEqual({ status: "pending" });
+    cleanupTalkConnection(connId, logGateway);
+    await Promise.resolve();
+    expect(read()).toEqual({ status: "unavailable" });
+    expect(hasType(events, "ready")).toBe(false);
+    expect(stt.close).toHaveBeenCalledOnce();
+  });
 
   it("leaves no recovery after explicit discard during final drain", async () => {
     const { context, logGateway } = createBroadcastContext();
@@ -724,7 +757,11 @@ describe("talk transcription gateway relay", () => {
     await stop(session);
     await stop(session, { discard: true });
     cleanupTalkConnection("conn-1", logGateway);
-    expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({ recordings: [] });
+    expect(readTalkDictationRecovery(context, recoveryKey, session.transcriptionSessionId)).toEqual(
+      {
+        status: "unavailable",
+      },
+    );
   });
 
   it("drops detached recovery when the admitted access lifetime aborts", () => {
@@ -745,12 +782,12 @@ describe("talk transcription gateway relay", () => {
     });
     sendAudio(session, "AQI=", connId);
     cleanupTalkConnection(connId, logGateway);
-    expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({
-      recordings: [{ recordingId: session.transcriptionSessionId, status: "pending" }],
-    });
+    const read = () =>
+      readTalkDictationRecovery(context, recoveryKey, session.transcriptionSessionId);
+    expect(read()).toEqual({ status: "pending" });
     controller.abort();
     expect(releaseAuthority).toHaveBeenCalledOnce();
-    expect(readTalkDictationRecovery(context, recoveryKey)).toEqual({ recordings: [] });
+    expect(read()).toEqual({ status: "unavailable" });
   });
 
   it("rejects provider configs that do not match relay audio input", () => {

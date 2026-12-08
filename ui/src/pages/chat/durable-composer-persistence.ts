@@ -30,13 +30,14 @@ type RestoredDraft = Pick<
   "revision" | "attachmentVersion" | "text" | "mentions" | "goalMode" | "replyTarget"
 > & {
   attachments: ChatAttachment[];
+  writeId?: string;
 };
 
 const reportedStorageOwners = new Set<string>();
 
 // Reuse the settled promise so later persistence operations retain their existing ordering.
 let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-const loadDurableComposerStore = () =>
+export const loadDurableComposerStore = () =>
   (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
 
 export function durableComposerScopeIdentity(scope: DurableComposerDraftScope): string {
@@ -107,6 +108,9 @@ export async function hydrateDurableComposerAttachments(
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
   const { writeDurableComposerDraft } = await loadDurableComposerStore();
   const payloadUnavailable = snapshot.storedAttachments === null;
+  if (payloadUnavailable && snapshot.consumeDictation) {
+    return { result: { status: "storage-failed" as const }, payloadUnavailable };
+  }
   const result = await writeDurableComposerDraft(
     snapshot.scope,
     {
@@ -121,15 +125,13 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
       ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
-      ...(!payloadUnavailable && snapshot.dictationRecordingIds?.length
-        ? { dictationRecordingIds: snapshot.dictationRecordingIds }
-        : {}),
     },
     {
       expectedRevision: snapshot.expectedRevision,
       ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
       ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
       writeId: snapshot.writeId,
+      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
     },
   );
   return { result, payloadUnavailable };
@@ -258,6 +260,7 @@ export class DurableChatComposerPersistence {
       }
       apply({
         revision,
+        writeId: result.status === "found" ? result.draft.writeId : result.writeId,
         attachmentVersion,
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),

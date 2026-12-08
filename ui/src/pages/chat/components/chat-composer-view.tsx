@@ -297,19 +297,29 @@ export function renderChatComposerView(
           <div class="agent-chat__composer-notices">
             {props.notices} {composerStatus()}
             <Show when={showComposerInput() && context().dictation?.recoveredInsertOffered}>
-              <div class="agent-chat__composer-status">
+              <div
+                class="agent-chat__composer-status"
+                onMouseDown={(event) => {
+                  if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
+                    event.preventDefault();
+                  }
+                }}
+              >
                 <button
                   type="button"
                   class="btn btn--sm"
                   disabled={!context().dictation?.canInsertRecovered}
-                  onMouseDown={(event) => {
-                    if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
-                      event.preventDefault();
-                    }
-                  }}
                   onClick={() => context().dictation?.insertRecovered()}
                 >
                   {t("chat.composer.dictationInsertRecovered")}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onClick={() => context().dictation?.dismissRecovered()}
+                >
+                  {t("common.dismiss")}
                 </button>
               </div>
             </Show>

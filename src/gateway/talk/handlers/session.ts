@@ -119,13 +119,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
     (request) => {
       const binding = resolveDictationRecoveryBinding(request);
       if (!binding) {
-        return respondOk(request.respond, { recordings: [] });
+        return respondOk(request.respond, { status: "unavailable" });
       }
       readGatewayRequestMutationAuthority(request).assertCurrent();
       request.sessionMutationAuthorization?.assertCurrent();
       return respondOk(
         request.respond,
-        readTalkDictationRecovery(request.context, binding.key, request.params.acknowledge),
+        readTalkDictationRecovery(request.context, binding.key, request.params.recordingId),
       );
     },
     talkSessionError,
