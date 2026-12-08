@@ -281,6 +281,7 @@ export async function sendTelegramPayloadMessages(params: {
       gatewayClientScopes: params.baseOpts.gatewayClientScopes,
       signal: params.baseOpts.signal,
       assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
+      onPlatformRequestStart: params.baseOpts.onPlatformRequestStart,
       verbose: false,
     });
     if (!reactionResult.ok) {
@@ -313,7 +314,11 @@ export function createTelegramOutboundAdapter(
     params: Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0],
   ) {
     const outboundTo = normalizeTelegramOutboundTarget(params.to);
+    const depSend = resolveOutboundSendDep<TelegramSendFn>(params.deps, "telegram");
     const send = await resolveSend(params.deps);
+    const isCustomSendDep =
+      Boolean(options.resolveSend) ||
+      (depSend !== undefined && depSend !== (await loadSendModule()).sendMessageTelegram);
     return {
       outboundTo,
       send,
@@ -337,7 +342,14 @@ export function createTelegramOutboundAdapter(
               );
             }
           : undefined,
-        onPlatformSendDispatch: params.onPlatformSendDispatch,
+        onPlatformSendDispatch:
+          isCustomSendDep && params.onPlatformRequestStart
+            ? async () => {
+                await params.onPlatformSendDispatch?.();
+                params.onPlatformRequestStart?.();
+              }
+            : params.onPlatformSendDispatch,
+        onPlatformRequestStart: params.onPlatformRequestStart,
         assertPlatformSendAuthorized: params.assertDirectAdapterHandoff,
         ...(params.formatting?.parseMode === "HTML" ? { textMode: "html" as const } : {}),
         tableMode: params.formatting?.tableMode,
@@ -349,6 +361,7 @@ export function createTelegramOutboundAdapter(
 
   return {
     deliveryMode: "direct",
+    reportsPlatformRequestStart: true,
     sendPayloadGroupsMedia: true,
     // Telegram splits parsed content; raw Markdown cuts lose code ownership.
     chunker: null,
@@ -535,6 +548,7 @@ export function createTelegramOutboundAdapter(
       isAnonymous,
       gatewayClientScopes,
       onPlatformSendDispatch,
+      onPlatformRequestStart,
       assertDirectAdapterHandoff,
     }) => {
       const outboundTo = normalizeTelegramOutboundTarget(to);
@@ -547,6 +561,7 @@ export function createTelegramOutboundAdapter(
         isAnonymous: isAnonymous ?? undefined,
         gatewayClientScopes,
         onPlatformSendDispatch,
+        onPlatformRequestStart,
         assertPlatformSendAuthorized: assertDirectAdapterHandoff,
       });
     },

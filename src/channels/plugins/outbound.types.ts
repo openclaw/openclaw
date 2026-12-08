@@ -250,6 +250,8 @@ export type ChannelOutboundAdapter = {
     accountId?: string | null;
     mode?: ChannelOutboundTargetMode;
   }) => { ok: true; to: string } | { ok: false; error: Error };
+  /** @internal True when the adapter reports wire-level request start via `onPlatformRequestStart`. */
+  reportsPlatformRequestStart?: boolean;
   sendPayload?: (ctx: ChannelOutboundPayloadContext) => Promise<OutboundDeliveryResult>;
   sendFormattedText?: (ctx: ChannelOutboundFormattedContext) => Promise<OutboundDeliveryResult[]>;
   sendFormattedMedia?: (

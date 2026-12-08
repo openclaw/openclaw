@@ -280,7 +280,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     mocks.deliverOutboundPayloads.mockImplementation(
       async (params: DeliverOutboundPayloadsParams) => {
         attempt += 1;
-        await params.onPlatformSendDispatch?.();
+        params.onPlatformDeliveryUncertain?.("dispatch");
         if (attempt === 1) {
           throw new PlatformMessageNotDispatchedError("connect failed", {
             cause: Object.assign(new Error("connect ECONNREFUSED"), {
@@ -307,7 +307,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     mocks.deliverOutboundPayloads
       .mockReset()
       .mockImplementationOnce(async (params: DeliverOutboundPayloadsParams) => {
-        await params.onPlatformSendDispatch?.();
+        params.onPlatformDeliveryUncertain?.("dispatch");
         throw new Error("socket hang up after request sent");
       });
 
@@ -334,7 +334,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     const states: string[] = [];
     mocks.deliverOutboundPayloads.mockImplementationOnce(
       async (params: DeliverOutboundPayloadsParams) => {
-        await params.onPlatformSendDispatch?.();
+        params.onPlatformDeliveryUncertain?.("dispatch");
         params.onBatchExternalDeliveryConfirmed?.();
         confirmEntered();
         await postSendPending;
@@ -354,5 +354,81 @@ describe("sendCronAnnouncePayloadStrict", () => {
       await delivery;
     }
     expect(states).toEqual(["unknown", "delivered"]);
+  });
+
+  it("settles not-delivered when an adapter fails before dispatch even after handoff", async () => {
+    const states: string[] = [];
+    const onDeliveryAttempt = vi.fn();
+    mocks.deliverOutboundPayloads.mockImplementationOnce(
+      async (params: DeliverOutboundPayloadsParams) => {
+        params.onPlatformDeliveryUncertain?.("handoff");
+        throw new Error('Telegram bot token missing for account "default"');
+      },
+    );
+
+    await expect(
+      send({
+        onDeliveryAttempt,
+        onDeliveryState: (state) => states.push(state),
+      }),
+    ).rejects.toThrow('Telegram bot token missing for account "default"');
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(false);
+    expect(states).toEqual(["unknown", "not-delivered"]);
+  });
+
+  it("stays not-delivered when pre-wire retries straddle an abort deadline without request start", async () => {
+    vi.useFakeTimers();
+    const abortController = new AbortController();
+    const states: string[] = [];
+    let attempt = 0;
+    let secondAttemptStarted!: () => void;
+    const secondAttempt = new Promise<void>((resolve) => {
+      secondAttemptStarted = resolve;
+    });
+    mocks.deliverOutboundPayloads.mockImplementation(
+      async (params: DeliverOutboundPayloadsParams) => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "ECONNREFUSED",
+            syscall: "connect",
+          });
+        }
+        secondAttemptStarted();
+        await new Promise<never>((_resolve, reject) => {
+          params.abortSignal?.addEventListener(
+            "abort",
+            () =>
+              reject(
+                params.abortSignal?.reason instanceof Error
+                  ? params.abortSignal.reason
+                  : new Error("aborted"),
+              ),
+            { once: true },
+          );
+        });
+        return [];
+      },
+    );
+
+    const delivery = send({
+      abortSignal: abortController.signal,
+      onDeliveryState: (state) => states.push(state),
+    });
+    const outcome = delivery.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await secondAttempt;
+    expect(states).toEqual([]);
+
+    abortController.abort(new Error("cron: failure alert announcement timed out"));
+    await expect(outcome).resolves.toMatchObject({
+      message: "cron: failure alert announcement timed out",
+    });
+    expect(attempt).toBe(2);
+    expect(states).toEqual([]);
   });
 });

@@ -285,9 +285,12 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       await params.onPlatformSendDispatch?.();
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
-      if (platformSendSourceIndex !== undefined) {
+    },
+    onPlatformDeliveryUncertain: (reason) => {
+      if (reason === "dispatch" && platformSendSourceIndex !== undefined) {
         platformDispatchedPayloads.add(platformSendSourceIndex);
       }
+      params.onPlatformDeliveryUncertain?.(reason);
     },
     onError: (err: unknown, payload: NormalizedOutboundPayload) => {
       if (deliveredResults.length === 0) {

@@ -188,6 +188,8 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   preparedMessageId?: string;
   /** @internal Refresh durable timing before recipient-visible or finalizing platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
+  /** @internal Report synchronously when a transport begins sending a provider request. */
+  onPlatformRequestStart?: () => void;
   /** @internal Synchronously fence custody after refresh and immediately before provider I/O. */
   assertDirectAdapterHandoff?: () => void;
   /** @internal Report each completed platform sub-send before another fallible step. */
@@ -412,6 +414,8 @@ export type ChannelMessageAdapterShape<
   id?: string;
   durableFinal?: ChannelMessageDurableFinalAdapter;
   send?: ChannelMessageSendAdapter<TConfig, TSendResult>;
+  /** @internal True when the adapter reports wire-level request start via `onPlatformRequestStart`. */
+  reportsPlatformRequestStart?: boolean;
   live?: ChannelMessageLiveAdapterShape;
   receive?: ChannelMessageReceiveAdapterShape;
 };

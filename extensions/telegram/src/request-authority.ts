@@ -4,7 +4,11 @@ import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import type { Dispatcher } from "undici";
 
 const requestAuthority = Symbol("telegram.requestAuthority");
-type RequestAuthority = { [requestAuthority]?: () => void };
+const requestStartObserver = Symbol("telegram.requestStartObserver");
+type RequestAuthority = {
+  [requestAuthority]?: () => void;
+  [requestStartObserver]?: () => void;
+};
 type TelegramClientFetch = NonNullable<ApiClientOptions["fetch"]>;
 type RequestInitWithDispatcher = RequestInit & { dispatcher?: Dispatcher };
 
@@ -36,6 +40,7 @@ export function assertTelegramRequestAuthority(assertCurrent: (() => void) | und
 export function bindTelegramTransportAuthority(
   fetchImpl: typeof fetch,
   assertCurrent: (() => void) | undefined,
+  onRequestStart?: () => void,
 ): (
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -49,7 +54,7 @@ export function bindTelegramTransportAuthority(
     if (!callerDispatcher && defaultDispatcher) {
       requestInit = { ...requestInit, dispatcher: defaultDispatcher };
     }
-    if (!assertCurrent && !effect.active) {
+    if (!assertCurrent && !effect.active && !onRequestStart) {
       return fetchImpl(input, requestInit);
     }
     assertTelegramRequestAuthority(assertCurrent);
@@ -66,12 +71,32 @@ export function bindTelegramTransportAuthority(
         signal,
         dispatcher: dispatcher.compose((dispatch) => (options, handler) => {
           let initiated = false;
+          const wrappedHandler = onRequestStart
+            ? {
+                ...handler,
+                onRequestStart(
+                  dispatchController: Parameters<NonNullable<typeof handler.onRequestStart>>[0],
+                  context: Parameters<NonNullable<typeof handler.onRequestStart>>[1],
+                ) {
+                  try {
+                    onRequestStart();
+                  } catch (error) {
+                    const refusal =
+                      findTelegramRequestAuthorityError(error) ??
+                      new TelegramRequestAuthorityError(error);
+                    dispatchController.abort(refusal);
+                    return;
+                  }
+                  handler.onRequestStart?.call(this, dispatchController, context);
+                },
+              }
+            : handler;
           void effect
             .initiate(() => {
               signal.throwIfAborted();
               assertTelegramRequestAuthority(assertCurrent);
               initiated = true;
-              return dispatch(options, handler);
+              return dispatch(options, wrappedHandler);
             })
             .catch((error: unknown) => {
               const refusal = initiated
@@ -87,6 +112,9 @@ export function bindTelegramTransportAuthority(
     }
     const request = () => {
       assertTelegramRequestAuthority(assertCurrent);
+      if (!dispatcher) {
+        assertTelegramRequestAuthority(onRequestStart);
+      }
       return fetchImpl(input, requestInit);
     };
     return (dispatcher ? effect.run(request) : effect.initiate(request)).catch((error: unknown) => {
@@ -99,14 +127,19 @@ export function bindTelegramTransportAuthority(
 /** Keep operation authority off the shared client's cached fetch options. */
 export function bindTelegramRequestAuthority(
   fetchImpl: TelegramClientFetch,
-  assertCurrent: () => void,
+  assertCurrent: (() => void) | undefined,
+  onRequestStart?: () => void,
 ): TelegramClientFetch {
   const effect = captureEffectAuthority();
   const guardedFetch = (
     input: Parameters<TelegramClientFetch>[0],
     init?: Parameters<TelegramClientFetch>[1],
   ) => {
-    const guardedInit = { ...init, [requestAuthority]: assertCurrent };
+    const guardedInit = {
+      ...init,
+      ...(assertCurrent ? { [requestAuthority]: assertCurrent } : {}),
+      ...(onRequestStart ? { [requestStartObserver]: onRequestStart } : {}),
+    };
     return effect.run(() => fetchImpl(input, guardedInit));
   };
   return Object.assign(guardedFetch, fetchImpl);
@@ -117,14 +150,22 @@ export function getTelegramRequestAuthority(init: object | undefined): (() => vo
   return (init as RequestAuthority | undefined)?.[requestAuthority];
 }
 
+export function getTelegramRequestStartObserver(
+  init: object | undefined,
+): (() => void) | undefined {
+  return (init as RequestAuthority | undefined)?.[requestStartObserver];
+}
+
 /** The private callback travels between our retry layers, never to the HTTP client. */
 export function withoutTelegramRequestAuthority<T extends object>(
   init: T | undefined,
 ): T | undefined {
-  if (!init || !(requestAuthority in init)) {
+  if (!init || (!(requestAuthority in init) && !(requestStartObserver in init))) {
     return init;
   }
-  const requestInit: T & Partial<Record<typeof requestAuthority, unknown>> = { ...init };
+  const requestInit: T &
+    Partial<Record<typeof requestAuthority | typeof requestStartObserver, unknown>> = { ...init };
   delete requestInit[requestAuthority];
+  delete requestInit[requestStartObserver];
   return requestInit;
 }

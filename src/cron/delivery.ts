@@ -212,8 +212,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
             deps: createOutboundSendDeps(params.deps),
             signal: params.abortSignal,
             assertDirectAdapterHandoff: fence?.assertCurrent,
-            onPlatformSendDispatch: async () => {
-              attemptDispatched = true;
+            onPlatformDeliveryUncertain: (reason) => {
+              if (reason === "dispatch") {
+                attemptDispatched = true;
+              }
               if (!deliveryConfirmed) {
                 publishDeliveryState("unknown");
               }

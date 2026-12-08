@@ -171,6 +171,8 @@ type OutboundChannelContext = {
   assertDirectAdapterHandoff?: () => void;
   /** @internal Refresh durable timing before recipient-visible or finalizing platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
+  /** @internal Report once a send attempt enters uncertain external delivery. */
+  onPlatformDeliveryUncertain?: (reason: "handoff" | "dispatch") => void;
   /** @internal Runs after each identified platform result, before further fallible work. */
   onDeliveryResult?: (result: OutboundDeliveryResult) => Promise<void> | void;
 };

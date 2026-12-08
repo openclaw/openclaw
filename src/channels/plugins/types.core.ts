@@ -921,6 +921,7 @@ export type ChannelPollContext = Pick<
   | "gatewayClientScopes"
   | "signal"
   | "onPlatformSendDispatch"
+  | "onPlatformRequestStart"
   | "assertDirectAdapterHandoff"
 > & {
   content?: string;

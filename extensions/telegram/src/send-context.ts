@@ -262,6 +262,7 @@ export type TelegramApiContext = {
   account: ResolvedTelegramAccount;
   ownerAgentId: string;
   api: TelegramApi;
+  markSendRequestPhase: () => void;
 };
 
 export async function withTelegramApiContext<T>(
@@ -272,6 +273,7 @@ export async function withTelegramApiContext<T>(
     cfg: OpenClawConfig;
     signal?: AbortSignal;
     assertPlatformSendAuthorized?: () => void;
+    onPlatformRequestStart?: () => void;
   },
   operation: (context: TelegramApiContext) => Promise<T>,
 ): Promise<T> {
@@ -292,20 +294,44 @@ export async function withTelegramApiContext<T>(
     });
   }
   let api: TelegramApi;
+  let sendRequestPhase = false;
+  const markSendRequestPhase = opts.api
+    ? () => {
+        opts.signal?.throwIfAborted();
+        opts.onPlatformRequestStart?.();
+      }
+    : () => {
+        sendRequestPhase = true;
+      };
   if (opts.api) {
     api = opts.api as TelegramApi;
   } else {
     const client = resolveTelegramClientOptions(account);
     const fetch = client.clientOptions.fetch;
-    const clientOptions = opts.assertPlatformSendAuthorized
-      ? {
-          ...client.clientOptions,
-          fetch: bindTelegramRequestAuthority(fetch, opts.assertPlatformSendAuthorized),
-        }
-      : client.clientOptions;
+    const onTransportRequestStart =
+      opts.onPlatformRequestStart || opts.signal
+        ? () => {
+            if (!sendRequestPhase) {
+              return;
+            }
+            opts.signal?.throwIfAborted();
+            opts.onPlatformRequestStart?.();
+          }
+        : undefined;
+    const clientOptions =
+      opts.assertPlatformSendAuthorized || onTransportRequestStart
+        ? {
+            ...client.clientOptions,
+            fetch: bindTelegramRequestAuthority(
+              fetch,
+              opts.assertPlatformSendAuthorized,
+              onTransportRequestStart,
+            ),
+          }
+        : client.clientOptions;
     const bot = new Bot(token, { client: clientOptions });
     bot.api.config.use(telegramUploadTimeoutTransformer);
-    if (opts.signal || opts.assertPlatformSendAuthorized) {
+    if (opts.signal || opts.assertPlatformSendAuthorized || opts.onPlatformRequestStart) {
       // grammY wraps later transformers around earlier ones. Check authority
       // after the account queue drains, immediately before its HTTP client runs.
       bot.api.config.use((prev, method, payload, signal) => {
@@ -329,6 +355,7 @@ export async function withTelegramApiContext<T>(
     account,
     ownerAgentId,
     api,
+    markSendRequestPhase,
   };
   const assertCurrent = opts.assertPlatformSendAuthorized
     ? () => {

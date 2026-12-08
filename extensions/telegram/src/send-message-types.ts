@@ -68,6 +68,8 @@ export type TelegramSendOpts = {
   signal?: AbortSignal;
   /** @internal Revalidate durable custody before a send operation, not after throttle waits. */
   onPlatformSendDispatch?: () => Promise<void>;
+  /** @internal Report synchronously when Telegram begins sending a provider HTTP request. */
+  onPlatformRequestStart?: () => void;
   /** @internal Synchronously fence custody after refresh and immediately before Telegram I/O. */
   assertPlatformSendAuthorized?: () => void;
 };
@@ -81,7 +83,9 @@ export type TelegramThreadedSendOpts = TelegramApiCallOpts &
   Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId" | "assertPlatformSendAuthorized">;
 
 export type TelegramMessageActionOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
+  Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized" | "onPlatformRequestStart"> & {
+    notify?: boolean;
+  };
 
 export type TelegramSendResult = {
   messageId: string;
@@ -105,5 +109,6 @@ export type TelegramLocationSendOpts = TelegramThreadedSendOpts &
     | "silent"
     | "onDeliveryResult"
     | "onPlatformSendDispatch"
+    | "onPlatformRequestStart"
     | "assertPlatformSendAuthorized"
   >;

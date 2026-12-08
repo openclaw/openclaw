@@ -112,7 +112,7 @@ export async function reactMessageTelegram(
     chatIdInput,
     messageIdInput,
     opts,
-    async ({ api, chatId, messageId, request }) => {
+    async ({ api, chatId, messageId, request, markSendRequestPhase }) => {
       const remove = opts.remove === true;
       const trimmedEmoji = emoji.trim();
       // Unsupported emoji remain server-validated so existing graceful failures stay intact.
@@ -129,6 +129,7 @@ export async function reactMessageTelegram(
         throw new Error("Telegram reactions are unavailable in this bot API.");
       }
       try {
+        markSendRequestPhase();
         await request(() => api.setMessageReaction(chatId, messageId, reactions), "reaction");
       } catch (err: unknown) {
         const msg = formatErrorMessage(err);

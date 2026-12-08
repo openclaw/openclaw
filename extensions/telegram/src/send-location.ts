@@ -65,6 +65,7 @@ export async function sendLocationTelegram(
       requestParams: commonParams,
       request: async (effectiveParams, retryLabel) => {
         await opts.onPlatformSendDispatch?.();
+        context.markSendRequestPhase();
         return await prepared.request(() => {
           opts.assertPlatformSendAuthorized?.();
           return hasName

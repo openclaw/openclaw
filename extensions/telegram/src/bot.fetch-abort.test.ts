@@ -145,6 +145,64 @@ it.each(["active", "refused", "revoked"] as const)(
   },
 );
 
+it("reports onRequestStart only after TCP connect and aborts pre-write cancellations", async () => {
+  const closedServer = createServer();
+  const closedPort = await listenOnLoopback(closedServer);
+  await closedServer[Symbol.asyncDispose]();
+
+  const onClosedStart = vi.fn();
+  const closedFetch = bindTelegramTransportAuthority(
+    undiciFetch as unknown as typeof globalThis.fetch,
+    undefined,
+    onClosedStart,
+  );
+  await expect(
+    closedFetch(
+      `http://127.0.0.1:${closedPort}/bot123:fixture/sendMessage`,
+      { method: "POST" },
+      dispatcher,
+    ),
+  ).rejects.toThrow();
+  expect(onClosedStart).not.toHaveBeenCalled();
+
+  hold = "headers";
+  const onLiveStart = vi.fn();
+  const liveFetch = bindTelegramTransportAuthority(
+    undiciFetch as unknown as typeof globalThis.fetch,
+    undefined,
+    onLiveStart,
+  );
+  const liveSending = liveFetch(`${apiRoot}/sendMessage`, { method: "POST" }, dispatcher);
+  await arrived.promise;
+  expect(onLiveStart).toHaveBeenCalledOnce();
+  expect(requests).toEqual(["/bot123:fixture/sendMessage"]);
+  for (const response of responses) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ accepted: true }));
+  }
+  await liveSending;
+
+  requests.length = 0;
+  const cancellation = new Error("deadline expired before wire write");
+  const abortedFetch = bindTelegramTransportAuthority(
+    undiciFetch as unknown as typeof globalThis.fetch,
+    undefined,
+    () => {
+      throw cancellation;
+    },
+  );
+  const abortedOutcome = await observeResponse(
+    abortedFetch(`${apiRoot}/sendMessage`, { method: "POST" }, dispatcher),
+  );
+  expect(abortedOutcome).toHaveProperty("error");
+  if ("error" in abortedOutcome) {
+    expect(findTelegramRequestAuthorityError(abortedOutcome.error)?.originalError).toBe(
+      cancellation,
+    );
+  }
+  expect(requests).toEqual([]);
+});
+
 it.each([
   { refuseAt: 1, rawCalls: 0, wireRequests: 0 },
   { refuseAt: 2, rawCalls: 1, wireRequests: 0 },
