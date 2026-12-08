@@ -679,10 +679,13 @@ export async function executePreparedCliRun(
             await restartCliLiveSession(context);
           }
           if (params.forkCliSessionOnResume && useResume) {
-            if (!params.persistCliSessionForkSuccessor) {
+            // A session fork keeps no successor; the successor check below still proves the
+            // CLI branched instead of writing into the source session.
+            const hiddenFork = params.controlOperation === "fork";
+            if (!hiddenFork && !params.persistCliSessionForkSuccessor) {
               throw new Error("CLI session fork successor persistence is unavailable");
             }
-            forkResumeClaimed = (await params.claimCliSessionFork?.()) === true;
+            forkResumeClaimed = hiddenFork || (await params.claimCliSessionFork?.()) === true;
             if (!forkResumeClaimed) {
               throw new Error("CLI session fork marker is no longer available");
             }

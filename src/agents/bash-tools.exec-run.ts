@@ -661,6 +661,16 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         ]),
       );
 
+      const onYieldNow = () => {
+        if (yielded || toolAborted || run.session.finalizing || settled) {
+          return;
+        }
+        yielded = true;
+        run.disableUpdates();
+        markBackgrounded(run.session);
+        backgrounded.resolve({ status: "backgrounded" });
+      };
+
       // Invocation disposal stops foreground work. The request owner separately
       // retains cancellation of ordinary commands after this invocation yields.
       const onAbortSignal = () => {
@@ -673,6 +683,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         // retrieve output via process poll/log instead of onUpdate callbacks).
         run.disableUpdates();
         if (yielded || run.session.backgrounded) {
+          return;
+        }
+        // A new message ends the wait, not the command: it keeps running and wakes on exit.
+        if (signal?.reason instanceof ToolInterruptedByUser) {
+          onYieldNow();
           return;
         }
         const reason: unknown = signal?.reason;
@@ -710,16 +725,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         registeredAbortSignal = signal;
       }
 
-      const onYieldNow = () => {
-        if (yielded || toolAborted || run.session.finalizing || settled) {
-          return;
-        }
-        yielded = true;
-        run.disableUpdates();
-        markBackgrounded(run.session);
-        backgrounded.resolve({ status: "backgrounded" });
-      };
-
       try {
         if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
@@ -732,7 +737,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           }
         }
         const completed = await result;
-        if (toolAborted && !(signal?.reason instanceof ToolInterruptedByUser)) {
+        if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
         return finish(

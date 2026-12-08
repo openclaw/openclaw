@@ -9,6 +9,10 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct QuickChatModelTests {
+    private static let screenshotPNG = Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAA" +
+            "C0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
     @Test(arguments: ["started", "ok", "in_flight"])
     func `accepted send clears text`(_ status: String) async {
         let model = self.makeModel(sendStatus: status)
@@ -413,26 +417,43 @@ struct QuickChatModelTests {
         #expect(model.text == (sending ? "" : "Offline draft"))
     }
 
-    @Test func `quit saves the next edit while a send is pending for offline reopening`() async throws {
+    @Test(.testWaitLimit, arguments: [false, true])
+    func `quit saves the next edit while a send is pending for offline reopening`(screenshot: Bool) async throws {
         let directory = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: directory) }
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let store = databases.store(gatewayID: "test")
         let latch = SendLatch()
-        let model = self.makeModel(draftStore: store, sendHandler: { _, _, _, _, _, _ in try await latch.wait() })
+        var pendingCaptionEdit: (() -> Void)?
+        func connectionGate() -> QuickChatConnectionGate {
+            pendingCaptionEdit?()
+            pendingCaptionEdit = nil
+            return .available
+        }
+        let model = self.makeModel(draftStore: store, gate: connectionGate(), sendHandler: { _, _, message, _, _, _ in
+            #expect(message == "First message")
+            return try await latch.wait()
+        })
         await self.prepare(model)
         model.text = "First message"
         try await TestWait.observed("first draft ready") { model.canSend }
-        let send = Task { await model.send() }
-        while !latch.started {
-            await Task.yield()
+        let send = Task {
+            if screenshot {
+                let id = try #require(model.beginCapturePipeline())
+                let png = try #require(Self.screenshotPNG)
+                // Deliver the edit when the encoded screenshot checks its connection for dispatch.
+                pendingCaptionEdit = { model.text = "Follow-up" }
+                return await model.sendCapturedImage(pipelineID: id, data: png, label: "Window", fileName: "window.jpg")
+            }
+            return await model.send()
         }
-        model.text = "Follow-up"
+        try await TestWait.state("pending send") { latch.started }
+        if !screenshot { model.text = "Follow-up" }
         await model.persistDrafts()
         let parked = await store.quickChatDraft(for: .init(sessionKey: "agent:main:main", agentID: nil))
         latch.finish(with: "started")
-        #expect(await send.value)
+        #expect(try await send.value)
         #expect(parked == "Follow-up")
 
         var online = false
@@ -609,9 +630,7 @@ struct QuickChatModelTests {
             sessionBox: WebSocketSessionBox(session: sockets))
         let model = self.makeModel(sendHandler: QuickChatModel.gatewaySendProvider(gateway: gateway))
         await self.prepare(model)
-        let png = try #require(Data(
-            base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAA" +
-                "C0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let png = try #require(Self.screenshotPNG)
         let pipelineID = try #require(model.beginCapturePipeline())
         let send = Task { await model.sendCapturedImage(
             pipelineID: pipelineID, data: png, label: "Synthetic window", fileName: "window.jpg") }
@@ -722,9 +741,7 @@ struct QuickChatModelTests {
         })
         await self.prepare(model)
         model.text = draft
-        let png = try #require(Data(
-            base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAA" +
-                "C0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let png = try #require(Self.screenshotPNG)
         let pipelineID = try #require(model.beginCapturePipeline())
         #expect(await !(model.sendCapturedImage(
             pipelineID: pipelineID, data: png, label: "Synthetic window", fileName: "window.jpg")))

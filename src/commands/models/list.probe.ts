@@ -296,15 +296,15 @@ export async function buildProbeTargets(params: {
         ...(authProviderKey === providerKey ? [] : listProfilesForProvider(store, providerKey)),
       ]),
     ];
-    const configuredReference = includeConfigKey
-      ? resolveProviderEntryApiKeyProfileReference({
-          cfg,
-          provider: providerKey,
-          store,
-        })
-      : ({ kind: "none" } as const);
+    const configuredReference = resolveProviderEntryApiKeyProfileReference({
+      cfg,
+      provider: providerKey,
+      store,
+    });
     const configuredBinding =
-      configuredReference.kind === "profile" && !profileIds.includes(configuredReference.profileId)
+      includeConfigKey &&
+      configuredReference.kind === "profile" &&
+      !profileIds.includes(configuredReference.profileId)
         ? await resolveProviderEntryApiKeyBinding({
             cfg,
             provider: providerKey,
@@ -411,9 +411,7 @@ export async function buildProbeTargets(params: {
       // even when excluded from auth.order. Probe it instead of reporting it
       // as excluded, matching runtime credential precedence.
       const isConfigBoundProfile =
-        includeConfigKey &&
-        configuredReference.kind === "profile" &&
-        profileId === configuredReference.profileId;
+        configuredReference.kind === "profile" && profileId === configuredReference.profileId;
       const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);
       const eligibility =
         !isConfigBoundProfile && (selectedProfileApi || excludedFromOrder)

@@ -675,9 +675,10 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.vector.semanticAvailable = false;
         return false;
       }
-      const ready = await this.probeVectorStoreAvailabilityAdmitted();
-      this.vector.semanticAvailable = ready;
-      return ready;
+      const storeReady = await this.probeVectorStoreAvailabilityAdmitted();
+      this.vector.semanticAvailable =
+        storeReady && this.getCachedEmbeddingAvailability()?.ok !== false;
+      return this.vector.semanticAvailable;
     });
   }
 
