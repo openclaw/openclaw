@@ -106,8 +106,7 @@ describe("GitHub identity view", () => {
         { mutation: true },
       );
       const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
-      const continueWithGitHub = () =>
-        view.getByRole("button", { name: "Continue with GitHub", exact: true });
+      const continueWithGitHub = () => view.getByRole("button", { name: /^Continue with GitHub$/ });
       continueWithGitHub().click();
       await vi.advanceTimersByTimeAsync(authorizationCode.pollAfterMs);
       flush();
