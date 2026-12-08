@@ -125,6 +125,7 @@ export async function discoverBuzzRooms(params: {
   relayUrl: string;
   privateKey: string;
   authTag?: string;
+  agentGrant?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<BuzzDiscoveredRoom[]> {
@@ -139,6 +140,7 @@ export async function discoverBuzzRooms(params: {
     relayUrl: params.relayUrl,
     secretKey,
     authTag: parseBuzzAuthTag(params.authTag ?? ""),
+    agentGrant: params.agentGrant,
     signal,
   });
 

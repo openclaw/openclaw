@@ -40,6 +40,7 @@ it("isolates named identities and never fills missing fields from root credentia
   const ada = { relayUrl: "wss://ada.example.com", privateKey: "33".repeat(32), name: "Ada" };
   const cfg = ambientRoot({
     groupPolicy: "open",
+    agentGrant: "root-grant-fixture",
     groups: { "7c4a6d2a-2ed9-4b4e-a5e2-4d705ee9b34c": {} },
     accounts: { ada, empty: {} },
   });
@@ -53,6 +54,8 @@ it("isolates named identities and never fills missing fields from root credentia
   });
   const empty = resolveBuzzAccount({ cfg, accountId: "empty" });
   expect(empty).toMatchObject({ accountId: "empty", ...EMPTY_IDENTITY });
+  expect(resolveBuzzAccount({ cfg, accountId: "ada" }).agentGrant).toBeUndefined();
+  expect(resolveBuzzAccount({ cfg, accountId: "default" }).agentGrant).toBe("root-grant-fixture");
 });
 
 it("treats an explicit default account as a complete identity boundary", () => {
@@ -91,12 +94,15 @@ it.each([true, false])("resolves plaintext credentials (configured: %s)", (confi
   );
 });
 
-it.each(["privateKey", "authTag"] as const)("unavailable %s ignores ambient values", (field) => {
-  const cfg = ambientRoot({ [field]: secretRef("MISSING_BUZZ_CREDENTIAL") });
-  expect(resolveBuzzAccount({ cfg })).toMatchObject({
-    ...UNAVAILABLE,
-    privateKey: field === "privateKey" ? "" : PRIVATE_KEY,
-    authTag: field === "authTag" ? "" : "root-auth",
-    publicKey: field === "privateKey" ? "" : expect.stringMatching(/./),
-  });
-});
+it.each(["privateKey", "authTag", "agentGrant"] as const)(
+  "unavailable %s ignores ambient values",
+  (field) => {
+    const cfg = ambientRoot({ [field]: secretRef("MISSING_BUZZ_CREDENTIAL") });
+    expect(resolveBuzzAccount({ cfg })).toMatchObject({
+      ...UNAVAILABLE,
+      privateKey: field === "privateKey" ? "" : PRIVATE_KEY,
+      authTag: field === "authTag" ? "" : "root-auth",
+      publicKey: field === "privateKey" ? "" : expect.stringMatching(/./),
+    });
+  },
+);

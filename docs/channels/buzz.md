@@ -93,7 +93,7 @@ Fresh setup accepts normal messages from current members of the configured
 rooms without requiring a composer mention. Existing explicit mention and
 sender-allowlist settings are preserved when setup is rerun.
 
-Setup resolves the selected account's `privateKey` and `authTag` SecretRefs
+Setup resolves the selected account's `privateKey`, `authTag`, and `agentGrant` SecretRefs
 without replacing the references in your configuration. If a configured secret
 is unavailable, setup reports the error without saving account changes. Make
 the secret available and rerun setup. Existing accounts are not disabled.
@@ -568,7 +568,7 @@ does not move or replace the existing root identity.
 ```
 
 Named accounts inherit root policy and delivery settings, but never root
-`name`, `relayUrl`, `privateKey`, `authTag`, `groups`, or `defaultTo`. Set those
+`name`, `relayUrl`, `privateKey`, `authTag`, `agentGrant`, `groups`, or `defaultTo`. Set those
 identity and room fields on each account. An explicit `accounts.default` also
 owns a complete identity and replaces the implicit root identity. It does not
 borrow root credentials or `BUZZ_*` environment variables.
@@ -634,6 +634,33 @@ setup:
 ```bash
 buzz-admin generate-key
 ```
+
+### Federated relay authentication
+
+Some hosted Buzz relays advertise `requires_nip_fi: true`. Obtain an
+[owner-authorized NIP-FA agent grant](https://github.com/block/buzz/blob/main/docs/nips/NIP-FA.md#agent-keys)
+using your identity adapter's enrollment flow for the bot public key shown in
+Buzz setup. Keep the matching bot private key and any configured owner
+attestation.
+
+Set `channels.buzz.agentGrant` for the implicit root identity or
+`channels.buzz.accounts.<id>.agentGrant` for a named identity. Use a
+[SecretRef](/gateway/secrets) that resolves to a JSON string containing these fields:
+
+- `adapterBaseUrl` is the HTTPS base URL of the trusted identity adapter.
+- `issuer` is the exact `nip_fi_issuer` value returned by the grant exchange.
+- `ownerPublicKey` and `agentPublicKey` are the lowercase hex Nostr keys of the owner and bot.
+- `accessToken` is the opaque agent grant returned as `access_token`.
+- `expiresAt` is the optional grant expiry in Unix seconds, computed from the issuance time and `expires_in`.
+
+Configure a `wss://` relay origin, then run the usual room discovery and connection
+check. OpenClaw uses the grant to request a fresh
+[NIP-FI assertion](https://github.com/block/buzz/blob/main/docs/nips/NIP-FI.md#client-attached-transport)
+on each connection. Relays can close a connection when its assertion expires.
+The Gateway reconnects and requests a fresh assertion. Rotate a refused or
+expired grant through the adapter, update the SecretRef value, and
+[reload the Gateway's secrets](/cli/secrets). Configure the bot grant only.
+Browser enrollment is handled by the identity adapter's tooling.
 
 ## Verify the connection
 
@@ -710,14 +737,14 @@ These follow-up areas are planned but are not part of the current plugin:
 
 ## Troubleshooting
 
-| Symptom                                      | What to check                                                                                                |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| No rooms are discovered                      | Confirm this exact bot public key is in the room with the **Bot** role, then rerun the same setup command.   |
-| Authentication fails                         | Check the relay URL, bot private key, closed-relay membership, and any `authTag` supplied by the operator.   |
-| A message cannot be sent                     | Confirm the bot is a room member with the **Bot** role and that the UUID is configured.                      |
-| The bot receives messages but does not reply | Confirm the sender is still a room member, then check the optional sender allowlist and mention requirement. |
-| Setup says the Gateway is not running        | Start it with `openclaw gateway`, then run `openclaw channels status --probe`.                               |
-| Automatic room discovery expires             | Grant the Bot role, then choose Retry; the same identity remains active.                                     |
+| Symptom                                      | What to check                                                                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| No rooms are discovered                      | Confirm this exact bot public key is in the room with the **Bot** role, then rerun the same setup command.                 |
+| Authentication fails                         | Check the relay URL, bot key, closed-relay membership, and any `authTag`. For NIP-FI relays, check the bot's `agentGrant`. |
+| A message cannot be sent                     | Confirm the bot is a room member with the **Bot** role and that the UUID is configured.                                    |
+| The bot receives messages but does not reply | Confirm the sender is still a room member, then check the optional sender allowlist and mention requirement.               |
+| Setup says the Gateway is not running        | Start it with `openclaw gateway`, then run `openclaw channels status --probe`.                                             |
+| Automatic room discovery expires             | Grant the Bot role, then choose Retry; the same identity remains active.                                                   |
 
 ## Related
 

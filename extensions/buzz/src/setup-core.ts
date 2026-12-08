@@ -85,11 +85,11 @@ const buzzSetupAdapter: ChannelSetupAdapter<
     const nextPrivateKey = input.useEnv
       ? process.env.BUZZ_PRIVATE_KEY?.trim()
       : input.privateKey?.trim();
-    const keepAuthTag = isSameBuzzIdentity(currentPrivateKey, nextPrivateKey);
+    const keepIdentity = isSameBuzzIdentity(currentPrivateKey, nextPrivateKey);
     return patchBuzzAccountConfig({
       cfg,
       accountId,
-      clearFields: ["privateKey", ...(keepAuthTag ? [] : ["authTag"])],
+      clearFields: ["privateKey", ...(keepIdentity ? [] : ["authTag", "agentGrant"])],
       patch: {
         enabled: true,
         ...(input.name?.trim() ? { name: input.name.trim() } : {}),

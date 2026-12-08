@@ -9,7 +9,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveBuzzAccountConfig } from "./account-config.js";
 
-const fields = ["privateKey", "authTag"] as const;
+const fields = ["privateKey", "authTag", "agentGrant"] as const;
 
 export const secretTargetRegistryEntries = createChannelSecretTargetRegistryEntries({
   channelKey: "buzz",

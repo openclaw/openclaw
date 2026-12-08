@@ -39,6 +39,7 @@ const BuzzAccountConfigSchema = z
       .optional(),
     privateKey: buildSecretInputSchema().optional(),
     authTag: buildSecretInputSchema().optional(),
+    agentGrant: buildSecretInputSchema().optional(),
     groupPolicy: GroupPolicySchema.optional(),
     groupAllowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     groups: z
@@ -63,8 +64,16 @@ const botThreadMentionHint = {
   help: "Override mention gating in threads whose root message was signed by this bot in the same room. False allows unmentioned replies; true requires a mention. Omit to preserve the room's mention policy. Sender restrictions still apply.",
 };
 
+const agentGrantHint = {
+  label: "Buzz Agent Grant",
+  help: "Owner-authorized NIP-FA agent grant as a JSON secret for a relay requiring NIP-FI.",
+  sensitive: true,
+};
+
 export const BuzzConfigSchema = buildChannelConfigSchema(RawBuzzConfigSchema, {
   uiHints: {
+    agentGrant: agentGrantHint,
+    "accounts.*.agentGrant": agentGrantHint,
     "groups.*.requireMentionInBotThreads": botThreadMentionHint,
     "accounts.*.groups.*.requireMentionInBotThreads": botThreadMentionHint,
   },
