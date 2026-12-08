@@ -4,8 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../../state/agent-database-admission.js";
+import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { resolveAgentDir } from "../agent-scope-config.js";
 import * as authProfileClone from "./clone.js";
 import { createApiKeyCredential } from "./credential-fixtures.test-support.js";
+import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import {
   getPreparedRuntimeAuthMaterializations as getMaterializations,
@@ -20,6 +27,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshotCore as clearSnapshot,
   clearRuntimeAuthProfileStoreSnapshots as clearSnapshots,
   getPreparedRuntimeAuthProfileStoreSnapshotCore as getPreparedSnapshot,
+  prepareRuntimeAuthProfileStoreSnapshotReader as prepareSnapshotReader,
   getRuntimeAuthProfileStoreSnapshotCore as getSnapshot,
   getRuntimeAuthProfileStoreMetadataRevision as getMetadataRevision,
   getRuntimeAuthProfileStoreCatalogRevision as getCatalogRevision,
@@ -465,6 +473,57 @@ describe("runtime auth profile snapshots", () => {
       "anthropic:default": { type: "api_key", provider: "anthropic", key: "inherited-key" },
     });
     expect(getPreparedSnapshot("/tmp/missing-auth", "/tmp/also-missing-auth")).toBeUndefined();
+  });
+
+  it("reads the current local and inherited publications under the prepared owner's refusal", () => {
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    try {
+      const root = tempDirs.make("prepared-auth-snapshot-reader-");
+      setTestEnvValue("OPENCLAW_STATE_DIR", root);
+      noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" });
+      const localDir = resolveAgentDir(
+        { agents: { entries: { child: { agentDir: path.join(root, "custom-auth-dir") } } } },
+        "child",
+      );
+      const inheritedDir = path.join(root, "custom-inherited-dir");
+      const read = prepareSnapshotReader(localDir, () => inheritedDir, { ...process.env });
+      const credential = (id: string) => read()?.profiles[id];
+      const profileId = "openai:default";
+      setSnapshot(
+        withProfile(createStore("legacy"), "anthropic:default", "anthropic", "legacy"),
+        inheritedDir,
+      );
+      expect(credential(profileId)).toMatchObject({ access: "legacy" });
+      setSnapshot(createStore("local"), localDir);
+      const rollback = expectDefined(
+        getOwnedSnapshot(resolveAuthProfileDatabasePath(localDir)),
+        "local publication",
+      );
+      expect(credential(profileId)).toMatchObject({ access: "local" });
+      expect(credential("anthropic:default")).toMatchObject({ key: "legacy" });
+
+      recordAgentDatabaseAdmissions([
+        createAgentDatabaseInspectionRefusal({
+          agentId: "child",
+          paths: [resolveAuthProfileDatabasePath(localDir)],
+          reason: "synthetic refusal",
+        }),
+      ]);
+      expect(read()).toBeUndefined();
+      recordAgentDatabaseAdmissions([]);
+      setSnapshot(createStore("refreshed"), localDir);
+      expect(credential(profileId)).toMatchObject({ access: "refreshed" });
+      restoreOwnedSnapshot(rollback, localDir);
+      expect(credential(profileId)).toMatchObject({ access: "local" });
+
+      noteCommittedSharedAuthStoreOwnership({ location: "state-db" });
+      setSnapshot(withProfile(createStore("shared"), "anthropic:default", "anthropic", "state-db"));
+      expect(credential(profileId)).toMatchObject({ access: "local" });
+      expect(credential("anthropic:default")).toMatchObject({ key: "state-db" });
+    } finally {
+      recordAgentDatabaseAdmissions([]);
+      env.restore();
+    }
   });
 
   it("does not attribute shared order to an agent without its own snapshot", () => {

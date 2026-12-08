@@ -13,6 +13,7 @@ import { isSlackAppContext } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
+import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -495,7 +496,10 @@ export function createSlackMessageHandler(params: {
       !replyRootSessionKey &&
       thread_ts &&
       thread_ts !== ts &&
-      (channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope)) === "mpim"
+      normalizeSlackChannelType(
+        channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope),
+        channel,
+      ) !== "im"
     ) {
       // Capture the active turn before debounce: it can finish before this reply flushes.
       replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {

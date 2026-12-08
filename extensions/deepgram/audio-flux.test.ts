@@ -178,6 +178,7 @@ it("returns an empty transcript when the flushed stream has no turns", async () 
 
 it.each([
   ["non-object server JSON", "[]", "malformed JSON response"],
+  ["reflected credential", '{"type":"Error","message":"default-key"}', "failed: ***"],
   ["a turn without transcript text", turn(), "missing transcript"],
   ["oversized transcript", turn("x".repeat(256 * 1024 + 1)), "transcript exceeds size limit"],
 ])("rejects %s", async (_name, payload, error) => {
