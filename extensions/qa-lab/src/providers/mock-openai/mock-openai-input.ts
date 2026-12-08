@@ -214,9 +214,12 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
     return [];
   }
   const preceding = input[turn.index - 1];
+  const precedingTurn = input[turn.index - 2];
   const start =
-    classifyScenarioContinuation(turn.text) === "continue" &&
-    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content))
+    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content)) &&
+    (classifyScenarioContinuation(turn.text) === "continue" ||
+      !precedingTurn ||
+      !isUserTurn(precedingTurn))
       ? turn.index - 1
       : turn.index + 1;
   return input.slice(start).flatMap((item) => {
