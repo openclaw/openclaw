@@ -74,6 +74,9 @@ extension OpenClawSnapshotUITests {
         let updated = rows["iOS Release notes updated"]
         XCTAssertTrue(updated.waitForExistence(timeout: 10))
         XCTAssertEqual(updated.frame.midY < checklist.frame.midY, notesFirst)
+        XCTAssertTrue(rows["iOS Release discussion"].waitForExistence(timeout: 5))
+
+        self.waitForValue("1", of: app.buttons["Search.Tab.messages"], timeout: 5)
 
         // A fresh query picks up the new recency; switching filters must not do that.
         app.buttons["Search.Tab.all"].tap()

@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { patchSettings } from "../app/settings.ts";
+import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
 import {
   mountRoster,
   owners,
@@ -11,7 +12,12 @@ import {
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { catalogPage } from "../test-helpers/app-sidebar.ts";
 import "../test-helpers/load-styles.ts";
+import {
+  projectSidebarSessionReference,
+  type SidebarReferenceMemo,
+} from "./app-sidebar-agent-session-rows.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 setupSidebarTest();
 
@@ -285,7 +291,7 @@ it.each([false, true])(
   },
 );
 
-it("loads and opens a child named by a saved parent outside the sidebar list", async () => {
+it.each(["chip", "roster"] as const)("opens an off-page pin's child in %s", async (mode) => {
   const parent = "agent:main:described-parent";
   const child = "agent:main:described-child";
   const { sidebar, sessions } = await mountRoster(
@@ -310,11 +316,13 @@ it("loads and opens a child named by a saved parent outside the sidebar list", a
         agentId: "main",
         kind: "direct",
         label: "Saved project notes",
+        category: mode === "roster" ? "Research" : undefined,
         spawnedBy: parent,
       },
     ],
   );
-  patchSettings({ sidebarAgentsMode: "chip" });
+  patchSettings({ sidebarAgentsMode: mode });
+  sidebar.sessionsGrouping = "category";
   sidebar.sidebarEntries = [`session:${parent}`];
   await settleRoster(sidebar);
 
@@ -342,6 +350,47 @@ function pinRow(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySe
   return { key, sessionId: key, agentId: "main", kind: "direct", ...fields };
 }
 
+it("indexes the roster once for pins while preserving each pinned root's own links", async () => {
+  const { sidebar, result } = await mountRoster();
+  const host = getAppSidebarOwner(sidebar.hostElement)!;
+  const first = pinRow("agent:main:first", { childSessions: ["agent:main:second"] });
+  const second = pinRow("agent:main:second", { childSessions: [first.key] });
+  const links = vi.fn(() => ["agent:main:off-page"]);
+  const unrelated = {
+    ...pinRow("agent:main:other"),
+    get childSessions() {
+      return links();
+    },
+  };
+  const roster = { ...result, sessions: [first, second, unrelated] };
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  const project = (row: GatewaySessionRow) =>
+    projectSidebarSessionReference({
+      host,
+      row,
+      agentId: "main",
+      result: roster,
+      navigationState: host.getSessionNavigationState(),
+      resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
+    }).session;
+
+  for (const [root, child] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    const session = project(root);
+    expect(session.childSessionKeys).toEqual([child.key]);
+    expect(session.children[0]?.childSessionKeys).toEqual([]);
+  }
+  expect(project(pinRow("agent:main:another")).childSessionKeys).toEqual([]);
+  expect(links).toHaveBeenCalledTimes(1);
+
+  const replacement = project({ ...first, childSessions: ["agent:main:new"] });
+  expect(replacement.childSessionKeys).toEqual(["agent:main:new"]);
+  expect(project(second).childSessionKeys).toEqual([first.key]);
+});
+
 it("reuses unchanged off-page pin trees but refreshes their descendants when the roster changes", async () => {
   const roots = Array.from({ length: 10 }, (_, i) => pinRow(`agent:main:saved-${i}`));
   const child = pinRow("agent:main:child", { spawnedBy: roots[0]!.key, label: "Before" });
@@ -364,6 +413,38 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   ).toHaveLength(0);
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
+  }
+  // A navigation acknowledgement can replace the closure without changing the held roster.
+  // All cold pins still share the roster's already prepared expiry deadline.
+  const navigation = owner.getSessionNavigationState();
+  const readNavigation = vi.spyOn(owner, "getSessionNavigationState").mockImplementation(() => ({
+    ...navigation,
+  }));
+  const status = vi.fn(() => undefined);
+  Object.defineProperty(roster.at(-1)!, "agentStatus", { configurable: true, get: status });
+  try {
+    read();
+    expect(status).not.toHaveBeenCalled();
+    expect(
+      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
+    ).toHaveLength(0);
+  } finally {
+    readNavigation.mockRestore();
+  }
+  const route = vi.spyOn(owner, "getRouteSessionKey").mockReturnValue(roster[1]!.key);
+  try {
+    read();
+    route.mockReturnValue(roster[2]!.key);
+    const selected = owner.getSessionNavigationState();
+    const projectPin = vi.spyOn(selected, "toSidebarSession");
+    read();
+    expect(
+      projectPin.mock.calls.filter(
+        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
+      ),
+    ).toHaveLength(0);
+  } finally {
+    route.mockRestore();
   }
   sessions.publishList({
     result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
@@ -389,7 +470,38 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   }
 });
 
-it("recovers an off-window pinned child using Gateway involvement membership", async () => {
+it("expires pin visibility when a snooze ends during roster preparation", async () => {
+  const { sidebar, result } = await mountRoster();
+  const host = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = host.getSessionNavigationState();
+  const now = Date.now();
+  const child = pinRow("agent:main:snoozed-child", { snoozedUntil: now + 1 });
+  const parent = pinRow("agent:main:parent", { childSessions: [child.key] });
+  const roster = { ...result, sessions: [parent, child] };
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  const project = () =>
+    projectSidebarSessionReference({
+      host,
+      row: parent,
+      agentId: "main",
+      result: roster,
+      navigationState,
+      resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
+    }).session;
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 2);
+  try {
+    project();
+    expect(project().childSessionKeys).toContain(child.key);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("keeps loaded off-window pinned children through filter changes and failed refreshes", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {
     label: "Participated child",
@@ -407,7 +519,7 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
     [],
     [child, sibling],
   );
-  const filtered = Promise.withResolvers<SessionsListResult>();
+  let filtered = Promise.withResolvers<SessionsListResult>();
   const list = sessions.list.getMockImplementation()!;
   sessions.list.mockImplementation((query) =>
     query?.spawnedBy === parent && query.involvingMe ? filtered.promise : list(query),
@@ -444,6 +556,36 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
       query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
     ),
   ).toEqual([parent]);
+
+  const query = { ...childSessionListQuery(parent), involvingMe: true };
+  await selectFilter(sidebar, "owner:");
+  await settleRoster(sidebar);
+  filtered = Promise.withResolvers<SessionsListResult>();
+  await selectFilter(sidebar, "involving-me");
+  const refresh = sessions.sessions.refreshList(query);
+  filtered.reject(new Error("Could not refresh child chats"));
+  await refresh;
+  await settleRoster(sidebar);
+  expect(childRow(child.key)?.textContent).toContain("Participated child");
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+  expect(childRow(sibling.key)).toBeNull();
+  expect(
+    sidebar.querySelector(
+      `${pins} [data-child-session-error], ${pins} [data-retry-child-sessions]`,
+    ),
+  ).toBeNull();
+
+  filtered = Promise.withResolvers<SessionsListResult>();
+  const clear = sessions.sessions.refreshList(query);
+  filtered.resolve({ ...result, sessions: [], count: 0 });
+  await clear;
+  await vi.waitFor(() => {
+    expect(childRow(child.key)).toBeNull();
+    expect(toggle()).toBeNull();
+  });
+  sidebar.sidebarEntries = [];
+  await settleRoster(sidebar);
+  expect(sessions.sessions.listSnapshot(query).result).toBeNull();
 });
 
 it("keeps an expanded pin's off-page grandchild only when it involves the viewer", async () => {

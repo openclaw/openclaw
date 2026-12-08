@@ -67,7 +67,7 @@ export function setPlatform(platform: string) {
   });
 }
 
-const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGUSR2"] as const;
+const LOOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR2"] as const;
 type LoopSignal = (typeof LOOP_SIGNALS)[number];
 
 export async function withIsolatedSignals(
@@ -238,7 +238,12 @@ export function registerUpdateRespawnProgressTests(f: UpdateRespawnFixtures) {
     async ({ ready, elapsedMs, closeMs }) => {
       vi.clearAllMocks();
       f.peekGatewayRestartReason.mockReturnValue("update.run");
-      f.consumeGatewayRestartIntent.mockReturnValueOnce({ reason: "update.run", force: true });
+      const updateRunId = "8d0c1f3e-4f5a-4b7c-9e2d-1a6b3c5d7e9f";
+      f.consumeGatewayRestartIntent.mockReturnValueOnce({
+        reason: "update.run",
+        force: true,
+        updateRunId,
+      });
       const child = createUpdateRespawnChild(process.pid);
       f.respawnGatewayProcessForUpdate.mockReturnValueOnce({
         mode: "spawned",
@@ -269,6 +274,7 @@ export function registerUpdateRespawnProgressTests(f: UpdateRespawnFixtures) {
         await advanceWithoutCalls(10_000, runtime.exit, child.kill);
         await vi.advanceTimersByTimeAsync(closeMs + elapsedMs - 10_000);
 
+        expect(close).toHaveBeenCalledWith(expect.objectContaining({ updateRunId }));
         expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(0);
         await expect(exited).resolves.toBe(0);
         expectCallCount(0, child.kill, f.markUpdateRestartSentinelFailure);

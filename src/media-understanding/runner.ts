@@ -49,7 +49,11 @@ import {
   resolveConfiguredMediaEntryCapabilities,
 } from "./entry-capabilities.js";
 import { inspectLocalAudioSelection } from "./local-audio.js";
-import { hasProviderAuthAvailable, type MediaExecutionContext } from "./provider-execution.js";
+import {
+  hasProviderAuthAvailable,
+  isMediaModelEntryAvailable,
+  type MediaExecutionContext,
+} from "./provider-execution.js";
 import {
   resolveAutoMediaKeyProvidersFromRegistry,
   resolveDefaultMediaModelFromRegistry,
@@ -312,9 +316,15 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
-async function* resolveAutoAudioEntries(
-  params: AutoModelSelectionParams & { language?: string },
-): AsyncGenerator<ResolvedMediaModelEntry> {
+/**
+ * The one automatic provider order for media understanding: the active chat provider (with its
+ * model), then providers that have a `models.providers` entry (config order), then providers by
+ * declared `autoPriority`. Advances lazily: unused providers must not refresh credentials, and an
+ * upload failure must not silently disclose the same input to another provider.
+ */
+async function* resolveAutoMediaProviderEntries(
+  params: AutoModelSelectionParams,
+): AsyncGenerator<MediaUnderstandingModelConfig> {
   const activeProvider = normalizeMediaExecutionProviderId(
     params.activeModel?.provider?.trim() ?? "",
   );
@@ -325,13 +335,23 @@ async function* resolveAutoAudioEntries(
       fallbackProviders: resolveAutoMediaKeyProvidersFromRegistry(params),
     }),
   ]);
-  // Advance lazily: unused providers must not refresh credentials, and an upload
-  // failure must not silently disclose the same recording to another provider.
   for (const providerId of providers) {
-    const entry = await resolveAutoProviderModelEntry(params, providerId);
+    const entry = await resolveAutoProviderModelEntry(
+      params,
+      providerId,
+      providerId === activeProvider ? params.activeModel?.model : undefined,
+    );
     if (entry) {
-      yield { entry };
+      yield entry;
     }
+  }
+}
+
+async function* resolveAutoAudioEntries(
+  params: AutoModelSelectionParams & { language?: string },
+): AsyncGenerator<ResolvedMediaModelEntry> {
+  for await (const entry of resolveAutoMediaProviderEntries(params)) {
+    yield { entry };
   }
   const localAudio = await inspectLocalAudioSelection(params.language);
   for (const entry of localAudio.entries) {
@@ -356,27 +376,47 @@ async function resolveAutoEntries(
     providerRegistry:
       params.providerRegistry ?? buildMediaUnderstandingRegistry(undefined, params.cfg),
   };
-  const activeProvider = normalizeMediaExecutionProviderId(prepared.activeModel?.provider ?? "");
-  if (activeProvider) {
-    const activeEntry = await resolveAutoProviderModelEntry(
-      prepared,
-      activeProvider,
-      prepared.activeModel?.model,
-    );
-    if (activeEntry) {
-      return [{ entry: activeEntry }];
+  const first = await resolveAutoMediaProviderEntries(prepared).next();
+  return first.done ? [] : [{ entry: first.value }];
+}
+
+/**
+ * What the runner would try for a capability, in order, each with the readiness check execution
+ * uses. Configured `tools.media` entries replace automatic discovery, as in `runCapability`.
+ * Listings render this; they do not decide order or readiness themselves.
+ */
+export async function listMediaUnderstandingAttempts(
+  params: AutoModelSelectionParams,
+): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
+  const entries = resolveModelEntries({
+    cfg: params.cfg,
+    capability: params.capability,
+    config: params.cfg.tools?.media?.[params.capability],
+    providerRegistry: params.providerRegistry,
+  });
+  if (entries.length === 0) {
+    for await (const resolved of params.capability === "audio"
+      ? resolveAutoAudioEntries(params)
+      : resolveAutoMediaProviderEntries(params)) {
+      entries.push("entry" in resolved ? resolved : { entry: resolved });
     }
   }
-  for (const providerId of resolveConfiguredKeyProviderOrder({
-    ...prepared,
-    fallbackProviders: resolveAutoMediaKeyProvidersFromRegistry(prepared),
-  })) {
-    const entry = await resolveAutoProviderModelEntry(prepared, providerId);
-    if (entry) {
-      return [{ entry }];
-    }
+  const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
+  for (const { entry, secretOwnerId } of entries) {
+    attempts.push({
+      entry,
+      available: await isMediaModelEntryAvailable({
+        capability: params.capability,
+        cfg: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        entry,
+        secretOwnerId,
+        providerRegistry: params.providerRegistry,
+      }),
+    });
   }
-  return [];
+  return attempts;
 }
 
 export async function resolveAutoImageModel(params: {
@@ -487,7 +527,7 @@ export async function runCapability(
   // disposition — so explicit image models never pay a catalog lookup. A probe
   // failure yields "unknown" and never alters a decision outcome; unknown
   // suppresses image markers because a false skip claim beside a natively
-  // delivered image is worse than silence (#122101).
+  // delivered image is worse than silence.
   let nativeVisionProbe: Promise<boolean | undefined> | undefined;
   const resolveNativeVisionFlag = (): Promise<boolean | undefined> => {
     nativeVisionProbe ??= activeModelSupportsNativeVision(params).catch((err: unknown) => {
@@ -613,6 +653,15 @@ export async function runCapability(
     config,
     providerRegistry,
     modelOverride: params.request?.modelOverride,
+    defaultAudioModel:
+      capability === "audio" && params.request?.modelOverride
+        ? (await import("./defaults.js")).resolveDefaultMediaModel({
+            cfg,
+            capability,
+            providerId: params.request.modelOverride.provider,
+            workspaceDir: params.workspaceDir,
+          })
+        : undefined,
   });
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
   if (!automaticAudio && resolvedEntries.length === 0) {

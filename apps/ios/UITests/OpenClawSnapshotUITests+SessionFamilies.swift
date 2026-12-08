@@ -6,7 +6,7 @@ extension OpenClawSnapshotUITests {
         initialDestination: "sessions",
         name: "session-families")
 
-    private static let sessionFamiliesArguments = ["--openclaw-session-families-fixture"]
+    private static let sessionFamiliesArguments = ["--openclaw-session-families-fixture", "--openclaw-reset-onboarding"]
 
     private static func familyKey(_ key: String) -> String {
         "agent:main:family-\(key)"
@@ -54,18 +54,36 @@ extension OpenClawSnapshotUITests {
             XCTAssertFalse(row("launch-6").exists)
             let more = app.buttons["SessionDashboard.ShowMore.\(Self.familyKey("launch"))"]
             self.revealFamilyElement(more, in: app)
-            XCTAssertEqual(more.label, "Show 5 more")
+            XCTAssertEqual(more.label, "Show more")
             self.attachScreenshot(named: "sessions-families-show-more-\(appearance)")
             more.tap()
             XCTAssertTrue(row("launch-10").waitForExistence(timeout: 5))
             XCTAssertFalse(row("launch-11").exists)
             self.revealFamilyElement(more, in: app)
-            XCTAssertEqual(more.label, "Show 2 more")
+            XCTAssertEqual(more.label, "Show more")
             self.attachScreenshot(named: "sessions-families-ten-\(appearance)")
             more.tap()
             XCTAssertTrue(row("launch-12").waitForExistence(timeout: 5))
             XCTAssertFalse(more.exists)
         }
+    }
+
+    func testShowOneMoreRevealsLastChildOnFirstTap() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone Sessions page")
+        self.launchApp(
+            for: Self.sessionFamiliesTarget,
+            additionalArguments: Self.sessionFamiliesArguments + ["--openclaw-family-unread-failures"])
+        let app = try XCTUnwrap(self.app)
+        let more = app.buttons["SessionDashboard.ShowMore.\(Self.familyKey("launch"))"]
+        let lastChild = app.buttons["SessionDashboard.Session.\(Self.familyKey("launch-11"))"]
+        self.revealFamilyElement(more, in: app)
+        XCTAssertTrue(app.buttons["SessionDashboard.Session.\(Self.familyKey("launch-10"))"].exists)
+        XCTAssertFalse(lastChild.exists)
+        more.tap()
+        let revealed = lastChild.waitForExistence(timeout: 5)
+        self.attachScreenshot(named: "sessions-family-after-first-tap")
+        XCTAssertTrue(revealed, "One tap must reveal child 11 past the five already visible unread failures")
+        XCTAssertFalse(more.exists)
     }
 
     /// The drawer nests the same families, with the same chevron and "Show more".

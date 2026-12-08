@@ -78,14 +78,14 @@ export function createDirListTool(): AnyAgentTool {
           // Keep normal continuation guidance the same size on the last page.
           const note =
             limited && visible.length === 0
-              ? "No entries displayed: the next complete entry or directory metadata exceeds the text budget or contains reserved markers. Pagination cannot advance; use available node-local directory capabilities."
+              ? "No entries displayed: the next complete entry or directory metadata exceeds the text budget. Pagination cannot advance; use available node-local directory capabilities."
               : (limited || truncated) && !continuation
                 ? "More entries available; the node supplied no continuation token."
                 : "If present, pass nextPageToken as pageToken; keep node and path.";
-          return { manifest: listing, text: `${listing}\n${note}` };
+          return `${listing}\n${note}`;
         },
         fallback:
-          "Directory listing omitted: the resolved path or continuation metadata cannot be represented safely within the 8192-byte text limit. No usable paths or continuation token are shown; use available node-local directory capabilities.",
+          "Directory listing omitted: the resolved path or continuation metadata does not fit within the 8192-byte text limit. No usable paths or continuation token are shown; use available node-local directory capabilities.",
       });
       return textResult(text, { path: canonicalPath, entries, nextPageToken, truncated });
     },

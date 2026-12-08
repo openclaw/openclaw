@@ -357,7 +357,8 @@ vi.mock("../media-understanding/runtime.js", () => ({
   runMediaFileWithModel: mocks.runMediaFileWithModel,
 }));
 
-vi.mock("../media-understanding/provider-registry.js", () => ({
+vi.mock("../media-understanding/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media-understanding/provider-registry.js")>()),
   buildMediaUnderstandingRegistry: mocks.buildMediaUnderstandingRegistry,
 }));
 
@@ -974,6 +975,27 @@ describe("capability cli", () => {
     },
   );
 
+  it("cancels pending audio probe execution before transcription", async () => {
+    const scope = new AsyncWorkScope();
+    const probe = await import("../media/media-probe.js");
+    const { spawnCommand } = await import("../process/exec-spawn.js");
+    let canceled = false;
+    vi.spyOn(probe, "probeAudioWebmMime").mockImplementationOnce(async () => {
+      const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+        reject: false,
+        stdio: "ignore",
+        timeout: 2_000,
+      });
+      scope.beginClose();
+      canceled = (await child).isCanceled;
+      return undefined;
+    });
+    await scope.track(() => runCapability("audio", "transcribe", "--file", "memo.webm", "--json"));
+    expect(canceled).toBe(true);
+    expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+  });
+
   it("defaults tts status to gateway transport", async () => {
     await runCapability("tts", "status", "--json");
 
@@ -1042,6 +1064,43 @@ describe("capability cli", () => {
     },
   );
 
+  it("resolves the configured vision header before describing the image", async () => {
+    const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
+    });
+    const { resolveCommandConfigWithSecrets } = await vi.importActual<
+      typeof import("./command-config-resolution.js")
+    >("./command-config-resolution.js");
+    const resolver = await import("./command-config-resolution.js");
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+      resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
+    );
+    const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
+    const { captureSecretRedactionRegistrySnapshot, installSecretRedactionRegistrySnapshot } =
+      await import("../logging/secret-redaction-registry.js");
+    const previous = captureSecretRedactionRegistrySnapshot();
+    vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
+    try {
+      await runCapability(
+        "image",
+        "describe",
+        "--file",
+        "photo.jpg",
+        "--model",
+        "ollama/vision",
+        "--json",
+      );
+      expect(
+        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
+      ).toBe("Bearer fixture-vision-header");
+      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+    } finally {
+      installSecretRedactionRegistrySnapshot(previous);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("prepares input once before retrying explicit image models", async () => {
     primeImageFallback();
     mocks.describePreparedImageWithModel
@@ -1057,6 +1116,12 @@ describe("capability cli", () => {
       }),
     );
     expect(mocks.prepareImageDescriptionInput).toHaveBeenCalledTimes(1);
+    expect(firstImagePrepareCall()).toMatchObject({
+      modelCandidates: [
+        { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
+        { provider: "openrouter", model: "google/gemma-4-31b-it" },
+      ],
+    });
     const calls = mocks.describePreparedImageWithModel.mock.calls;
     expect(calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
       "openrouter/google/gemma-4-31b-it:free",
@@ -1681,7 +1746,7 @@ describe("capability cli", () => {
       expect(firstGatewayCall()?.params?.voiceId).toBe("alloy");
       if (mode === "normal") {
         expect(firstJsonOutput()).toMatchObject({
-          outputs: [{ path: fixture.outputPath, format: "wav" }],
+          outputs: [{ path: fixture.outputPath, mimeType: "audio/wav", size: 64, format: "wav" }],
         });
         expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
       } else {
@@ -1964,5 +2029,163 @@ describe("capability cli", () => {
       }),
     ]);
   });
+
+  it("lists image providers in the runtime's order with the runtime's readiness", async () => {
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      { id: "alpha", defaultModel: "a-1", capabilities: {}, isConfiguredAsync: async () => false },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    // The generation runtime would try only zeta, so zeta is first, selected and available.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+    ]);
+  });
+
+  it("lists audio providers in the order automatic transcription tries them", async () => {
+    // alpha has the best priority but no credentials; beta owns its transport but reports
+    // itself unconfigured; zeta owns its transport and is ready.
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["alpha", { id: "alpha", capabilities: ["audio"], autoPriority: { audio: 10 } }],
+        [
+          "beta",
+          {
+            id: "beta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 15 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+            isAudioConfigured: async () => false,
+          },
+        ],
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 20 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+      expect.objectContaining({ id: "beta", available: false, selected: false }),
+    ]);
+  });
+
+  it("lists the configured audio model's provider first, as transcription does", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { models: [{ provider: "mistral", model: "voxtral-mini" }] } },
+    });
+    const ready = {
+      capabilities: ["audio"],
+      transcribeAudioWithContext: async () => ({ text: "" }),
+    };
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["openai", { id: "openai", autoPriority: { audio: 10 }, ...ready }],
+        ["mistral", { id: "mistral", autoPriority: { audio: 50 }, ...ready }],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    // A configured entry means transcription never reaches automatic discovery.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "mistral", available: true, selected: true }),
+      expect.objectContaining({ id: "openai", available: false, selected: false }),
+    ]);
+  });
+
+  it("selects no provider row when a configured CLI entry runs first", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: "node", args: ["{{MediaPath}}"], capabilities: ["audio"] },
+            { provider: "zeta", model: "z-1" },
+          ],
+        },
+      },
+    });
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
+    ]);
+  });
+
+  it("skips an unusable configured video CLI entry when selecting the description provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      models: {
+        providers: { vid: { baseUrl: "https://vid.example.test", apiKey: "test-key", models: [] } }, // pragma: allowlist secret
+      },
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: " ", capabilities: ["video"] },
+            { provider: "vid", model: "v-1" },
+          ],
+        },
+      },
+    });
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["vid", { id: "vid", capabilities: ["video"], describeVideo: async () => ({ text: "" }) }],
+      ]) as never,
+    );
+
+    await runCapability("video", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual(
+      expect.objectContaining({
+        description: [expect.objectContaining({ id: "vid", available: true, selected: true })],
+      }),
+    );
+  });
+
+  it("marks a media model configured through a provider alias as the selected provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: { defaults: { mediaModels: { image: { primary: "alias-a/fixture-model" } } } },
+    });
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "alpha",
+        aliases: ["alias-a"],
+        defaultModel: "a-1",
+        capabilities: {},
+        isConfiguredAsync: async () => false,
+      },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "alpha", available: true, selected: true }),
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
+    ]);
+  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

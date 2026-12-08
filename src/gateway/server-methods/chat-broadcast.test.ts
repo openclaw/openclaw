@@ -1,8 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { broadcastChatDelta, broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
+import { projectChatCommandDisplay } from "./chat-command-display.js";
 import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -15,6 +17,35 @@ function createContext(seq: number, cfg: OpenClawConfig = { agents: { entries: {
     getRuntimeConfig: () => cfg,
   };
 }
+
+it("delivers one private terminal only to its admitted connection", () => {
+  const requester = createBroadcastPeer("requester", true, { scopes: ["operator.admin"] });
+  const reader = createBroadcastPeer("reader", true);
+  const noRead = createBroadcastPeer("no-read", true, { scopes: [] });
+  const context = { ...createContext(0), ...broadcastFor([requester, reader, noRead]) };
+  const raw = "Setup code: synthetic-private-command-code";
+  const projection = projectChatCommandDisplay(
+    { role: "assistant", content: [{ type: "text", text: raw }] },
+    "/pair",
+    "requester",
+  );
+  broadcastChatFinal({
+    terminalEntry: undefined,
+    context,
+    runId: "run-1",
+    sessionKey: "agent:main:main",
+    ...projection,
+  });
+  expect(requester.frames).toHaveLength(1);
+  expect(reader.frames).toHaveLength(1);
+  expect(noRead.frames).toHaveLength(0);
+  expect(JSON.stringify(requester.frames)).toContain("synthetic-private-command-code");
+  expect(JSON.stringify(reader.frames)).not.toContain("synthetic-private-command-code");
+  expect(JSON.stringify(context.nodeSendToSession.mock.calls)).not.toContain(
+    "synthetic-private-command-code",
+  );
+  expect(context.agentRunSeq.has("run-1")).toBe(false);
+});
 
 it.each([
   ["agent:main:main", "main", ["agent:main:main"], undefined],

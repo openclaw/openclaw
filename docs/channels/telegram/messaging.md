@@ -157,6 +157,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   <Accordion title="Native commands and custom commands">
     Telegram's command menu is registered at startup with `setMyCommands`. `commands.native: "auto"` enables native commands for Telegram.
 
+    In groups, a trailing mention of the bot addresses a native command without becoming part of its arguments. For example, `/goal read me @your_bot` saves `read me`. Other mentions, mentions inside code, and mentions followed by more text remain part of the arguments.
+
     Add custom command menu entries:
 
 ```json5

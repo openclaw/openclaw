@@ -147,6 +147,7 @@ internal fun OpenClawWearScreens(
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
+  recoveryActions: (@Composable () -> Unit)? = null,
   onDraftChange: (String) -> Unit = {},
   onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
@@ -266,12 +267,18 @@ internal fun OpenClawWearScreens(
   var showVoiceSwipeHint by remember { mutableStateOf(voiceSwipeHintEnabled) }
   var realtimeStartedAtMillis by remember { mutableLongStateOf(0L) }
   var realtimeElapsedSeconds by remember { mutableLongStateOf(0L) }
-  LaunchedEffect(navigationRequest?.id) {
+  val chatPicker = remember { mutableStateOf<WearContextPicker?>(null) }
+  LaunchedEffect(navigationRequest?.id, realtimeActive) {
     val request = navigationRequest ?: return@LaunchedEffect
     openReply = null
     val destination = wearLaunchPage(request.target, realtimeActive)
     val destinationIndex = homePages.indexOf(destination).takeIf { it >= 0 } ?: 0
     pagerState.scrollToPage(destinationIndex)
+    val chooseChat = request.target == WearLaunchTarget.ChooseChat
+    if (chooseChat && realtimeActive) return@LaunchedEffect
+    if (chatPicker.value == WearContextPicker.Model) onClearModelSearch()
+    if (chatPicker.value != null || chooseChat) onClearSessionSearch()
+    chatPicker.value = WearContextPicker.Session.takeIf { chooseChat }
     onNavigationRequestHandled(request.id)
   }
   LaunchedEffect(pagerState.currentPage, showVoiceSwipeHint) {
@@ -317,6 +324,7 @@ internal fun OpenClawWearScreens(
         when (homePages.getOrNull(page)) {
           WearHomePage.Chat -> {
             ChatPage(
+              pickerState = chatPicker,
               snapshot = snapshot,
               interaction = interaction,
               speaking = speaking,
@@ -324,6 +332,7 @@ internal fun OpenClawWearScreens(
               inputEnabled = inputEnabled,
               canAbort = canAbort,
               draftText = draftText,
+              recoveryActions = recoveryActions,
               onDraftChange = onDraftChange,
               onSendDraft = onSendDraft,
               onTalk = onTalk,
@@ -415,6 +424,7 @@ internal fun wearLaunchPage(
 
 @Composable
 private fun ChatPage(
+  pickerState: MutableState<WearContextPicker?>,
   onOpenReply: (WearChatMessage) -> Unit,
   snapshot: WearConversationSnapshot,
   speechFailed: Boolean,
@@ -424,6 +434,7 @@ private fun ChatPage(
   inputEnabled: Boolean,
   canAbort: Boolean,
   draftText: String?,
+  recoveryActions: (@Composable () -> Unit)?,
   onDraftChange: (String) -> Unit,
   onSendDraft: () -> Unit,
   onTalk: () -> Unit,
@@ -460,7 +471,7 @@ private fun ChatPage(
     )
   val followState =
     rememberThreadFollowState(listState, contentRevision, latestAnchorIndex, sessionId = snapshot.activeSessionId)
-  var contextPicker by remember { mutableStateOf<WearContextPicker?>(null) }
+  var contextPicker by pickerState
 
   fun clearContextPickerSearch() {
     when (contextPicker) {
@@ -544,6 +555,10 @@ private fun ChatPage(
       }
       if (draftText != null) {
         item(key = snapshot.draftTarget) {
+          if (recoveryActions != null) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { recoveryActions() }
+            return@item
+          }
           val colors = OpenClawWearTheme.colors
           val label = stringResource(R.string.draft)
           Column(
@@ -2198,7 +2213,7 @@ private fun SelectionButton(
 }
 
 @Composable
-private fun WearButton(
+internal fun WearButton(
   label: String,
   enabled: Boolean,
   onClick: () -> Unit,

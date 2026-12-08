@@ -202,7 +202,8 @@ export async function startSshPortForward(opts: {
   // stream error cannot become an uncaught exception during active use or teardown.
   stderrStream?.on("error", () => {});
   stderrStream?.setEncoding("utf8");
-  stderrStream?.on("data", (chunk: string) => stderr.push(chunk));
+  const collectStderr = (chunk: string) => stderr.push(chunk);
+  stderrStream?.on("data", collectStderr);
 
   let active = true;
   const exited = new Promise<void>((resolve) => {
@@ -272,6 +273,11 @@ export async function startSshPortForward(opts: {
     const suffix = lines.length > 0 ? `\n${lines.join("\n")}` : "";
     throw new Error(`${formatErrorMessage(err)}${suffix}`, { cause: err });
   }
+
+  // Startup diagnostics have no consumer after readiness; keep draining the pipe.
+  stderrStream?.off("data", collectStderr);
+  stderr.length = 0;
+  stderrStream?.resume();
 
   if (opts.signal) {
     // Keep cancellation attached until this exact child exits. Removing it at

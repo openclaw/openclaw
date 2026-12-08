@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
@@ -14,6 +15,7 @@ import {
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
@@ -310,7 +312,25 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}.`;
+                    const ending = detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    let target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${ending}`;
+                    if (result.stopReason === "error") {
+                      const { classifyAssistantFailoverReason } =
+                        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+                      const { getModelProviderRuntimePluginHandle } =
+                        await import("../../plugins/provider-hook-runtime.js");
+                      const reason = classifyAssistantFailoverReason(result, {
+                        provider: prepared.model.provider,
+                        providerOwner:
+                          getModelProviderRuntimePluginHandle(prepared.model)?.plugin ?? null,
+                      });
+                      if (reason === "billing") {
+                        target +=
+                          " Check the provider's billing and available quota before retrying.";
+                      } else if (reason === "rate_limit") {
+                        target += " Retry after the provider's rate limit resets.";
+                      }
+                    }
                     if (!text) {
                       // Keep AI runtime imports out of command registration and help loading.
                       const {
@@ -411,12 +431,20 @@ export function registerModelCapabilityCommands(capability: Command): void {
             );
           }
           const agentMeta = response.result?.meta?.agentMeta;
+          const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
+          const modelAttempts = agentMeta?.fallbackAttempts ?? [];
+          // The trace starts with those same model failures. Keep their existing details.
+          const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
+            modelAttempts.length,
+          );
           return {
             ok: true,
             capability: "model.run",
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
+            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
+            authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
                 ? agentMeta?.usage
@@ -424,7 +452,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
             lastCallUsage: hasObservedModelUsage(agentMeta?.lastCallUsage)
               ? agentMeta.lastCallUsage
               : undefined,
-            attempts: agentMeta?.fallbackAttempts ?? [],
+            attempts: [
+              ...modelAttempts,
+              ...(accountAttempts ?? []).filter((attempt) => attempt.result !== "success"),
+            ],
             outputs: (response?.result?.payloads ?? []).map((payload) => ({
               text: payload.text,
               mediaUrl: payload.mediaUrl,
@@ -454,7 +485,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           );
         }
         // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway (#198108).
+        // run must not refresh them beside it, so it runs through that Gateway.
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",

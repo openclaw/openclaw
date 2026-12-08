@@ -7,12 +7,10 @@ struct ChatPeerAuthor: Hashable {
     let hue: Int
 }
 
-/// Where a person's message sits in their run of messages: the name tops the run, the initials
-/// close it.
+/// Where a person's message sits in their run of messages: their avatar and name top the run.
 struct ChatPeerPlacement: Hashable {
     let author: ChatPeerAuthor
-    let showsName: Bool
-    let showsInitials: Bool
+    let showsAuthor: Bool
 }
 
 extension EnvironmentValues {
@@ -48,11 +46,7 @@ enum ChatPeerAuthorship {
         for (index, (id, author)) in authors.enumerated() {
             guard let author else { continue }
             let previous = index > 0 ? authors[index - 1].1 : nil
-            let next = index + 1 < authors.count ? authors[index + 1].1 : nil
-            placements[id] = ChatPeerPlacement(
-                author: author,
-                showsName: previous?.key != author.key,
-                showsInitials: next?.key != author.key)
+            placements[id] = ChatPeerPlacement(author: author, showsAuthor: previous?.key != author.key)
         }
         return placements
     }
@@ -104,30 +98,34 @@ struct ChatRowSpacing {
     }
 }
 
-/// Another person's message: their name over the first bubble of the run and their initials beside
-/// the last, in the agent's avatar column.
+/// Another person's message: a line with their avatar and name over the first bubble of the run.
+/// The bubble keeps to the leading edge, with no avatar column beside it.
 struct ChatPeerRow: ViewModifier {
     let placement: ChatPeerPlacement?
     @Environment(\.colorScheme) private var colorScheme
+    /// About the height of the name's line, so the avatar sits level with it.
+    @ScaledMetric(relativeTo: .footnote) private var avatarSize: CGFloat = 20
 
     func body(content: Content) -> some View {
         if let placement {
-            HStack(alignment: .bottom, spacing: 8) {
-                OpenClawChatPersonInitials(name: placement.author.name, hue: placement.author.hue)
-                    .opacity(placement.showsInitials ? 1 : 0)
-                VStack(alignment: .leading, spacing: 3) {
-                    if placement.showsName {
+            VStack(alignment: .leading, spacing: 4) {
+                if placement.showsAuthor {
+                    HStack(spacing: 6) {
+                        OpenClawChatPersonInitials(
+                            name: placement.author.name,
+                            hue: placement.author.hue,
+                            size: self.avatarSize)
                         Text(verbatim: placement.author.name)
                             .font(OpenClawChatTypography.footnoteSemiBold)
                             .foregroundStyle(OpenClawChatParticipantColors.name(
                                 hue: placement.author.hue,
                                 scheme: self.colorScheme))
                             .lineLimit(1)
-                            .padding(.leading, 6)
                             .accessibilityIdentifier("chat-peer-name")
                     }
-                    content.environment(\.openClawChatPeer, placement.author)
+                    .accessibilityIdentifier("chat-peer-author")
                 }
+                content.environment(\.openClawChatPeer, placement.author)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {

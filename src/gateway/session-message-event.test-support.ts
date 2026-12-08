@@ -5,7 +5,7 @@ import { onceMessage } from "./test-helpers.server.js";
 export function waitForSessionEvent(
   ws: WebSocket,
   event: string,
-  fields: { sessionKey: string; reason?: string },
+  fields: { sessionKey: string; reason?: string; runId?: string; state?: string },
   timeout?: number | AbortSignal,
 ) {
   const payload = expect.objectContaining(fields);

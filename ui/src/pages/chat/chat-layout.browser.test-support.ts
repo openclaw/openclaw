@@ -86,6 +86,16 @@ export function expectFiniteRect(rect: Rect) {
   }
 }
 
+export async function expectNoHorizontalOverflow(page: Page) {
+  const metrics = await page.evaluate(() => ({
+    body: document.body.scrollWidth,
+    html: document.documentElement.scrollWidth,
+    viewport: window.innerWidth,
+  }));
+  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
+  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
+}
+
 export async function getBoundingBox(page: Page, selector: string) {
   const box = await page.locator(selector).boundingBox();
   if (box === null) {

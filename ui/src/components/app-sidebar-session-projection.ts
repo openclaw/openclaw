@@ -1,6 +1,6 @@
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { ControlUiNavigationItem } from "../../../src/plugin-sdk/control-ui.js";
-import type { GatewaySessionRow } from "../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -38,6 +38,13 @@ import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projec
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const SIDEBAR_CREATED_ORDER_CAP = 1_000;
+const windowKeys = [
+  "grouping",
+  "sortMode",
+  "statusFilter",
+  "ownerFilter",
+  "ownerFilterId",
+] as const;
 // Ambient subtitle sources (observer digest, narration, work path) race at
 // event rate; without a floor the line swaps A->B->A within a second. Matches
 // the narration throttle so replacement cadence stays consistent.
@@ -65,8 +72,11 @@ type SidebarProjectionInput = {
   emptyGroupsMode: SidebarEmptyGroupsMode;
   /** Empty Other still renders as a target for rows that can arrive or be dropped there. */
   showEmptyOther: boolean;
+  draggingPinToOther: boolean;
   /** "owner" selects exactly one owner; "involvingMe" can span several. */
   ownerFilter: "owner" | "involvingMe" | null;
+  ownerFilterId?: string | null;
+  roster?: SessionsListResult | null;
   visibleSessionLimits: ReadonlyMap<string, number>;
   sortMode: SidebarSessionSortMode;
   statusFilter: SidebarSessionStatusFilter;
@@ -90,10 +100,14 @@ export type SidebarVisibleSections = {
     visibleLimit: number;
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
+    canReadRoster?: boolean;
+    reading?: boolean;
+    revealOnOpen?: boolean;
     /** Only the native, ungrouped Other section reveals held rows on scroll. */
     continuesOnScroll?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
+  needsListButton?: boolean;
 };
 
 type SidebarPresentationHost = Pick<
@@ -146,6 +160,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
+  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
   // Record frame admission only; owner.updated can precede child DOM bindings.
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
@@ -400,9 +415,10 @@ export class SidebarSessionProjection {
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
     return (
-      (lineage ? [...rows, lineage] : rows).find((row) =>
-        areUiSessionKeysEquivalent(row.key, mainKey),
-      ) ?? null
+      this.mainRowMemo.read(
+        () => [rows, mainKey],
+        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
+      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
     );
   }
 
@@ -429,7 +445,8 @@ export class SidebarSessionProjection {
   subtitleDeadline = Infinity;
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
-  readonly #stickySections = new Map<string, Set<string>>();
+  #stickySections = new Map<string, Set<string>>();
+  groupWindow?: { readers: Set<string>; pending?: Promise<void>; frozen?: boolean };
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -437,11 +454,7 @@ export class SidebarSessionProjection {
     string,
     { value: SidebarSubtitleValue; catalogValue?: SidebarSubtitleValue; shownAt: number }
   >();
-  #previousInput: Pick<
-    SidebarProjectionInput,
-    "grouping" | "sortMode" | "statusFilter" | "agentId" | "connectionIdentity" | "listSource"
-  > | null = null;
-  #previousCollapsedSections = new Set<string>();
+  #previousInput: SidebarProjectionInput | null = null;
 
   get createdOrder(): ReadonlyMap<string, number> {
     return this.#observedOrder;
@@ -508,20 +521,12 @@ export class SidebarSessionProjection {
     this.revision += 1;
     this.subtitleDeadline = Infinity;
     const previous = this.#previousInput;
+    const changed = (key: keyof SidebarProjectionInput) =>
+      previous !== null && previous[key] !== input[key];
     const scopeChanged =
-      previous !== null &&
-      (previous.agentId !== input.agentId ||
-        previous.connectionIdentity !== input.connectionIdentity ||
-        previous.listSource !== input.listSource);
-    if (
-      scopeChanged ||
-      (previous !== null &&
-        // Grouping changes can re-emit the same section id (e.g. ungrouped)
-        // with a different row population; stale sticky keys must not carry over.
-        (previous.grouping !== input.grouping ||
-          previous.sortMode !== input.sortMode ||
-          previous.statusFilter !== input.statusFilter))
-    ) {
+      changed("agentId") || changed("connectionIdentity") || changed("listSource");
+    // The same group ID can mean a different set of rows after sorting or filtering.
+    if (scopeChanged || windowKeys.some(changed)) {
       this.resetMembership();
     }
     this.children.beginPass(input, previous);
@@ -529,19 +534,11 @@ export class SidebarSessionProjection {
       this.#heldSubtitles.clear();
     }
     for (const sectionId of input.collapsedSections) {
-      if (!this.#previousCollapsedSections.has(sectionId)) {
+      if (!previous?.collapsedSections.has(sectionId)) {
         this.resetMembership(sectionId);
       }
     }
-    this.#previousInput = {
-      grouping: input.grouping,
-      sortMode: input.sortMode,
-      statusFilter: input.statusFilter,
-      agentId: input.agentId,
-      connectionIdentity: input.connectionIdentity,
-      listSource: input.listSource,
-    };
-    this.#previousCollapsedSections = new Set(input.collapsedSections);
+    this.#previousInput = input;
 
     const staleKeys = new Set([...this.children.keys(), ...this.#heldSubtitles.keys()]);
     const observed = new Set<string>();
@@ -567,12 +564,23 @@ export class SidebarSessionProjection {
       this.#heldSubtitles.delete(key);
     }
 
-    const { grouping } = input;
+    const { grouping, roster } = input;
+    const grouped = !input.sections && grouping !== "none";
+    const scan = this.groupWindow;
+    if (scan && previous && (changed("rows") || changed("roster"))) {
+      // Re-reading the same accumulated window at offset zero is not a disclosure action.
+      // A subsequent membership/activity change still gets ordinary live projection.
+      const appended = Boolean(roster?.offset && roster.offset !== previous.roster?.offset);
+      scan.frozen = appended || (scan.frozen && sameVisibleRows(input.rows, previous.rows));
+    }
+    const frozen = grouped && scan?.frozen;
     const hideEmptyGroups =
       input.listLoaded &&
       (input.emptyGroupsMode === "always" ||
         (input.emptyGroupsMode === "filtering" &&
           (input.ownerFilter !== null || input.statusFilter !== "all")));
+    const previousWindows = this.#stickySections;
+    const more = grouped && roster?.hasMore === true && roster.nextOffset !== null;
     const sections =
       input.sections ??
       groupSidebarSessionRows(
@@ -588,17 +596,21 @@ export class SidebarSessionProjection {
           // The one decision about which sections render: the renderer draws
           // every returned section. Empty Coding never renders.
           (section.rows.length > 0 ||
+            (section.id === "ungrouped" && input.draggingPinToOther) ||
             (section.id !== "work" &&
               (section.id !== "ungrouped" || input.showEmptyOther) &&
               // Catalog rows have their own projection; these sections are placeholders.
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
-    const sectionIds = new Set<string>(sections.map((section) => section.id));
-    for (const sectionId of this.#stickySections.keys()) {
-      if (!sectionIds.has(sectionId)) {
-        this.#stickySections.delete(sectionId);
-      }
+    const required = (row: SidebarRecentSession) =>
+      row.active || row.containsActiveDescendant || row.pinned;
+    // Keep mounted headings in place. Newly discovered groups appear after them, with
+    // their own disclosure; a full refresh restores normal configured ordering.
+    if (frozen) {
+      const order = new Map(Array.from(previousWindows.keys(), (id, index) => [id, index]));
+      sections.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
     }
+    this.#stickySections = new Map();
     // A lone catch-all sits directly under the global Sessions toolbar. Empty
     // custom/Groups sections remain targets.
     // Headerless means no collapse control, so a stored ungrouped-collapsed
@@ -613,78 +625,81 @@ export class SidebarSessionProjection {
         : undefined;
     const ungroupedHasPeerHeader =
       pinnedKeys.size > 0 ||
-      (input.grouping !== "none" &&
-        sections.some(
-          (section) => section.id !== "ungrouped" && section.id !== soloOwnerSectionId,
-        ));
+      (grouping !== "none" &&
+        sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
     const visibleRows: SidebarRecentSession[] = [];
-    const limitedSections: SidebarVisibleSections["sections"] = [];
-    for (const section of sections) {
-      // totalRowCount is the pre-pagination size: headers and empty-zone
-      // checks must not mistake a page-filtered section for an empty one.
-      const totalRowCount = section.rows.length;
-      const renderHeader =
-        !section.id.startsWith("agent:") &&
-        section.id !== soloOwnerSectionId &&
-        (section.id !== "ungrouped" || ungroupedHasPeerHeader);
-      const collapsed =
-        (renderHeader || section.id.startsWith("agent:")) &&
-        input.collapsedSections.has(section.id);
+    let needsListButton = roster?.hasMore === true;
+    const hasSiblings = sections.filter(({ id }) => !id.startsWith("catalog:")).length > 1;
+    const limitedSections = sections.map((section) => {
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
-      const visibleLimit = input.visibleSessionLimits.get(key) ?? initialLimit;
-      const requiredRowCount = section.rows.reduce(
-        (count, row) => count + Number(row.active || row.containsActiveDescendant || row.pinned),
-        0,
-      );
-      const collapsedVisibleRowCount = Math.max(
-        requiredRowCount,
-        Math.min(totalRowCount, initialLimit),
-      );
-      let visibleRowCount = 0;
+      const limit = input.visibleSessionLimits.get(key) ?? (frozen ? 0 : initialLimit);
+      const visibleLimit = grouped && !frozen ? Math.max(initialLimit, limit) : limit;
+      // Unlike an empty group, a collapsed one keeps its budget for reopening.
+      const requiredRowCount = section.rows.filter(required).length;
+      const totalRowCount = section.rows.length;
+      const revealOnOpen = frozen && !visibleLimit && !requiredRowCount && totalRowCount > 0;
+      const renderHeader =
+        revealOnOpen ||
+        (!section.id.startsWith("agent:") &&
+          section.id !== soloOwnerSectionId &&
+          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
+      const collapsed =
+        revealOnOpen ||
+        ((renderHeader || section.id.startsWith("agent:")) &&
+          input.collapsedSections.has(section.id));
+      const canReadRoster =
+        more && hasSiblings && totalRowCount > 0 && !section.id.startsWith("catalog:");
+      const initialCount = Math.min(totalRowCount, initialLimit);
       if (!collapsed) {
-        let optionalSlots = Math.max(0, visibleLimit - requiredRowCount);
+        const sticky = previousWindows.get(section.id);
+        // An older roster page can sort first by Created. Keep sibling identities, not just the count.
+        const keep = (row: SidebarRecentSession) =>
+          required(row) || (frozen && sticky?.has(row.key));
+        let optionalSlots =
+          visibleLimit - (frozen ? section.rows.filter(keep).length : requiredRowCount);
         let retainedSlots = visibleLimit;
-        const sticky = this.#stickySections.get(section.id);
         // Keep one prior page through run-state and recency changes. An unbounded
         // union eventually renders the entire roster without a Show more action.
-        section.rows = section.rows.filter((row) => {
-          if (row.active || row.containsActiveDescendant || row.pinned) {
-            return true;
-          }
-          if (optionalSlots > 0) {
-            optionalSlots -= 1;
-            return true;
-          }
-          if (retainedSlots === 0 || !sticky?.has(row.key)) {
-            return false;
-          }
-          retainedSlots -= 1;
-          return true;
-        });
-        this.#stickySections.set(section.id, new Set(section.rows.map((row) => row.key)));
-        visibleRows.push(...section.rows);
-        visibleRowCount = section.rows.length;
+        section.rows = section.rows.filter(
+          (row) =>
+            keep(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0),
+        );
       }
-      limitedSections.push(
-        Object.assign(section, {
-          totalRowCount,
-          visibleRowCount,
-          visibleLimit,
-          collapsedVisibleRowCount,
-          renderHeader,
-          continuesOnScroll: !input.sections && grouping === "none" && section.id === "ungrouped",
-        }),
-      );
-    }
-    return { sections: limitedSections, visibleRows };
+      const visible = collapsed ? [] : section.rows;
+      const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
+      // Closing the flat list must not bring its older-page button into view.
+      needsListButton &&= collapsed
+        ? !flatOther || input.sortMode === "people"
+        : !canReadRoster && visible.length === totalRowCount;
+      visibleRows.push(...visible);
+      this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
+      return Object.assign(section, {
+        totalRowCount,
+        visibleRowCount: visible.length,
+        visibleLimit,
+        collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
+        renderHeader,
+        canReadRoster,
+        reading: scan?.pending ? scan.readers.has(section.id) : undefined,
+        revealOnOpen,
+        continuesOnScroll: flatOther,
+      });
+    });
+    return {
+      sections: limitedSections,
+      visibleRows,
+      needsListButton,
+    };
   }
 
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {
+      this.groupWindow = undefined;
       this.#stickySections.clear();
     } else {
-      this.#stickySections.delete(sectionId);
+      this.groupWindow?.readers.delete(sectionId);
+      this.#stickySections.get(sectionId)?.clear();
     }
   }
 

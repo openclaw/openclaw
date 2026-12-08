@@ -27,10 +27,16 @@ import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
-  resolveSessionPreferredFaceForKey,
+  resolveSessionNavigationAgentId,
+  resolveSessionPreferredFace,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
+import {
+  normalizeDefaultMainSessionAliasForUi,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
@@ -154,36 +160,62 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       }),
     );
   });
-  const operation = () => pending().operation() ?? view().operation;
-  const busy = () => operation() !== null || view().operationPending;
+  const canAdmin = createMemo(() => view().operatorAccess.canAdmin);
+  const operation = createMemo(() => pending().operation() ?? view().operation);
+  const busy = createMemo(() => operation() !== null || view().operationPending);
 
-  const owner = (record: WorktreesModel["records"][number]) => {
-    if (record.ownerKind === "session" && record.ownerId) {
-      const face = resolveSessionPreferredFaceForKey(model.context, record.ownerId);
-      const target = sessionNavigationTarget({
-        context: model.context,
-        face,
-        sessionKey: record.ownerId,
-        preferenceDerivedFace: true,
+  const ownerSessions = createMemo(() => view().ownerSessions, { lazy: true });
+  const fallbackAgentId = createMemo(() => resolveSessionNavigationAgentId(view().context), {
+    lazy: true,
+  });
+  const mainKey = createMemo(
+    () => {
+      const { agents, gateway } = view().context;
+      return resolveUiConfiguredMainKey({
+        agentsList: agents.state.agentsList,
+        hello: gateway.snapshot.hello,
       });
-      return (
-        <a
-          href={target.href}
-          title={record.ownerId}
-          onClick={(event) =>
-            handleNavigationClick(event, () => model.context.navigate(face, target.options))
-          }
-        >
-          {t("worktrees.ownerSession")}
-        </a>
-      );
-    }
-    return record.ownerKind === "workboard" ? (
-      <span title={record.ownerId ?? ""}>{t("worktrees.ownerWorkboard")}</span>
-    ) : (
-      <span>{t("worktrees.ownerManual")}</span>
+    },
+    { lazy: true },
+  );
+
+  function SessionOwnerLink(props: { sessionKey: string }) {
+    const row = createMemo(() =>
+      ownerSessions().get(normalizeDefaultMainSessionAliasForUi(props.sessionKey)),
     );
-  };
+    const face = createMemo(() => resolveSessionPreferredFace(row()));
+    const target = createMemo(() =>
+      sessionNavigationTarget({
+        basePath: model.context.basePath,
+        face: face(),
+        fallbackAgentId: row()?.agentId ?? fallbackAgentId(),
+        mainKey: mainKey(),
+        sessionKey: props.sessionKey,
+        row: row(),
+        preferenceDerivedFace: true,
+      }),
+    );
+    const resolvedTitle = createMemo(() => {
+      const session = row();
+      return session &&
+        [session.label, session.displayName].some(
+          (name) => name?.trim() && name.trim() !== session.key,
+        )
+        ? resolveSessionDisplayName(session.key, session)
+        : undefined;
+    });
+    return (
+      <a
+        href={target().href}
+        title={resolvedTitle()}
+        onClick={(event) =>
+          handleNavigationClick(event, () => model.context.navigate(face(), target().options))
+        }
+      >
+        {resolvedTitle() ?? t("worktrees.ownerSession")}
+      </a>
+    );
+  }
 
   return (
     <>
@@ -195,7 +227,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       />
       <SettingsWorkspace id="sessions-hub-panel">
         <SettingsPage wide>
-          <Show when={!view().operatorAccess.canAdmin}>
+          <Show when={!canAdmin()}>
             <InlineAlert tone="info" role="note">
               {t("worktrees.adminRequired")}
             </InlineAlert>
@@ -226,17 +258,17 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               <>
                 <button
                   class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
+                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
                   aria-expanded={view().createOpen ? "true" : "false"}
-                  disabled={!view().operatorAccess.canAdmin || operation() === "create"}
+                  disabled={!canAdmin() || operation() === "create"}
                   onClick={() => model.toggleCreate()}
                 >
                   {t("worktrees.newWorktree")}
                 </button>
                 <button
                   class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
-                  disabled={!model.gateway.connected || !view().operatorAccess.canAdmin || busy()}
+                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
+                  disabled={!model.gateway.connected || !canAdmin() || busy()}
                   onClick={() => void mutate("gc", () => model.gc())}
                 >
                   {operation() === "gc" ? t("common.loading") : t("worktrees.cleanNow")}
@@ -339,7 +371,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                     {(record) => (
                       <SettingsRow
                         title={
-                          <span class="worktree-row__name" title={record().name}>
+                          <span class="worktree-row__name worktree-row__line" title={record().name}>
                             <span>{record().name.slice(0, -10)}</span>
                             <span>{record().name.slice(-10)}</span>
                           </span>
@@ -356,12 +388,28 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                               <span id={`worktree-repository-${record().id}`}>
                                 {record().repoRoot}
                               </span>
-                              {" · "}
-                              {record().branch}
-                              {" · "}
-                              {owner(record())}
-                              {" · "}
-                              {formatRelativeTimestamp(record().lastActiveAt)}
+                              <span class="worktrees-details worktree-row__line">
+                                <span title={record().branch}>{record().branch}</span>
+                                <span aria-hidden="true">·</span>
+                                <Show
+                                  when={record().ownerKind === "session" && record().ownerId}
+                                  fallback={
+                                    record().ownerKind === "workboard" ? (
+                                      <span title={record().ownerId ?? ""}>
+                                        {t("worktrees.ownerWorkboard")}
+                                      </span>
+                                    ) : (
+                                      <span>{t("worktrees.ownerManual")}</span>
+                                    )
+                                  }
+                                >
+                                  {(key) => <SessionOwnerLink sessionKey={key()} />}
+                                </Show>
+                                <span aria-hidden="true">·</span>
+                                <span class="worktrees-updated">
+                                  {formatRelativeTimestamp(record().lastActiveAt)}
+                                </span>
+                              </span>
                             </details>
                           </>
                         }
@@ -385,18 +433,10 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                                     !record().removedAt && record().cleanup?.state !== "preserved",
                                 },
                               ]}
-                              title={
-                                view().operatorAccess.canAdmin
-                                  ? ""
-                                  : t("worktrees.adminRequiredTooltip")
-                              }
+                              title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
                               aria-label={`${rowActionLabel(record())}: ${record().name}`}
                               aria-describedby={`worktree-repository-${record().id}`}
-                              disabled={
-                                !model.gateway.connected ||
-                                !view().operatorAccess.canAdmin ||
-                                busy()
-                              }
+                              disabled={!model.gateway.connected || !canAdmin() || busy()}
                               onClick={(event) => {
                                 const trigger = event.currentTarget;
                                 const epoch = model.gateway.readEpoch();

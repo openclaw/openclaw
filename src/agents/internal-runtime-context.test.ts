@@ -6,9 +6,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-  relocateCurrentRuntimeContextCarrierToTail,
   resolvePendingRuntimeContextReplay,
-  stripHistoricalRuntimeContextCustomMessages,
   stripInternalRuntimeContext,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "./internal-runtime-context.js";
@@ -144,25 +142,6 @@ describe("internal runtime context codec", () => {
   });
 });
 
-describe("relocateCurrentRuntimeContextCarrierToTail", () => {
-  it("moves the carrier past tool-call/tool-result scaffolding to the absolute tail", () => {
-    const messages = [
-      carrier("meta"),
-      message("user", "active"),
-      message("assistant", "tool call"),
-      message("toolResult", "tool output"),
-    ];
-    const out = relocateCurrentRuntimeContextCarrierToTail(messages);
-    expect(out.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "custom"]);
-    expect(out[out.length - 1]).toEqual(carrier("meta"));
-  });
-
-  it("leaves a carrier in place when there is no active user turn to anchor after", () => {
-    const messages = [carrier("meta"), message("assistant", "reply")];
-    expect(relocateCurrentRuntimeContextCarrierToTail(messages)).toBe(messages);
-  });
-});
-
 describe("resolvePendingRuntimeContextReplay", () => {
   it.each([false, true])(
     "keeps additive fallback context while reusing the persisted carrier (system update=%s)",
@@ -193,38 +172,6 @@ describe("resolvePendingRuntimeContextReplay", () => {
       expect(result.persistedUserIndex).toBe(0);
       expect(result.replayPersistedCarrier).toBe(true);
       expect(result.pendingContextMessages).toEqual([fallbackContext, ordinaryContext]);
-    },
-  );
-});
-
-describe("additive fallback context lifetime", () => {
-  it.each(["error", "aborted", "toolUse", "stop", "length"])(
-    "retains context only for the owning turn across %s",
-    (stopReason) => {
-      const context = {
-        role: "custom",
-        customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
-        content: "Fresh fallback instructions",
-        details: { kind: "runtime-context", turnScoped: true, replay: "append" },
-      };
-      const user = { ...message("user", "Describe the image."), idempotencyKey: "original" };
-      const assistant = { ...message("assistant", ""), stopReason };
-      const steering = { ...message("user", "Focus on the foreground."), idempotencyKey: "next" };
-      const messages = [user, context, assistant, steering];
-      expect(stripHistoricalRuntimeContextCustomMessages(messages, "original")).toEqual(messages);
-      expect(stripHistoricalRuntimeContextCustomMessages(messages, "next")).toEqual([
-        user,
-        assistant,
-        steering,
-      ]);
-      expect(stripHistoricalRuntimeContextCustomMessages(messages, "compacted-away")).toEqual([
-        user,
-        assistant,
-        steering,
-      ]);
-      expect(
-        stripHistoricalRuntimeContextCustomMessages([user, context, steering], "next"),
-      ).toEqual([user, steering]);
     },
   );
 });

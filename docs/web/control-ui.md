@@ -97,17 +97,14 @@ text replaces the instructions after the read-only heading. End the notice with
 a space and an absolute HTTP or HTTPS URL to add a **Learn more** link. For
 example, `Edit the deployment manifest and redeploy. https://example.org/gateway`.
 
-## Feedback and bug reports
+<a id="feedback-and-bug-reports" />
 
-Open **Help** from the sidebar account menu to **Report a bug** or **Suggest a feature**.
-Connection and chat error notices also offer **Report a bug**. These links open the
-matching public GitHub issue form; they do not submit an issue.
+## Feedback and support
 
-Only the issue template and a fixed **Control UI** title are prefilled. OpenClaw does
-not attach error text, diagnostics, logs, conversations, configuration, identifiers,
-credentials, or private URLs, and the links suppress the browser referrer. Review
-anything you add before submitting publicly. Use [official support](https://community.openclaw.ai/)
-for setup help and [private security reporting](https://github.com/openclaw/openclaw/security/policy) for security concerns.
+To suggest a feature, open **Help** in the sidebar account menu and choose **Suggest a feature**.
+The public GitHub form opens with only the title filled in. OpenClaw adds nothing else and does not submit the form.
+
+For setup help, use [official support](https://community.openclaw.ai/). For security concerns, use [private security reporting](https://github.com/openclaw/openclaw/security/policy).
 
 ## Answer an agent question
 
@@ -138,6 +135,8 @@ sessions remain available. Export the transcript to inspect it.
 The command palette has **Search** and **Compose** modes, switched from the bar
 along its bottom edge or with **Tab** from its main input, without losing text.
 Search finds commands and sessions; Compose prepares a new background session.
+If the palette can’t load skills or plugins, it identifies the affected source
+and keeps the results it already has. Change your search to retry that source.
 While you are in Search, text of 60 characters or more, a second line, or a file
 moves the palette to Compose; emptying that draft returns it to Search. Choosing
 Search again keeps it for the current draft. An empty palette reopens in the
@@ -281,9 +280,9 @@ page in your default browser. Update the browser or operating system if that
 browser also shows the update screen.
 
 In **Settings → Appearance → Browser tab icon**, choose **Agent avatar** to use
-the selected agent’s image with a centered circular crop. Activity badges remain
-visible. Earlier saved square or rounded-avatar choices now use the same circle;
-you do not need to reset your preference.
+the selected agent’s image. **Favicon shape** controls the browser tab crop;
+activity badges remain visible in the tab. The previews show the favicon and
+the matching Home Screen icon. See [Browser tab icon](/web/control-ui/settings#browser-tab-icon).
 
 After a Gateway restart, an agent may need a few minutes to prepare its database. The chat view shows "Starting up" and the sidebar stays quiet while preparation is pending. Both reload automatically when the agent is ready; an actual preparation failure still shows its diagnostic and repair instructions.
 
@@ -297,9 +296,9 @@ When opened through OpenClaw ID, the Control UI waits for the Loader's live conn
 
 After the connection and saved conversation are ready, chat fetches updates while the rest of the page loads. A slow or unavailable cache keeps the normal loading path.
 
-The saved sidebar also retains the session rows for its initial viewport, along with unread marks, activity and attention glyphs, pull-request badges, and the Inbox count. Reload starts at the top of the sidebar. Live facts replace this display projection together with the rows; pins outside the roster retain their saved presentation until their own details arrive. The Inbox button reserves its place while connecting.
+The saved sidebar also retains the session rows for its initial viewport, along with unread marks, activity and attention glyphs, pull-request badges, and the notification count. Reload starts at the top of the sidebar. Live facts replace this display projection together with the rows; pins outside the roster retain their saved presentation until their own details arrive. The **Notifications** button reserves its place while connecting.
 
-In the Inbox, select an approval's session title to open the chat that requested it. Opening the chat leaves the approval pending.
+In **Notifications**, select an approval's session title to open the chat that requested it. Opening the chat leaves the approval pending.
 
 The Online sidebar loads people's open and running session counts when you open it. Switching to Sessions or Pages stops those count refreshes; opening Online again loads current counts. Restoring a Sessions sidebar does not wait for Online counts.
 
@@ -315,11 +314,11 @@ The saved Details snapshot also retains the running-process preview while reconn
 
 A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
 
-If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
-GitHub item URLs and repository-qualified references such as `owner/repo#126` render as compact links. Use `PR owner/repo#126` for a pull request or `issue owner/repo#126` for an issue. References identified by keywords, such as `PR #126`, remain plain text without a repository qualifier. Project display names, the checkout, the project catalog, and other messages do not supply a destination. A standalone hash token that is also a valid hexadecimal color, such as `#126`, retains its color preview without a GitHub link.
+GitHub item URLs and repository-qualified references such as `owner/repo#126` render as compact links. Use `PR owner/repo#126` for a pull request or `issue owner/repo#126` for an issue. References identified by keywords, such as `PR #126`, remain plain text without a repository qualifier. Project display names, the checkout, the project catalog, and other messages do not supply a destination. If a chat message contains a six-digit hex color with a letter, such as `#aabbcc`, all standalone six-digit colors in its prose show a swatch, including `#178969`. A message with only numeric values shows no swatches. Code and links stay unchanged.
 
 GitHub polling uses conditional requests when GitHub supplies an ETag. Unchanged responses reuse parsed metadata without downloading the body again. Reuse is bounded and isolated by API endpoint and credential; every refresh still checks GitHub and the current access rules. Authenticated `304 Not Modified` responses do not consume GitHub’s primary REST rate limit.
 
@@ -456,6 +455,9 @@ The model picker searches across the full catalog, including models under collap
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
 and keyboard behavior while rendering only the visible portion of the list.
+In the composer, model selection and effort are separate controls on desktop
+and mobile. Open Effort to change reasoning or speed when the selected model
+supports them. These changes do not send your draft.
 
 New Session keeps previously fetched model choices selectable while their catalog
 refreshes in the background. Before the first catalog arrives, it does not turn a
@@ -545,8 +547,10 @@ contains more than the visible summary. To change models, use the model picker
 in the composer; retrying continues from the existing conversation without
 replaying the original request. Internal updates that return no answer keep their
 failed-run diagnostics without adding a retry notice to an already successful
-conversation. User-requested missing replies and actual provider or storage
-failures still show their failure notice.
+conversation. When a background subagent result could not be delivered, it
+appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
+the entry to read it. If the reply itself was waiting for that subagent and
+could not finish, its failure notice stays in the conversation.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -562,9 +566,11 @@ a fallback wait indicator instead of named child activity, its clock measures
 the current idle interval from the parent’s latest recorded run end, independently
 of loaded handoff history. Active children alone do not invent a wait for a
 parent that has never run.
-The panel loads all child pages automatically and groups running and finished
-work, keeping children waiting on their own
-descendants under **Running**. It shows elapsed time and available tool activity,
+The panel requests working and finished children separately. Each parent initially
+shows up to 100 working children and ten finished children. Children waiting on
+their own descendants stay in the working group. Use **Show more working agents**
+or **Show more finished agents** to load another page. The count shows how many
+rows are loaded. It shows elapsed time and available tool activity,
 and opens each child's existing view-only transcript beside the parent. Running
 rows show public tool progress when available, otherwise the current tool step's
 purpose (such as an exec call's title) or the run's latest status summary, along
@@ -581,7 +587,9 @@ Open **Processes** from the chat header's **Layout** menu or the side-panel **+*
 menu to inspect the conversation's background exec commands. It is separate from
 **Subagents**. Running and retained finished processes show status and elapsed
 time. **Finished** starts collapsed; click its heading to expand or collapse the
-list. Selecting a process opens its recent output. **Stop** targets that exact
+list. A process shows its supplied title, or a short command name if it has no title.
+Selecting it shows recent output. The command itself is in the tool call's details
+in chat. Output redirected to a file does not appear in this pane. **Stop** targets that exact
 process, not the parent conversation or another command with the same name.
 Details and Processes panels viewing the same session share one observation and
 refresh when its background processes change. Changes are batched over five seconds;

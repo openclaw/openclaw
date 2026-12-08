@@ -1873,7 +1873,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.commandText == "echo tapped-b")
     }
 
-    @Test @MainActor func `approval inbox discovers inactive sessions across kinds without granting system actions`() async throws {
+    @Test @MainActor func `inactive session approvals cannot resolve unreviewed system requests`() async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
         defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
         let (watchService, appModel) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
@@ -1908,7 +1908,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(exec.expiresAtMs == 4_000_000_000_000)
         let system = try #require(appModel.pendingExecApprovalInboxItems.first { $0.prompt.id == "system-inactive" })
         #expect(system.prompt.kind == "system-agent")
-        #expect(system.prompt.allowedDecisions.isEmpty)
+        #expect(system.prompt.allowedDecisions == ["allow-once", "deny"])
         appModel.presentPendingExecApprovalFromInbox(system.id)
         await appModel.resolvePendingExecApprovalPrompt(decision: "deny")
         #expect(appModel.pendingExecApprovalPromptOutcome == nil)
@@ -2009,6 +2009,79 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
     }
 
+    @Test(arguments: ["allow-once", "deny", "account", "gateway", "other-reviewer", "expired"])
+    @MainActor func `system approval only resolves the reviewed request`(_ scenario: String) async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        model.apply(.connected(GatewaySessionInfo(hasAdminScope: true, profileID: "first")), to: .operator, route: nil)
+        let id = "system-request"
+        let presentation = systemAgentApprovalPresentation()
+        try model._test_setUnifiedExecApprovalGetResponses([
+            (id, makePendingApprovalJSON(id: id, presentation: presentation)),
+        ], listResponses: [
+            "openclaw.approval.list": makePendingApprovalListJSON(
+                id: id, kind: .systemAgent, sessionKey: "agent:main:main"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let item = try #require(model.pendingExecApprovalInboxItems.first)
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == item)
+        model.presentPendingExecApprovalFromInbox(item.id)
+        let writes = WatchApprovalReadbackProbe()
+        model._test_setExecApprovalResolutionSuccessHandler { id, kind, decision, _ in
+            await writes.record([id, kind.rawValue, decision].joined(separator: ":"))
+        }
+        await model.resolveSessionApproval(item, decision: .allowAlways)
+        #expect(await writes.snapshot().isEmpty)
+        switch scenario {
+        case "account":
+            model.apply(
+                .connected(GatewaySessionInfo(hasAdminScope: true, profileID: "second")),
+                to: .operator,
+                route: nil)
+        case "gateway":
+            configureMockApprovalRoute(model, stableID: "second-gateway")
+        case "other-reviewer", "expired":
+            let terminal: TerminalApprovalSnapshot = scenario == "expired"
+                ? .expired(ExpiredApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 200,
+                    status: "expired",
+                    reason: .timeout))
+                : .denied(DeniedApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 150,
+                    status: "denied",
+                    decision: "deny",
+                    reason: .user))
+            let result = ApprovalResolveResult(applied: false, approval: terminal)
+            #expect(try await model._test_applyUnifiedExecApprovalResolveResult(
+                encodedFixtureJSON(result), approvalID: id, attemptedDecision: .allowOnce))
+            #expect(model.pendingExecApprovalPromptResolvedText == (scenario == "expired"
+                    ? "This approval has expired." : "This approval was already denied."))
+        default:
+            let decision = try #require(ApprovalDecision(rawValue: scenario))
+            await model.resolveSessionApproval(item, decision: decision)
+            #expect(await writes.snapshot() == [id + ":system-agent:" + scenario])
+            #expect(model
+                .pendingExecApprovalPromptResolvedText ==
+                (decision == .deny ? "Approval denied." : "Approval allowed once."))
+            return
+        }
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == nil)
+        await model.resolveSessionApproval(item, decision: .allowOnce)
+        #expect(await writes.snapshot().isEmpty)
+    }
+
     @Test(arguments: ["terminal", "gateway", "operator"])
     @MainActor func `approval list cannot revive terminal or previous route attention`(
         _ transition: String) async throws
@@ -2082,7 +2155,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test(arguments: [ApprovalKind.exec, .plugin, .systemAgent])
-    @MainActor func `requested approval events retain source session without changing native powers`(
+    @MainActor func `requested approval events retain source session and advertised decisions`(
         _ kind: ApprovalKind) async throws
     {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
@@ -2116,7 +2189,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(request.createdAtMs == 75)
         let prompt = try #require(appModel.pendingExecApprovalInboxItems.first?.prompt)
         #expect(prompt.kind == kind.rawValue)
-        #expect(prompt.allowedDecisions == (kind == .systemAgent ? [] : ["allow-once", "deny"]))
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
@@ -6316,8 +6389,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.id == "approval-a")
     }
 
-    @Test("Reconnect prepares a preview only for an installed Watch companion") @MainActor
-    func preview() async throws {
+    @Test @MainActor
+    func `Reconnect prepares a preview only for an installed Watch companion`() async throws {
         let (watchService, appModel) = makeWatchModel()
         appModel.enterAppleReviewDemoMode()
         watchService.currentStatus.reachable = false

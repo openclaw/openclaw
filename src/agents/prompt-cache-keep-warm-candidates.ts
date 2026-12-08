@@ -2,6 +2,7 @@ import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routin
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { CompactionResult } from "./runtime/index.js";
 
 /**
  * Keep-warm candidates: sessions whose transcript changed recently, with the plan derived the
@@ -20,11 +21,26 @@ export type PromptCacheKeepWarmCandidate = {
   dueAtMs: number;
 };
 
+/**
+ * An idle summary keep-warm generated while the session's cache was warm. The next request
+ * boundary takes it and commits it only if the cache has gone cold since `endedAt` and the
+ * branch still ends at `anchorEntryId`. Memory only: a restart loses it.
+ */
+export type PromptCacheIdleCompaction = {
+  anchorEntryId: string;
+  route: { provider: string; model: string };
+  ttlMs: number;
+  /** When the summary response ended: the provider's last cache touch. */
+  endedAt: number;
+  result: CompactionResult;
+};
+
 export const promptCacheKeepWarmState = resolveGlobalSingleton(
   Symbol.for("openclaw.promptCacheKeepWarm"),
   () => ({
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
+    held: new Map<string, PromptCacheIdleCompaction>(),
     recovered: false,
   }),
 );

@@ -38,9 +38,9 @@ import {
   loadTranscriptHeaderSync,
   readTranscriptStatsSync,
 } from "./session-accessor.sqlite-read.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import { readTranscriptMutationStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { readTranscriptStatsBatchReadOnlySync } from "./session-accessor.sqlite-transcript-stats-read.js";
+import { readTranscriptStatsBatchFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { readSessionColdStorageInventory } from "./session-cold-storage-inventory.js";
@@ -51,6 +51,7 @@ import {
 } from "./session-cold-storage.js";
 import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import * as sqliteTargets from "./session-sqlite-target.js";
+import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcript-correction-read.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { searchSessionTranscriptsReadOnlySync as searchSessionTranscripts } from "./session-transcript-search.worker.js";
@@ -220,7 +221,7 @@ async function prepareRace(state: OpenClawTestState) {
     commitArchive,
     commitAfterMarkerRead,
     committed: () => committed,
-    readRows: () => loadTranscriptEventRowsAfterSeqInDatabase(database, scope.sessionId, -1),
+    readRows: () => loadTranscriptCorrectionEventRowsAfterSeqSync(scope, -1),
   };
 }
 
@@ -424,11 +425,12 @@ it("preserves partial-store stats, UTF-8 bytes, and batch scope-cache freshness"
     const rawId = "orphan-\ud800";
     const raw = ` { "message": { "content": "${"🦞".repeat(4096)}" } } `;
     database.db.exec("PRAGMA foreign_keys = OFF");
-    database.db
-      .prepare(
-        "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, ?, ?, 1)",
-      )
-      .run(rawId, 9, raw);
+    const insert = database.db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, ?, ?, 1)",
+    );
+    insert.run(rawId, 9, raw);
+    const archivedEvent = '{"type":"session","id":"orphan-cold"}';
+    insert.run("orphan-cold", 1, archivedEvent);
     database.db
       .prepare(`INSERT INTO session_transcript_cold_archives (
       session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
@@ -444,13 +446,33 @@ it("preserves partial-store stats, UTF-8 bytes, and batch scope-cache freshness"
       rawId,
     ];
     const scopes = ids.map((sessionId) => ({ ...scope, sessionId }));
+    const archivedStats = { eventCount: 7, maxSeq: 22, sizeBytes: 8181 };
     const expected = ids.map((id) =>
       id === rawId
         ? { eventCount: 1, maxSeq: 9, sizeBytes: Buffer.byteLength(raw) }
         : id === "orphan-cold"
-          ? { eventCount: 7, maxSeq: 22, sizeBytes: 8181 }
+          ? archivedStats
           : emptyStats,
     );
+    let archivedPayloadReads = 0;
+    requireNativeSqliteDatabase(database.db).function("octet_length", (value) => {
+      if (value === archivedEvent) {
+        archivedPayloadReads++;
+      }
+      return Buffer.byteLength(String(value));
+    });
+    for (const group of [["orphan-cold"], ids]) {
+      expect(readTranscriptStatsBatchFromDatabase(database, group)).toContainEqual(archivedStats);
+      expect(
+        readTranscriptStatsBatchFromDatabase(database, group, { includeGeneration: true }),
+      ).toContainEqual({
+        ...archivedStats,
+        cold: true,
+        sessionKey: null,
+        generation: null,
+      });
+    }
+    expect(archivedPayloadReads).toBe(0);
     const resolve = vi.spyOn(sqliteTargets, "resolveSqliteTargetFromSessionStorePath");
     try {
       for (let attempt = 0; attempt < 2; attempt++) {

@@ -39,7 +39,7 @@ describe("whatsapp inbound context visibility", () => {
       ...visibility,
     });
 
-    expect(history).toEqual([allowed]);
+    expect(history).toEqual([{ entry: allowed, senderIds: ["+111", "111@s.whatsapp.net"] }]);
   });
 
   it("redacts blocked quoted replies in allowlist mode", () => {

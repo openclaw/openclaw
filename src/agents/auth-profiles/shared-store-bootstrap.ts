@@ -249,10 +249,16 @@ function inspectSharedAuthLegacyRowsAtLocation(
   let database: EngineConnection = anchor;
   try {
     if (postgres) {
-      database = openAgentEngineStore(anchor, undefined, sourcePath, true, (connection, error) => {
-        database = connection;
-        throw error;
-      });
+      database = openAgentEngineStore(
+        anchor,
+        undefined,
+        sourcePath,
+        "inspect",
+        (connection, error) => {
+          database = connection;
+          throw error;
+        },
+      );
     }
     return readSharedAuthLegacyRowsFromDatabase(database);
   } catch (error) {

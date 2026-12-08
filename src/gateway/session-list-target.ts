@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   isCronSessionDisplayKey,
@@ -8,7 +8,7 @@ import {
   isSystemCreatedSessionRow,
 } from "../shared/session-list-visibility.js";
 import { isGitHubPublicationTaskSession } from "./session-classification.js";
-import type { materializeSessionRow } from "./session-utils-row.js";
+import type { SessionRowSearchModelFacts } from "./session-row-model-facts.js";
 
 export function readSessionListSelectionFacts(
   key: string,
@@ -22,9 +22,9 @@ export function readSessionListSelectionFacts(
     parentSessionKey?: string;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
-  const parsed = parseAgentSessionKey(key);
+  const parsedKey = parseAgentSessionKey(key);
   return {
-    agentId: parsed ? normalizeAgentId(parsed.agentId) : undefined,
+    parsedKey,
     isCronRun: isCronRunSessionKey(key),
     isCron: isCronSessionDisplayKey(key),
     isDock: entry?.createdSurface === "plugin-dock",
@@ -46,7 +46,7 @@ export function readSessionListSelectionFacts(
     isPhantom:
       entry?.updatedAt == null &&
       !normalizeOptionalString(entry?.sessionId) &&
-      parsed?.rest === "sessions",
+      parsedKey?.rest === "sessions",
   };
 }
 
@@ -61,9 +61,4 @@ export type SessionListTargetLookup = (key: string) =>
   | undefined;
 
 /** Cold rows prepare only the model facts needed by search. */
-export type SessionListModelFactsLookup = (
-  key: string,
-) => Pick<
-  ReturnType<typeof materializeSessionRow>["source"],
-  "selectedModel" | "rowModelIdentity" | "thinkingProjection"
->;
+export type SessionListModelFactsLookup = (key: string) => SessionRowSearchModelFacts;

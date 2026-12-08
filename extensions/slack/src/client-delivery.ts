@@ -237,12 +237,18 @@ function classifySlackCustomIdentityError(err: unknown): "scope" | "argument" | 
   return scopes.includes("chat:write.customize") ? "scope" : undefined;
 }
 
+// Finals are Markdown. Use the source only when Slack accepted its exact rendering.
+export function slackComparisonText(accepted: string, rendered: string, sourceMarkdown?: string) {
+  return accepted === rendered ? (sourceMarkdown ?? accepted) : accepted;
+}
+
 export async function postSlackMessageBestEffort(params: {
   client: WebClient;
   channelId: string;
   text: string;
   threadTs?: string;
   replyBroadcast?: boolean;
+  sourceMarkdown?: string;
   identity?: SlackPostMessageIdentity;
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
@@ -319,9 +325,14 @@ export async function postSlackMessageBestEffort(params: {
     }
   })();
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
+  const acceptedText = posted.response.message?.text ?? basePayload.text;
   return {
     ...posted,
-    acceptedText: posted.response.message?.text ?? basePayload.text,
+    comparisonText: slackComparisonText(
+      acceptedText,
+      basePayload.text,
+      params.replyBroadcast ? params.sourceMarkdown : undefined,
+    ),
     response: { ...posted.response, ts: timestamp },
   };
 }

@@ -42,6 +42,43 @@ it.each<[proto.IMessage | undefined, string[] | undefined]>([
 ])("extracts only direct, unique mentions: %j", (message, expected) => {
   expect(extractMentionedJids(message)).toEqual(expected);
 });
+it("keeps nested context searches bounded while preserving replies and mentions", () => {
+  const nest = (inner: proto.IMessage, levels: number): proto.IMessage => {
+    let nested = inner;
+    for (let level = 0; level < levels; level += 1) {
+      nested =
+        level % 2
+          ? { botInvokeMessage: { message: nested } }
+          : { groupMentionedMessage: { message: nested } };
+    }
+    return { conversation: "hi", ...nested };
+  };
+  let visits = 0;
+  const leaf = Object.defineProperty<proto.IMessage>({}, "conversation", {
+    enumerable: true,
+    get: () => {
+      visits += 1;
+      return "original";
+    },
+  });
+  // Check the work bound before the deeper cases, which an exponential walk cannot finish.
+  expect(extractMentionedJids(nest(leaf, 16))).toBeUndefined();
+  expect(visits).toBeLessThanOrEqual(4);
+  expect(describeReplyContext(nest({ conversation: "original" }, 45))).toBeNull();
+  const context = {
+    mentionedJid: [BOT],
+    stanzaId: "original-message",
+    participant: SENDER,
+    quotedMessage: { conversation: "original" },
+  };
+  const wrapped = nest(ephemeral(extended(context)), 45);
+  expect(extractMentionedJids(wrapped)).toEqual([BOT]);
+  expect(describeReplyContext(wrapped)).toMatchObject({
+    id: "original-message",
+    body: "original",
+    sender: { jid: SENDER },
+  });
+});
 it("preserves unavailable reply references without inventing a sender", () => {
   expect(describeReplyContext(extended({ stanzaId: "original-message" }, "yes"))).toMatchObject({
     id: "original-message",

@@ -77,6 +77,24 @@
       "command": "echo \">(cat)\"",
       "ok": true,
       "executables": ["echo"]
+    },
+    {
+      "id": "single-quote-before-combining-mark-still-quotes",
+      "command": "echo '\uFE0F && ls '\uFE0F",
+      "ok": true,
+      "executables": ["echo"]
+    },
+    {
+      "id": "double-quote-before-combining-mark-still-quotes",
+      "command": "echo \"\uFE0F && ls \"\uFE0F",
+      "ok": true,
+      "executables": ["echo"]
+    },
+    {
+      "id": "crlf-line-feed-still-separates-commands",
+      "command": "echo a\r\nls",
+      "ok": true,
+      "executables": ["echo", "ls"]
     }
   ]
 }

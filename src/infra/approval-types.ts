@@ -48,6 +48,13 @@ export function resolveApprovalRequestKind(request: { request: object }): Channe
   return isExec ? "exec" : "plugin";
 }
 
+export function isApprovalRequestKind(
+  request: Pick<ApprovalRequestInput, "id" | "request" | "createdAtMs" | "expiresAtMs">,
+  kind: ChannelApprovalKind,
+): request is ApprovalRequestInput {
+  return resolveApprovalRequestKind(request) === kind;
+}
+
 function isExecApprovalRequest(request: ApprovalRequestInput): request is ExecApprovalRequest {
   return resolveApprovalRequestKind(request) === "exec";
 }

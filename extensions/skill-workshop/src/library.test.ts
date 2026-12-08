@@ -143,7 +143,10 @@ it.each(["later edit", "restore original", "recreate"] as const)(
 
 it("reports unreadable skill files instead of returning an incomplete inventory", async () => {
   await seed("oversized", Buffer.alloc(1024 * 1024 + 1, "x"));
-  await refuses(lib.listWorkshopSkills({}, "main"), /file exceeds limit of 1048576 bytes/);
+  await expect(lib.listWorkshopSkills({}, "main")).rejects.toMatchObject({
+    message: 'Could not read SKILL.md for learned skill "oversized".',
+    cause: { message: expect.stringContaining("file exceeds limit of 1048576 bytes") },
+  });
 });
 
 it("lists broken frontmatter but prunes links, hidden and dependency trees before budgets", async () => {

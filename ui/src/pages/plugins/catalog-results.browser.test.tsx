@@ -91,6 +91,42 @@ async function renderCatalog(props: Partial<PluginCatalogResultsProps>) {
   await nextFrame();
 }
 
+it("keeps a pinned community tool ahead of official and more-downloaded community tools", async () => {
+  const pin = plugin("pinned-tool", {
+    catalog: {
+      name: "Notebook",
+      author: "notebook-labs",
+      official: false,
+      downloads: 120,
+      categoryRanks: { tools: 0 },
+      summary: "Save notes from a conversation.",
+    },
+    local: { present: true, installed: true, enabled: false, state: "disabled", action: "manage" },
+  });
+  const official = plugin("official-tool", {
+    catalog: { name: "Calendar", downloads: 900, summary: "Read and manage calendar events." },
+  });
+  const community = plugin("community-tool", {
+    catalog: {
+      name: "Task Board",
+      author: "taskboard-labs",
+      official: false,
+      downloads: 42_000,
+      summary: "Track tasks on a shared board.",
+    },
+  });
+  await renderCatalog(
+    baseProps({ featured: [], trending: [], result: { items: [community, official, pin] } }),
+  );
+  const shelf = find('[data-catalog-section="tools"]');
+  expect(
+    [...shelf.querySelectorAll<HTMLElement>("[data-plugin-id]")].map(
+      (card) => card.dataset.pluginId,
+    ),
+  ).toEqual([pin.id, official.id, community.id]);
+  expect(find("[data-plugin-state]", shelf).textContent).toBe("Installed");
+});
+
 it("windows large catalogs without losing keyboard traversal, reordered cards, or resized rows", async () => {
   container.className = "content";
   Object.assign(container.style, { height: "500px", width: "1100px", overflow: "auto" });
@@ -498,12 +534,27 @@ it.each([
     for (const selector of [".installed-plugins-card__art", ".plugin-catalog-detail__icon"]) {
       const frame = find(selector);
       const image = frame.querySelector("img")!;
+      const tile = image.parentElement!;
+      const tileStyles = getComputedStyle(tile);
       expect(image.naturalWidth).toBe(width);
       const frameBounds = frame.getBoundingClientRect();
       const imageBounds = image.getBoundingClientRect();
-      expect(imageBounds).toMatchObject({ width: frameBounds.width, height: frameBounds.height });
+      expect(tile.getBoundingClientRect()).toMatchObject({
+        width: frameBounds.width,
+        height: frameBounds.height,
+      });
+      expect(imageBounds).toMatchObject({
+        width:
+          tile.clientWidth -
+          Number.parseFloat(tileStyles.paddingLeft) -
+          Number.parseFloat(tileStyles.paddingRight),
+        height:
+          tile.clientHeight -
+          Number.parseFloat(tileStyles.paddingTop) -
+          Number.parseFloat(tileStyles.paddingBottom),
+      });
       expect(getComputedStyle(image)).toMatchObject({ padding: "0px", objectFit: "contain" });
-      expect(getComputedStyle(image.parentElement!).borderWidth).toBe("0px");
+      expect(tileStyles.borderWidth).toBe("0px");
     }
   },
 );
@@ -576,13 +627,13 @@ it.each([390, 768, 1366, 1440])(
     const oneColumn =
       getComputedStyle(find(".plugin-catalog-detail__content")).gridTemplateColumns.split(/\s+/u)
         .length === 1;
-    // One column puts the facts between what the plugin adds and its README.
-    const above = oneColumn ? sidebar : capabilities;
-    const gap = () => readme.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
+    const gap = () =>
+      readme.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom;
     if (oneColumn) {
-      expect(
-        sidebar.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      const sidebarGap =
+        sidebar.getBoundingClientRect().top - readme.getBoundingClientRect().bottom;
+      expect(sidebarGap).toBeGreaterThanOrEqual(0);
+      expect(sidebarGap).toBeLessThanOrEqual(32);
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);

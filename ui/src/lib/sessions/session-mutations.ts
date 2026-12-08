@@ -521,7 +521,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
     reset,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
-      const target = resolvePendingConversation(host.snapshot(), key);
+      const target = optimisticArchive.hasPending()
+        ? resolvePendingConversation(host.snapshot(), key)
+        : null;
       const pending = target ? optimisticArchive.read(target.identity) : undefined;
       return pending
         ? pending.next.archived

@@ -48,8 +48,9 @@ function isLidJid(jid: string | null | undefined): boolean {
 }
 
 export function resolveComparableIdentity(
-  identity: WhatsAppIdentity | null | undefined,
+  identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   authDir?: string,
+  lookupLid = true,
 ): WhatsAppIdentity {
   const rawJid = normalizeDeviceScopedJid(identity?.jid);
   const rawLid = normalizeDeviceScopedJid(identity?.lid);
@@ -59,8 +60,8 @@ export function resolveComparableIdentity(
     identity?.e164 != null
       ? normalizeE164(identity.e164)
       : ((jid ? jidToE164(jid, authDir ? { authDir } : undefined) : null) ??
-        (lid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
-  const rawLabel = identity?.label;
+        (lid && lookupLid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
+  const rawLabel = identity && "label" in identity ? identity.label : undefined;
   const normalizedLabel = normalizeDeviceScopedJid(rawLabel);
   const isRawIdentifier =
     normalizedLabel != null &&
@@ -77,8 +78,10 @@ export function resolveComparableIdentity(
 
 export function getComparableIdentityValues(
   identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
+  authDir?: string,
+  lookupLid = true,
 ): string[] {
-  const resolved = resolveComparableIdentity(identity);
+  const resolved = resolveComparableIdentity(identity, authDir, lookupLid);
   return [resolved.e164, resolved.jid, resolved.lid].filter((value): value is string =>
     Boolean(value),
   );
@@ -87,12 +90,13 @@ export function getComparableIdentityValues(
 export function identitiesOverlap(
   left: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   right: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
+  authDir?: string,
 ): boolean {
-  const leftValues = new Set(getComparableIdentityValues(left));
+  const leftValues = new Set(getComparableIdentityValues(left, authDir));
   if (leftValues.size === 0) {
     return false;
   }
-  return getComparableIdentityValues(right).some((value) => leftValues.has(value));
+  return getComparableIdentityValues(right, authDir).some((value) => leftValues.has(value));
 }
 
 export function getSenderIdentity(msg: LegacySenderLike, authDir?: string): WhatsAppIdentity {

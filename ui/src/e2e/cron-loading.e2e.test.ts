@@ -108,8 +108,10 @@ suite.define(() => {
         "cron.status": { enabled: true, jobs: 2, nextWakeAtMs: null },
         "cron.runs": { entries: [], total: 0, offset: 0, hasMore: false },
       });
-      const bUrl = `${suite.server.baseUrl}cron?job=${b.id}`;
-      const aUrl = `${suite.server.baseUrl}cron?job=${a.id}`;
+      const bUrl = `${suite.server.baseUrl}automations?job=${b.id}`;
+      const aUrl = `${suite.server.baseUrl}automations?job=${a.id}`;
+      const bEditorUrl = `${bUrl}&tab=settings`;
+      const aEditorUrl = `${aUrl}&tab=settings`;
       await page.goto(bUrl);
       // An automation opens on its prompt; its settings open from Edit.
       const openEditor = () => page.locator('[data-test-id="cron-edit"]').click();
@@ -117,6 +119,7 @@ suite.define(() => {
       const name = page.locator("#cron-name");
       const editor = page.locator("fieldset.cron-editor");
       await expect.poll(() => name.inputValue()).toBe(b.name);
+      expect(page.url()).toBe(bEditorUrl);
       const instance = await page.locator("openclaw-cron-page").elementHandle();
       if (!instance) {
         throw new Error("The automation page did not mount");
@@ -132,7 +135,7 @@ suite.define(() => {
         ),
       });
       try {
-        // Seed the second browser-history entry through the public history/router boundary.
+        // Visit A from B’s editor. Opening A’s settings adds another history entry.
         await page.evaluate((url) => {
           history.pushState(null, "", url);
           window.dispatchEvent(new PopStateEvent("popstate"));
@@ -150,10 +153,13 @@ suite.define(() => {
           patch: { name: saved.name },
         });
         await expect.poll(() => editor.getAttribute("aria-busy")).toBe("true");
+        expect(page.url()).toBe(aEditorUrl);
         if (goBack) {
           await page.goBack();
-          await page.waitForURL(bUrl);
-          await openEditor();
+          await page.waitForURL(aUrl);
+          await page.locator('[data-test-id="cron-edit"]').waitFor();
+          await page.goBack();
+          await page.waitForURL(bEditorUrl);
           await expect.poll(() => name.inputValue()).toBe(b.name);
         }
         expect(await observe()).toMatchObject({ samePage: true, busy: "true" });
@@ -180,9 +186,9 @@ suite.define(() => {
           await expect.poll(() => editor.getAttribute("aria-busy")).toBe("false");
           const settled = await observe();
           expect(settled).toMatchObject({
-            url: goBack ? bUrl : aUrl,
+            url: goBack ? bEditorUrl : aEditorUrl,
             name: goBack ? b.name : saved.name,
-            title: goBack ? b.name : outcome === "error" ? a.name : saved.name,
+            title: "Edit automation",
             samePage: true,
           });
         }
@@ -255,6 +261,7 @@ suite.define(() => {
         },
       );
       const url = `${suite.server.baseUrl}cron?job=${initial.id}`;
+      const editorUrl = `${suite.server.baseUrl}automations?job=${initial.id}&tab=settings`;
       await page.goto(url);
       const edit = page.getByRole("button", { name: "Edit", exact: true });
       const name = page.locator("#cron-name");
@@ -267,7 +274,7 @@ suite.define(() => {
       await name.fill(draft);
       await save.click();
       await error.waitFor();
-      expect(page.url()).toBe(url);
+      expect(page.url()).toBe(editorUrl);
       await gateway.waitForRequest("cron.get", { match, after: earlierReads });
       expect(updates).toEqual([
         expect.objectContaining({
@@ -282,8 +289,7 @@ suite.define(() => {
         // The next exact read can succeed once the Gateway responds again.
         readsUnavailable = false;
         await page.reload();
-        await page.waitForURL(url);
-        await edit.click();
+        await page.waitForURL(editorUrl);
         await gateway.waitForRequest("cron.get", { match });
       }
       await expect.poll(() => name.inputValue()).toBe(latest.name);

@@ -125,6 +125,7 @@ struct IOSGatewayChatTransportTests {
     private func withSessionTransport(
         gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
+        streamDeltas: Bool = false,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -137,6 +138,13 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if request.method == "chat.send" {
+                    // A run can end before its chat.send acknowledgement reaches the client.
+                    let runId = try #require(request.params["idempotencyKey"]?.value as? String)
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
+                    ])))
+                }
                 let payload = switch request.method {
                 case "github.detail", "github.preview":
                     try String(decoding: JSONEncoder().encode([
@@ -151,6 +159,12 @@ struct IOSGatewayChatTransportTests {
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
+                case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
+                case "chat.send":
+                    try String(decoding: JSONEncoder().encode([
+                        "runId": #require(request.params["idempotencyKey"]?.value as? String),
+                        "status": "started",
+                    ]), as: UTF8.self)
                 case "users.self": #"{"profile":{"id":"profile-viewer"}}"#
                 case "session.reactions.list":
                     #"{"sessionId":"transcript-1","reactions":{"saved-1":[{"emoji":"👍","count":1,"identities":[{"id":"profile-viewer","label":"Alex"}]}]}}"#
@@ -175,7 +189,8 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.list",
                         "session.reactions.set",
                     ],
-                    capabilities: unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : [],
+                    capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
+                        (streamDeltas ? ["session-scoped-stream-deltas"] : []),
                     scopes: ["operator.write"])
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
@@ -256,13 +271,49 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test(.testWaitLimit, arguments: [true, false])
+    @MainActor func `incremental talk retains its own offscreen stream`(negotiated: Bool) async throws {
+        try await self.withSessionTransport(streamDeltas: negotiated) { transport, recorder in
+            let focus = "agent:main:visible"
+            let voice = "agent:main:watch"
+            try await transport.setActiveSessionKey(focus)
+            let talk = TalkModeManager(allowSimulatorCapture: true)
+            defer { talk.stop() }
+            talk.attachGateway(transport.gateway)
+            talk.updateMainSessionKey(voice)
+            talk.updateGatewayConnected(true)
+            await talk._debug_sendSpokenTurn("fixture")
+            await transport.releaseActiveSessionSubscription()
+            let requests = await recorder.all()
+                .filter { $0.method == "chat.send" || $0.method.hasPrefix("sessions.messages.") }
+            #expect(requests.map(\.method) == (negotiated
+                    ? [
+                        "sessions.messages.subscribe",
+                        "sessions.messages.subscribe",
+                        "chat.send",
+                        "sessions.messages.unsubscribe",
+                        "sessions.messages.unsubscribe",
+                    ]
+                    : ["sessions.messages.subscribe", "chat.send", "sessions.messages.unsubscribe"]))
+            #expect(requests.first?.params["key"]?.value as? String == focus)
+            #expect(requests.last?.params["key"]?.value as? String == focus)
+            let turn = try #require(requests.first { $0.method == "chat.send" })
+            #expect(turn.params["sessionKey"]?.value as? String == voice)
+            let observers = requests.filter { $0.params["key"]?.value as? String == voice }
+            let run = try #require(turn.params["idempotencyKey"]?.value as? String)
+            #expect(observers
+                .compactMap { $0.params["subscriptionId"]?.value as? String } == (negotiated ? [run, run] : []))
+        }
+    }
+
     @Test func `active chat subscription moves and releases on the same socket`() async throws {
         try await self.withSessionTransport { transport, recorder in
             try await transport.setActiveSessionKey("agent:reviewer:first")
             try await transport.setActiveSessionKey("agent:reviewer:first")
             try await transport.setActiveSessionKey("agent:reviewer:next")
             await transport.releaseActiveSessionSubscription()
-            let requests = await recorder.all()
+            // The profile lookup for approval access is not a subscription request.
+            let requests = await recorder.all().filter { $0.method != "users.self" }
             #expect(requests.map(\.method) == [
                 "sessions.messages.subscribe", "sessions.messages.subscribe",
                 "sessions.messages.unsubscribe", "sessions.messages.unsubscribe",
@@ -284,7 +335,7 @@ struct IOSGatewayChatTransportTests {
         try await self.withSessionTransport(gateway: gateway) { _, recorder in
             try await transport.setActiveSessionKey(active)
             try await transport.setActiveSessionKey(active)
-            let replay = await recorder.all()
+            let replay = await recorder.all().filter { $0.method != "users.self" }
             #expect(replay.map(\.method) == ["sessions.messages.subscribe"])
             #expect(replay.first?.params["key"]?.value as? String == active)
         }
@@ -299,10 +350,10 @@ struct IOSGatewayChatTransportTests {
             try await first.setActiveSessionKey(key)
             try await other.setActiveSessionKey(key)
             await first.releaseActiveSessionSubscription()
-            let retained = await recorder.all()
+            let retained = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
             await other.releaseActiveSessionSubscription()
-            let released = await recorder.all()
+            let released = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
             #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
@@ -536,6 +587,34 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.map(\.name) == ["create_issue"])
         #expect(tools.first?.baseEnabled == true)
         #expect(tools.first?.sessionDenied == true)
+    }
+
+    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+        func label(
+            _ id: String? = nil, server: String = "docs", listed: Bool = false,
+            auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
+        {
+            let notice = id.map { ToolsEffectiveNotice(
+                id: $0, severity: AnyCodable("info"), message: "fixture", servers: [server]) }
+            let catalog = ToolsEffectiveResult(
+                agentid: "main", profile: "default", groups: [], notices: notice.map { [$0] })
+            let status = IOSGatewayChatTransport.composerConnectorStatus(
+                server: "docs", catalog: loaded ? catalog : nil, hasTools: listed, auth: auth)
+            return OpenClawChatComposerConnector(name: "docs", baseEnabled: true, tools: [], status: status)
+                .listLabel(allowed: allowed)
+        }
+        #expect(label("mcp-not-yet-connected") == "Not connected yet")
+        #expect(label("mcp-not-yet-listed") == "Tools pending")
+        #expect(label("mcp-stale-catalog") == "Tools pending")
+        #expect(label(listed: true) == "Tools listed")
+        #expect(label("mcp-server-diagnostic:docs", listed: true) == "Failing")
+        #expect(label("mcp-server-diagnostic:other", server: "other", listed: true) == "Tools listed")
+        #expect(label(auth: "unauthenticated") == "Sign-in required")
+        #expect(label(listed: true, auth: "requires-authorization") == "Sign-in required")
+        #expect(label(auth: "pending-authorization") == "Sign-in pending")
+        #expect(label(auth: "authorized") == "No tools")
+        #expect(label(loaded: false) == "Allowed")
+        #expect(label(listed: true, allowed: false) == "Blocked")
     }
 
     @Test func `model patch result decodes authoritative Luna thinking state`() throws {

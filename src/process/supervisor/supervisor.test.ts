@@ -1,3 +1,4 @@
+import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,30 +14,12 @@ const { child, pty, readMemory } = vi.hoisted(() => ({
   pty: vi.fn(),
   readMemory: vi.fn<(path: string) => Buffer>(),
 }));
-const memoryOwner = vi.hoisted(() => ({
-  setBudget: (_budget: { memoryBytes: number; swapBytes: number } | undefined) => {},
-}));
 vi.mock("../../../node-version.mjs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../node-version.mjs")>();
   return {
     ...actual,
     parseNodeReleaseVersion: (version: string) =>
       actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
-  };
-});
-vi.mock("../../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.setBudget = (budget) => {
-          Object.assign(owner, { budget });
-        };
-      }
-      return owner;
-    },
   };
 });
 vi.mock("./adapters/child.js", () => ({
@@ -118,7 +101,6 @@ beforeEach(() => {
   supervisor = createProcessSupervisor();
 });
 afterEach(() => {
-  memoryOwner.setBudget(undefined);
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -164,7 +146,10 @@ describe("process supervisor", () => {
       vi.useFakeTimers();
       vi.stubGlobal("WORKER_DEPLOY_BUILD", mode === "sandbox-worker");
       mockProcessPlatform("linux");
-      memoryOwner.setBudget({ memoryBytes: 128 * 1024, swapBytes: 0 });
+      // Budget 128 KiB: a quarter of total RAM, half of what the Gateway leaves.
+      vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
+      vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+      vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
       const read = readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
       const adapter = terminating();
       adapter.memoryRootPid = 4321;

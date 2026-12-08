@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { sleepWithAbort } from "../../../infra/backoff.js";
-import { buildChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
+import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
   handleAssistantFailureAfterRecovery,
@@ -23,12 +23,31 @@ const runaway = {
   fallbackConfigured: true,
 } satisfies TransportDropScenario;
 
+const commentary = {
+  type: "text" as const,
+  text: "I will check one more detail.",
+  textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+};
+
 it.each<[string, TransportDropScenario]>([
   ["no prior completed tools", { noTools: true }],
   ["unrecorded tool results", { missingToolResult: true }],
-  ["admitted tools still active", { activeCount: 1 }],
+  ["admitted tools still active after commentary", { activeCount: 1, content: [commentary] }],
   ["a pending approval", { didSendDeterministicApprovalPrompt: true }],
   ["a composed answer", { content: [{ type: "text", text: "Already answered." }] }],
+  [
+    "a composed answer after commentary",
+    {
+      content: [
+        commentary,
+        {
+          type: "text",
+          text: "Already answered.",
+          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+        },
+      ],
+    },
+  ],
   ["a delivered source reply", { sourceReplyDelivered: true }],
   ["provider retries disabled", { retryAvailable: false }],
 ])("does not retry a whitespace runaway with %s", async (_name, scenario) => {
@@ -85,14 +104,14 @@ it.each([
   });
   expect(outcome).toMatchObject({ status: "error" });
   // What the parent model reads about its child.
-  const findings = buildChildCompletionFindings([
+  const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",
       task: "Fix the failing test",
       createdAt: 1,
       execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
     },
-  ]);
+  ])?.text;
   expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
   expect(findings).toContain("ask it to continue, or choose another model.");
 });

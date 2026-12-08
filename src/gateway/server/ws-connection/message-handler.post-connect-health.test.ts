@@ -661,7 +661,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         ).toEqual([]);
         expect(
           [...harness.logGateway.error.mock.calls, ...harness.logGateway.warn.mock.calls]
-            .flat()
+            .map(([message]) => message)
             .join(" "),
         ).toContain(`synthetic ${step} failure`);
         vi.mocked(handleGatewayRequest).mockImplementationOnce(async ({ respond }) => {
@@ -1974,5 +1974,3 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

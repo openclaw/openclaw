@@ -320,7 +320,7 @@ describe("node worker idle retention", () => {
     await rejected;
   });
 
-  it("returns an empty process list after physical worker retirement is reconciled", async () => {
+  it("settles requester stops only after physical worker retirement is reconciled", async () => {
     await using f = fixture();
     const value = input("retired-process-owner");
     const owner = await f.launch(value);
@@ -331,6 +331,11 @@ describe("node worker idle retention", () => {
       operation: { action: "list" as const },
     };
     const observe = async () => f.supervisor.observeProcesses(target);
+    const stopRequester = async () =>
+      f.supervisor.observeProcesses({
+        ...target,
+        operation: { action: "stop-requester", requester: { profileId: "retired-requester" } },
+      });
     await owner.emit({
       type: "result",
       turnId: value.launchId,
@@ -338,6 +343,7 @@ describe("node worker idle retention", () => {
       retainWorker: false,
     });
     await expect(observe()).rejects.toThrow(/owner changed|unavailable/);
+    await expect(stopRequester()).rejects.toThrow(/owner changed|unavailable/);
     const finish = mocks.launchFinish.getMockImplementation();
     assert(finish, "Missing synthetic launch settlement");
     const terminal = createEnteredGate();
@@ -349,6 +355,7 @@ describe("node worker idle retention", () => {
     try {
       await terminal.entered;
       await expect(observe()).rejects.toThrow(/owner changed|unavailable/);
+      await expect(stopRequester()).rejects.toThrow(/owner changed|unavailable/);
     } finally {
       terminal.release();
     }
@@ -358,6 +365,7 @@ describe("node worker idle retention", () => {
       processes: [],
       truncated: false,
     });
+    await expect(stopRequester()).resolves.toEqual({ requested: false });
     await expect(
       f.supervisor.observeProcesses({
         ...target,
@@ -384,20 +392,25 @@ describe("node worker idle retention", () => {
         ...(scope === "other gateway" ? { gatewayNamespace: "other-gateway" } : {}),
       });
       try {
-        const pending = f.supervisor.observeProcesses({
-          ...identity,
-          placementGeneration: value.placementGeneration,
-          expectedBundleHash: value.expectedBundleHash,
-          operation: { action: "list" },
-        });
-        if (scope === "same environment") {
-          await expect(pending).rejects.toThrow("unavailable");
-        } else {
-          await expect(pending).resolves.toEqual({
-            sessionId: identity.sessionId,
-            processes: [],
-            truncated: false,
+        for (const action of ["list", "stop-requester"] as const) {
+          const pending = f.supervisor.observeProcesses({
+            ...identity,
+            placementGeneration: value.placementGeneration,
+            expectedBundleHash: value.expectedBundleHash,
+            operation:
+              action === "list"
+                ? { action }
+                : { action, requester: { profileId: "retired-requester" } },
           });
+          if (scope === "same environment") {
+            await expect(pending).rejects.toThrow("unavailable");
+          } else {
+            await expect(pending).resolves.toEqual(
+              action === "stop-requester"
+                ? { requested: false }
+                : { sessionId: identity.sessionId, processes: [], truncated: false },
+            );
+          }
         }
       } finally {
         f.launches.set(value.launchId, terminal);
