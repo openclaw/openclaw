@@ -155,10 +155,9 @@ class WearReplyNotifierTest {
       val app = RuntimeEnvironment.getApplication() as WearApplication
       app.notificationReplies.remember(WearSendAttempt("session", "saved reply", "run", "phone"), "original")
       val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
-      val alarm = alarms.scheduledAlarms.single { it.operation?.let { intent -> shadowOf(intent).savedIntent.action } == WearNotificationReplies.CLEANUP }
       SQLiteDatabase.openDatabase(File(app.noBackupFilesDir, "notification-replies.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
-        db.execSQL("UPDATE pending SET expires = 0")
-        alarms.fireAlarm(alarm)
+        assertEquals(1, db.compileStatement("UPDATE pending SET expires = 0").use { it.executeUpdateDelete() })
+        alarms.scheduledAlarms.forEach(alarms::fireAlarm)
         shadowOf(Looper.getMainLooper()).idle()
         app.processScope.coroutineContext[Job]!!
           .children
