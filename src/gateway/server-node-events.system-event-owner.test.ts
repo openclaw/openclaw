@@ -66,7 +66,7 @@ it.each([
         deps: {},
         broadcast: () => {},
         nodeSendToSession: () => {},
-        nodeSubscribe: () => {},
+        nodeSubscribe: () => false,
         nodeUnsubscribe: () => {},
         broadcastVoiceWakeChanged: () => {},
         addChatRun: () => {},

@@ -26,8 +26,19 @@ import type {
   SessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 
+/** Disclosure authority captured from a canonically admitted operator connection. */
+export type NodeSessionReadPrincipal = (
+  event: string,
+  payload: unknown,
+  opts?: GatewayBroadcastOpts,
+) => boolean;
+
 export function createGatewayNodeSessionRuntime(params: {
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
+  captureNodeSessionRead: (
+    nodeId: string,
+    sessionKey: string,
+  ) => NodeSessionReadPrincipal | undefined;
   listRegisteredNodePluginToolCommands?: NodeRegistryOptions["listRegisteredNodePluginToolCommands"];
   getConfig?: NodeRegistryOptions["getConfig"];
   onRunnerStateChanged?: (nodeId: string, change: NodeRunnerStateChange) => void;
@@ -38,7 +49,7 @@ export function createGatewayNodeSessionRuntime(params: {
   sessionEventSubscribers: SessionEventSubscriberRegistry;
   sessionMessageSubscribers: SessionMessageSubscriberRegistry;
 }) {
-  type Subscription = { pairingGeneration: string };
+  type Subscription = { pairingGeneration: string; canReceive: NodeSessionReadPrincipal };
   type Recipient = { pairingGeneration: string; subscriptions: Map<string, Subscription> };
   type Publication = {
     sourceEpoch?: object;
@@ -71,11 +82,18 @@ export function createGatewayNodeSessionRuntime(params: {
     }
   };
 
-  const currentSubscription = (nodeId: string, recipient: Recipient) => {
+  const currentSubscription = (
+    nodeId: string,
+    recipient: Recipient,
+    event: string,
+    payload: unknown,
+    opts?: GatewayBroadcastOpts,
+  ) => {
     for (const [key, subscription] of recipient.subscriptions) {
       if (
         sessionSubscribers.get(key)?.get(nodeId) === subscription &&
-        subscription.pairingGeneration === recipient.pairingGeneration
+        subscription.pairingGeneration === recipient.pairingGeneration &&
+        subscription.canReceive(event, payload, opts)
       ) {
         return subscription;
       }
@@ -102,7 +120,12 @@ export function createGatewayNodeSessionRuntime(params: {
     );
   };
 
-  const subscribe = (nodeId: string, pairingGeneration: string, sessionKey: string) => {
+  const subscribe = (
+    nodeId: string,
+    pairingGeneration: string,
+    sessionKey: string,
+    canReceive: NodeSessionReadPrincipal,
+  ) => {
     const normalizedNodeId = nodeId.trim();
     const normalizedPairingGeneration = pairingGeneration.trim();
     const normalizedSessionKey = sessionKey.trim();
@@ -122,10 +145,7 @@ export function createGatewayNodeSessionRuntime(params: {
       };
       nodeSubscriptionIndex.set(normalizedNodeId, nodeEntry);
     }
-    if (nodeEntry.sessionKeys.has(normalizedSessionKey)) {
-      return;
-    }
-    const subscription = { pairingGeneration: normalizedPairingGeneration };
+    const subscription = { pairingGeneration: normalizedPairingGeneration, canReceive };
     nodeEntry.sessionKeys.set(normalizedSessionKey, subscription);
 
     let sessionMap = sessionSubscribers.get(normalizedSessionKey);
@@ -268,7 +288,9 @@ export function createGatewayNodeSessionRuntime(params: {
             event,
             payloadJSON,
             preparePayload: () =>
-              currentSubscription(nodeId, recipient) ? { payloadJSON } : undefined,
+              currentSubscription(nodeId, recipient, event, payload, opts)
+                ? { payloadJSON }
+                : undefined,
           });
       });
     }
@@ -322,7 +344,7 @@ export function createGatewayNodeSessionRuntime(params: {
             pairingGeneration: recipient.pairingGeneration,
             event,
             preparePayload: (connId) => {
-              const subscription = currentSubscription(nodeId, recipient);
+              const subscription = currentSubscription(nodeId, recipient, event, payload, opts);
               if (
                 !subscription ||
                 (!publication.settled &&
@@ -443,9 +465,14 @@ export function createGatewayNodeSessionRuntime(params: {
   };
   const nodeSubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);
-    if (pairingGeneration) {
-      subscribe(nodeId, pairingGeneration, sessionKey);
+    const canReceive = pairingGeneration
+      ? params.captureNodeSessionRead(nodeId, sessionKey)
+      : undefined;
+    if (!pairingGeneration || !canReceive) {
+      return false;
     }
+    subscribe(nodeId, pairingGeneration, sessionKey, canReceive);
+    return true;
   };
   const nodeUnsubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);

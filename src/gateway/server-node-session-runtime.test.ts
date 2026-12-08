@@ -27,6 +27,7 @@ function createRuntime(
 ) {
   const pairing = { identity: "identity-a", generation: generation ?? undefined, present: true };
   const runtime = createGatewayNodeSessionRuntime({
+    captureNodeSessionRead: () => () => true,
     broadcast: vi.fn(),
     resolveCurrentPairingState: async () => (pairing.present ? { ...pairing } : undefined),
     isPairingStateCurrent: (_nodeId, expected) =>
@@ -176,6 +177,37 @@ const inventoryOrder = [
   "inventory",
   `broadcast:${GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED}`,
 ];
+
+test("does not publish queued session content after its captured reader loses access", async () => {
+  let readAllowed = true;
+  const entered = createDeferred();
+  const resume = createDeferred();
+  let delayPairing = false;
+  const runtime = createRuntime({
+    captureNodeSessionRead: () => (readAllowed ? () => readAllowed : undefined),
+    resolveCurrentPairingState: async () => {
+      if (delayPairing) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return { identity: "identity-a", generation: "generation-a" };
+    },
+  });
+  const node = registerNode(runtime, "conn-a", "generation-a");
+  runtime.nodeSubscribe("node-a", "main", "conn-a");
+  delayPairing = true;
+  const pending = runtime.nodeSendToSession("main", "chat", { secret: "queued" });
+  await entered.promise;
+  readAllowed = false;
+  resume.resolve();
+  await pending;
+  expect(node.frames).toEqual([]);
+  expect(runtime.nodeSubscribe("node-a", "main", "conn-a")).toBe(false);
+  readAllowed = true;
+  expect(runtime.nodeSubscribe("node-a", "main", "conn-a")).toBe(true);
+  await runtime.nodeSendToSession("main", "chat", { allowed: true });
+  expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([{ allowed: true }]);
+});
 
 test("routes fanout and removes both session indexes through connected nodes", async () => {
   const runtime = createRuntime({

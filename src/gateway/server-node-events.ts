@@ -593,10 +593,15 @@ async function handlePreparedNodeEvent(
       const { canonicalKey } = resolveSessionStoreIdentity({ cfg: getRuntimeConfig(), sessionKey });
       // Fanout is keyed by the canonical session; retain the connection owner for safe reconnect.
       if (evt.event === "chat.subscribe") {
-        await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
-      } else {
-        await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
+        const subscribed = await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
+        return {
+          ok: true,
+          event: evt.event,
+          handled: subscribed,
+          reason: subscribed ? "subscribed" : "operator_read_required",
+        };
       }
+      await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
       return undefined;
     }
     case "exec.started":

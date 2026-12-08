@@ -32,6 +32,10 @@ const refusalCauses = {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
   },
+  "node-session-read-required": {
+    why: "This device has no connected operator that can read the session.",
+    nextStep: "Reconnect the companion app with session read access, then subscribe again.",
+  },
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",

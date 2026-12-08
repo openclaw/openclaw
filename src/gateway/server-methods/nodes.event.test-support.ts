@@ -16,6 +16,7 @@ export class NodeEventHarness {
   broadcast = vi.fn();
   warn = vi.fn();
   runtime = createGatewayNodeSessionRuntime({
+    captureNodeSessionRead: () => () => true,
     broadcast: this.broadcast,
     resolveCurrentPairingState: this.resolvePairing,
     isPairingStateCurrent: () => true,
