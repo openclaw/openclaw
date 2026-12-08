@@ -627,7 +627,10 @@ export async function resolveLogicalTurnContextEngines(
         abandon,
       );
       const sourceResources = new Map<ContextEngine, ContextEngineFactoryResources[]>();
-      const fallbackLifetime = new AbortController();
+      const fallbackLifetime =
+        configuredEngineId !== defaultEngineId || options?.configuredFailure !== undefined
+          ? new AbortController()
+          : undefined;
       let fallback: ResolvedContextEngineRef;
       try {
         if (initialization) {

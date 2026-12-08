@@ -271,7 +271,9 @@ it("keeps repeated baseline transcript-host selection stable after start", async
   expect(second).toMatchObject({ registeredId: "legacy", mode: "configured" });
   expect(second.engine).toBe(first.engine);
   expect(warn).not.toHaveBeenCalled();
+  const assemble = first.engine.assemble.bind(first.engine);
   await value.dispose();
+  await expect(assemble({ ...session, messages: [] })).resolves.toMatchObject({ messages: [] });
 });
 
 it("disposes once after retained turn work rejects", async () => {
