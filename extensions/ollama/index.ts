@@ -55,6 +55,7 @@ import {
   type OllamaPluginConfig,
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
+import { ollamaModelRequestOptions, queryRequestedModel } from "./src/model-request-options.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -397,9 +398,7 @@ async function resolveRequestedDynamicOllamaModel(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = params.showApiKey
-    ? await queryOllamaModelShowInfo(showBaseUrl, params.modelId, { apiKey: params.showApiKey })
-    : await queryOllamaModelShowInfo(showBaseUrl, params.modelId);
+  const showInfo = await queryRequestedModel(showBaseUrl, params);
   if (!hasOllamaModelShowInfo(showInfo)) {
     return undefined;
   }
@@ -873,11 +872,12 @@ export default definePluginEntry({
         }
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
-          ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
+          ...ollamaModelRequestOptions(providerConfig, discoveryApiKey),
         });
         const dynamicApi = providerConfig?.api ?? provider.api;
         const dynamicProvider = {
           ...provider,
+          headers: providerConfig?.headers,
           baseUrl: resolveOllamaRuntimeBaseUrl({
             api: dynamicApi,
             configuredBaseUrl: baseUrl,
