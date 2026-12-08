@@ -413,10 +413,12 @@ display equation to scroll it with the keyboard. To copy an equation as LaTeX,
 select it with any surrounding text, then press **Ctrl+C** (**Cmd+C** on macOS)
 or right-click and choose **Copy**.
 
-Chat Find scrolls a matching label into view. You can still search for TeX
-commands that aren’t shown literally.
+Chat Find matches displayed equation text, including phrases across TeX markup,
+and scrolls a matching label into view. You can still search for TeX commands
+that aren’t shown literally.
 
-The math engine and fonts load only when a supported expression is displayed.
+The math engine and fonts load only when a supported expression is displayed or
+searched.
 The source stays readable while they load. If loading fails, readable source
 remains; the usual Control UI chunk-recovery flow may perform a bounded reload.
 

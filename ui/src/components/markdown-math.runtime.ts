@@ -134,6 +134,31 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
   return sanitizer.sanitize(renderMath(source, displayMode), sanitizeOptions);
 }
 
+export function readMarkdownMathText(fragment: DocumentFragment, displayMode: boolean) {
+  const katex = displayMode
+    ? fragment.firstElementChild?.firstElementChild
+    : fragment.firstElementChild;
+  const mathml = katex?.firstElementChild;
+  if (!mathml?.classList.contains("katex-mathml")) {
+    return undefined;
+  }
+  const walker = document.createTreeWalker(mathml, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let text = "";
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node instanceof Text) {
+      text += node.data;
+    } else if (
+      node instanceof Element &&
+      node.localName === "mspace" &&
+      Number.parseFloat(node.getAttribute("width") ?? "") > 0
+    ) {
+      text += " ";
+    }
+  }
+  return text;
+}
+
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {
   const bracketed = displayMode && literal.startsWith("\\[");
   const open = bracketed ? "\\[" : displayMode ? "$$" : "\\(";
@@ -168,6 +193,7 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   }
   // Only sanitized generated nodes enter the light DOM. Source remains readable
   // when rendering fails.
+  const text = readMarkdownMathText(fragment, displayMode) ?? source;
   element.replaceChildren(fragment);
-  rememberRenderedMarkdownMathSource(element, { source, literal });
+  rememberRenderedMarkdownMathSource(element, { source, literal, text });
 }

@@ -218,6 +218,29 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
   });
 
+  it("finds and highlights a visible phrase across equation markup", async () => {
+    for (const [source, command] of [
+      [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
+      [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
+    ] as const) {
+      const host = mount(source);
+      await typeset(host);
+      const message = { role: "assistant", content: source };
+      for (const query of ["25 ms", "25", command]) {
+        const search = compileTranscriptSearch(query);
+        expect(search.matches!(message), query).toBe(true);
+        expect(search.matches!({ role: "assistant", content: "25 ms" })).toBe(query !== command);
+        expect(
+          search.highlightMatcher!.firstMatch(host)?.range.getBoundingClientRect().width,
+        ).toBeGreaterThan(0);
+      }
+      const phrase = compileTranscriptSearch("25 ms").highlightMatcher!;
+      expect(phrase.firstMatch(host)!.range.toString().replace(/\s/gu, "")).toBe("25ms");
+      expect(phrase.matchBlock(host).nodes).not.toHaveLength(0);
+      host.remove();
+    }
+  });
+
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
     const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {

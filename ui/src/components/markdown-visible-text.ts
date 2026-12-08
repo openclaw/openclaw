@@ -6,6 +6,8 @@ import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.t
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
+import { getLoadedMarkdownMath, loadMarkdownMath } from "./markdown-math-element.ts";
+import { MAX_MATH_EXPRESSIONS } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
@@ -34,6 +36,7 @@ const visibleTexts = new WeakMap<
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     texts: readonly string[];
+    mathReady: boolean;
   }
 >();
 
@@ -41,22 +44,26 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
+  math: [number, Token][],
 ): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees);
+        collectVisibleText(token.children ?? [], parts, trees, math);
         break;
       case "text":
       case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
-      case "math_inline":
         parts.push(token.content);
         break;
+      case "math_inline":
       case "math_block":
-        parts.push(token.content, "\n");
+        if (math.length < MAX_MATH_EXPRESSIONS) {
+          math.push([parts.length, token]);
+        }
+        parts.push(token.content + (token.block ? "\n" : ""));
         break;
       case "code_block":
       case "fence": {
@@ -109,18 +116,22 @@ export function markdownVisibleTexts(
     sourceOwner !== null && typeof sourceOwner === "object" ? sourceOwner : undefined;
   const document = options.mode === "document";
   const assistant = options.assistant === true;
+  const mathRuntime = getLoadedMarkdownMath();
+  const mathReady = mathRuntime !== undefined;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
     cached.assistant === assistant &&
+    cached.mathReady === mathReady &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.texts;
   }
   let raw = markdown;
   let tree: string | undefined;
+  const rendered: string[] = [];
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
@@ -151,13 +162,33 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees);
+      const math: [number, Token][] = [];
+      collectVisibleText(parser.parse(source, environment), parts, trees, math);
       raw = parts.join("");
+      const mathParts = math.length && mathRuntime ? [...parts] : undefined;
+      if (mathParts && mathRuntime) {
+        for (const [index, token] of math) {
+          const displayMode = token.markup !== "\\)";
+          const fragment = mathRuntime.renderMarkdownMath(token.content, displayMode);
+          mathParts[index] =
+            (mathRuntime.readMarkdownMathText(fragment, displayMode) ?? token.content) +
+            (token.block ? "\n" : "");
+        }
+        rendered.push(mathParts.join(""));
+      } else if (math.length && typeof window !== "undefined") {
+        void loadMarkdownMath();
+      }
       if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
+          if (mathParts) {
+            mathParts[index] = text;
+          }
         }
         tree = parts.join("");
+        if (mathParts) {
+          rendered.push(mathParts.join(""));
+        }
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
@@ -167,6 +198,12 @@ export function markdownVisibleTexts(
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
+  for (const text of rendered) {
+    const normalized = text.normalize("NFC");
+    if (!texts.includes(normalized)) {
+      texts.push(normalized);
+    }
+  }
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
@@ -174,6 +211,7 @@ export function markdownVisibleTexts(
       assistant,
       userSkillCommands: options.userSkillCommands,
       texts,
+      mathReady,
     });
   }
   return texts;

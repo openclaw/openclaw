@@ -5,7 +5,7 @@ import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markd
 import { isInsideCode as isInsideSpan } from "../../../packages/markdown-core/src/reasoning-tag-syntax.js";
 
 export const MAX_MATH_SCAN = 4096;
-const MAX_MATH_EXPRESSIONS = 200;
+export const MAX_MATH_EXPRESSIONS = 200;
 export type MarkdownMathBudget = { rendered: number };
 declare module "markdown-it" {
   interface Env {
