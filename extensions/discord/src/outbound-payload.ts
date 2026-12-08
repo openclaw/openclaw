@@ -1,3 +1,4 @@
+import { MessageType } from "discord-api-types/v10";
 import { createReplyToFanout, resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-outbound";
 import {
   attachChannelToResult,
@@ -68,7 +69,20 @@ function resolveDiscordDeliveryOptions(ctx: DiscordOutboundContext) {
 }
 
 async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
-  const nextReplyToId = createReplyToFanout(ctx);
+  const target = resolveDiscordAttachedOutboundTarget(ctx);
+  let replyToId = ctx.replyToId;
+  if (replyToId && target === `channel:${replyToId}`) {
+    const { fetchMessageDiscord } = await loadDiscordSendRuntime();
+    const starter = await fetchMessageDiscord(replyToId, replyToId, {
+      cfg: ctx.cfg,
+      accountId: ctx.accountId ?? undefined,
+      signal: ctx.signal,
+    }).catch(() => undefined);
+    if (starter?.type === MessageType.ThreadStarterMessage) {
+      replyToId = undefined;
+    }
+  }
+  const nextReplyToId = createReplyToFanout({ ...ctx, replyToId });
   const resolveReply = () =>
     resolveDiscordReplyReference({
       replyToId: nextReplyToId(),
@@ -100,7 +114,7 @@ async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
     onDeliveryResult: delivery.onDeliveryResult,
   });
   return {
-    target: resolveDiscordAttachedOutboundTarget(ctx),
+    target,
     resolveReply,
     options,
     mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({

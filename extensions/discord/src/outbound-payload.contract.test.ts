@@ -1,4 +1,4 @@
-import { ChannelType } from "discord-api-types/v10";
+import { ChannelType, MessageType } from "discord-api-types/v10";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordError } from "./internal/rest-errors.js";
@@ -27,6 +27,68 @@ it("plain text delegates to sendText", async () => {
   });
   expect(sendDiscord).toHaveBeenCalledExactlyOnceWith("channel:123456", "hello", expect.anything());
   expect(result.channel).toBe("discord");
+});
+
+describe("Discord starter reply delivery", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      name: "system starter",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "789",
+      quoted: false,
+    },
+    { name: "forum starter", type: MessageType.Default, replyToId: "789", quoted: true },
+    {
+      name: "existing message",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "456",
+      quoted: true,
+    },
+  ])("delivers an answer targeting a $name", async ({ type, replyToId, quoted }) => {
+    const stored: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET") {
+        return Response.json(
+          url.pathname.endsWith("/messages/789")
+            ? { id: "789", channel_id: "789", type }
+            : { id: "789", type: ChannelType.PublicThread },
+        );
+      }
+      const body = JSON.parse(await request.text());
+      if (
+        type === MessageType.ThreadStarterMessage &&
+        body.message_reference?.message_id === "789"
+      ) {
+        return Response.json(
+          { code: 50035, message: "Cannot reply to a system message" },
+          { status: 400 },
+        );
+      }
+      stored.push(body);
+      return Response.json({ id: "790", channel_id: "789" });
+    });
+
+    const result = await sendPayload({
+      cfg: { channels: { discord: { token: "discord-starter-fixture" } } },
+      to: "channel:parent",
+      threadId: "789",
+      replyToId,
+      replyToIdSource: "explicit",
+      text: "",
+      payload: { text: "queued answer" },
+    });
+
+    expect(result.messageId).toBe("790");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.content).toBe("queued answer");
+    expect(stored[0]?.message_reference).toEqual(
+      quoted ? { message_id: replyToId, fail_if_not_exists: false } : undefined,
+    );
+  });
 });
 
 describe("Discord forum outbound payload ownership", () => {
