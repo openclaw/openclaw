@@ -43,7 +43,9 @@ function claudeNativeReply(
         cliSessionId,
         externalId,
         ...(typeof message?.id === "string" && { messageId: message.id }),
-        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
+        ...(Number.isFinite(recordedAt)
+          ? { timestamp: recordedAt }
+          : { timestamp: Date.now(), timestampFromReceipt: true as const }),
       }
     : undefined;
 }

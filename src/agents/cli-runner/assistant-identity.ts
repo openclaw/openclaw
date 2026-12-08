@@ -111,6 +111,17 @@ export function resolveCliAssistantRows(params: {
       : !params.sourceReplyWasDelivered && !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
+  const rows =
+    terminal &&
+    params.deliveryText &&
+    output.preToolText?.length &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    !output.yielded
+      ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
+      : replies;
+  const tools = output.nativeToolTimes;
+  let toolIndex = 0;
   return {
     // Dispatch owns source-reply transcript mirrors and their idempotency keys.
     text: params.sourceReplyWasDelivered
@@ -120,14 +131,19 @@ export function resolveCliAssistantRows(params: {
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
-    nativeReplies:
-      terminal &&
-      params.deliveryText &&
-      output.preToolText?.length &&
-      !params.sourceReplyWasDelivered &&
-      !output.terminalInterruption &&
-      !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
-        : replies,
+    nativeReplies: tools?.length
+      ? rows.map((row) => {
+          if (!("offset" in row) && !row.timestampFromReceipt) {
+            return row;
+          }
+          while (toolIndex < tools.length && tools[toolIndex]!.line <= row.line) {
+            toolIndex++;
+          }
+          const next = tools[toolIndex];
+          return next && row.timestamp > next.timestamp
+            ? { ...row, timestamp: next.timestamp }
+            : row;
+        })
+      : rows,
   };
 }

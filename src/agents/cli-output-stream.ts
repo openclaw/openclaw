@@ -1,3 +1,4 @@
+import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -70,6 +71,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentMessageStart = 0;
   let visibleSegment: Omit<CliPreToolText, "text"> | undefined;
   const preToolText: CliPreToolText[] = [];
+  const nativeToolTimes: NonNullable<CliOutput["nativeToolTimes"]> = [];
   let segmentStart = 0;
   // Streamed text from this offset on is still a candidate to outrank the
   // result envelope; every non-tool boundary or interim result restarts it.
@@ -399,6 +401,23 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (messageId && currentClaudeMessageId && messageId !== currentClaudeMessageId) {
           beginClaudeMessage(messageId);
         }
+        if (
+          params.onNativeReply &&
+          typeof parsed.timestamp === "string" &&
+          Array.isArray(parsed.message.content) &&
+          parsed.message.content.some(
+            (block: unknown) =>
+              isRecord(block) &&
+              isClaudeToolUseBlockType(block.type) &&
+              typeof block.id === "string" &&
+              !toolTracker.startedTools.get(block.id)?.nativeAssistantId,
+          )
+        ) {
+          const timestamp = parseDateStringTimestampMs(parsed.timestamp);
+          if (timestamp !== undefined) {
+            nativeToolTimes.push({ line: rawLines, timestamp });
+          }
+        }
         // A first snapshot can name the message whose deltas have already arrived.
         currentClaudeMessageId ??= messageId;
       }
@@ -551,6 +570,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...result,
         text,
         ...(accepted.length && { preToolText: accepted }),
+        ...(nativeToolTimes.length && { nativeToolTimes }),
         ...((textParts.length > 1 ||
           output?.textParts ||
           parsed.openclaw_interim_result === true) &&

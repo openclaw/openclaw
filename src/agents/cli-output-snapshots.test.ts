@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { CliNativeReply } from "./cli-output-contracts.js";
 import {
   createClaudeParser,
   claudeStopHookFeedback,
@@ -6,6 +7,7 @@ import {
   claudeTextDelta,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 
 function claudePartialSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content, stop_reason: null } };
@@ -55,6 +57,7 @@ describe("Claude CLI assistant snapshots", () => {
         text: "Hello",
         sourceText: "Hello ",
         line: 2,
+        timestampFromReceipt: true,
         cliSessionId: "native",
         externalId: "a-1",
         messageId: "msg-1",
@@ -180,22 +183,35 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Done.");
   });
 
-  it("preserves tool-split snapshots when commentary is disabled", () => {
+  it.each([true, false])("preserves buffered tool order with a native text record: %s", (saved) => {
+    const replies: CliNativeReply[] = [];
+    const timestamp = new Date(Date.now() - 60_000).toISOString();
     const boundaries: Array<true | undefined> = [];
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
       onToolUseStart: (tool) => boundaries.push(tool.followsAssistantText),
       onAssistantDelta: ({ text, delta }) => deltas.push({ text, delta }),
     });
 
     parser.push(
       joinJsonlFrames(
-        claudePartialSnapshot("msg-before-tool", [{ type: "text", text: "Inspecting now." }]),
-        claudePartialSnapshot("msg-before-tool", [
-          { type: "text", text: "Inspecting now." },
-          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
-        ]),
-        claudePartialSnapshot("msg-after-tool", [{ type: "text", text: "Done." }]),
+        { type: "system", subtype: "init", session_id: "native" },
+        {
+          ...claudePartialSnapshot("msg-before-tool", [{ type: "text", text: "Inspecting now." }]),
+          ...(saved && { uuid: "before" }),
+        },
+        {
+          ...claudePartialSnapshot("msg-before-tool", [
+            { type: "text", text: "Inspecting now." },
+            { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+          ]),
+          timestamp,
+        },
+        {
+          ...claudePartialSnapshot("msg-after-tool", [{ type: "text", text: "Done." }]),
+          uuid: "answer",
+        },
         { type: "result", subtype: "success", result: "Done." },
       ),
     );
@@ -206,7 +222,19 @@ describe("Claude CLI assistant snapshots", () => {
       { text: "Inspecting now.\n\nDone.", delta: "\n\nDone." },
     ]);
     expect(boundaries).toEqual([true]);
-    expect(parser.getOutput()?.text).toBe("Inspecting now.\n\nDone.");
+    const output = parser.getOutput()!;
+    expect(output.text).toBe("Inspecting now.\n\nDone.");
+    const rows = resolveCliAssistantRows({
+      output,
+      deliveryText: output.text,
+      finalMessageText: "Done.",
+      cliSessionId: "native",
+      nativeReplies: replies,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies.find((row) => row.text === "Inspecting now.")?.timestamp).toBe(
+      Date.parse(timestamp),
+    );
   });
 
   it("does not bind text after a tool in a mixed native snapshot", () => {

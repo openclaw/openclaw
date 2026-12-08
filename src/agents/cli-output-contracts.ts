@@ -41,6 +41,7 @@ export type CliNativeReply = {
   externalId: string;
   /** When Claude recorded it, so the canonical copy keeps its native position. */
   timestamp: number;
+  timestampFromReceipt?: true;
 };
 
 export type CliPreToolText = Pick<CliNativeReply, "line" | "messageId" | "text" | "timestamp"> & {
@@ -52,6 +53,7 @@ export type CliPreToolText = Pick<CliNativeReply, "line" | "messageId" | "text" 
 export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
+  nativeToolTimes?: Array<{ line: number; timestamp: number }>;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
   /** Indexes of held `textParts` whose own final message was a visible answer. */
