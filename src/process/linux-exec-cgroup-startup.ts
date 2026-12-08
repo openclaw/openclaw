@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
 import { resolveExecIoDevices } from "./linux-exec-cgroup-device.js";
 import {
   prepareAgentExecCgroupScope,
@@ -71,27 +72,34 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   });
 }
 
-/** Keep working delegated IO in its original service envelope; memory uses the sampler. */
-function initializeDelegatedExecIo(root: string, limits: string[]): string {
+/** Keep available controllers in the service envelope; memory uses the sampler. */
+function initializeDelegatedExecCgroup(
+  root: string,
+  controllers: string[],
+  limits: string[],
+): string {
   const leaf = path.join(root, "agent-exec");
   if (readOptional(path.join(leaf, "cgroup.procs"))) {
-    return "Existing commands retain their shared exec IO policy; memory protection uses the shared sampler.";
+    return "Existing commands retain their shared exec cgroup policy; memory protection uses the shared sampler.";
   }
-  if (!limits.length) {
-    throw new Error("the state-device IO budget is unavailable");
-  }
-  fs.writeFileSync(path.join(root, "cgroup.subtree_control"), "+cpu +io +memory");
+  const subtree = controllers.map((controller) => `+${controller}`).join(" ");
+  fs.writeFileSync(path.join(root, "cgroup.subtree_control"), subtree);
   fs.mkdirSync(leaf, { recursive: true });
-  fs.writeFileSync(path.join(leaf, "memory.high"), "max");
-  // Publish the low CPU weight last, after the entire IO hierarchy is ready.
+  if (controllers.includes("memory")) {
+    fs.writeFileSync(path.join(leaf, "memory.high"), "max");
+  }
+  // Publish the low CPU weight last, after every available controller is ready.
   fs.writeFileSync(path.join(leaf, "cpu.weight"), "100");
   for (const line of limits) {
     fs.writeFileSync(path.join(leaf, "io.max"), line);
   }
-  fs.writeFileSync(path.join(leaf, "cgroup.subtree_control"), "+cpu +io +memory");
+  fs.writeFileSync(path.join(leaf, "cgroup.subtree_control"), subtree);
   prepareAgentExecCgroupScope(leaf);
   fs.writeFileSync(path.join(leaf, "cpu.weight"), "10");
-  return `Agent exec IO isolation active: cpu.weight=10; io.max: ${limits.join("; ")}. Each session shares half the aggregate IO ceiling. Memory protection uses the shared sampler.`;
+  const io = limits.length
+    ? `io.max: ${limits.join("; ")}. Each session shares half the aggregate IO ceiling.`
+    : "IO controller unavailable; disk IO is not capped.";
+  return `Agent exec isolation active: cpu.weight=10; ${io} Memory protection uses the shared sampler.`;
 }
 
 /** One startup owner lifts the old throttle and retains delegated IO isolation. */
@@ -126,6 +134,10 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
     if (!root || path.basename(relative ?? "") !== "gateway") {
       throw new Error("requires Delegate=yes and DelegateSubgroup=gateway (systemd 254+)");
     }
+    const available = readOptional(path.join(root, "cgroup.controllers")).split(/\s+/u);
+    const controllers = EXEC_CGROUP_CONTROLLERS.filter((controller) =>
+      available.includes(controller),
+    );
     const leaf = path.join(root, "agent-exec");
     try {
       fs.accessSync(leaf, fs.constants.W_OK | fs.constants.X_OK);
@@ -143,8 +155,8 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
     }
     let limits: string[];
     try {
-      limits = resolveIoLimits(stateDir, root);
-      if (!limits.length) {
+      limits = controllers.includes("io") ? resolveIoLimits(stateDir, root) : [];
+      if (controllers.includes("io") && !limits.length) {
         throw new Error("the state-device IO budget is unavailable");
       }
     } catch (error) {
@@ -153,7 +165,7 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
       }
       return `Agent exec IO isolation active: retaining existing aggregate and session IO policies because refresh is unavailable (${String(error)}). Memory protection uses the shared sampler.${throttleFailure}`;
     }
-    return `${initializeDelegatedExecIo(root, limits)}${throttleFailure}`;
+    return `${initializeDelegatedExecCgroup(root, controllers, limits)}${throttleFailure}`;
   } catch (error) {
     return `Agent exec isolation unavailable: ${String(error)}. Continuing with shared sampled memory protection. Check Gateway service delegation with openclaw doctor.${throttleFailure}`;
   }
