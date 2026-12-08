@@ -5,6 +5,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  isProfileInCooldown,
   resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
@@ -52,7 +53,12 @@ export async function saveModelProviderApiKey(params: {
   agentId: string;
   agentDir: string;
   assertCurrent?: () => void;
-}): Promise<{ profileId: string; warning?: string; modelAccess?: string }> {
+}): Promise<{
+  profileId: string;
+  warning?: string;
+  billingRouteWarnings?: string[];
+  modelAccess?: string;
+}> {
   const provider = normalizeManualAuthProvider(params.provider);
   const key = normalizeSecretInput(params.apiKey);
   registerSecretValueForRedaction(key);
@@ -167,10 +173,15 @@ export async function saveModelProviderApiKey(params: {
       }
     }
   };
-  const previousRoutes = store.profiles[profileId]
-    ? undefined
-    : await captureBillingRoutesBeforeCredentialWrite(config);
-  let addedKey = false;
+  // A new key, or a re-saved key whose failure window the save clears, can take over routes
+  // from a profile listed after it. A healthy re-save keeps its routes, so skip that comparison.
+  const keyExists = store.profiles[profileId] !== undefined;
+  const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
+  const previousRoutes =
+    !keyExists || reactivatesKey
+      ? await captureBillingRoutesBeforeCredentialWrite(config)
+      : undefined;
+  let changedEligibility = false;
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
@@ -181,14 +192,15 @@ export async function saveModelProviderApiKey(params: {
       resetFailureState: true,
       validateCurrentCredential: (existing) => {
         validateReplacement(existing);
-        addedKey = existing === undefined;
+        changedEligibility = existing === undefined || reactivatesKey;
       },
       assertCurrent: params.assertCurrent,
     });
   });
   // A key can activate an existing explicit order before any config write.
-  const warnings =
-    addedKey && previousRoutes
+  // Routes are compared only from the pre-write map, so an empty map cannot report a change.
+  const billingRouteWarnings =
+    changedEligibility && previousRoutes && previousRoutes.size > 0
       ? await reportCommittedBillingRouteChanges({
           before: config,
           after: config,
@@ -250,14 +262,15 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    warnings.push(
-      "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them.",
-    );
-  }
+  // `warning` means the provider settings may not be live yet; billing notices travel separately.
+  const warning =
+    configChanged && !(application.claimed && (await application.result) === "applied")
+      ? "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them."
+      : undefined;
   return {
     profileId,
-    ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
+    ...(warning ? { warning } : {}),
+    ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
     ...(modelAccess ? { modelAccess } : {}),
   };
 }
