@@ -185,7 +185,7 @@ function runFocusedValidatorLogProbe(
   skippedHistoricalChild = false,
 ) {
   const { policy, root } = fixturePolicy();
-  const trustedRoot = tempDirs.make("authorized-beta-focused-job-log-");
+  const trustedRoot = join(tempDirs.make("authorized-beta-focused-job-log-"), "scripts");
   const validatorPath = stageValidatorClosure(trustedRoot);
   const artifactPath = join(trustedRoot, "evidence.json");
   const callsPath = join(trustedRoot, "gh-log-calls.jsonl");
@@ -719,11 +719,12 @@ describe("authorized beta focused evidence", () => {
     );
   });
 
-  it("negotiates a missing reviewed commit and binds its tree, diff, and published projection", () => {
+  it("binds the raw parent, reviewed tree, diff, and published projection in a shallow partial checkout", () => {
     const { policy, root } = fixturePolicy();
     git(root, ["config", "uploadpack.allowFilter", "true"]);
     const clone = join(tempDirs.make("authorized-beta-partial-"), "clone");
-    git(root, ["clone", "--filter=blob:none", pathToFileURL(root).href, clone]);
+    git(root, ["clone", "--depth=1", "--filter=blob:none", pathToFileURL(root).href, clone]);
+    expect(git(clone, ["rev-list", "--count", "HEAD"])).toBe("1");
     policy.reviewedHeadSha = git(root, [
       "commit-tree",
       policy.candidateTreeSha,
@@ -746,6 +747,13 @@ describe("authorized beta focused evidence", () => {
       }
     }
     expect(readFileSync(packets, "utf8")).toMatch(/fetch> have /u);
+    expect(git(clone, ["rev-list", "--count", "HEAD"])).toBe("1");
+    expect(() =>
+      assertAuthorizedBetaFocusedCandidate(
+        { ...policy, baseCandidateSha: policy.reviewedHeadSha },
+        clone,
+      ),
+    ).toThrow("candidate must be the direct child of the frozen base candidate");
     const changedPath = policy.changedPaths[0];
     if (!changedPath) {
       throw new Error("fixture policy must include one changed path");
@@ -916,7 +924,7 @@ describe("authorized beta focused evidence", () => {
       repositoryRoot: releaseRoot,
       validatorPath: staged.fixtureValidatorPath,
     });
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     expect(existsSync(staged.markerPath)).toBe(true);
     expect(git(releaseRoot, ["rev-parse", "HEAD"])).toBe(releaseSha);
     expect(git(releaseRoot, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
