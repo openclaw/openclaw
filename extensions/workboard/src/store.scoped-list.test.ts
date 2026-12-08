@@ -429,12 +429,21 @@ describe("Workboard board-scoped SQLite hydration", () => {
   });
 
   test("filters and limits workboard_list rows before card hydration", async () => {
-    const { store } = setup();
+    const { store, dbPath } = setup();
     const selected = await store.create({
       title: "Selected",
       boardId: "ops",
       status: "ready",
       agentId: "worker",
+      position: 100,
+      metadata: { automation: { tenant: "north" } },
+    });
+    const rankedAhead = await store.create({
+      title: "Higher-ranked but later",
+      boardId: "ops",
+      status: "ready",
+      agentId: "worker",
+      position: 0,
       metadata: { automation: { tenant: "north" } },
     });
     const otherTenant = await store.create({
@@ -445,6 +454,12 @@ describe("Workboard board-scoped SQLite hydration", () => {
       position: 2,
       metadata: { automation: { tenant: "south" } },
     });
+    {
+      using raw = new DatabaseSync(dbPath);
+      const setCreatedAt = raw.prepare("UPDATE workboard_cards SET created_at = ? WHERE id = ?");
+      setCreatedAt.run(1, selected.id);
+      setCreatedAt.run(2, rankedAhead.id);
+    }
     await store.addComment(otherTenant.id, { body: "Do not hydrate this off-page card" });
     for (let index = 0; index < 12; index++) {
       await store.create({
@@ -463,7 +478,7 @@ describe("Workboard board-scoped SQLite hydration", () => {
     );
     let cardRowsRead = 0;
     const cardColumnsRead: string[][] = [];
-    const { value, rowCount } = await captureRead(
+    const { value, ids, rowCount } = await captureRead(
       () =>
         list.execute("workboard-list", {
           boardId: "ops",
@@ -483,9 +498,12 @@ describe("Workboard board-scoped SQLite hydration", () => {
     );
 
     expect(value).toMatchObject({
-      details: { cards: [expect.objectContaining({ id: selected.id, title: "Selected" })] },
+      details: {
+        cards: [expect.objectContaining({ id: rankedAhead.id, title: "Higher-ranked but later" })],
+      },
     });
-    expect(cardRowsRead).toBeLessThanOrEqual(3);
+    expect(ids).toEqual([rankedAhead.id]);
+    expect(cardRowsRead).toBeLessThanOrEqual(4);
     expect(
       cardColumnsRead.some(
         (columns) => columns.includes("automation_json") && !columns.includes("notes"),

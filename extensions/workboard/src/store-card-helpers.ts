@@ -26,9 +26,18 @@ import {
 import type { WorkboardMutationScope } from "./store-inputs.js";
 import { capText, normalizeTimestamp, removeUndefinedMetadataFields } from "./store-normalizers.js";
 
-export function compareCards(left: WorkboardCard, right: WorkboardCard): number {
+export type WorkboardCardSortKey = {
+  status: string;
+  position: number;
+  createdAt: number;
+};
+
+export function compareCards(left: WorkboardCardSortKey, right: WorkboardCardSortKey): number {
   if (left.status !== right.status) {
-    return WORKBOARD_STATUSES.indexOf(left.status) - WORKBOARD_STATUSES.indexOf(right.status);
+    return (
+      WORKBOARD_STATUSES.findIndex((status) => status === left.status) -
+      WORKBOARD_STATUSES.findIndex((status) => status === right.status)
+    );
   }
   if (left.position !== right.position) {
     return left.position - right.position;

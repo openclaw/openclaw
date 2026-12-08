@@ -54,6 +54,7 @@ import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-s
 import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
+import { compareCards } from "./store-card-helpers.js";
 import {
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
@@ -359,12 +360,17 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   private readFilteredListEntries(
     scope: Extract<WorkboardCardReadScope, { kind: "filtered-list" }>,
   ): Array<{ key: string; value: PersistedWorkboardCard }> {
-    const ids: string[] = [];
+    const rankedCandidates: Array<{
+      id: string;
+      status: string;
+      position: number;
+      createdAt: number;
+    }> = [];
     let after: { createdAt: number; id: string } | undefined;
-    while (ids.length < scope.limit) {
+    while (true) {
       const candidateQuery = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
         .selectFrom("workboard_cards")
-        .select(["id", "created_at"])
+        .select(["id", "status", "position", "created_at"])
         .$if(scope.tenant !== undefined, (query) => query.select("automation_json"));
       let query = candidateQuery
         .orderBy("created_at", "asc")
@@ -394,16 +400,22 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         );
       }
       const rows = Array.from(iterateSqliteQuerySync(this.db, query));
+      const pageCandidates: typeof rankedCandidates = [];
       for (const row of rows) {
         if (scope.tenant !== undefined && !this.matchesTenant(row.automation_json, scope.tenant)) {
           continue;
         }
-        ids.push(requiredString(row, "id"));
-        if (ids.length >= scope.limit) {
-          break;
-        }
+        pageCandidates.push({
+          id: requiredString(row, "id"),
+          status: requiredString(row, "status"),
+          position: requiredNumber(row, "position"),
+          createdAt: requiredNumber(row, "created_at"),
+        });
       }
-      if (ids.length >= scope.limit || rows.length < WORKBOARD_LIST_SELECTION_PAGE_SIZE) {
+      rankedCandidates.push(...pageCandidates);
+      rankedCandidates.sort(compareCards);
+      rankedCandidates.length = Math.min(rankedCandidates.length, scope.limit);
+      if (rows.length < WORKBOARD_LIST_SELECTION_PAGE_SIZE) {
         break;
       }
       const last = rows[rows.length - 1];
@@ -415,6 +427,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         id: requiredString(last, "id"),
       };
     }
+    const ids = rankedCandidates.map((candidate) => candidate.id);
     if (ids.length === 0) {
       return [];
     }

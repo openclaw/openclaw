@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawPluginCommandDefinition } from "openclaw/plugin-sdk/core";
 import { describe, expect, it, vi } from "vitest";
@@ -8,7 +9,7 @@ import {
   createSandboxRuntime,
   createWorktreeRuntime,
 } from "./test/interaction-fixtures.js";
-import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
 import { resolveCommandWorkboardWorkspaceAccess } from "./workspace-access.js";
 
 function ownerContext(isCurrent: () => boolean) {
@@ -43,9 +44,9 @@ function workspaceConfig(...agents: string[]) {
 
 function createCommandFixture(
   run = vi.fn().mockResolvedValue({ runId: "run-1" }),
-  options: Parameters<typeof createWorkboardSqliteTestStore>[0] = {},
+  options: Parameters<typeof createWorkboardSqliteTestHarness>[0] = {},
 ) {
-  const store = createWorkboardSqliteTestStore(options);
+  const { store, dbPath } = createWorkboardSqliteTestHarness(options);
   const registerCommand = vi.fn<(definition: OpenClawPluginCommandDefinition) => void>();
   const api = {
     registerCommand,
@@ -70,7 +71,7 @@ function createCommandFixture(
       text: expect.stringContaining(text),
       ...(isError === undefined ? {} : { isError }),
     });
-  return { store, api, command, ready, reply };
+  return { store, dbPath, api, command, ready, reply };
 }
 
 describe("handleWorkboardCommand", () => {
@@ -161,6 +162,25 @@ describe("handleWorkboardCommand", () => {
     await expect(store.get(card.id)).resolves.toMatchObject({ status: "ready" });
     await reply("dispatch", "started=1", { senderIsOwner: true });
     expect(api.runtime.subagent.run).toHaveBeenCalledOnce();
+  });
+
+  it("keeps slash-list cards outside the creation cutoff when they rank first", async () => {
+    const { command, dbPath, ready } = createCommandFixture();
+    const earlier: Array<Awaited<ReturnType<typeof ready>>> = [];
+    for (let index = 0; index < 12; index++) {
+      earlier.push(await ready(`Earlier card ${index}`, { position: index + 1 }));
+    }
+    const rankedFirst = await ready("Later card ranked first", { position: 0 });
+    {
+      using raw = new DatabaseSync(dbPath);
+      const setCreatedAt = raw.prepare("UPDATE workboard_cards SET created_at = ? WHERE id = ?");
+      earlier.forEach((card, index) => setCreatedAt.run(index + 1, card.id));
+      setCreatedAt.run(13, rankedFirst.id);
+    }
+
+    const result = await command("list");
+
+    expect(result.text).toContain("Later card ranked first");
   });
 
   it("shows when an archived card is excluded from dispatch", async () => {
