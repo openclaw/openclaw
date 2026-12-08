@@ -799,8 +799,11 @@ Keep the packaged controller list and add the missing controllers. Run
 available to the running `user@<uid>.service`, but the user manager does not
 enable a newly delegated controller in its own `cgroup.subtree_control` or in
 `app.slice` until it restarts, so new `Delegate=yes` units still start without
-it. A reboot is the verified recovery; `systemctl --user daemon-reexec` may
-also work, but that path is untested. Without isolation, disk-heavy agent
+it. A reboot is the verified recovery. Once the running user manager lists the
+newly delegated controller, `systemctl --user daemon-reexec` followed by a
+Gateway restart also applies it without a reboot (verified on systemd 252, 255,
+and 259; Debian 13 / systemd 257 still needed the reboot). Without isolation,
+disk-heavy agent
 commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the

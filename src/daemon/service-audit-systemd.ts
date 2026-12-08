@@ -52,11 +52,11 @@ type UnitDirective = { section: string; key: string; value: string };
 async function missingExecControllers(
   group: string,
   required: readonly string[] = EXEC_CGROUP_CONTROLLERS,
-) {
+): Promise<string[] | undefined> {
   const file = path.join("/sys/fs/cgroup", group, "cgroup.controllers");
   const contents = await fs.readFile(file, "utf8").catch(() => undefined);
   if (contents === undefined) {
-    return [];
+    return undefined;
   }
   const available = contents.trim().split(/\s+/u);
   return required.filter((controller) => !available.includes(controller));
@@ -323,7 +323,7 @@ export async function auditSystemdUnit(
   const managerUnit = userManager && path.posix.basename(userManager);
   const missing =
     !nodeService && entries?.activestate === "active" && group
-      ? await missingExecControllers(group)
+      ? ((await missingExecControllers(group)) ?? [])
       : [];
   const needsSettings = !hasDelegation || parsed.delegateSubgroup !== "gateway";
   if (!nodeService && (needsSettings || missing.length)) {
@@ -333,8 +333,11 @@ export async function auditSystemdUnit(
       parseSystemdUnit(directives).delegateSubgroup === "gateway";
     // The user manager can enable controllers in its own slices on demand, but
     // a Gateway drop-in cannot request controllers the manager itself lacks.
-    const upstream =
-      missing.length && userManager ? await missingExecControllers(userManager, missing) : [];
+    const managerControllers =
+      missing.length && userManager
+        ? await missingExecControllers(userManager, missing)
+        : undefined;
+    const upstream = managerControllers ?? [];
     const advice = [];
     if (missing.length) {
       advice.push(
@@ -347,7 +350,9 @@ export async function auditSystemdUnit(
       );
     } else if (missing.length && !needsSettings) {
       advice.push(
-        "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
+        managerControllers
+          ? `${managerUnit} lists ${missing.join(", ")}, but the Gateway service does not. Restart the user manager (a reboot or \`systemctl --user daemon-reexec\` works), then restart the Gateway.`
+          : "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
       );
     }
     if (hostUpgrade) {
