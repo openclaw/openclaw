@@ -22,6 +22,7 @@ import {
   createUsageCostTranscriptReader,
   scanUsageCostRollupInWorker,
 } from "./session-cost-usage-worker-refresh.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 vi.mock("node:timers/promises", { spy: true });
@@ -303,6 +304,7 @@ it("lets foreground work cancel a resident page before the worker can take anoth
 });
 
 it("stops reading subsequent transcript pages when its owner cancels", async () => {
+  const custodyBefore = [...captureSqliteDatabaseDescriptorCustodyLocations()];
   const reason = new Error("usage client disconnected");
   const readSequences: number[] = [];
   await expect(
@@ -313,9 +315,11 @@ it("stops reading subsequent transcript pages when its owner cancels", async () 
     }),
   ).rejects.toBe(reason);
   expect(readSequences).toEqual([1, 4]);
+  expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual(custodyBefore);
 });
 
 it("ignores unknown usage across incremental refreshes", async () => {
+  const custodyBefore = [...captureSqliteDatabaseDescriptorCustodyLocations()];
   const before = await scan(initial);
   const interrupted = [...initial, makeRow(9, "aborted", "a", 100, true)];
   const afterAbort = await scan(interrupted, before);
@@ -324,6 +328,7 @@ it("ignores unknown usage across incremental refreshes", async () => {
     await scan([...interrupted, makeRow(12, "completed", "aborted", 4)], afterAbort),
     7,
   );
+  expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual(custodyBefore);
 });
 
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
