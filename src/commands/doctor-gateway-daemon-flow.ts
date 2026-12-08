@@ -320,7 +320,11 @@ export async function maybeRepairGatewayDaemon(params: {
   let loaded = serviceState.loadState.status === "loaded";
   let serviceRuntime = serviceState.runtime;
   const serviceEnv = serviceState.env;
-  if (process.platform === "win32" && (await hasOperatorDisabledGateway(serviceEnv))) {
+  if (
+    process.platform === "win32" &&
+    params.prompter.repairMode.nonInteractive &&
+    (await hasOperatorDisabledGateway(serviceEnv))
+  ) {
     await noteGatewayRuntime(serviceRuntime, serviceEnv);
     return;
   }

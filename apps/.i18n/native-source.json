@@ -3946,6 +3946,7 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.527be2042f5a85e3","source":"Chat"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.7e53220732de3555","source":"Check the original chat before sending again."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.f5dc25c80f7362f4","source":"Checking phone"},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.e7eaeee76840b1ea","source":"Choose the original chat and enter your reply again."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.9196f20752991ce4","source":"Close"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.f81d190c1511e44a","source":"Connecting"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.04629d4a3a7d306a","source":"Connection"},

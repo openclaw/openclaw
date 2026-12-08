@@ -20,10 +20,9 @@ import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
 
-type SessionLineageObservation = {
-  row: GatewaySessionRow;
-  reconcile: SessionCapability["reconcile"];
-};
+type SessionLineageObservation =
+  | { source: "observed"; row: GatewaySessionRow }
+  | { source: "read"; row: GatewaySessionRow; reconcile: SessionCapability["reconcile"] };
 
 export type SidebarChildSessionRead = {
   isCurrent: () => boolean;
@@ -133,7 +132,7 @@ export async function fetchSessionLineage(params: {
           break;
         }
         if (reconcile) {
-          selectedObservation = { row, reconcile };
+          selectedObservation = { source: "read", row, reconcile };
           if (params.publishSelected) {
             row = params.publishSelected(row, reconcile) ?? undefined;
             if (!params.isCurrent()) {
@@ -690,6 +689,10 @@ export function publishActiveSessionLineage(
         return !freshest || (row.updatedAt ?? 0) > (freshest.updatedAt ?? 0) ? row : freshest;
       }, undefined);
   if (selectedRow) {
+    if (lineage.selectedObservation?.source === "observed") {
+      retainActiveSessionRow(owner, selectedRow, previousSelectedRow ?? undefined, inheritRow);
+      return;
+    }
     const reconcile: SessionCapability["reconcile"] =
       lineage.selectedObservation?.reconcile ??
       ((row, defaults, options) =>

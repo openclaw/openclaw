@@ -39,7 +39,6 @@ import {
   toDatabaseOptions,
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
@@ -256,16 +255,6 @@ export function loadTranscriptHeaderSync(scope: SessionTranscriptReadScope): unk
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   return readTranscriptHeaderFromDatabase(database, resolved.sessionId);
-}
-
-/** Loads additive transcript rows after one durable sequence checkpoint. */
-export function loadTranscriptEventRowsAfterSeqSync(
-  scope: SessionTranscriptReadScope,
-  afterSeq: number,
-): SessionTranscriptEventRow[] {
-  const resolved = resolveSqliteTranscriptReadScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  return loadTranscriptEventRowsAfterSeqInDatabase(database, resolved.sessionId, afterSeq);
 }
 
 /** Reads one checkpoint row so incremental consumers can reject transcript rewrites. */
@@ -494,6 +483,35 @@ export function isSqliteTranscriptDigestUnchanged(
 }
 
 /** Reads exact transcript storage rows for guarded doctor rewrites. */
+export function readTranscriptStorageRowsDigest(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  visit?: (row: SqliteTranscriptStorageRow) => void,
+): SqliteTranscriptSnapshotDigest {
+  return readHotSessionTranscriptSnapshot(database, sessionId, "storage rows", () => {
+    const hash = createHash("sha256");
+    let count = 0;
+    let lastSeq: number | null = null;
+    const query = getSessionKysely(database.db)
+      .selectFrom("transcript_events")
+      .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc");
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      const storageRow = {
+        createdAt: sqliteNumber(row.created_at),
+        eventJson: readTranscriptPayload(row),
+        seq: sqliteNumber(row.seq),
+      };
+      hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
+      count++;
+      lastSeq = storageRow.seq;
+      visit?.(storageRow);
+    }
+    return { count, lastSeq, sha256: hash.digest("hex") };
+  });
+}
+
 export function readTranscriptStorageRows(
   database: OpenClawAgentDatabase,
   sessionId: string,

@@ -150,6 +150,12 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
+On macOS, rerunning the installer for the same npm installation or Git checkout
+keeps a manually stopped Gateway idle. If the Gateway was running when the
+rerun began, the installer resumes it using its saved service port and checks
+that it answers before reporting success. An older version’s Doctor can still
+start a stopped Gateway.
+
 <Steps>
   <Step title="Detect OS">
     Supports macOS and Linux (including WSL).

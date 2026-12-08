@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Gateway thủ công",
     "native.android.e79f32b0af7b8ab2": "Các Gateway công khai yêu cầu wss:// hoặc Tailscale Serve. ws:// được phép dùng cho localhost, máy chủ .local, trình giả lập Android và các IP LAN riêng.",
     "native.android.e7e32633960b9a05": "Thô",
+    "native.android.e7eaeee76840b1ea": "Chọn cuộc trò chuyện ban đầu và nhập lại câu trả lời của bạn.",
     "native.android.e811d66091630de4": "Tạm dừng âm thanh",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Danh sách đọc",
