@@ -4,6 +4,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { resolveStaleCronDeliveryError } from "./isolated-agent/delivery-dispatch-policy.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import type { CronEvent } from "./service.js";
