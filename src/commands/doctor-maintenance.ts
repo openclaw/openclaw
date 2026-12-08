@@ -581,6 +581,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
               return { error };
             }
           }
+          return undefined;
         });
         if (refusal) {
           throw refusal.error;
