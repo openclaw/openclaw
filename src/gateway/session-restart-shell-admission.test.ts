@@ -118,7 +118,6 @@ it.each([
     expect(key?.startsWith(pending![0]!.key + "/")).toBe(true);
     await expect(invoke()).rejects.toThrow("already admitted");
     if (callId.length > 1024) {
-      // A different signature with the same prefix must not be treated as a duplicate.
       const siblingId = `${callId.slice(0, -4)}YWJk`;
       const sibling = await shell.execute(siblingId, { command: "printf sibling" });
       expect(sibling.content).toMatchObject([{ text: expect.stringContaining("sibling") }]);

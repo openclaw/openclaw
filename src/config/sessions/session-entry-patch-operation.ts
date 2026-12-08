@@ -306,7 +306,6 @@ export function reduceSessionEntryPatch(
       if (!call.callId) {
         throw new Error("The shell invocation ID cannot be saved; the command was not started.");
       }
-      // Bound the pending row without changing the provider ID in the transcript or receipt.
       const callIdDigest =
         call.callId.length > 1024 ? sha256Base64Url(JSON.stringify(call.callId)) : undefined;
       if (
