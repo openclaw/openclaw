@@ -47,6 +47,32 @@ describe("buildBootstrapContextFiles", () => {
     expect(renderFile({ content }, { maxChars: 1500 })).toBe(content.trimEnd());
   });
 
+  it("omits generated memory promotion markers before budgeting without changing source content", () => {
+    const marker =
+      "<!-- openclaw-memory-promotion:memory:memory/project alpha/2026-01-01.md:1:2 -->";
+    const expected = [
+      "# Memory",
+      "## Promoted From Short-Term Memory (2026-01-01)",
+      "- Keep the release checklist. <!-- project: acme/release -->",
+      "<!-- Human instruction: preserve the checklist. -->",
+      "Example: " + marker,
+      "<!-- openclaw-memory-promotion:unfinished",
+    ].join("\n");
+    const content = marker + "\r\n" + expected + "\n" + marker + "\n";
+    const file = Object.freeze(makeFile({ name: "MEMORY.md", content }));
+    const warn = vi.fn();
+    const options = { maxChars: expected.length, totalMaxChars: expected.length, warn };
+
+    expect(buildBootstrapContextFiles([file], options)[0]?.content).toBe(expected);
+    expect(buildBootstrapContextFiles([file], options)[0]?.content).toBe(expected);
+    expect(buildBootstrapContextFiles([{ ...file, name: "memory.md" }], options)[0]?.content).toBe(
+      expected,
+    );
+    expect(file.content).toBe(content);
+    expect(warn).not.toHaveBeenCalled();
+    expect(renderFile({ name: "AGENTS.md", content })).toBe(content.trimEnd());
+  });
+
   it("skips empty or whitespace-only content", () => {
     expect(buildBootstrapContextFiles([makeFile({ content: "   \n  " })])).toStrictEqual([]);
   });

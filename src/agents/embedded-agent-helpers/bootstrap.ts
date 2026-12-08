@@ -355,7 +355,15 @@ export function buildBootstrapContextFiles(
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
     }
-    const content = file.content ?? "";
+    // Promotion markers belong to persisted memory (including deduplication), not model context.
+    // Strip only the writer's complete marker lines, before truncation can split them.
+    const content =
+      file.name.toLowerCase() === "memory.md"
+        ? (file.content ?? "").replace(
+            /^<!-- openclaw-memory-promotion:[^\r\n<>]+ -->\r?(?:\n|$)/gmu,
+            "",
+          )
+        : (file.content ?? "");
     const contentHash = content.length > fileMaxChars ? sha256Hex(content) : undefined;
     const cacheKey = contentHash && JSON.stringify([file.name, contentHash, fileMaxChars]);
     const cached = cacheKey ? trimmedBootstrapCache.get(cacheKey) : undefined;
