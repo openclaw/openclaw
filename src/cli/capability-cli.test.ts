@@ -1065,16 +1065,27 @@ describe("capability cli", () => {
     },
   );
 
-  it("resolves the configured vision header before describing the image", async () => {
+  it.each([false, true])("resolves the selected vision header (separate: %s)", async (separate) => {
     const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
-    mocks.loadConfig.mockReturnValue({
-      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
-    });
+    const request = { headers: { Authorization: ref } };
+    const image = {
+      baseUrl: "https://default.example",
+      request: separate
+        ? { headers: { Authorization: { ...ref, id: "UNUSED_VISION_HEADER" } } }
+        : request,
+    };
+    const model = {
+      provider: "ollama",
+      model: "vision",
+      capabilities: ["image"],
+      ...(separate && { baseUrl: "https://selected.example", request }),
+    };
+    mocks.loadConfig.mockReturnValue({ tools: { media: { image, models: [model] } } });
     const { resolveCommandConfigWithSecrets } = await vi.importActual<
       typeof import("./command-config-resolution.js")
     >("./command-config-resolution.js");
     const resolver = await import("./command-config-resolution.js");
-    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementation((params) =>
       resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
     );
     const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
@@ -1082,6 +1093,7 @@ describe("capability cli", () => {
       await import("../logging/secret-redaction-registry.js");
     const previous = captureSecretRedactionRegistrySnapshot();
     vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
+    vi.stubEnv("UNUSED_VISION_HEADER", undefined);
     try {
       await runCapability(
         "image",
@@ -1092,9 +1104,19 @@ describe("capability cli", () => {
         "ollama/vision",
         "--json",
       );
+      const call = firstImageDescribeWithModelCall();
+      const media = call?.cfg.tools?.media;
+      const { resolveImageRequestEndpoint } = await import("../media-understanding/resolve.js");
       expect(
-        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
-      ).toBe("Bearer fixture-vision-header");
+        await resolveImageRequestEndpoint(
+          media?.image,
+          media?.models?.[0],
+          call?.resolveModelRequest,
+        ),
+      ).toEqual({
+        baseUrl: model.baseUrl ?? image.baseUrl,
+        headers: { Authorization: "Bearer fixture-vision-header" },
+      });
       expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
     } finally {
       installSecretRedactionRegistrySnapshot(previous);
