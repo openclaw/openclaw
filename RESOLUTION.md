@@ -841,3 +841,13 @@ while the fork assertion expected `failed`. This commit pins `interrupted`
 without a production override. The full launch-dispatch custody file passed
 5/5, including the sibling whose start did not land and still reports `failed`.
 The focused logs are `/tmp/j13a2-t14-{red,green}.log` on this host.
+
+### Channel completion without a visible final
+
+The completion contract keeps the observable `delivered:false` and
+`path:direct` gate, with no fork reason restored. On `6b45f59fcc` the
+reworded-placeholder row was RED because upstream no longer emitted
+`visible_reply_missing`; the returned reason was absent. This commit removes
+the obsolete reason and error assertions. The full completion-contract file
+passed 6/6, including the visible-final sibling. Logs:
+`/tmp/j13a2-completion-{red,green}.log`.
