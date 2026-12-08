@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { removeCanonicalValidationFromHistoricalAgentFixture } from "./openclaw-agent-db.test-support.js";
+import { sessionRecipientAuthoritySchemaSql } from "./openclaw-agent-recipient-authority-schema.js";
 import { LEGACY_PARTICIPANTS_SCHEMA } from "./openclaw-agent-schema-history.js";
-import { restoreEmptyV21StorageForHistoricalFixture } from "./openclaw-agent-schema-v21.test-support.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 
 type RecipientAuthorityV18FixtureLineage = "covenant" | "upstream";
 
@@ -43,13 +43,10 @@ export function stageRecipientAuthorityV18Fixture(
     params;
   const originalValidEntryJson = readSessionEntryJson(database, validSessionKey);
   const originalMalformedEntryJson = readSessionEntryJson(database, malformedSessionKey);
-  // A physical v18 file predates the compact v22+ storage and canonical-validation tables.
-  restoreEmptyV21StorageForHistoricalFixture(database);
-  removeCanonicalValidationFromHistoricalAgentFixture(database);
-
   if (lineage === "covenant") {
     database.exec("DROP TABLE session_participants;");
     database.exec(LEGACY_PARTICIPANTS_SCHEMA);
+    database.exec(sessionRecipientAuthoritySchemaSql(OPENCLAW_AGENT_SCHEMA_SQL));
     database
       .prepare(
         `INSERT INTO session_participants (
@@ -96,13 +93,7 @@ export function stageRecipientAuthorityV18Fixture(
     database
       .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key IN (?, ?)")
       .run(validSessionKey, malformedSessionKey);
-    database.exec("DROP TABLE session_recipient_authority;");
   }
-
-  database.exec(`
-    PRAGMA user_version = 18;
-    UPDATE schema_meta SET schema_version = 18 WHERE meta_key = 'primary';
-  `);
   return {
     expectedEpoch: lineage === "covenant" ? retainedEpoch : importedEpoch,
     originalMalformedEntryJson,
