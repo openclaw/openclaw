@@ -32,6 +32,7 @@ import {
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
+import { requestActiveCronJobCancellation } from "../../cron/active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
@@ -43,10 +44,12 @@ import {
 import { CronService } from "../../cron/service.js";
 import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { stop as stopCron } from "../../cron/service/ops-lifecycle.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { onTimer } from "../../cron/service/timer.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
-import { claimCronRunReceiptForTest } from "../../cron/store/run-receipt-store.test-support.js";
+import { inspectActiveCronRunReceipt } from "../../cron/store/run-receipt-store.test-support.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
 import {
@@ -55,12 +58,17 @@ import {
 } from "../../gateway/openclaw-id/tunnel-principal.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
-import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
+import {
+  admitGatewayCronOccurrence,
+  runGatewayCronSessionEvent,
+} from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
+  enqueueAutomationSystemEvent,
+  enqueueSystemEvent,
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
   resetSystemEventsForTest,
@@ -76,7 +84,6 @@ import { captureSessionControllerStop } from "../../sessions/session-controller.
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
@@ -225,68 +232,151 @@ it("keeps a stopped event input in preparation through committed staging", ({
     }
   }));
 
-it("keeps the occurrence receipt on the announcing tick, not other input to its conversation", async ({
-  signal,
-  onTestFinished,
-}) =>
-  runEventFixture("announcing-tick-receipt", onTestFinished, async (state) => {
-    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
-    const scope = { agentId: "main", sessionKey: "agent:main:receipt-check" };
-    const sessionId = "receipt-check";
-    await replaceSessionEntry(scope, {
-      sessionId,
-      lifecycleRevision: "original",
-      delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
-      updatedAt: Date.now(),
-    });
-    const job = {
-      ...makeCronJob({
-        agentId: scope.agentId,
-        sessionTarget: `session:${scope.sessionKey}`,
-        delivery: { mode: "announce" },
-        payload: { kind: "agentTurn", message: request },
-      }),
-      sourceConversation: { ...scope, sessionId, lifecycleRevision: "original" },
-    };
-    const storePath = path.join(state.stateDir, "cron.json");
-    await writeCronStoreSnapshot({ storePath, jobs: [job] });
-    const handle = claimCronRunReceiptForTest(storePath, job, Date.now());
-    const seen: (string | undefined)[] = [];
-    model.mockReset().mockImplementation(async (params) => {
-      await admitModelTurn(params);
-      const authority = lookupCronRunExecSource(params.runId)?.standingGrantAuthority;
-      authority?.assertCurrent();
-      seen.push(authority?.handle.receiptId);
-      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
-    });
-    const tick = await runCronSessionTurn({
-      ...TEST_SCHEDULED_TURN,
-      ...scope,
-      cfg,
-      job,
-      text: request,
-      abortSignal: signal,
-      deliveryAttemptFence: {
-        beforeAttempt: async () => {},
-        assertCurrent() {},
-        standingGrantAuthority: {
-          handle,
-          context: captureOpenClawStateWorkerContext(),
-          assertCurrent() {},
+it.for([
+  ["announce", "ordinary"],
+  ["none", "revoke"],
+  ["unresolved", "revoke"],
+  ["announce", "revoke"],
+  ["announce", "rotate"],
+  ["announce", "notice"],
+  ["none", "hook"],
+] as const)(
+  "occurrence receipt: %s delivery, %s input or change",
+  async ([mode, scenario], { signal, onTestFinished }) =>
+    runEventFixture("scheduled-occurrence-receipt", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:receipt-check" };
+      const sessionId = "receipt-check";
+      const conversation = { ...scope, sessionId, lifecycleRevision: "original" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        lifecycleRevision: conversation.lifecycleRevision,
+        delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+        updatedAt: Date.now(),
+      });
+      const storePath = path.join(state.stateDir, "cron.json");
+      const now = Date.now();
+      const job = {
+        ...makeCronJob({
+          agentId: scope.agentId,
+          sessionTarget: `session:${scope.sessionKey}`,
+          delivery:
+            mode === "unresolved"
+              ? { mode: "announce", channel: "missing-channel", to: "recipient" }
+              : { mode },
+          payload: {
+            kind: "agentTurn",
+            message: request,
+            ...(scenario === "hook" && { externalContentSource: "webhook" }),
+          },
+          state: { nextRunAtMs: now },
+        }),
+        sourceConversation: conversation,
+      };
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const cron = createCronRegressionState({
+        storePath,
+        defaultAgentId: scope.agentId,
+        nowMs: () => now,
+        admitScheduledOccurrence: ({ job: scheduledJob }) =>
+          admitGatewayCronOccurrence(scheduledJob, () => ({ agentId: scope.agentId, cfg })),
+        runSessionEvent: (options) =>
+          runCronSessionTurn({ ...options, ...scope, cfg, cronStorePath: storePath }),
+        runIsolatedAgentJob: async () => {
+          throw new Error("Expected the scheduled conversation route");
         },
-      },
-    });
-    expect(tick, tick.error).toMatchObject({ status: "ok", executionStarted: true });
-    const other = enqueueSessionEventForHost(request, {
-      ...scope,
-      source: "session",
-      deliver: false,
-      abortSignal: signal,
-      expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
-    });
-    await expect(withinTest(other.settled, signal)).resolves.toMatchObject({ status: "completed" });
-    expect(seen).toEqual([handle.receiptId, undefined]);
-  }));
+      });
+      const queueKey = resolveSystemEventQueueKey(scope.sessionKey, scope.agentId);
+      const passive = "A passive notice for another turn.";
+      enqueueSystemEvent(passive, { sessionKey: queueKey });
+      const attached = "The job's deferred notice.";
+      if (scenario === "notice") {
+        enqueueAutomationSystemEvent(
+          attached,
+          { sessionKey: queueKey },
+          { jobId: job.id, assertCurrent() {} },
+        );
+      }
+      const entered = createDeferred<{ runId: string; prompt: string }>();
+      const release = createDeferred();
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        entered.resolve({
+          runId: expectDefined(params.runId, "scheduled run id"),
+          prompt: params.prompt,
+        });
+        await withinTest(release.promise, signal);
+        return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+      });
+      const tick = onTimer(cron);
+      try {
+        const { runId, prompt } = await withinTest(
+          awaitGateBeforeSettlement(entered.promise, tick, "tick ended before model admission"),
+          signal,
+        );
+        expect(prompt).not.toContain(passive);
+        expect(peekSystemEventEntries(queueKey).map((entry) => entry.text)).toContain(passive);
+        const source = expectDefined(lookupCronRunExecSource(runId), "registered scheduler run");
+        if (scenario === "notice" || scenario === "hook") {
+          if (scenario === "notice") {
+            expect(prompt).toContain(attached);
+          }
+          expect(source.standingGrantAuthority?.handle.receiptId).toBeUndefined();
+        } else {
+          const authority = expectDefined(
+            source.standingGrantAuthority,
+            "scheduled occurrence receipt",
+          );
+          const current = expectDefined(
+            inspectActiveCronRunReceipt({ storePath, jobId: job.id }),
+            "scheduler receipt",
+          );
+          expect(authority.handle.receiptId).toBe(current.receiptId);
+          authority.assertCurrent();
+          if (scenario === "revoke") {
+            requestActiveCronJobCancellation(job.id, "Scheduled occurrence cancelled");
+            expect(() => authority.assertCurrent()).toThrow();
+          } else if (scenario === "rotate") {
+            await replaceSessionEntry(scope, {
+              sessionId: "replacement-session",
+              lifecycleRevision: "replacement",
+              updatedAt: Date.now(),
+            });
+            expect(() => authority.assertCurrent()).toThrow();
+          }
+        }
+      } finally {
+        release.resolve();
+        try {
+          await tick;
+        } finally {
+          stopCron(cron);
+          await cron.schedulerDrain;
+          await cron.deps.scheduler.stop();
+        }
+      }
+      if (scenario === "ordinary") {
+        let separateSource: ReturnType<typeof lookupCronRunExecSource>;
+        model.mockReset().mockImplementation(async (params) => {
+          await admitModelTurn(params);
+          separateSource = lookupCronRunExecSource(params.runId);
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const other = enqueueSessionEventForHost(request, {
+          ...scope,
+          source: "session",
+          deliver: false,
+          abortSignal: signal,
+          expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+        });
+        await expect(withinTest(other.settled, signal)).resolves.toMatchObject({
+          status: "completed",
+        });
+        expect(model).toHaveBeenCalledOnce();
+        expect(separateSource).toBeUndefined();
+      }
+    }),
+);
 
 it.for(["resume", "cancel", "membership removal"] as const)(
   "lets a conversational turn pass a parked automation before %s",

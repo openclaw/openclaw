@@ -249,6 +249,11 @@ export async function runCronSessionTurn(
       scheduledAutomation: {
         job,
         occurrence: params.occurrence,
+        ...(standingGrant &&
+          !externalSource &&
+          notices.events.length === 0 && {
+            standingGrantEligible: true,
+          }),
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,
         admissionSource: params.admissionSource,
@@ -285,13 +290,15 @@ export async function runCronSessionTurn(
         deliveryAttemptFence:
           requestedChat && (route || conversationDelivery)
             ? {
-                standingGrantAuthority: standingGrant && {
-                  ...standingGrant,
-                  assertCurrent: () => {
-                    standingGrant.assertCurrent();
-                    assertDeliveryCurrent();
+                ...(standingGrant && {
+                  standingGrantAuthority: {
+                    ...standingGrant,
+                    assertCurrent: () => {
+                      standingGrant.assertCurrent();
+                      assertDeliveryCurrent();
+                    },
                   },
-                },
+                }),
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
                 beforeAttempt: beforeDeliver,
                 assertCurrent: () => {
