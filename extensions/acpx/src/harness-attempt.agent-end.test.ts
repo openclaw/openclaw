@@ -133,7 +133,10 @@ function makeInput(overrides: Record<string, unknown> = {}): AgentHarnessAttempt
 function makeRuntime(): CompleteAcpRuntime {
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native-session-1" })),
-    getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId: "test-model" },
+      details: { supportsImagePrompts: true },
+    })),
     setModel: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
   } as unknown as CompleteAcpRuntime;
@@ -291,7 +294,10 @@ it("sends only the screenshots a native session has missed", async () => {
     prepareBoundedSeed: async () => [historical],
     prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
-      return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
+      return {
+        text: "Saved attachment note",
+        images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }],
+      };
     },
   };
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
@@ -305,15 +311,7 @@ it("sends only the screenshots a native session has missed", async () => {
   ]);
   expect(first.turn.text).toContain("Earlier screenshot");
 
-  vi.mocked(runtime.getStatus).mockResolvedValue({
-    models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
-    lastRequestId: "previous-user:acp:completed",
-  });
-  const missed: AgentMessage = {
-    role: "user",
-    content: "Screenshot for another model",
-    timestamp: 2,
-  };
+  const missed = { ...historical, content: "Screenshot for another model", timestamp: 2 };
   sessionMock.openModelContext.mockResolvedValue({
     getBranch: () => [
       { type: "message", id: "previous-user", message: historical },
@@ -321,15 +319,24 @@ it("sends only the screenshots a native session has missed", async () => {
     ],
     buildSessionContext: () => ({ messages: [historical, missed] }),
   });
-  await runAttempt(
-    { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
-    runtime,
-  );
-  const continuation = streamMock.consume.mock.calls[1]?.[0];
-  assert(continuation, "The continuation must reach the ACP boundary");
-  expect(continuation.turn.attachments).toEqual([
-    { data: "saved-image-2", mediaType: "image/png" },
-  ]);
+  for (const supportsImagePrompts of [true, false]) {
+    vi.mocked(runtime.getStatus).mockResolvedValue({
+      models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+      lastRequestId: "previous-user:acp:completed",
+      details: { supportsImagePrompts },
+    });
+    streamMock.consume.mockClear();
+    await runAttempt(
+      { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
+      runtime,
+    );
+    const continuation = streamMock.consume.mock.lastCall?.[0];
+    assert(continuation, "The continuation must reach the ACP boundary");
+    expect(continuation.turn.text).toContain("Saved attachment note");
+    expect(continuation.turn.attachments).toEqual(
+      supportsImagePrompts ? [{ data: "saved-image-2", mediaType: "image/png" }] : undefined,
+    );
+  }
 });
 
 it("bounds restored attachments together without a host-bounded seed", async () => {

@@ -323,9 +323,10 @@ export async function runAcpHarnessAttempt(params: {
           maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
         });
         const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
+        const mediaImages = status.details?.supportsImagePrompts === true ? media.images : [];
         const size =
           (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
-          media.images.reduce(
+          mediaImages.reduce(
             (sum, image) =>
               sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
             0,
@@ -336,7 +337,7 @@ export async function runAcpHarnessAttempt(params: {
         }
         remaining -= size;
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
-        images.unshift(...media.images);
+        images.unshift(...mediaImages);
       }
       if (mediaOmitted) {
         promptParts.splice(historyIndex, 0, omitted);

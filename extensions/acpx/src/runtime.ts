@@ -1114,11 +1114,18 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   async getStatus(
     input: Parameters<NonNullable<AcpRuntime["getStatus"]>>[0],
   ): Promise<AcpRuntimeStatus> {
-    return this.runWithOperationSnapshot(input.handle, (snapshot) =>
-      this.resolveDelegateForOperationSnapshot(input.handle, snapshot).getStatus(
-        toAcpxResourceInput(input),
-      ),
-    );
+    return this.runWithOperationSnapshot(input.handle, async (snapshot) => {
+      const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
+      const status = await delegate.getStatus(toAcpxResourceInput(input));
+      return {
+        ...status,
+        details: {
+          ...status.details,
+          supportsImagePrompts:
+            snapshot.record?.agentCapabilities?.promptCapabilities?.image === true,
+        },
+      };
+    });
   }
 
   async setModel(input: Parameters<BaseAcpxRuntime["setModel"]>[0]): Promise<void> {
