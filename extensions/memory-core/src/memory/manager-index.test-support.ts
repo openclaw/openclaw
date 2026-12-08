@@ -73,6 +73,7 @@ type SessionTranscript = {
 
 const { providerState, resetProviderState } = vi.hoisted(() => {
   const defaults = () => ({
+    localWeightsSha256: undefined as string | undefined,
     beforeEmbedBatch: null as (() => Promise<void>) | null,
     beforeEmbedQuery: null as ((options?: EmbeddingProviderCallOptions) => Promise<void>) | null,
     embedQueryCalls: 0,
@@ -266,6 +267,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         provider: {
           id: providerId,
           model,
+          weightsSha256: providerId === "local" ? providerState.localWeightsSha256 : undefined,
           close: async () => {
             providerState.providerCloseCalls += 1;
             await providerState.providerCloseGate;

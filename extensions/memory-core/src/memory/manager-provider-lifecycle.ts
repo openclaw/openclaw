@@ -258,6 +258,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   protected async adoptPublishedFallbackProviderIfMatched(
     indexState?: MemoryRetrievalIndexState,
+    releaseReadGeneration?: () => Promise<void>,
   ): Promise<boolean> {
     if (this.fallbackFrom || !this.provider) {
       return false;
@@ -284,6 +285,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     if (!matches) {
       return false;
     }
+    await releaseReadGeneration?.();
     const activated = await this.activateFallbackProvider(
       "published memory index uses the configured fallback provider",
     );

@@ -314,7 +314,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           refreshSearchIdentity();
         }
       }
-      const indexIdentity = refreshSearchIdentity();
+      let indexIdentity = refreshSearchIdentity();
+      if (indexIdentity.status === "mismatched" && !embeddingBootstrapKeywordOnly) {
+        await this.adoptPublishedFallbackProviderIfMatched(indexState, releaseReadGeneration);
+        if (!releaseGeneration) {
+          indexState = await readIndexState();
+          indexIdentity = refreshSearchIdentity();
+        }
+      }
       const shouldRepairConfiguredScope =
         searchSyncEnabled &&
         indexIdentity.status === "mismatched" &&
@@ -353,15 +360,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         });
         indexState = await readIndexState();
       }
-      let repairedIndexIdentity =
+      const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      if (
-        repairedIndexIdentity.status === "mismatched" &&
-        !embeddingBootstrapKeywordOnly &&
-        (await this.adoptPublishedFallbackProviderIfMatched(indexState))
-      ) {
-        repairedIndexIdentity = refreshSearchIdentity();
-      }
       // Format upgrades retain keyword rows only when the identity owner confirms
       // that every corpus constraint still matches; source/scope changes fail closed.
       const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
