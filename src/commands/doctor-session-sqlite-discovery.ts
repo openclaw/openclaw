@@ -9,10 +9,12 @@ import {
 } from "../config/sessions/artifacts.js";
 import {
   isLegacySessionRecordOwnedByTarget,
+  isTranscriptlessLegacyCronStub,
   listLegacySessionTranscriptFiles,
   readLegacySessionStoreEntries,
   resolveLegacyTranscriptPaths,
   shouldFilterLegacySessionRecordsByTarget,
+  type LegacyInvalidSessionEntry,
 } from "../config/sessions/legacy-store-inspection.js";
 import { collectSessionStateIdsForEntry } from "../config/sessions/session-accessor.sqlite-references.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
@@ -182,6 +184,8 @@ function readArchivedSessionOwnership(
       continue;
     }
     const ownershipIssues: DoctorSessionSqliteIssue[] = [];
+    const benignStubIssues: DoctorSessionSqliteIssue[] = [];
+    const benignIssueSet = new Set<DoctorSessionSqliteIssue>();
     try {
       const identity = readMigrationArtifactIdentity(move.archivePath);
       if (!sameMigrationArtifact(identity, move.artifact!.identity, { ignoreDevice: true })) {
@@ -189,19 +193,29 @@ function readArchivedSessionOwnership(
           "Archived session registry no longer matches its migration receipt (file metadata or contents changed).",
         );
       }
-      for (const record of readLegacySessionRecords(target, ownershipIssues, {
+      const storeRecords = readLegacySessionRecords(target, ownershipIssues, {
         sourcePath: move.archivePath,
-      })) {
-        records.push(record);
-      }
+        onInvalidEntry: ({ sessionKey, value, issue }) => {
+          if (isTranscriptlessLegacyCronStub(sessionKey, value)) {
+            benignIssueSet.add(issue);
+            benignStubIssues.push({
+              ...issue,
+              message: `${move.archivePath}: session entry is missing a valid sessionId; skipped while preserving the original index for recovery.`,
+            });
+          }
+        },
+      });
+      const blockingOwnershipIssues = ownershipIssues.filter((issue) => !benignIssueSet.has(issue));
       if (
-        ownershipIssues.length ||
+        blockingOwnershipIssues.length ||
         !sameMigrationArtifact(readMigrationArtifactIdentity(move.archivePath), identity)
       ) {
         throw new Error(
           "Archived session registry changed during verification or contains invalid entries.",
         );
       }
+      records.push(...storeRecords);
+      issues.push(...benignStubIssues);
     } catch (error) {
       verified = false;
       issues.push({
@@ -506,6 +520,7 @@ export function readLegacySessionRecords(
     allowMissingStore?: boolean;
     sourcePath?: string;
     verifiedSourcePaths?: ReadonlySet<string>;
+    onInvalidEntry?: (invalid: LegacyInvalidSessionEntry) => void;
   } = {},
 ): LegacySessionRecord[] {
   return readLegacySessionStoreEntries(target, issues, options).entries.map(

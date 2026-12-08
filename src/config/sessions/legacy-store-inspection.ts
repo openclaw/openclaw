@@ -9,6 +9,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import type { DoctorSessionSqliteIssue } from "../../infra/session-sqlite-migration-issues.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { isCronRunSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { isPrimarySessionTranscriptFileName } from "./artifacts.js";
@@ -30,10 +31,49 @@ export function listLegacySessionTranscriptFiles(directory: string): string[] {
     .map((item) => path.join(directory, item.name));
 }
 
+export type LegacyInvalidSessionEntry = {
+  sessionKey: string;
+  value: unknown;
+  issue: DoctorSessionSqliteIssue;
+};
+
+function isAbsentOrBlankString(value: unknown): boolean {
+  return value == null || (typeof value === "string" && value.trim() === "");
+}
+
+function isAbsentOrEmptyArray(value: unknown): boolean {
+  return value == null || (Array.isArray(value) && value.length === 0);
+}
+
+export function isTranscriptlessLegacyCronStub(sessionKey: string, value: unknown): boolean {
+  const parsed = parseAgentSessionKey(sessionKey);
+  if (!parsed || !isCronSessionKey(sessionKey) || isCronRunSessionKey(sessionKey)) {
+    return false;
+  }
+  if (parsed.rest.slice("cron:".length).trim().length === 0) {
+    return false;
+  }
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isAbsentOrBlankString(value.sessionId) &&
+    isAbsentOrBlankString(value.sessionFile) &&
+    isAbsentOrBlankString(value.transcriptPath) &&
+    isAbsentOrBlankString(value.previousSessionId) &&
+    isAbsentOrEmptyArray(value.usageFamilySessionIds) &&
+    isAbsentOrEmptyArray(value.compactionCheckpoints)
+  );
+}
+
 export function readLegacySessionStoreEntries(
   target: Pick<LegacySessionStoreTarget, "storePath">,
   issues: DoctorSessionSqliteIssue[],
-  options: { allowMissingStore?: boolean; sourcePath?: string } = {},
+  options: {
+    allowMissingStore?: boolean;
+    sourcePath?: string;
+    onInvalidEntry?: (invalid: LegacyInvalidSessionEntry) => void;
+  } = {},
 ): { entries: Array<{ sessionKey: string; entry: SessionEntry }>; bytes?: Buffer } {
   // Open a file descriptor first, then stat and read through it to eliminate
   // the TOCTOU race where a file can change between size validation and read.
@@ -104,11 +144,13 @@ export function readLegacySessionStoreEntries(
     for (const [sessionKey, value] of Object.entries(parsed)) {
       assertSupportedSessionStoreEntry(value);
       if (!isSessionEntry(value)) {
-        issues.push({
+        const issue: DoctorSessionSqliteIssue = {
           code: "entry_invalid",
           message: `${target.storePath}: session entry is missing a valid sessionId; skipped while preserving the original index for recovery.`,
           sessionKey,
-        });
+        };
+        issues.push(issue);
+        options.onInvalidEntry?.({ sessionKey, value, issue });
         continue;
       }
       entries.push({ entry: value, sessionKey });

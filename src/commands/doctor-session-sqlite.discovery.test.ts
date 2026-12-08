@@ -660,3 +660,104 @@ it("preserves retained shared aliases after the old migration cleared their file
     }
     expect(search("sharedaliasneedle")).toEqual([]);
   }));
+
+it("recovers unrelated archived history when a receipt-verified legacy registry has transcript-less cron stubs", () =>
+  withOpenClawTestState({ label: "doctor-archived-cron-stubs" }, async (state) => {
+    const { sessions, store, run, scope, entry: readEntry, search } = discoveryState(state);
+    const liveKey = "agent:main:main";
+    const cronStubKey = "agent:main:cron:daily-brief";
+    const unrelatedId = "77777777-7777-4777-8777-777777777777";
+    const ownedPreviousId = "88888888-8888-4888-8888-888888888888";
+    const unrelatedPath = path.join(sessions, `${unrelatedId}.jsonl`);
+    const ownedPath = path.join(sessions, `${ownedPreviousId}.jsonl`);
+    fs.writeFileSync(unrelatedPath, transcript(unrelatedId, "cronstubunrelatedneedle"));
+    fs.writeFileSync(ownedPath, transcript(ownedPreviousId, "cronstubownedlineage"));
+    writeJson(store, {
+      [liveKey]: {
+        sessionId: "old-current",
+        updatedAt: 100,
+        previousSessionId: ownedPreviousId,
+      },
+      [cronStubKey]: {
+        label: "Daily Brief",
+        updatedAt: 200,
+        systemSent: true,
+        modelProvider: "openai",
+        model: "gpt-6.2-sol",
+        inputTokens: 100,
+        outputTokens: 50,
+      },
+    });
+    const saved = await retainSources(state, [store, unrelatedPath, ownedPath]);
+    await importSqliteSessionRows({
+      ...scope,
+      storePath: store,
+      sessionKey: liveKey,
+      entry: {
+        sessionId: "live-current",
+        updatedAt: 999,
+        label: "keep-live-session",
+      },
+    });
+    const beforeLive = readEntry(liveKey);
+
+    const dryRun = await run("dry-run");
+    expect(dryRun.totals).toMatchObject({ legacyEntries: 2, sqliteEntries: 1 });
+    expect(issues(dryRun)).toEqual([
+      expect.objectContaining({ code: "entry_invalid", sessionKey: cronStubKey }),
+    ]);
+
+    const recovered = await run("recover");
+    expect(recovered.totals).toMatchObject({ importedEntries: 2, importedTranscriptEvents: 4 });
+    expect(issues(recovered)).toEqual([
+      expect.objectContaining({ code: "entry_invalid", sessionKey: cronStubKey }),
+    ]);
+    expect(search("cronstubunrelatedneedle")).toMatchObject([{ sessionId: unrelatedId }]);
+    expect(search("cronstubownedlineage")).toMatchObject([{ sessionId: ownedPreviousId }]);
+    expect(readEntry(liveKey)).toEqual(beforeLive);
+    expectBytes(saved);
+    expect((await run("recover")).totals.importedEntries).toBe(0);
+  }));
+
+it.each([
+  {
+    name: "non-cron entry missing sessionId",
+    invalidKey: "agent:main:telegram:dm:123",
+    invalidValue: { updatedAt: 100 },
+  },
+  {
+    name: "cron parent entry carrying previousSessionId lineage",
+    invalidKey: "agent:main:cron:daily-brief",
+    invalidValue: { updatedAt: 100, previousSessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+  },
+  {
+    name: "cron parent entry carrying sessionFile",
+    invalidKey: "agent:main:cron:daily-brief",
+    invalidValue: { updatedAt: 100, sessionFile: "legacy.jsonl" },
+  },
+  {
+    name: "cron run key missing sessionId",
+    invalidKey: "agent:main:cron:daily-brief:run:run-1",
+    invalidValue: { updatedAt: 100 },
+  },
+])(
+  "still defers historical import for archived registry with $name",
+  ({ invalidKey, invalidValue }) =>
+    withOpenClawTestState({ label: "doctor-archived-invalid-control" }, async (state) => {
+      const { sessions, store, run, search } = discoveryState(state);
+      const histId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      const histPath = path.join(sessions, `${histId}.jsonl`);
+      fs.writeFileSync(histPath, transcript(histId, "mustnotimportcontrol"));
+      writeJson(store, {
+        [invalidKey]: invalidValue,
+      });
+      await retainSources(state, [store, histPath]);
+
+      const report = await run("recover");
+      expect(report.totals).toMatchObject({ ...noImports, issues: 1 });
+      expect(issues(report)).toEqual([
+        expect.objectContaining({ code: "historical_transcript_deferred" }),
+      ]);
+      expect(search("mustnotimportcontrol")).toEqual([]);
+    }),
+);
