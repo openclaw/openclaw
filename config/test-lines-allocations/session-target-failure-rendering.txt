@@ -1,0 +1,2 @@
+6
+# Folded session-target failure-rendering regression: recovery remedies render through formatCliFailureLines and fail when a branch returns a plain Error.

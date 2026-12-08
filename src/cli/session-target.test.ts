@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { formatCliFailureLines } from "./failure-output.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
 
@@ -11,9 +12,7 @@ vi.mock("../gateway/call.js", async (importOriginal) => {
 const { resolveSessionTarget } = await import("./session-target.js");
 
 describe("session target connection errors", () => {
-  beforeEach(() => {
-    callGatewayMock.mockReset();
-  });
+  beforeEach(() => callGatewayMock.mockReset());
 
   it("shapes identity-proxy and malformed-URL connection errors", async () => {
     callGatewayMock.mockRejectedValueOnce(
@@ -23,10 +22,17 @@ describe("session target connection errors", () => {
         details: { reason: "websocket-upgrade-rejected", httpStatus: 302 },
       }),
     );
-    const error = await resolveSessionTarget({ raw: "gw.example/main/a1166b81" }).catch(String);
-    expect(error).toContain("gateway.remote.edgeAuth");
-    expect(error).not.toContain("tailnet");
-    expect(error).not.toContain("SSH tunnel");
+    const error = await resolveSessionTarget({ raw: "gw.example/main/a1166b81" }).catch(
+      (e: unknown) => e,
+    );
+    const rendered = formatCliFailureLines({
+      title: "attach",
+      error,
+      argv: ["node", "openclaw", "attach"],
+      env: {},
+    }).join("\n");
+    expect(rendered).toContain("gateway.remote.edgeAuth");
+    expect(rendered).not.toMatch(/tailnet|SSH tunnel/u);
 
     callGatewayMock.mockRejectedValueOnce(new Error("SECURITY ERROR: plaintext ws://"));
     await expect(
