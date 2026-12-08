@@ -249,7 +249,11 @@ async function readChildren(pid: number): Promise<number[]> {
         return;
       }
       file = `${taskDirectory}/${tids[index++]}/children`;
-      readFileCallback(file, options, options ? onBufferedRead : onRead);
+      if (options) {
+        readFileCallback(file, options, onBufferedRead);
+      } else {
+        readFileCallback(file, undefined, onRead);
+      }
     };
     next();
   });
