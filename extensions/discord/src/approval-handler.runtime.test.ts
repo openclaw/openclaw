@@ -317,7 +317,9 @@ describe("discordApprovalNativeRuntime", () => {
       for (const body of pendingPayload.detailBodies ?? []) {
         const contents: string[] = [];
         JSON.stringify(body, (key, value: unknown) => {
-          if (key === "content" && typeof value === "string") contents.push(value);
+          if (key === "content" && typeof value === "string") {
+            contents.push(value);
+          }
           return value;
         });
         expect(contents.join("").length).toBeLessThanOrEqual(4000);
@@ -332,7 +334,8 @@ describe("discordApprovalNativeRuntime", () => {
       expect(detailText.join("")).toBe(command);
       const bodies: unknown[] = [];
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
-        bodies.push(JSON.parse(String(init?.body)));
+        assert(typeof init?.body === "string");
+        bodies.push(JSON.parse(init.body));
         if (interrupt && bodies.length === 2) {
           return interrupt === "unconfirmed"
             ? Response.json({})

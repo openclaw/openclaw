@@ -83,6 +83,8 @@ describe("Slack approval delivery", () => {
       ts: "1712345678.123456",
       text: "approved",
       blocks: [],
+      parse: "full",
+      link_names: false,
     });
   });
 

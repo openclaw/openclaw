@@ -190,7 +190,9 @@ it("retries a rate-limited overflow part without repeating confirmed details", a
     let calls = 0;
     sendGoogleChatMessage.mockImplementation(async () => {
       calls += 1;
-      if (calls === 2) throw new GoogleChatApiError(429, "quota");
+      if (calls === 2) {
+        throw new GoogleChatApiError(429, "quota");
+      }
       return { messageName: `spaces/AAA/messages/${calls}` };
     });
     const { pendingPayload, deliver } = await preparePendingDelivery(view);
