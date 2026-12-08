@@ -563,18 +563,17 @@ export function readSessionPendingInputCustodyByKey(
   return readSessionPendingInputKeyedRow(database, scope, idempotencyKey, "custody");
 }
 
-/** The private call-path owner, not a copied id or durable row, permits promotion. */
-export function resolveSessionPendingInputAppend(
+function resolveSessionPendingInputAppendOwner(
   database: PendingInputDatabase,
-  scope: ResolvedTranscriptScope,
-  message: unknown,
-): SessionPendingInputAppend | undefined {
-  const record = asOptionalRecord(message);
-  if (record?.role !== "user" || typeof record.idempotencyKey !== "string") {
-    return undefined;
-  }
-  const idempotencyKey = record.idempotencyKey.trim();
-  const row = readSessionPendingInputByKey(database, scope, idempotencyKey);
+  scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
+  idempotencyKey: string,
+  row:
+    | Pick<
+        SessionPendingInputCustodyRow,
+        "input_id" | "consumed_event_id" | "state" | "lifecycle_generation"
+      >
+    | undefined,
+) {
   const owner = owners.current.getStore();
   // A bound-session mirror shares source correlation, never its pending custody.
   const ownsInput =
@@ -598,6 +597,55 @@ export function resolveSessionPendingInputAppend(
     throw new SessionPendingInputCustodyError(
       "Pending input cannot be appended outside its admitted turn",
     );
+  }
+  return owner;
+}
+
+/** Prepared turn reads need custody, not the accepted body retained in SQLite. */
+export function hasSessionPendingInputAppend(
+  database: PendingInputDatabase,
+  scope: ResolvedTranscriptScope,
+  message: unknown,
+  residentPendingInputs?: ReadonlyMap<string, SessionPendingInputCustodyRow>,
+): boolean {
+  const record = asOptionalRecord(message);
+  if (record?.role !== "user" || typeof record.idempotencyKey !== "string") {
+    return false;
+  }
+  const idempotencyKey = record.idempotencyKey.trim();
+  const owner = owners.current.getStore();
+  // Collected-source promotion still verifies each exact accepted body.
+  if (owner?.sources) {
+    return Boolean(resolveSessionPendingInputAppend(database, scope, message));
+  }
+  const row =
+    residentPendingInputs?.get(idempotencyKey) ??
+    readSessionPendingInputCustodyByKey(database, scope, idempotencyKey);
+  const appendOwner = resolveSessionPendingInputAppendOwner(database, scope, idempotencyKey, row);
+  if (!appendOwner) {
+    return false;
+  }
+  if (row) {
+    assertPendingInputOwnerCurrent(appendOwner);
+  }
+  return true;
+}
+
+/** The private call-path owner, not a copied id or durable row, permits promotion. */
+export function resolveSessionPendingInputAppend(
+  database: PendingInputDatabase,
+  scope: ResolvedTranscriptScope,
+  message: unknown,
+): SessionPendingInputAppend | undefined {
+  const record = asOptionalRecord(message);
+  if (record?.role !== "user" || typeof record.idempotencyKey !== "string") {
+    return undefined;
+  }
+  const idempotencyKey = record.idempotencyKey.trim();
+  const row = readSessionPendingInputByKey(database, scope, idempotencyKey);
+  const owner = resolveSessionPendingInputAppendOwner(database, scope, idempotencyKey, row);
+  if (!owner) {
+    return undefined;
   }
   const relocation = owners.relocation.getStore();
   const transactionRelocations = owners.transactionRelocations.get(database.db);
