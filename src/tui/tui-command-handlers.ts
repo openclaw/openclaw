@@ -334,18 +334,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
-    const {
-      selection,
-      sessionId,
-      isCurrent: isCurrentSession,
-    } = captureTuiSessionIncarnation(state);
-    const generation = state.sessionGeneration ?? 0;
-    const isCurrent =
-      sessionId === null && !state.isConnected && !state.historyLoaded
-        ? () =>
-            state.currentAgentId === selection.agentId &&
-            (state.sessionGeneration ?? 0) === generation
-        : isCurrentSession;
+    const awaitingStartup =
+      state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
+    const { selection, isCurrent } = captureTuiSessionIncarnation(
+      state,
+      awaitingStartup ? (current, opened) => current.currentAgentId === opened.agentId : undefined,
+    );
     const selector = new FilterableSelectList(9, filterableSelectListTheme);
     const isCurrentPicker = () => request === pickerRequest && isCurrent();
     openSelector(selector, setSession, request, isCurrent);
