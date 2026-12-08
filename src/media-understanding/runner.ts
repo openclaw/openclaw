@@ -389,6 +389,9 @@ async function resolveAutoEntries(
 export async function listMediaUnderstandingAttempts(
   params: AutoModelSelectionParams & { resolveModelBearerToken?: ResolveModelBearerToken },
 ): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
+  if (params.capability === "audio" && params.cfg.tools?.media?.audio?.enabled === false) {
+    return [];
+  }
   const entries = resolveModelEntries({
     cfg: params.cfg,
     capability: params.capability,

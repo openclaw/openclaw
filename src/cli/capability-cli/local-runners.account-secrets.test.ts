@@ -8,6 +8,7 @@ import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SecretInput } from "../../config/types.secrets.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
 import * as mediaRegistry from "../../media-understanding/provider-registry.js";
@@ -162,7 +163,8 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
   withOpenClawTestState(
     { env: { [envKey]: apiKey, DEEPGRAM_API_KEY: undefined, UNSET_AUDIO_TEST_TOKEN: undefined } },
     async (state) => {
-      const audioModel = (name: string, id: string) => ({
+      const localRef = { source: "env" as const, provider: "default", id: envKey };
+      const audioModel = (name: string, token: SecretInput) => ({
         provider: "deepgram",
         baseUrl: "https://proxy.example/v1",
         model: name,
@@ -170,7 +172,7 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
         request: {
           auth: {
             mode: "authorization-bearer" as const,
-            token: { source: "env" as const, provider: "default", id },
+            token,
           },
         },
       });
@@ -178,7 +180,10 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
         tools: {
           media: {
-            models: [audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"), audioModel("nova-3", envKey)],
+            models: [
+              audioModel("unused", { ...localRef, id: "UNSET_AUDIO_TEST_TOKEN" }),
+              audioModel("nova-3", localRef),
+            ],
           },
         },
       };
@@ -225,7 +230,20 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
           },
         ],
       });
+      await transcribe();
+      expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
+        { id: "deepgram", available: true, selected: true },
+      ]);
+
+      delete process.env[envKey];
       await expect(transcribe()).rejects.toThrow(/No API key found for provider "deepgram"/);
+
+      const disabled = {
+        tools: { media: { audio: { enabled: false }, models: [audioModel("nova-3", apiKey)] } },
+      };
+      expect(await listUnderstandingProviders("audio", disabled, "ops")).toMatchObject([
+        { id: "deepgram", available: false, selected: false },
+      ]);
     },
   ));
 

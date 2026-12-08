@@ -223,7 +223,8 @@ Twilio media frames can be forwarded directly.
     Override endpoints or headers on the Deepgram `tools.media.models[]` entry when using a proxy.
     To transcribe without a Deepgram API key, set `baseUrl`, `request.auth.mode`
     (`"authorization-bearer"`), and `request.auth.token` directly on that entry.
-    The transcription CLI also accepts a SecretRef it has resolved locally for that token.
+    The CLI also accepts a locally resolved SecretRef. When the Gateway supplies the bearer,
+    an env SecretRef must resolve to the same value in the CLI environment for keyless transcription.
   </Accordion>
   <Accordion title="Output behavior">
     Output follows the same audio rules as other providers (size caps, timeouts,

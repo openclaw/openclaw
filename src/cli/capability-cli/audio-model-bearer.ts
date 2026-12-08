@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSecretInputRef } from "../../config/types.secrets.js";
 import type { ResolveModelBearerToken } from "../../media-understanding/provider-execution.js";
+import { canResolveEnvSecretRefInReadOnlyPath } from "../../plugin-sdk/secret-ref-readonly.internal.js";
 
 export function createAudioModelBearerResolver(
   config: OpenClawConfig,
@@ -8,7 +9,8 @@ export function createAudioModelBearerResolver(
   commandName: "infer audio transcribe" | "infer audio providers",
 ): ResolveModelBearerToken {
   return async (token, index) => {
-    if (!resolveSecretInputRef({ value: token, defaults: config.secrets?.defaults }).ref) {
+    const { ref } = resolveSecretInputRef({ value: token, defaults: config.secrets?.defaults });
+    if (!ref) {
       return token;
     }
     const { resolveCommandSecretRefsViaGateway } = await import("../command-secret-gateway.js");
@@ -25,8 +27,13 @@ export function createAudioModelBearerResolver(
     });
     const auth = resolvedConfig.tools?.media?.models?.[index]?.request?.auth;
     const value = auth?.mode === "authorization-bearer" ? auth.token : token;
-    return targetStatesByPath[path] === "resolved_local" && typeof value === "string"
-      ? { localToken: value }
-      : value;
+    const state = targetStatesByPath[path];
+    const local =
+      state === "resolved_local" ||
+      (state === "resolved_gateway" &&
+        ref.source === "env" &&
+        canResolveEnvSecretRefInReadOnlyPath({ cfg: config, provider: ref.provider, id: ref.id }) &&
+        process.env[ref.id] === value);
+    return local && typeof value === "string" ? { localToken: value } : value;
   };
 }
