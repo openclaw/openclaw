@@ -73,6 +73,7 @@ function fixture() {
       params: { sessionKey: binding.sessionKey, environmentId: binding.environmentId, ...params },
       respond,
       context: {
+        getRuntimeConfig: () => ({ tools: { profile: "full" } }),
         workerEnvironmentService: environments,
         portalService: service,
         broadcast: f.broadcast,

@@ -5,6 +5,8 @@ import {
   validateSessionPortalListParams,
   validateSessionPortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createGatewayToolPolicyAssertion } from "../../agents/gateway-tool-policy.js";
+import { PortalToolSchema } from "../../agents/tools/portal-tool-contract.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -14,7 +16,11 @@ import { captureSessionPortalTarget } from "../worker-environments/session-porta
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
-function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId: string) {
+function sessionPortalOwner(
+  options: GatewayRequestHandlerOptions,
+  environmentId: string,
+  opening = false,
+) {
   const access = options.sessionAccessAuthority;
   const environments = options.context.workerEnvironmentService;
   const service = options.context.portalService;
@@ -25,6 +31,12 @@ function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId
     throw new Error(
       "This conversation requires sandbox isolation; attached machine previews are unavailable",
     );
+  }
+  if (opening) {
+    createGatewayToolPolicyAssertion(
+      { name: "portal", parameters: PortalToolSchema },
+      options.context.getRuntimeConfig(),
+    )({ action: "open" });
   }
   const target = captureSessionPortalTarget(
     environments,
@@ -127,7 +139,7 @@ export const sessionPortalHandlers: GatewayRequestHandlers = {
     "portal.session.open",
     validateSessionPortalOpenParams,
     async (options) => {
-      const portals = sessionPortalOwner(options, options.params.environmentId);
+      const portals = sessionPortalOwner(options, options.params.environmentId, true);
       options.respond(true, await portals.open(options.params));
     },
     sessionPortalError,

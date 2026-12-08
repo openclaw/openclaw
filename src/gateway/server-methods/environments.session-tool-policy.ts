@@ -12,8 +12,11 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 /** Delegating a tool through an environment retains both its admitted cap and current policy. */
 export function captureSessionEnvironmentToolPolicy(
   options: Pick<GatewayRequestHandlerOptions, "client" | "context">,
-  caller: { identity: WorkerEnvironmentSessionIdentity; assertCurrent: () => void },
-  tool: "exec" | "process" | "screen",
+  caller: {
+    identity: Omit<WorkerEnvironmentSessionIdentity, "sessionId"> & { sessionId?: string };
+    assertCurrent: () => void;
+  },
+  tool: "exec" | "process" | "screen" | "portal",
 ) {
   const ambient = getGatewayToolCallerIdentity();
   const runtime = options.client?.internal?.agentRuntimeIdentity;
