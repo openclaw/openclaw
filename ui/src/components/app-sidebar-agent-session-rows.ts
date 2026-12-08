@@ -206,31 +206,33 @@ export function projectSidebarAgentSessionRows({
       }
     }
   }
-  const currentRootKeys = new Set(
-    [
-      ...rowsByKey.keys(),
-      ...scopedRootRows.map((row) => row.key),
-      ...(selectedFallback ? [selectedFallback.key] : []),
-      ...(lineageRoot &&
-      areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
-        ? [lineageRoot.key]
-        : []),
-    ].map(normalizeDefaultMainSessionAliasForUi),
-  );
+  const reachableKeys = grouped
+    ? new Set(
+        [
+          ...rowsByKey.keys(),
+          ...scopedRootRows.map((row) => row.key),
+          ...(selectedFallback ? [selectedFallback.key] : []),
+          ...(lineageRoot &&
+          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+            ? [lineageRoot.key]
+            : []),
+        ].map(normalizeDefaultMainSessionAliasForUi),
+      )
+    : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
-  // Detail caches supplement the current forest, including parent-owned links,
-  // rather than every Home/category root previously visited in chip mode.
-  const reachableKeys = new Set(currentRootKeys);
-  for (const key of reachableKeys) {
-    for (const child of childKeysByParent.get(key) ?? []) {
-      reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+  if (reachableKeys) {
+    for (const key of reachableKeys) {
+      for (const child of childKeysByParent.get(key) ?? []) {
+        reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+      }
     }
   }
   const sessionCandidateRows = [...visibleRowsByKey.values()].filter(
     (row) =>
+      !isSubagentSessionKey(row.key) &&
       !isMainSession(row.key) &&
       inScope(row) &&
-      (!grouped || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
+      (!reachableKeys || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
   );
   const categorizedChildRows = collectCategorizedChildRootRows({
     rows: sessionCandidateRows,
@@ -413,6 +415,7 @@ export function projectSidebarSessionReference({
   // Pinning removes incoming links to this root. All other links are shared
   // unless its descriptor supplies a different ordered list of children.
   const sharedLinks =
+    row.archived === true ||
     listedChildren === row.childSessions ||
     ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
       (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
@@ -424,7 +427,7 @@ export function projectSidebarSessionReference({
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
-    childKeysByParent: sharedLinks ? scope.childKeys() : undefined,
+    childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
     loadingChildKeys: host.sessionData.loadingChildSessionKeys,
     isChildSessionVisible: (parent, key, child) =>
       key !== row.key &&
