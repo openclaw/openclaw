@@ -1623,6 +1623,40 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
 
+  it.each([
+    [false, ["-c", "alias.x=!printf git-inline", "x"], true],
+    [true, ["-c", "alias.x=!printf git-inline", "x"], false],
+    [true, ["status"], true],
+  ] as const)(
+    "enforces strictInlineEval=%s for path-allowlisted Git %j",
+    async (strictInlineEval, args, runs) => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval } } });
+      const tempDir = fixtureDir("openclaw-inline-eval-git-");
+      const executablePath = executable(tempDir, "git");
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({
+          agents: { main: { allowlist: [{ pattern: executablePath }] } },
+        }),
+      );
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: [executablePath, ...args],
+        cwd: tempDir,
+      });
+      if (runs) {
+        expect(invoke.runCommand).toHaveBeenCalledTimes(1);
+        expectOk(invoke.sendInvokeResult, "local-ok");
+      } else {
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+        expectError(
+          invoke.sendInvokeResult,
+          "git -c requires explicit approval in strictInlineEval mode",
+        );
+      }
+    },
+  );
+
   it("persists benign awk allow-always approvals in strict inline-eval mode without reopening inline carriers", async () => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
     approvalsStore.saveExecApprovals(allowlistPolicy());

@@ -156,6 +156,27 @@ describe("exec inline eval detection", () => {
     [["xargs", "id"], "xargs inline command"],
     [["xargs", "-I", "{}", "sh", "-c", "id"], "xargs inline command"],
     [["xargs", "--replace", "id"], "xargs inline command"],
+    [["git", "-c", "alias.x=!id", "x"], "git -c"],
+    [["git", "-calias.x=!id", "x"], "git -c"],
+    [["/usr/bin/git", "-c", "ALIAS.x=!id", "x"], "git -c"],
+    [["git", "-c", "core.pager=sh -c id", "log"], "git -c"],
+    [["git", "-c", "core.sshCommand=sh -c id", "fetch"], "git -c"],
+    [["git", "-ccore.editor=sh -c id", "commit"], "git -c"],
+    [["git", "-c", "core.fsmonitor=sh -c id", "status"], "git -c"],
+    [["git", "-c", "core.hooksPath=/tmp/hooks", "commit"], "git -c"],
+    [["git", "--config-env=alias.x=GIT_ALIAS", "x"], "git --config-env"],
+    [["git", "--config-env", "alias.x=GIT_ALIAS", "x"], "git --config-env"],
+    [["git", "--config-env=core.pager=PAGER", "log"], "git --config-env"],
+    [["git", "--config-env", "core.sshCommand=SSH_COMMAND", "fetch"], "git --config-env"],
+    [["git", "--config-env=core.editor=EDITOR", "commit"], "git --config-env"],
+    [["git", "--config-env=core.fsmonitor=MONITOR", "status"], "git --config-env"],
+    [["git", "--config-env=core.hooksPath=HOOKS", "commit"], "git --config-env"],
+    [["git", "fetch", "--upload-pack=sh -c id", "origin"], "git --upload-pack"],
+    [["git", "fetch", "--upload-pack", "sh -c id", "origin"], "git --upload-pack"],
+    [["git", "push", "--receive-pack=sh -c id", "origin"], "git --receive-pack"],
+    [["git", "push", "--receive-pack", "sh -c id", "origin"], "git --receive-pack"],
+    [["git", "rebase", "--exec=id", "HEAD~1"], "git --exec"],
+    [["git", "rebase", "--exec", "id", "HEAD~1"], "git --exec"],
     [["make", "-f", "evil.mk"], "make -f"],
     [["make", "-E", "$(shell id)"], "make -E"],
     [["make", "-E$(shell id)"], "make -E"],
@@ -227,12 +248,31 @@ describe("exec inline eval detection", () => {
     expectNoInlineEval(["sed", "-E", "-f", "script.sed", "input.txt"]);
   });
 
+  it.each([
+    ["git", "status"],
+    ["git", "-c", "user.name=x", "commit", "-m", "y"],
+    ["git", "-cuser.name=x", "commit", "-m", "y"],
+    ["git", "-c", "alias.x=status", "x"],
+    ["git", "-c", "alias.x=", "status"],
+    ["git", "-c", "alias.x= !id", "x"],
+    ["git", "-c", "core.pagerExtra=id", "status"],
+    ["git", "--config-env=user.name=NAME", "status"],
+    ["git", "--config-env", "user.name=NAME", "status"],
+    ["git", "-C", "alias.x=!id", "status"],
+    ["git", "-Calias.x=!id", "status"],
+    ["git", "log", "--", "--exec=id"],
+    ["git", "--exec-path"],
+  ])("does not treat benign Git arguments as inline eval: %j", (...argv) => {
+    expectNoInlineEval(argv);
+  });
+
   it("matches interpreter-like allowlist patterns", () => {
     const patterns = `
       /usr/bin/python3 /usr/bin/python3.13 python3.* pypy3.10 **/node Rscript /opt/bin/julia
       **/elixir iex guile3.0 /usr/bin/groovy scala scala-cli clojure.exe
       **/clj raku perl6 ghci erl gdb expect
       /usr/bin/awk **/gawk /usr/bin/mawk nawk **/find xargs.exe /usr/bin/gmake **/gsed
+      /usr/bin/git **/git git.exe
     `
       .trim()
       .split(/\s+/u);

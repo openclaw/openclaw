@@ -28,6 +28,7 @@ type InterpreterFlagSpec = {
   joinedFlagDenyPrefixes?: readonly string[];
   prefixFlags?: readonly PrefixFlagSpec[];
   shortClusterFlags?: readonly ShortClusterFlagSpec[];
+  valueFlags?: readonly { flag: string; pattern: RegExp }[];
   scanPastDoubleDash?: boolean;
 };
 
@@ -207,6 +208,21 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     names: ["find"],
     exactFlags: new Set(["-exec", "-execdir", "-ok", "-okdir"]),
     scanPastDoubleDash: true,
+  },
+  {
+    names: ["git"],
+    exactFlags: new Set(["--upload-pack", "--receive-pack", "--exec"]),
+    valueFlags: [
+      {
+        flag: "-c",
+        pattern:
+          /^(?:alias\.[^=]+=!|core\.(?:pager|sshcommand|editor|fsmonitor|hookspath)(?:=|$))/i,
+      },
+      {
+        flag: "--config-env",
+        pattern: /^(?:alias\.[^=]+|core\.(?:pager|sshcommand|editor|fsmonitor|hookspath))=/i,
+      },
+    ],
   },
   {
     names: ["make", "gmake"],
@@ -407,6 +423,19 @@ export function detectInterpreterInlineEvalArgv(
           continue;
         }
         break;
+      }
+      const valueFlag = spec.valueFlags?.find(
+        ({ flag }) => token === flag || token.startsWith(flag.startsWith("--") ? `${flag}=` : flag),
+      );
+      if (valueFlag) {
+        const value =
+          token === valueFlag.flag
+            ? argv[++idx]
+            : token.slice(valueFlag.flag.length + (valueFlag.flag.startsWith("--") ? 1 : 0));
+        if (valueFlag.pattern.test(value ?? "")) {
+          return createInlineEvalHit(executable, argv, valueFlag.flag);
+        }
+        continue;
       }
       const rawFlag = spec.rawExactFlags?.has(token)
         ? token
