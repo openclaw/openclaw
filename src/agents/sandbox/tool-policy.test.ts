@@ -196,7 +196,9 @@ describe("sandbox/tool-policy", () => {
       toolName: "browser",
       preparedRuntimeStatus: runtime,
     });
-    expect(blockedMessage).toContain("create a new session under an authorized role");
+    expect(blockedMessage).toContain(
+      "Fix:\n- This session requires a sandbox; create a new session under an authorized role.",
+    );
     expect(blockedMessage).not.toContain("sandbox.mode=off");
   });
 
@@ -335,6 +337,74 @@ describe("sandbox/tool-policy", () => {
     expect(resolved.deny).toContain("message");
     expect(isToolAllowed(resolved, "browser")).toBe(false);
     expect(isToolAllowed(resolved, "message")).toBe(false);
+  });
+
+  it.each([
+    {
+      name: "agent mode overrides disabled defaults",
+      defaultMode: "off",
+      agentSandbox: { mode: "all" },
+      sessionKey: "agent:work:main",
+      classificationSessionKey: undefined,
+      tools: { allow: [], deny: ["browser"] },
+      modeKey: "agents.entries.work.sandbox.mode",
+      reason: "deny list",
+      fixes: ['- Remove "browser" from tools.sandbox.tools.deny.'],
+    },
+    {
+      name: "agent sandbox inherits the default mode",
+      defaultMode: "all",
+      agentSandbox: { scope: "agent" },
+      sessionKey: "agent:work:main",
+      classificationSessionKey: undefined,
+      tools: { allow: ["read"], deny: [] },
+      modeKey: "agents.defaults.sandbox.mode",
+      reason: "allow list",
+      fixes: ['- Add "browser" to tools.sandbox.tools.allow (or set it to [] to allow all).'],
+    },
+    {
+      name: "borrowed classification uses its own agent mode",
+      defaultMode: "off",
+      agentSandbox: { mode: "all" },
+      sessionKey: "agent:main:main",
+      classificationSessionKey: "agent:work:main",
+      tools: { allow: [], deny: ["browser"] },
+      modeKey: "agents.entries.work.sandbox.mode",
+      reason: "deny list",
+      fixes: ['- Remove "browser" from tools.sandbox.tools.deny.'],
+    },
+  ] as const)("lists narrow policy fixes before the controlling mode when $name", (testCase) => {
+    const cfg = loadedConfig({
+      agents: {
+        defaults: { sandbox: { mode: testCase.defaultMode } },
+        entries: { main: {}, work: { sandbox: testCase.agentSandbox } },
+      },
+      tools: {
+        sandbox: { tools: { allow: [...testCase.tools.allow], deny: [...testCase.tools.deny] } },
+      },
+    });
+    const runtime = resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      sessionKey: testCase.sessionKey,
+      classificationSessionKey: testCase.classificationSessionKey,
+      preparedSessionEntry: null,
+    });
+    const message = formatSandboxToolPolicyBlockedMessageBase({
+      toolName: "browser",
+      preparedRuntimeStatus: runtime,
+    });
+
+    expect(message?.split("\n")).toEqual([
+      'Tool "browser" blocked by sandbox tool policy (mode=all).',
+      testCase.sessionKey === "agent:work:main"
+        ? "Session: agent:…k:main"
+        : "Session: agent:…n:main",
+      `Reason: ${testCase.reason}`,
+      "Fix:",
+      ...testCase.fixes,
+      `- ${testCase.modeKey}=off (disable sandbox)`,
+      `- See: openclaw sandbox explain --session '${testCase.sessionKey}' --agent ${runtime.agentId}`,
+    ]);
   });
 
   it("keeps blocked-tool guidance glob-aware and shell-safe", () => {

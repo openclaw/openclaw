@@ -68,15 +68,34 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
   });
 
   it.each([
-    { sessionKey: "agent:main:mobilechat:g1", agentId: "main", mode: "non-main" as const },
-    { sessionKey: "global", agentId: "worker", mode: "all" as const },
+    {
+      sessionKey: "agent:main:mobilechat:g1",
+      agentId: "main",
+      mode: "non-main" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "global",
+      agentId: "worker",
+      mode: "all" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "agent:worker:main",
+      agentId: "worker",
+      mode: "off" as const,
+      agentMode: "all" as const,
+      modeKey: "agents.entries.worker.sandbox.mode",
+    },
   ])(
     "audits a sandbox tool-policy block once per assistant error for $sessionKey",
-    ({ sessionKey, agentId, mode }) => {
+    ({ sessionKey, agentId, mode, agentMode, modeKey }) => {
       const cfg: OpenClawConfig = {
         agents: {
           defaults: { sandbox: { mode, scope: "agent" } },
-          entries: { main: {}, worker: {} },
+          entries: { main: {}, worker: { sandbox: { mode: agentMode } } },
         },
         tools: { sandbox: { tools: { deny: ["browser"] } } },
       };
@@ -94,6 +113,10 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
         'Tool "browser" blocked by sandbox tool policy',
       );
 
+      expect(formatAssistantErrorText(msg, options)).toContain(
+        `Fix:\n- Remove "browser" from tools.sandbox.tools.deny.\n- ${modeKey}=off (disable sandbox)`,
+      );
+
       expect(toolPolicyAuditInfo).toHaveBeenCalledTimes(1);
       expect(toolPolicyAuditInfo).toHaveBeenCalledWith(
         "sandbox tool policy blocked browser via tools.sandbox.tools.deny; matched browser",
@@ -103,7 +126,7 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
           ruleSource: "global",
           configKey: "tools.sandbox.tools.deny",
           matchedRule: "browser",
-          sandboxMode: mode,
+          sandboxMode: agentMode ?? mode,
         },
       );
     },
