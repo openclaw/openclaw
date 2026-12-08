@@ -812,3 +812,23 @@ reasoned `operator dispatch grant was revoked`. The pre-existing same-process
 row passed beside it (2/2). Logs:
 `/tmp/j13a2-delegate-restart-exact-{red,green}.log` and
 `/tmp/j13a2-delegate-restart-green.log`.
+
+### Reset retention settle wake (T-B3)
+
+Commit `a647e23cadf5559380ddaa6c57be439944629baf` makes a pending
+reset-retention mark fence its child's requester settle wake, including an
+evaluation already in flight. Once the mark commits as adopted, aborted or
+superseded, the registry resumes a terminal child's blocked wake. An orphaned
+mark does not wake a requester that no longer owns the result.
+
+The real registry, SQLite reset mark, session row, and wake scheduler test was
+RED at `f455dc2d13fbd4d46e35f2bafaa7046d1396d082`: a wake observed
+`before-reset` while the mark was pending. On the successor the full retention
+file passed 15/15, including registry rehydration with the mark still pending,
+then exactly one wake at the successor revision; aborted resolution wakes the
+unchanged head and orphaned resolution wakes nobody. The existing fresh-process
+restart sibling passed 1/1; wake retry/source-change siblings passed 18/18.
+Core and agents-other test typechecks passed in the isolated same-host clone;
+format and `git diff --check` passed. The first adjacent wake run's assertions
+passed but its compiled-artifact verification correctly rejected an edit made
+during the run; the final 18/18 receipt is a clean rerun on frozen files.
