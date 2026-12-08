@@ -337,6 +337,62 @@ struct LiveActivityStateMapperTests {
         #expect(presentation.lockLines.map(\.text) == ["Running commands"])
     }
 
+    @MainActor
+    @Test func `voice meter drops samples during busy turns`() async throws {
+        let manager = LiveActivityManager(restoreExistingActivity: false)
+        defer { manager.endActivity(reason: "test") }
+        let voice = LiveActivityVoiceInput(isListening: true, isSpeaking: false, isMuted: false, samples: nil)
+        let idle = LiveActivityTurnInput(turn: Self.turn(active: false), approval: nil, isConnected: true)
+        let busy = [
+            LiveActivityTurnInput(turn: Self.turn(), approval: nil, isConnected: true),
+            LiveActivityTurnInput(turn: Self.turn(active: false, subagents: 1), approval: nil, isConnected: true),
+            LiveActivityTurnInput(
+                turn: Self.turn(active: false, question: "Continue?"),
+                approval: nil,
+                isConnected: true),
+            LiveActivityTurnInput(
+                turn: Self.turn(active: false),
+                approval: .init(id: "approval", command: nil, summary: "Continue?", allowedDecisions: []),
+                isConnected: true),
+        ]
+        manager.updateVoice(voice)
+        for turn in busy {
+            manager.updateTurn(idle)
+            manager.updateVoiceLevel(0.25)
+            #expect(manager.voiceSampleBuffer.payload == [64])
+            let previousBatch = try #require(manager.voiceSampleTask)
+
+            manager.updateTurn(turn)
+            let cleared = manager.voiceSampleBuffer.payload
+            for _ in 0..<6 {
+                manager.updateVoiceLevel(0.5)
+            }
+            let hidden = manager.voiceSampleBuffer.payload
+            let pendingWhileBusy = manager.voiceSampleTask != nil
+            print(
+                "voice meter: retained=\(cleared?.count ?? 0) buffered=\(hidden?.count ?? 0)" +
+                    " pending=\(pendingWhileBusy) after 6 busy levels")
+            #expect(cleared == nil)
+            #expect(hidden == nil)
+            #expect(!pendingWhileBusy)
+            #expect(previousBatch.isCancelled)
+
+            manager.updateTurn(idle)
+            #expect(manager.voiceSampleBuffer.payload == nil)
+            manager.updateVoiceLevel(0.75)
+            #expect(manager.voiceSampleBuffer.payload == [191])
+            let resumedBatch = try #require(manager.voiceSampleTask)
+            previousBatch.cancel()
+            await previousBatch.value
+            #expect(manager.voiceSampleTask != nil)
+            resumedBatch.cancel()
+            await resumedBatch.value
+            manager.updateTurn(turn)
+            manager.updateVoice(nil)
+            manager.updateVoice(voice)
+        }
+    }
+
     @Test func `the tracker records a new reply when the work stops`() {
         let oldReply = UUID()
         let newReply = UUID()
