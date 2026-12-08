@@ -93,7 +93,6 @@ export type WorkboardUiState = {
   showArchived: boolean;
   layout: "comfortable" | "compact";
   viewMode: "board" | "list";
-  /** The viewer's toolbar choice for this page session; null follows the board default. */
   emptyColumnMode: WorkboardEmptyColumnMode | null;
   collapsedStatuses: Set<WorkboardStatus>;
   expandedEmptyStatuses: Set<WorkboardStatus>;

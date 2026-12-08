@@ -1045,7 +1045,6 @@ button.workboard-heading__scope-name:hover {
   display: none;
 }
 
-/* The detail heading already names the panel; the legend stays for assistive tech. */
 .workboard-columns-editor__legend {
   position: absolute;
   width: 1px;

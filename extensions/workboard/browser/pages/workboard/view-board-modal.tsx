@@ -57,7 +57,6 @@ export type BoardDraft = {
   scope?: SessionsBoardScope;
   /** Opens the board's filters, which otherwise start collapsed under Advanced. */
   openScope?: boolean;
-  /** A Cards board's column presentation; unused for Sessions boards. */
   columns: CardsColumnsDraft;
 };
 const originals = new WeakMap<
@@ -211,7 +210,6 @@ export function BoardModal(props: {
   const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
   const isCardsBoard = () => draft().kind === "cards";
-  // A Cards board needs at least one shown column; everything else can go to Other statuses.
   const canSubmit = () =>
     Boolean(draft().name.trim()) &&
     (!isCardsBoard() || draft().columns.rows.some((row) => row.visible));
@@ -273,7 +271,6 @@ export function BoardModal(props: {
       if (clearAppearance.length > 0) {
         input.clearAppearance = clearAppearance;
       }
-      // Only a changed presentation is sent, so saving other fields never writes columns.
       const cardsColumns = columnsInput(initialDraft.columns);
       if (initialDraft.kind === "cards" && JSON.stringify(cardsColumns) !== original?.columns) {
         input.columns = cardsColumns;

@@ -63,7 +63,6 @@ export function normalizeBoardMetadata(
     if (kind === "sessions") {
       throw new Error("columns apply only to Cards boards; edit Sessions columns instead.");
     }
-    // null resets the board to every status in the default order.
     columns = input.columns === null ? undefined : parseWorkboardCardsBoardColumns(input.columns);
   }
   let automationJobId = fallback?.automationJobId;

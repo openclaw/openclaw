@@ -458,10 +458,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 }
 
-/**
- * A Cards board's saved columns. Boards saved before columns existed store null here, and an
- * unreadable value falls back to the default presentation so the board and its cards still load.
- */
 function readCardsColumns(value: unknown): PersistedWorkboardBoard["board"]["columns"] {
   if (value === null || value === undefined) {
     return undefined;
@@ -486,7 +482,6 @@ function readBoard(row: Row): PersistedWorkboardBoard {
   const orchestration = parseJson(row.orchestration_json) as
     | PersistedWorkboardBoard["board"]["orchestration"]
     | undefined;
-  // sessions_spec holds the kind-specific column spec: Sessions columns, or Cards presentation.
   const columns = kind === "sessions" ? undefined : readCardsColumns(row.sessions_spec);
   return {
     version: 1,
@@ -543,7 +538,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
         updated_at: () => board.updatedAt,
         archived_at: () => bindNull(board.archivedAt),
       },
-      // Sessions specs change only through sessionsBoard.update; Cards columns through upsert.
       board.kind === "sessions" ? ["kind", "sessions_spec"] : ["kind"],
     );
     runSqliteImmediateTransactionSync(this.db, () => {

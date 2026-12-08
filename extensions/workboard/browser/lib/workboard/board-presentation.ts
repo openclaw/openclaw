@@ -18,22 +18,15 @@ export function workboardBoardLabel(board: Pick<WorkboardBoardSummary, "id" | "n
     : workboardBoardName(board);
 }
 
-/** The translated native status name, used wherever a board defines no label. */
 export const formatStatusLabel = (status: WorkboardStatus) => t(`workboard.status.${status}`);
 
 export type WorkboardColumnPresentation = {
-  /** Status columns in display order; also the statuses offered by status pickers. */
   statuses: readonly WorkboardStatus[];
-  /** Statuses a board leaves out; their cards share one "Other statuses" lane. */
   otherStatuses: readonly WorkboardStatus[];
   label: (status: WorkboardStatus) => string;
   emptyColumnMode: WorkboardEmptyColumnMode;
 };
 
-/**
- * Column presentation for one board view. Only a single Cards board with saved
- * columns differs from the default; "All boards" always shows every status.
- */
 export function workboardColumnPresentation(
   state: Pick<WorkboardUiState, "boards" | "boardFilter" | "statuses" | "emptyColumnMode">,
   boardId: string = state.boardFilter,
@@ -49,10 +42,6 @@ export function workboardColumnPresentation(
   };
 }
 
-/**
- * Status filter choices: the board's columns, then any active filter on a status the board
- * leaves out, so a filter carried over from another board stays visible and can be cleared.
- */
 export function workboardStatusFilterChoices(
   presentation: Pick<WorkboardColumnPresentation, "statuses" | "otherStatuses">,
   statusFilter: ReadonlySet<WorkboardStatus>,
@@ -61,7 +50,6 @@ export function workboardStatusFilterChoices(
   return kept.length ? [...presentation.statuses, ...kept] : presentation.statuses;
 }
 
-/** Status for a new card: Todo when the board shows it, else the board's first column. */
 export function workboardDefaultDraftStatus(
   presentation: Pick<WorkboardColumnPresentation, "statuses">,
 ): WorkboardStatus {

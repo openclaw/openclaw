@@ -357,15 +357,9 @@ export type WorkboardAutomation = {
 export const WORKBOARD_EMPTY_COLUMN_MODES = ["show", "collapse", "hide"] as const;
 export type WorkboardEmptyColumnMode = (typeof WORKBOARD_EMPTY_COLUMN_MODES)[number];
 
-/**
- * Presentation of a Cards board's status columns. Card statuses, lifecycle sync and
- * dispatch keep using native statuses; this only selects, orders and names columns.
- */
 export type WorkboardCardsBoardColumns = {
-  /** Display order. Statuses left out are shown together in an "Other statuses" lane. */
   visible: WorkboardStatus[];
   labels?: Partial<Record<WorkboardStatus, string>>;
-  /** Viewer default; a viewer's own toolbar choice overrides it for the page session. */
   emptyColumnMode?: WorkboardEmptyColumnMode;
 };
 
@@ -375,7 +369,6 @@ function isStatus(value: unknown): value is WorkboardStatus {
   return WORKBOARD_STATUSES.some((status) => status === value);
 }
 
-/** Validates Cards board columns at the write boundary; throws a user-facing message. */
 export function parseWorkboardCardsBoardColumns(value: unknown): WorkboardCardsBoardColumns {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("board columns must be an object with a visible status list.");
@@ -425,7 +418,6 @@ export type WorkboardBoardMetadata = {
   id: string;
   kind?: "cards" | "sessions";
   sessions?: WorkboardSessionsBoardSpec;
-  /** Cards boards only; absent means every status in the default order. */
   columns?: WorkboardCardsBoardColumns;
   name?: string;
   description?: string;

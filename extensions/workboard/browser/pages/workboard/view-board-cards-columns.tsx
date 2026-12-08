@@ -12,7 +12,6 @@ import { t } from "../../i18n/index.ts";
 import { formatStatusLabel } from "../../lib/workboard/board-presentation.ts";
 import { liveInputValue } from "./view-input-value.ts";
 
-/** Every status in display order; unchecked rows become the board's Other statuses. */
 export type CardsColumnsDraft = {
   rows: { status: WorkboardStatus; visible: boolean; label: string }[];
   emptyColumnMode: WorkboardEmptyColumnMode | "";
@@ -28,12 +27,10 @@ export function createColumnsDraft(columns?: WorkboardCardsBoardColumns): CardsC
         label: columns?.labels?.[status] ?? "",
       }),
     ),
-    // "show" is the default, which the editor represents as no explicit choice.
     emptyColumnMode: columns?.emptyColumnMode === "show" ? "" : (columns?.emptyColumnMode ?? ""),
   };
 }
 
-/** The upsert value for a columns draft; null when it matches the default presentation. */
 export function columnsInput(draft: CardsColumnsDraft): WorkboardCardsBoardColumns | null {
   const visible = draft.rows.filter((row) => row.visible).map((row) => row.status);
   const labels = Object.fromEntries(
@@ -53,7 +50,6 @@ export function columnsInput(draft: CardsColumnsDraft): WorkboardCardsBoardColum
       };
 }
 
-/** The Columns row summary: every status by default, otherwise the shown count. */
 export function columnsSummary(draft: CardsColumnsDraft): string {
   const shown = draft.rows.filter((row) => row.visible).length;
   return columnsInput(draft) === null
@@ -77,7 +73,6 @@ export function CardsColumnsEditor(props: {
     return props.columns;
   };
   const emptyModeValue = liveInputValue(() => columns().emptyColumnMode);
-  // Only shown columns have an order to change, so a move skips unchecked rows.
   const moveTarget = (index: number, offset: number) => {
     const rows = columns().rows;
     for (let target = index + offset; target >= 0 && target < rows.length; target += offset) {
@@ -104,7 +99,6 @@ export function CardsColumnsEditor(props: {
       <ol class="workboard-columns-editor__rows">
         <For each={[...columns().rows]} keyed={(row) => row.status}>
           {(item, index) => {
-            // Checkbox and label edits mutate the row in place; revision re-reads it.
             const row = () => {
               void props.revision;
               return item();

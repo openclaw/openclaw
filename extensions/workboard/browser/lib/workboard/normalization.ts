@@ -307,7 +307,6 @@ function normalizeCardsBoardColumns(value: unknown) {
   try {
     return parseWorkboardCardsBoardColumns(value);
   } catch {
-    // An unreadable presentation falls back to the default columns, so no card disappears.
     return undefined;
   }
 }

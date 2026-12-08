@@ -69,12 +69,10 @@ it("applies the board's hide-empty default and offers the widget board's columns
     labels: { triage: "Todo" },
     emptyColumnMode: "hide",
   });
-  // Blocked has no cards, so the saved Hide empty default leaves it out like the page does.
   expect(columnTitles(container)).toEqual(["Todo", "Other statuses"]);
   const move = container.querySelector<HTMLSelectElement>(
     '.workboard-column--other [data-card-id="check"] select',
   );
-  // The widget board's columns, not every native status of the All boards scope.
   expect(Array.from(move?.options ?? [], (option) => [option.value, option.text])).toEqual([
     ["review", "Review"],
     ["triage", "Todo"],

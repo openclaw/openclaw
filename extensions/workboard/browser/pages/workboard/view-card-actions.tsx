@@ -68,7 +68,6 @@ export function CardMoveControl(input: {
   busy: boolean;
   options?: {
     wide?: boolean;
-    /** Board whose columns the choices follow; a board widget passes its own board. */
     boardFilter?: string;
   };
 }) {
@@ -76,7 +75,6 @@ export function CardMoveControl(input: {
   const presentation = createMemo(() =>
     workboardColumnPresentation(state(), input.options?.boardFilter),
   );
-  // A card in a status the board leaves out keeps that status as its current choice.
   const statuses = createMemo(() =>
     presentation().statuses.includes(input.card.status)
       ? presentation().statuses

@@ -501,19 +501,16 @@ export function WorkboardColumn(input: {
   );
 }
 
-/** Cards whose status the board leaves out. Not a drop target: the lane has no single status. */
 export function WorkboardOtherStatusesColumn(input: {
   workboard: WorkboardProps;
   cards: WorkboardCard[];
   cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
   menuCardId?: string;
   surface: WorkboardCardSurface;
-  /** Board whose labels apply; defaults to the page's board. */
   boardFilter?: string;
 }) {
   const rows = createElementRefs<HTMLElement>();
   const state = workboardViewState(() => input.workboard);
-  // The same bounded window as a status column, so leaving out a busy status keeps its cost.
   const columnWindow = createWorkboardColumnWindow({
     cards: () => input.cards,
     enabled: () => input.surface === "page",

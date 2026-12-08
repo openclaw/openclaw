@@ -54,7 +54,6 @@ describe("Cards board columns", () => {
     expect(other?.textContent).toContain("Review");
     expect(other?.textContent).toContain("check card");
     expect(statusTabs(container)).toEqual(["All", "Todo", "In progress", "Needs you", "Done"]);
-    // A card in a left-out status can still move into the board's columns.
     const move = openCardMenu(other!).querySelector<HTMLSelectElement>(
       ".workboard-card__move-select",
     );
@@ -99,7 +98,6 @@ describe("Cards board columns", () => {
     state.boards = [board({ columns: { visible: ["todo", "done"] } })];
     state.boardFilter = "overview";
     state.cards = [card("plan", "todo"), card("check", "review")];
-    // A Review filter picked on another board, or before the editor left Review out.
     state.statusFilter = new Set(["review"]);
     renderView();
     expect(statusTabs(container)).toEqual(["All", "Todo", "Done", "Review"]);

@@ -33,7 +33,6 @@ describe("Cards board columns", () => {
     try {
       const board = (await reopened.listBoards()).boards.find((entry) => entry.id === "overview");
       expect(board).toMatchObject({ name: "Renamed", columns, byStatus: { review: 1 } });
-      // Card status semantics are unchanged by presentation.
       expect((await reopened.list({ boardId: "overview" })).map((card) => card.status)).toEqual([
         "review",
       ]);
@@ -52,7 +51,6 @@ describe("Cards board columns", () => {
     await store.close();
     {
       using db = new DatabaseSync(dbPath);
-      // Rows written by earlier versions: no kind and no column spec on a Cards board.
       db.prepare("UPDATE workboard_boards SET kind = NULL, sessions_spec = NULL WHERE id = ?").run(
         "legacy",
       );
@@ -70,7 +68,6 @@ describe("Cards board columns", () => {
       expect(legacy).toMatchObject({ name: "Legacy", byStatus: { review: 1 } });
       expect(legacy).not.toHaveProperty("columns");
       expect(boards.find((entry) => entry.id === "damaged")).not.toHaveProperty("columns");
-      // Saving a legacy board without columns keeps it on the default presentation.
       expect(await reopened.upsertBoard({ id: "legacy", name: "Renamed" })).not.toHaveProperty(
         "columns",
       );

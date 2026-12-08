@@ -309,7 +309,6 @@ function DisplayChoice<Field extends "viewMode" | "layout" | "emptyColumnMode">(
     void props.revision;
     return props.state;
   };
-  // The empty-column choice follows the board default until the viewer picks one.
   const selected = () =>
     props.field === "emptyColumnMode"
       ? workboardColumnPresentation(state()).emptyColumnMode

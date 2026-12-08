@@ -315,10 +315,8 @@ export function WorkboardBoardWidget(props: WidgetProps) {
     onOpenSession: (target) => props.model.host.sessions.open(target),
     onRequestUpdate: () => props.model.runtime.notify(),
   };
-  // A widget for one board follows that board's columns, like its page.
   const state = workboardViewState(() => workboard);
   const presentation = createMemo(() => workboardColumnPresentation(state(), filter()));
-  // The board's saved empty-column default applies here too; collapse is handled per column.
   const statuses = createMemo(() =>
     presentation().statuses.filter(
       (status) =>

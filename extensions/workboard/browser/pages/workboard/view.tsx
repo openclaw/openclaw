@@ -210,7 +210,6 @@ export function WorkboardView(
         (!current.statusFilter.size || current.statusFilter.has(status)) &&
         (presentation.emptyColumnMode !== "hide" || (byStatus.get(status)?.length ?? 0) > 0),
     );
-    // Cards in statuses the board leaves out stay visible in one trailing lane.
     const otherCards = presentation.otherStatuses.flatMap((status) => byStatus.get(status) ?? []);
     // Counts ignore their own group so selecting one does not erase alternatives.
     const priorityOptions = (showCounts: boolean) => {
