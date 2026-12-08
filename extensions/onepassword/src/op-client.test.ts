@@ -81,6 +81,7 @@ it("constructs one cache-disabled request with minimal environment and trims the
       env: {
         OP_SERVICE_ACCOUNT_TOKEN: fixtureAuth,
         HOME: root,
+        ...(process.platform !== "win32" ? { USER: os.userInfo().username } : {}),
         OP_LOAD_DESKTOP_APP_SETTINGS: "false",
         OP_BIOMETRIC_UNLOCK_ENABLED: "false",
       },

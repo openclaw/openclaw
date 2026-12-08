@@ -140,7 +140,8 @@ function opEnvironment(token) {
     OP_LOAD_DESKTOP_APP_SETTINGS: "false",
   };
   if (process.platform !== "win32") {
-    return env;
+    // Pure-Go op builds need USER when the OS account is provided by NSS.
+    return { ...env, USER: os.userInfo().username };
   }
   const readWindowsDirectory = (name, fallback) => {
     const value = process.env[name]?.trim() || fallback;
