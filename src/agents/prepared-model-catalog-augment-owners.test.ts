@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
+
+const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-augment-owners-state" };
+
+function augmenters(
+  config: OpenClawConfig,
+  providerIds: readonly string[] = [],
+  retainedCatalogPluginIds?: ReadonlySet<string>,
+) {
+  return listCatalogAugmentPluginIds({
+    metadata: loadPluginMetadataSnapshot({ config, env, workspaceDir: "/tmp/openclaw-augment" }),
+    config,
+    env,
+    providerIds,
+    retainedCatalogPluginIds,
+  });
+}
+
+describe("catalog augment owners", () => {
+  it("loads no bundled augmenter without input", () => {
+    expect(augmenters({})).toEqual([]);
+  });
+
+  it("loads rerank for a configured reranker row", () => {
+    expect(
+      augmenters({
+        models: {
+          providers: {
+            rerank: { baseUrl: "http://127.0.0.1:9/v1", models: [modelDefinition("bge-reranker")] },
+          },
+        },
+      }),
+    ).toEqual(["rerank"]);
+  });
+
+  it.each(["ollama/llama3.2", "ollama-cloud/gpt-oss:120b", "Ollama/llama3.2@work"])(
+    "loads ollama for the configured model ref %s",
+    (model) => {
+      expect(augmenters({ agents: { defaults: { model } } })).toEqual(["ollama"]);
+    },
+  );
+
+  it("loads clawrouter for a configured row or a credentialed provider", () => {
+    expect(
+      augmenters({
+        models: {
+          providers: {
+            clawrouter: {
+              baseUrl: "https://clawrouter.invalid/v1",
+              models: [modelDefinition("openai/gpt-6-luna")],
+            },
+          },
+        },
+      }),
+    ).toEqual(["clawrouter"]);
+    expect(augmenters({}, ["clawrouter"])).toEqual(["clawrouter"]);
+  });
+
+  it("loads an owner whose retained catalog can still reach augmentation", () => {
+    expect(augmenters({}, [], new Set(["ollama"]))).toEqual(["ollama"]);
+  });
+
+  it("loads a third-party owner whose static manifest rows publish without input", () => {
+    const catalog = (discovery?: "static" | "runtime") => ({
+      providers: { [`${discovery}-rows`]: { models: [{ id: "row" }] } },
+      ...(discovery ? { discovery: { [`${discovery}-rows`]: discovery } } : {}),
+    });
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: (["static", "runtime", undefined] as const).map((discovery) => ({
+        id: `${discovery}-rows`,
+        origin: "global" as const,
+        providers: [`${discovery}-rows`],
+        modelCatalog: catalog(discovery),
+      })),
+    });
+    expect(listCatalogAugmentPluginIds({ metadata, config: {}, providerIds: [] })).toEqual([
+      "static-rows",
+      "undefined-rows",
+    ]);
+  });
+
+  it("keeps a disabled owner unloaded", () => {
+    expect(
+      augmenters({ plugins: { entries: { ollama: { enabled: false } } } }, ["ollama"]),
+    ).toEqual([]);
+  });
+});

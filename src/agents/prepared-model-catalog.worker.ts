@@ -16,8 +16,6 @@ import {
   decodeRemoteModelCatalogWorkerBytes,
   readRemoteModelCatalogStartupPublication,
 } from "../model-catalog/remote-startup-snapshot.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
   nativeReferenceProgress,
@@ -72,6 +70,7 @@ import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
@@ -143,24 +142,15 @@ async function prepareWorkerGeneration(
     restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
   // The parent owns native harness observations; this worker owns provider catalog hooks.
   // An empty eligible set stays empty instead of reopening unscoped plugin discovery.
-  const normalizedConfig = normalizePluginsConfig(config.runtime.plugins);
   const basePluginIds =
     pluginIds ??
     (previous && [...previous.pluginIds]) ??
-    metadata.plugins
-      .filter(
-        (plugin) =>
-          manifestPluginResolvesRuntimeModelCatalogAugment(plugin) &&
-          isManifestPluginAvailableForControlPlane({
-            snapshot: metadata,
-            plugin,
-            config: config.runtime,
-            normalizedConfig,
-            ...(value.input.env ? { env: value.input.env } : {}),
-          }),
-      )
-      .map((plugin) => plugin.id)
-      .toSorted((left, right) => left.localeCompare(right));
+    listCatalogAugmentPluginIds({
+      metadata,
+      config: config.runtime,
+      env: value.input.env,
+      providerIds: value.providerIds,
+    });
   await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   // A remote refresh changes derived catalogs, not the registered module's state.
   // Retain the same registry before retiring the predecessor's catalog generation.
@@ -421,6 +411,26 @@ async function runCatalogRequest(
         }),
       );
       runtimePluginIds.push(...oauthOwners);
+    }
+    const idleAugmentPluginIds = pluginMetadataSnapshot.plugins.flatMap((plugin) =>
+      manifestPluginResolvesRuntimeModelCatalogAugment(plugin) &&
+      !registeredPluginIds.has(plugin.id)
+        ? [plugin.id]
+        : [],
+    );
+    if (idleAugmentPluginIds.length > 0) {
+      const { loadPersistedPluginModelCatalogs } =
+        await import("./plugin-model-catalog-execution.js");
+      const retained = await loadPersistedPluginModelCatalogs(agentDir, idleAugmentPluginIds, env);
+      runtimePluginIds.push(
+        ...listCatalogAugmentPluginIds({
+          metadata: pluginMetadataSnapshot,
+          config,
+          env,
+          providerIds: discoveryIds,
+          retainedCatalogPluginIds: new Set(retained.map(({ pluginId }) => pluginId)),
+        }),
+      );
     }
     let catalogGeneration = prepared.pluginGeneration;
     // Grow only for newly required owners; retain registrations and recorded load failures.
