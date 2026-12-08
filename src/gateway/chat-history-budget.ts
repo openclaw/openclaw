@@ -288,20 +288,28 @@ export function boundInFlightRunSnapshotForChatHistory(
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
   }
 
+  let retainedEvents = 0;
   if (params.snapshot.events) {
     const events = params.snapshot.events;
+    const workflowAt = events.findIndex(
+      (event) => event.stream === "skill" && event.data?.kind === "workflow",
+    );
+    const workflow = events[workflowAt];
+    const suffix = (from: number) =>
+      workflow && workflowAt < from ? [workflow, ...events.slice(from)] : events.slice(from);
     let start = 0;
     let end = events.length;
     // Try all progress first, then search suffixes instead of serializing each eviction.
     let middle = 0;
     while (start < end) {
-      if (retainIfWithinBudget({ ...bounded, events: events.slice(middle) })) {
+      if (retainIfWithinBudget({ ...bounded, events: suffix(middle) })) {
         end = middle;
       } else {
         start = middle + 1;
       }
       middle = Math.floor((start + end) / 2);
     }
+    retainedEvents = events.length - end;
   }
 
   if (params.snapshot.plan) {
@@ -310,8 +318,7 @@ export function boundInFlightRunSnapshotForChatHistory(
 
   let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
-    const preamble =
-      retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
+    const preamble = retried ?? evictedPreamble(params.snapshot, retainedEvents, params.messages);
     if (!preamble) {
       completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
     } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {

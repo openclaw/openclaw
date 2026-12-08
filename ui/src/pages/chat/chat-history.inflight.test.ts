@@ -168,8 +168,16 @@ it("keeps a workflow skill's move offer through a reload", async () => {
     ...event(1, "skill", { kind: "workflow" }),
     sessionKey: "main",
   });
-  chatRunState.recordProgressEvent("run-live", toolEvent("call-reconnected"));
-  const run = projectInFlightRunSnapshot({ chatRunState, runId: "run-live" });
+  for (let i = 0; i < 60; i += 1) {
+    chatRunState.recordProgressEvent("run-live", { ...toolEvent("call-" + i), seq: i + 2 });
+  }
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId: "run-live" });
+  const marker = snapshot.events?.find((candidate) => candidate.stream === "skill");
+  expect(marker).toBeDefined();
+  const maxBytes =
+    jsonUtf8Bytes([]) + jsonUtf8Bytes({ ...snapshot, events: [marker, snapshot.events?.at(-1)] });
+  const run = boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes });
+  expect(run?.events).toHaveLength(2);
   const state = createState({ ...activeHistory("run-live"), inFlightRun: run });
   state.chatRunId = "run-live";
   await loadWithTools(state);
