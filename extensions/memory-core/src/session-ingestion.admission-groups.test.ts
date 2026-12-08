@@ -22,7 +22,7 @@ function source(sessionId: string) {
     {
       agentId: "main",
       artifactKind: "active-session",
-      sessionFile: path.join(os.tmpdir(), `${sessionId}.jsonl.jsonl`),
+      sessionFile: path.join(os.tmpdir(), `${sessionId}.jsonl`),
       sessionId,
       sessionKey: `agent:main:${sessionId}`,
       sessionKind: "interactive",
@@ -35,21 +35,16 @@ function source(sessionId: string) {
 
 describe("session admission: custom groups", () => {
   it("excludes only sessions whose group matches exactly", async () => {
+    const entry = (sessionId: string, group: string) => ({
+      agentId: "main",
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
+      resolution: "live",
+      group,
+    });
     metadata.entries = [
-      {
-        agentId: "main",
-        sessionId: "grouped",
-        sessionKey: "agent:main:grouped",
-        resolution: "live",
-        group: "Private",
-      },
-      {
-        agentId: "main",
-        sessionId: "other",
-        sessionKey: "agent:main:other",
-        resolution: "live",
-        group: "Private notes",
-      },
+      entry("grouped", "Private"),
+      entry("other", "Private notes"),
     ];
     const policy = resolveAdmissionPolicy({
       memoryPolicy: { excludeSessions: { groups: [" Private "] } },

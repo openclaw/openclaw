@@ -316,6 +316,9 @@ describe("Memory export from the session actor", () => {
       sessionId: "before-reset",
       sessionKey: scope.sessionKey,
       resolution: "live",
+      // The actor metadata path must project the custom group too, so the
+      // memory-core group exclusion can match it through the shared loader.
+      group: null,
     });
     expect(
       await loadMemorySessionMetadataBatchAsync({

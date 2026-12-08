@@ -166,7 +166,8 @@ explicit session IDs or keys, or custom session groups (by exact group name):
 ```
 
 `sessionIds` matches both the recorded session ID and the full session key,
-and does not require session metadata, so it also excludes archived sessions.
+and does not require session metadata, so it also excludes retained archives
+in the session store.
 `groups` matches the exact name of a custom session group (the session's
 `category`), not a chat type: `"Private"` does not also exclude `"Private
 notes"`. Empty or omitted lists add no policy exclusions. A match in any
@@ -202,11 +203,13 @@ retained records may have only a coarse `webhook` classification; without the
 original exact source, OpenClaw does not infer `email` or `webhook` for matching.
 Select those sessions explicitly by full ID.
 
-Automatic dreaming separately skips retained archives. To exclude an
-archived session from backfill and transcript indexing too, set `sessionIds`
-or explicitly forget its full session ID. Those paths check forgotten-session
-records even when the former channel, chat type, hook-source, or group
-metadata is no longer available.
+Automatic dreaming separately skips retained archives. To exclude a
+retained archive from backfill, set `sessionIds` or explicitly forget its
+full session ID. `sessionIds` does not apply to raw transcript indexing or to
+archive files passed explicitly to backfill; only `memory forget` covers
+transcript indexing. Forgotten-session records are checked even when the
+former channel, chat type, hook-source, or group metadata is no longer
+available.
 
 An excluded session can still edit `MEMORY.md`, `USER.md`, or another
 workspace file if its tools permit it. Restrict the relevant file, shell, and
