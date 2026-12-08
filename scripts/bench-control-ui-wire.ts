@@ -548,6 +548,8 @@ function installReadiness(
     const element = document.querySelector<HTMLElement>(selector);
     return element?.checkVisibility() ? element : null;
   };
+  const hasRichHistory = richHistory && messageCount > 1;
+  const richEntryIndex = messageCount - 1 - (messageCount % 2);
   let expectedKey: string | undefined = initialSessionKey;
   let kind: ReadinessKind = "chat";
   const sample = () => {
@@ -560,18 +562,20 @@ function installReadiness(
     const transcript = correctPane && visible(".chat-pane-cache__pane--active .chat-virtual-row");
     if (transcript && transcript.textContent?.trim() && state.transcriptVisibleMs === null) {
       state.transcriptVisibleMs = performance.now() - state.startMs;
-      if (profileMarkers) performance.mark("openclaw-wire-first-text");
+      if (profileMarkers) {
+        performance.mark("openclaw-wire-first-text");
+      }
     }
     const expectedEntry = expectedKey?.endsWith("wire-fixture-b")
-      ? `synthetic-wire-1-${messageCount - 1}`
-      : `synthetic-wire-0-${messageCount - 1}`;
+      ? `synthetic-wire-1-${hasRichHistory ? richEntryIndex : messageCount - 1}`
+      : `synthetic-wire-0-${hasRichHistory ? richEntryIndex : messageCount - 1}`;
     const richRow = pane?.querySelector(`[data-entry-id="${expectedEntry}"]`);
     const richHeading = richRow?.querySelector(".chat-text h2");
     const richStrong = richRow?.querySelector(".chat-text strong");
     const richCode = richRow?.querySelector(".chat-text code");
     const richCell = richRow?.querySelector(".chat-text table td");
     const richReady =
-      !richHistory ||
+      !hasRichHistory ||
       (richHeading?.checkVisibility() &&
         richHeading.textContent === "Synthetic result" &&
         richStrong?.checkVisibility() &&
@@ -580,7 +584,7 @@ function installReadiness(
         richCode.textContent === "inline code" &&
         richCell?.checkVisibility() &&
         richCell.textContent === "Rendering");
-    if (richHistory && correctPane && richReady) {
+    if (hasRichHistory && correctPane && richReady) {
       state.richTextMs ??= performance.now() - state.startMs;
     }
     if (
@@ -673,8 +677,9 @@ async function startBuiltGateway(port: number) {
   try {
     const deadline = Date.now() + 120_000;
     for (;;) {
-      if (child.exitCode !== null || child.signalCode !== null)
+      if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error("Built Gateway exited before readiness");
+      }
       const ready = await Promise.all([
         fetch(`http://127.0.0.1:${port}/readyz`).then(
           (response) => response.ok,
@@ -688,9 +693,15 @@ async function startBuiltGateway(port: number) {
           () => false,
         ),
       ]).then((states) => states.every(Boolean));
-      if (ready) break;
-      if (Date.now() >= deadline) throw new Error("Built Gateway readiness deadline exceeded");
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (ready) {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error("Built Gateway readiness deadline exceeded");
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
     }
     const processCpu = () =>
       process.platform === "linux"
@@ -699,7 +710,9 @@ async function startBuiltGateway(port: number) {
             .filter((line) => line.trim().split(/\s+/)[0] === String(child.pid))
         : null;
     const before = { at: new Date().toISOString(), hostLoad: loadavg(), processCpu: processCpu() };
-    await new Promise((resolve) => setTimeout(resolve, settleMs));
+    await new Promise((resolve) => {
+      setTimeout(resolve, settleMs);
+    });
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Built Gateway exited during settlement");
     }
@@ -1224,8 +1237,9 @@ async function runWorker() {
           });
           page.on("pageerror", (error) => errors.push(error.message));
           cdp.on("Network.requestWillBeSent", (event) => {
-            if (event.type === "Document")
+            if (event.type === "Document") {
               browserWallOffsetMs = event.wallTime * 1000 - event.timestamp * 1000;
+            }
             requests.set(event.requestId, {
               id: event.requestId,
               url: event.request.url,
@@ -1421,7 +1435,9 @@ async function runWorker() {
             }
             let traceFinished = false;
             const finishTrace = async () => {
-              if (!trace || traceFinished) return;
+              if (!trace || traceFinished) {
+                return;
+              }
               traceFinished = true;
               const { profile } = await performanceSession.send("Profiler.stop");
               await writeFile(
@@ -2321,7 +2337,9 @@ if (values.worker) {
       "--output",
       workerOutput,
     ];
-    if (values["built-gateway"]) args.push("--built-gateway");
+    if (values["built-gateway"]) {
+      args.push("--built-gateway");
+    }
     if (values.port) {
       args.push("--port", values.port);
     }
@@ -2337,7 +2355,9 @@ if (values.worker) {
     if (values.timeline) {
       args.push("--timeline");
     }
-    if (values["cold-only"]) args.push("--cold-only");
+    if (values["cold-only"]) {
+      args.push("--cold-only");
+    }
     if (values["proxy-nagle"]) {
       args.push("--proxy-nagle");
     }
