@@ -512,6 +512,80 @@ describe("Workboard board-scoped SQLite hydration", () => {
     expect(rowCount).toBeLessThanOrEqual(6);
   });
 
+  test("pages filtered list candidates by primary key while preserving shared ranking", async () => {
+    const { store, dbPath } = setup();
+    await store.list();
+    using raw = new DatabaseSync(dbPath);
+    const insert = raw.prepare(
+      "INSERT INTO workboard_cards (id,board_id,title,status,priority,agent_id,position,created_at,updated_at,automation_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+    );
+    raw.exec("BEGIN IMMEDIATE");
+    for (let index = 0; index < 400; index++) {
+      insert.run(
+        `candidate-${String(index).padStart(3, "0")}`,
+        "ops",
+        `Candidate ${index}`,
+        "ready",
+        "normal",
+        "worker",
+        index + 1,
+        index + 1,
+        index + 1,
+        JSON.stringify({ tenant: "north" }),
+      );
+    }
+    insert.run(
+      "zz-selected",
+      "ops",
+      "Best-ranked candidate on the final ID page",
+      "ready",
+      "normal",
+      "worker",
+      0,
+      10_000,
+      10_000,
+      JSON.stringify({ tenant: "north" }),
+    );
+    raw.exec("COMMIT");
+
+    const list = expectDefined(
+      createWorkboardTools({ store }).find((tool) => tool.name === "workboard_list"),
+      "Workboard list tool",
+    );
+    const candidatePages: Array<{ sql: string; rows: number }> = [];
+    const { value, ids } = await captureRead(
+      () =>
+        list.execute("workboard-list", {
+          boardId: "ops",
+          status: "ready",
+          agentId: "worker",
+          tenant: "north",
+          limit: 1,
+        }),
+      (sql, rows) => {
+        if (
+          /from "?workboard_cards"?/iu.test(sql) &&
+          rows[0] !== undefined &&
+          !("notes" in rows[0])
+        ) {
+          candidatePages.push({ sql, rows: rows.length });
+        }
+      },
+    );
+
+    expect(value).toMatchObject({
+      details: {
+        cards: [expect.objectContaining({ id: "zz-selected" })],
+      },
+    });
+    expect(ids).toEqual(["zz-selected"]);
+    expect(candidatePages.map((page) => page.rows)).toEqual([200, 200, 1]);
+    expect(
+      candidatePages.every((page) => page.sql.toLowerCase().includes('order by "id" asc')),
+    ).toBe(true);
+    expect(candidatePages.slice(1).every((page) => page.sql.includes('"id" > ?'))).toBe(true);
+  });
+
   // Moves the card through a native SQLite file handle during statement interception.
   test("hydrates captured card IDs even if another connection moves the card after selection", async () => {
     const { store, dbPath } = setup();

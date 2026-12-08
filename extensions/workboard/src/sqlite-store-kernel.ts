@@ -366,14 +366,14 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       position: number;
       createdAt: number;
     }> = [];
-    let after: { createdAt: number; id: string } | undefined;
+    let afterId: string | undefined;
     while (true) {
       const candidateQuery = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
         .selectFrom("workboard_cards")
         .select(["id", "status", "position", "created_at"])
         .$if(scope.tenant !== undefined, (query) => query.select("automation_json"));
       let query = candidateQuery
-        .orderBy("created_at", "asc")
+        // Keep bounded pages seekable on the existing primary-key index.
         .orderBy("id", "asc")
         .limit(WORKBOARD_LIST_SELECTION_PAGE_SIZE);
       if (scope.status !== undefined) {
@@ -390,14 +390,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]),
         );
       }
-      if (after) {
-        const cursor = after;
-        query = query.where((eb) =>
-          eb.or([
-            eb("created_at", ">", cursor.createdAt),
-            eb.and([eb("created_at", "=", cursor.createdAt), eb("id", ">", cursor.id)]),
-          ]),
-        );
+      if (afterId !== undefined) {
+        query = query.where("id", ">", afterId);
       }
       const rows = Array.from(iterateSqliteQuerySync(this.db, query));
       const pageCandidates: typeof rankedCandidates = [];
@@ -422,10 +416,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (!last) {
         break;
       }
-      after = {
-        createdAt: requiredNumber(last, "created_at"),
-        id: requiredString(last, "id"),
-      };
+      afterId = requiredString(last, "id");
     }
     const ids = rankedCandidates.map((candidate) => candidate.id);
     if (ids.length === 0) {
