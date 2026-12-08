@@ -56,7 +56,10 @@ import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
 import { deriveContinuationDelegateChildSessionKey } from "../../subagent-continuation-ids.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
-import { markContinuationRunsRetainedByReset } from "./subagent-continuation-reset-retention.js";
+import {
+  markContinuationRunsRetainedByReset,
+  settleContinuationResetRetentions,
+} from "./subagent-continuation-reset-retention.js";
 import { runSubagentStateWorkerOperation } from "./subagent-control.test-support.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import "./subagent-registry-maintenance.js";
@@ -689,6 +692,49 @@ function productionDelegate(name: string) {
     childSessionKey: deriveContinuationDelegateChildSessionKey("main", `flow-${name}`),
   };
 }
+
+it("a committed reset mark survives a crash before its child resume and returns once on boot", async () => {
+  await writeParentSession();
+  const delegate = productionDelegate("reset-mark-crash");
+  const child = await addRunningChild(delegate.runId, {
+    childSessionKey: delegate.childSessionKey,
+    continuationRecipientAuthorityBinding: { version: 1, selection: "pending", fanoutMode: "all" },
+  });
+  const [marked] = await markContinuationRunsRetainedByReset({
+    cfg: getRuntimeConfig(),
+    reset: { resetId: "reset-mark-crash", sessionKey: parent, agentId: "main" },
+    fromRevision: "before-reset",
+    toRevision: "after-reset",
+  });
+  expect(marked).toBe(delegate.runId);
+  await shutDownGracefully([child]);
+  const terminal = subagentRuns.get(delegate.runId)!;
+  expectGracefullyStopped(terminal);
+  expect(terminal.continuationResetRetention?.state).toBe("pending");
+  expect(
+    await settleContinuationResetRetentions(
+      new Map([[delegate.runId, { expected: terminal, state: "adopted" }]]),
+    ),
+  ).toEqual([delegate.runId]);
+  // The process dies after the mark commits, before resolveContinuationResetRetentions can call
+  // resumeSubagentRun. The next activation and sweeps must recover the owed return themselves.
+  const messages = recordRequesterMessages();
+  await restartGateway();
+  await resumeRoots();
+  await restartGateway();
+  await resumeRoots();
+
+  expect(messages).toMatchObject([
+    {
+      sessionKey: parent,
+      source: `return:${delegate.runId}`,
+      text: expect.stringContaining(gracefulStopStatus(delegate.runId)),
+    },
+  ]);
+  expect(messages[0]?.text).not.toContain(SWEEPER_RESTART_INTERRUPTED_ERROR);
+  expect(loadSubagentRegistryFromSqlite().get(delegate.runId)?.delivery?.status).toBe("delivered");
+  expect(buildGatewayRestartResumeText()).not.toContain(delegate.runId);
+});
 
 const gracefulStopCause = (runId: string) =>
   `stopped by a graceful Gateway shutdown before run ${runId} finished (recorded error: Gateway stopped)`;
