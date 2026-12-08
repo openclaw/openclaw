@@ -389,6 +389,8 @@ it.each(["ltr", "rtl"])("refreshes scroll edges across disconnect/reconnect (%s)
   const measure = () => {
     const group = tabStrip(container)!;
     measureEdges(group, () => [0, 100]);
+    // The mount reveal shares this layout frame; jsdom has no Element.scrollBy.
+    group.scrollBy = vi.fn();
     const reads = [...group.children].map((child) => measureEdges(child, () => contentEdges));
     return { group, reads };
   };
@@ -467,4 +469,25 @@ it("omits dragging and ignores dragstart for a tab with draggable false", async 
   expect(dataTransfer.effectAllowed).toBe("none");
   expect(tabStrip(container)?.hasAttribute("data-dragged-panel-tab")).toBe(false);
   expect(onReorder).not.toHaveBeenCalled();
+});
+
+it("reveals a newly active tab in the layout frame, not while the change is pending", async () => {
+  const clock = tabMeasurementClock();
+  const tabs = [makeTab(1), makeTab(2)];
+  const container = await renderStrip({ tabs });
+  await clock.settle(container);
+  const group = tabStrip(container);
+  const scrollBy = vi.fn();
+  group.scrollBy = scrollBy;
+  measureEdges(group, () => [0, 100]);
+  const tab = renderedTabs(container)[1]!;
+  const read = measureEdges(tab, () => [150, 180]);
+  measureEdges(tab.nextElementSibling!, () => [180, 200]);
+
+  await renderStrip({ tabs, activeId: "tab-2", container });
+  await Promise.resolve();
+  expect(read).not.toHaveBeenCalled();
+
+  clock.flush();
+  expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ left: 150, behavior: "instant" });
 });
