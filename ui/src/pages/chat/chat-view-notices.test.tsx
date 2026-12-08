@@ -608,7 +608,7 @@ describe("chat view notice integration", () => {
       );
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
-      expect(notice.textContent).toContain("New writes may fail and stop the agent.");
+      expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();

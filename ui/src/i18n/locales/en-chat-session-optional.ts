@@ -163,7 +163,7 @@ const catalog = {
       warningBody:
         "{percent}% used · {free} free. Delete unneeded files or stop the cloud worker before large writes.",
       criticalBody:
-        "{percent}% used · {free} free. New writes may fail and stop the agent. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. The agent may stop if it can’t write files. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
     },
     workerRuntimeInstall: {
       transferringTitle: "Preparing this device · {transferred} of {total} ({percent}%)",
