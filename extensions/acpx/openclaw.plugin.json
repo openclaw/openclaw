@@ -232,12 +232,12 @@
     },
     "idleWorkerTimeoutSeconds": {
       "label": "Idle Worker Timeout Seconds",
-      "help": "Idle timeout in seconds before closing retained persistent ACP worker processes (0 disables idle reaping). Persisted session records stay open so follow-up turns resume automatically.",
+      "help": "Idle timeout in seconds before closing retained persistent ACP worker processes (0 disables idle reaping). Only workers whose agent supports session/resume or session/load are closed; persisted session records stay open so follow-up turns resume automatically.",
       "advanced": true
     },
     "maxRetainedWorkers": {
       "label": "Max Retained Idle Workers",
-      "help": "Maximum number of idle retained persistent ACP worker processes kept warm in memory across sessions (0 disables the LRU cap).",
+      "help": "Maximum number of idle retained persistent ACP worker processes kept warm in memory across sessions (0 disables the LRU cap). Workers of agents that cannot resume a session are never closed and do not count toward this cap.",
       "advanced": true
     },
     "agentProcessEnvAllow": {

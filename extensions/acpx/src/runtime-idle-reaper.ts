@@ -3,11 +3,21 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 
 export const DEFAULT_ACPX_IDLE_REAPER_INTERVAL_MS = 60_000;
 
+type AgentCapabilitiesLike = {
+  loadSession?: unknown;
+  sessionCapabilities?: { resume?: unknown };
+};
+
 type RetainedSessionOwnerLike = {
   activeTurn?: unknown;
+  client?: {
+    supportsLoadSession?: () => boolean;
+    supportsResumeSession?: () => boolean;
+  };
   projection?: {
     record?: {
       lastUsedAt?: string;
+      agentCapabilities?: AgentCapabilitiesLike;
     };
   };
 };
@@ -59,12 +69,27 @@ function readRetainedWorkerManager(delegate: unknown): RetainedWorkerManagerLike
 }
 
 /**
+ * Only agents that advertise `session/resume` or `session/load` can rebuild the
+ * conversation after their worker process stops. Workers of agents that support
+ * only `session/new` would lose their conversation, so they are never evicted.
+ */
+export function isResumableRetainedOwner(owner: RetainedSessionOwnerLike | undefined): boolean {
+  const client = owner?.client;
+  if (client?.supportsResumeSession?.() || client?.supportsLoadSession?.()) {
+    return true;
+  }
+  const capabilities = owner?.projection?.record?.agentCapabilities;
+  return Boolean(capabilities?.sessionCapabilities?.resume || capabilities?.loadSession);
+}
+
+/**
  * Periodically evicts idle retained persistent ACP worker processes by idle TTL
  * and LRU cap so long-running Gateways do not accumulate unbounded child processes.
  *
  * Uses `closeRetainedSessionOwner()`, which stops the live worker process while
  * leaving the persisted session record open (`closed: false`) so follow-up turns
- * resume transparently via ACP session load/resume.
+ * resume transparently via ACP session load/resume. Workers whose agent cannot
+ * resume or load a session are kept and do not count toward the LRU cap.
  */
 export class AcpxIdleWorkerReaper {
   private readonly sessionLastActivityMs = new Map<string, number>();
@@ -137,6 +162,9 @@ export class AcpxIdleWorkerReaper {
             Boolean(manager.runtimeOperationLocks?.has(recordId));
           if (busy) {
             this.sessionLastActivityMs.set(recordId, nowMs);
+            continue;
+          }
+          if (!isResumableRetainedOwner(owner)) {
             continue;
           }
           const persistedLastUsedMs = owner?.projection?.record?.lastUsedAt

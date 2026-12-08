@@ -1,9 +1,9 @@
 import type { AcpxRuntime as BaseAcpxRuntime } from "acpx/runtime";
 import { describe, expect, it, vi } from "vitest";
-import { AcpxIdleWorkerReaper } from "./runtime-idle-reaper.js";
+import { AcpxIdleWorkerReaper, isResumableRetainedOwner } from "./runtime-idle-reaper.js";
 
 function createFakeDelegate(
-  owners: Array<[string, { activeTurn?: unknown; lastUsedAt?: string }]>,
+  owners: Array<[string, { activeTurn?: unknown; lastUsedAt?: string; resumable?: boolean }]>,
   locks?: {
     activeControllers?: string[];
     ensureSessionLocks?: string[];
@@ -15,6 +15,10 @@ function createFakeDelegate(
       recordId,
       {
         activeTurn: info.activeTurn,
+        client: {
+          supportsResumeSession: () => info.resumable !== false,
+          supportsLoadSession: () => false,
+        },
         projection: info.lastUsedAt ? { record: { lastUsedAt: info.lastUsedAt } } : undefined,
       },
     ]),
@@ -122,5 +126,50 @@ describe("AcpxIdleWorkerReaper", () => {
     expect(reaper.enabled).toBe(false);
     expect(await reaper.sweep()).toEqual({ evictedByTtl: [], evictedByLru: [] });
     expect(closeRetainedSessionOwner).not.toHaveBeenCalled();
+  });
+
+  it("never evicts workers whose agent cannot resume or load the session", async () => {
+    const nowMs = Date.parse("2026-12-07T15:30:00.000Z");
+    const { delegate, closeRetainedSessionOwner, retainedSessionOwners } = createFakeDelegate([
+      ["new-only-old", { lastUsedAt: "2026-12-07T13:00:00.000Z", resumable: false }],
+      ["new-only-older", { lastUsedAt: "2026-12-07T12:00:00.000Z", resumable: false }],
+      ["resumable-old", { lastUsedAt: "2026-12-07T14:00:00.000Z" }],
+      ["resumable-a", { lastUsedAt: "2026-12-07T15:20:00.000Z" }],
+      ["resumable-b", { lastUsedAt: "2026-12-07T15:25:00.000Z" }],
+    ]);
+    const reaper = new AcpxIdleWorkerReaper({
+      listDelegates: () => [delegate],
+      isStopping: () => false,
+      idleTimeoutMs: 15 * 60 * 1000,
+      maxRetainedWorkers: 1,
+      now: () => nowMs,
+    });
+
+    const result = await reaper.sweep();
+
+    expect(result).toEqual({ evictedByTtl: ["resumable-old"], evictedByLru: ["resumable-a"] });
+    expect(closeRetainedSessionOwner).not.toHaveBeenCalledWith("new-only-old");
+    expect(closeRetainedSessionOwner).not.toHaveBeenCalledWith("new-only-older");
+    expect([...retainedSessionOwners.keys()].toSorted()).toEqual([
+      "new-only-old",
+      "new-only-older",
+      "resumable-b",
+    ]);
+  });
+
+  it("detects resumability from the live client or the persisted capabilities", () => {
+    expect(isResumableRetainedOwner(undefined)).toBe(false);
+    expect(isResumableRetainedOwner({ client: { supportsLoadSession: () => true } })).toBe(true);
+    expect(
+      isResumableRetainedOwner({
+        projection: { record: { agentCapabilities: { sessionCapabilities: { resume: {} } } } },
+      }),
+    ).toBe(true);
+    expect(
+      isResumableRetainedOwner({
+        client: { supportsLoadSession: () => false, supportsResumeSession: () => false },
+        projection: { record: { agentCapabilities: {} } },
+      }),
+    ).toBe(false);
   });
 });
