@@ -78,10 +78,22 @@ export function normalizeChromeMcpOptions(
       : []),
     ...extraArgs,
   ];
+  // Streamed uploads are staged in the caller's temp root. The stdio SDK does
+  // not inherit these variables; keep the server's existing temp-root admission
+  // aligned without adding filesystem roots or changing automatic path uploads.
+  const tempEnv: Record<string, string> = {};
+  if (browserUrl) {
+    for (const name of ["TMPDIR", "TMP", "TEMP"]) {
+      const value = process.env[name];
+      if (value !== undefined) {
+        tempEnv[name] = value;
+      }
+    }
+  }
   if (customCommand !== undefined) {
     return {
       command: customCommand,
-      env: undefined,
+      env: Object.keys(tempEnv).length ? tempEnv : undefined,
       userDataDir,
       browserUrl,
       // Stable custom launchers may still need the opt-in flag; the pinned server enables it by default.
@@ -92,7 +104,7 @@ export function normalizeChromeMcpOptions(
     // The pinned server runs on the Gateway's own runtime, Node or Bun.
     command: process.execPath,
     // Its update check shells out to npm, which Bun-only installs lack.
-    env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
+    env: { ...tempEnv, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
     userDataDir,
     browserUrl,
     args: [

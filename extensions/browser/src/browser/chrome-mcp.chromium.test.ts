@@ -13,12 +13,14 @@ import {
   openChromeMcpTab,
   selectChromeMcpOption,
   takeChromeMcpSnapshot,
+  uploadChromeMcpFile,
 } from "./chrome-mcp.js";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
   flattenChromeMcpSnapshotToAriaResult,
   type ChromeMcpSnapshotNode,
 } from "./chrome-mcp.snapshot.js";
+import { DEFAULT_UPLOAD_DIR } from "./paths.js";
 import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 import { getFreePort } from "./test-port.js";
 
@@ -44,6 +46,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mcp-upload-"));
       onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
       const logPath = path.join(directory, "mcp.log");
+      await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
+      const sourceDirectory = await fs.mkdtemp(path.join(DEFAULT_UPLOAD_DIR, "stream-proof-"));
+      onTestFinished(() => fs.rm(sourceDirectory, { recursive: true, force: true }));
       const files = [
         {
           name: "notes-π.txt",
@@ -59,11 +64,18 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         },
       ];
       await fixture.withMcpBrowser(async ({ page, context, profile: baseProfile, profileName }) => {
-        const profile = { ...baseProfile, mcpArgs: ["--logFile", logPath] };
-        const payloads = files.map(({ bytes, ...metadata }) => ({
-          ...metadata,
-          data: bytes.toString("base64"),
-        }));
+        const profile = {
+          mcpCommand: baseProfile.mcpCommand,
+          mcpArgs: ["--browserUrl", baseProfile.cdpUrl, "--logFile", logPath],
+        };
+        const sourcePaths = await Promise.all(
+          files.map(async (file) => {
+            const filePath = path.join(sourceDirectory, file.name);
+            await fs.writeFile(filePath, file.bytes);
+            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
+            return filePath;
+          }),
+        );
         const expected = files.map(({ bytes, mimeType, ...metadata }) => ({
           ...metadata,
           type: mimeType,
@@ -109,6 +121,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
             uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
             ...args,
           }));
+        const uploadFiles = (ref: string, filePaths: string[]) =>
+          uploadChromeMcpFile({ ...target, uid: ref, filePaths });
         const readFiles = async (input: import("playwright-core").Locator) =>
           input.evaluate(async (element) => {
             if (!(element instanceof HTMLInputElement)) {
@@ -125,17 +139,17 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
             );
           });
 
-        await upload(direct, { files: payloads });
+        await uploadFiles(direct, sourcePaths);
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
         expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
-        await upload(chooser, { files: payloads });
+        await uploadFiles(chooser, sourcePaths);
         expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
         expect(await readFiles(page.locator("#decoy"))).toEqual([]);
-        await upload(single, { files: [payloads[0]] });
-        await expect(upload(single, { files: payloads })).rejects.toThrow(/Multiple file uploads/);
+        await uploadFiles(single, sourcePaths.slice(0, 1));
+        await expect(uploadFiles(single, sourcePaths)).rejects.toThrow(/Multiple file uploads/);
         expect(await readFiles(page.locator("#single"))).toEqual([expected[0]]);
         await expect(
-          upload(direct, { files: [{ ...payloads[0], data: "not base64!" }] }),
+          uploadFiles(direct, [sourcePaths[0]!, path.join(sourceDirectory, "missing.bin")]),
         ).rejects.toThrow();
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
         expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
@@ -156,7 +170,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         );
 
         await page.goto(mainUrl);
-        await expect(upload(direct, { files: payloads })).rejects.toThrow(
+        await expect(uploadFiles(direct, sourcePaths)).rejects.toThrow(
           /no longer exists|not found/,
         );
         expect(await readFiles(page.locator("#direct"))).toEqual([]);
@@ -165,6 +179,13 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
       expect(logs).toContain("upload_file request:");
       for (const file of files) {
         expect(logs).not.toContain(file.bytes.toString("base64"));
+      }
+      const staged = [...logs.matchAll(/"localFilePaths": (\[[\s\S]*?\])/g)].flatMap(
+        (match) => JSON.parse(match[1]!) as string[],
+      );
+      expect(staged.length).toBeGreaterThan(0);
+      for (const stagedPath of staged) {
+        await expect(fs.stat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
       }
     }, 120_000);
 

@@ -16,7 +16,6 @@ function mcpFileHashes(hashes: {
   thirdParty: string;
   patchNotice: string;
   input?: string;
-  handler?: string;
 }): ReadonlyMap<string, string> {
   const files = new Map([
     [PATCHED_MCP_CLI, hashes.cli],
@@ -30,9 +29,6 @@ function mcpFileHashes(hashes: {
   ]);
   if (hashes.input) {
     files.set("build/src/tools/input.js", hashes.input);
-  }
-  if (hashes.handler) {
-    files.set("build/src/ToolHandler.js", hashes.handler);
   }
   return files;
 }
@@ -95,9 +91,8 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
       notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
       page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
       thirdParty: "7b6cdb5b71ecc2f41d1586c45fcb73ccfb04ec125052dc960d5b1c6c565fc58a",
-      patchNotice: "310b197351347aa621b6509b4291ead98f606b00b1d9beb11965584070dc4fa9",
-      input: "e71aca7a4b01b8267fbf3c2f7de6c15a2ce7efe5cc3df775d4d0c501237c1799",
-      handler: "7ac6c3f2e70afceedc24fbba9bd7e6989ab7773f5052f7909b0efe40e1aa7be1",
+      patchNotice: "9b36611008701726e8a1973e44b56c60313654886b3c53bc67872201823471f7",
+      input: "aad728addbd659321592eda4a4da3c81ef78a77f8557d00eb27e2f515b6ea15c",
     }),
   ],
 ]);

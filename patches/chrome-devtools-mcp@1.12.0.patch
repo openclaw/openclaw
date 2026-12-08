@@ -124,7 +124,7 @@ index 326ce51019807f60a9c5a7c6c348c2b9d994a0f5..4ada9990f6135e48fa0abd541b279040
          try {
 diff --git abuild/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..148fd559d7ce254d0a8537af0025db8db3b72ecf
+index 0000000000000000000000000000000000000000..1b23fb69d6c3f7a2ba5e85c5fefaf63b02b506d5
 --- /dev/null
 +++ b/build/src/OPENCLAW_PATCH_NOTICE.md
 @@ -0,0 +1,38 @@
@@ -148,15 +148,15 @@ index 0000000000000000000000000000000000000000..148fd559d7ce254d0a8537af0025db8d
 +Version 1.12.0 already exports its bundled `CdpFrame` implementation; the
 +snapshot repair does not change third-party bundle code.
 +
-+The upload repair adds an optional `files` payload to `upload_file`, containing
-+names, MIME types, modification times and base64 file bytes instead of paths
-+on the browser host. `tools/input.js` owns validation and assignment through
-+the captured input or chooser. The existing `filePaths` branch is unchanged.
-+The bundled Puppeteer 25.16.0 `FileChooser.acceptWith` supplies its captured
-+input to that owner while retaining the chooser's handled-state checks.
-+`ToolHandler.js` omits file contents from upload request diagnostics.
-+The request handler, input tool and third-party bundle are regenerated from the same upstream
-+MCP tag; the chooser source is compiled with Puppeteer's ES2022 settings.
++The upload repair adds a separately validated `localFilePaths` input to
++`upload_file`, streamed from MCP-server-local files instead of browser-host paths.
++`tools/input.js` sends bounded chunks with WritableStream backpressure into
++Chrome's native stream-backed Blob storage, preserving metadata and input events.
++The existing `filePaths` branch is unchanged. The bundled Puppeteer 25.16.0
++`FileChooser.acceptWith` supplies its captured input to that same owner while
++retaining the chooser's handled-state checks. The input tool and third-party
++bundle are regenerated from the same upstream MCP tag; the chooser source is
++compiled with Puppeteer's ES2022 settings. No file bytes enter MCP request logs.
 +
 +The original package is the published npm 1.12.0 tarball with integrity
 +`sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`.
@@ -580,22 +580,6 @@ index 26e64388bf5eb44d6a6699ace98c9bbe7aa25c67..2d505bbff196141bf042679087d16a18
              reorgInfo.push({ extraNode, attachTarget, descendantIds });
          }
          for (const { extraNode, attachTarget, descendantIds } of reorgInfo) {
-diff --git a/build/src/ToolHandler.js b/build/src/ToolHandler.js
-index 774917d1132a4522258a505b7d0880390a2adc92..319d2f9fdc3e74fa8e48653d1a1b4080725e74bb 100644
---- a/build/src/ToolHandler.js
-+++ b/build/src/ToolHandler.js
-@@ -417,7 +417,10 @@ export class ToolHandler {
-             let devToolsData;
-             let pageUrl;
-             try {
--                logger?.(`${tool.name} request: ${JSON.stringify(params, null, '  ')}`);
-+                const logParams = tool.name === 'upload_file' && params.files
-+                    ? { ...params, files: '[file contents omitted]' }
-+                    : params;
-+                logger?.(`${tool.name} request: ${JSON.stringify(logParams, null, '  ')}`);
-                 const response = isSlimTool(tool)
-                     ? new SlimMcpResponse(this.#config)
-                     : new McpResponse(this.#config);
 diff --git a/build/src/third_party/index.js b/build/src/third_party/index.js
 index cdb6730f38d6d089230ef87d5500c05916c77333..56078f7761a8de3ebe468b38d3893f258e0d9dd3 100644
 --- a/build/src/third_party/index.js
@@ -613,77 +597,191 @@ index cdb6730f38d6d089230ef87d5500c05916c77333..56078f7761a8de3ebe468b38d3893f25
          assert(!this.#handled, 'Cannot accept FileChooser which is already handled!');
          this.#handled = true;
 diff --git a/build/src/tools/input.js b/build/src/tools/input.js
-index fbc6ffefacca9ad99027b525b70a453d857b9ba4..4073ee7b4d8b0474a833fb57f3d136df564bf076 100644
+index fbc6ffefacca9ad99027b525b70a453d857b9ba4..d1283c2e8f87f9816e316ae8a4d391586339e88d 100644
 --- a/build/src/tools/input.js
 +++ b/build/src/tools/input.js
-@@ -569,7 +569,18 @@ export const uploadFile = definePageTool(() => ({
+@@ -55,7 +55,10 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
+     var e = new Error(message);
+     return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
+ });
+-import { TimeoutError, zod, } from '../third_party/index.js';
++import fs from 'node:fs/promises';
++import { constants } from 'node:fs';
++import path from 'node:path';
++import { AsyncDisposableStack, TimeoutError, zod, } from '../third_party/index.js';
+ import { invalidKeyMessage, isValidKey, parseKey } from '../utils/keyboard.js';
+ import { logger } from '../utils/logger.js';
+ import { ToolCategory } from './categories.js';
+@@ -569,7 +572,15 @@ export const uploadFile = definePageTool(() => ({
          filePaths: zod
              .array(zod.string())
              .min(1)
 -            .describe('One or more files paths to upload. File paths have to be local to the browser instance (not the MCP).'),
 +            .describe('One or more files paths to upload. File paths have to be local to the browser instance (not the MCP).')
 +            .optional(),
-+        files: zod
-+            .array(zod.object({
-+            name: zod.string().min(1),
-+            mimeType: zod.string(),
-+            lastModified: zod.number().int(),
-+            data: zod.base64(),
-+        }))
++        localFilePaths: zod
++            .array(zod.string())
 +            .min(1)
 +            .optional()
-+            .describe('File contents encoded as base64, instead of browser-local filePaths.'),
++            .describe('MCP-server-local files to stream into the browser instead of browser-local filePaths.'),
++        mimeTypes: zod.array(zod.string()).optional(),
++        transferTimeoutMs: zod.number().int().positive().optional(),
          includeSnapshot: includeSnapshotSchema,
      },
      blockedByDialog: true,
-@@ -585,8 +596,49 @@ export const uploadFile = definePageTool(() => ({
+@@ -581,12 +592,143 @@ export const uploadFile = definePageTool(() => ({
+             local: true,
+             remote: false,
+         },
++        localFilePaths: true,
+     },
      handler: async (request, response) => {
          const env_8 = { stack: [], error: void 0, hasError: false };
          try {
 -            const { uid, filePaths } = request.params;
-+            const { uid, filePaths, files } = request.params;
-+            if (filePaths && files) {
-+                throw new Error('Specify either filePaths or files.');
++            const { uid, filePaths, localFilePaths, mimeTypes, transferTimeoutMs } = request.params;
++            if (filePaths && localFilePaths) {
++                throw new Error('Specify either filePaths or localFilePaths.');
 +            }
              const handle = __addDisposableResource(env_8, (await request.page.getElementByUid(uid)), false);
-+            if (files) {
-+                const upload = async (input) => {
-+                    await input.evaluate((element, payloads) => {
-+                        if (!element.multiple && payloads.length > 1) {
-+                            throw new Error('Multiple file uploads only work with <input type=file multiple>');
++            if (localFilePaths) {
++                const env_9 = { stack: [], error: void 0, hasError: false };
++                try {
++                    if (mimeTypes?.length !== localFilePaths.length ||
++                        transferTimeoutMs === undefined) {
++                        throw new Error('Streamed files require a MIME type for each path and the request timeout.');
++                    }
++                    const deadline = Date.now() + transferTimeoutMs;
++                    const resources = __addDisposableResource(env_9, new AsyncDisposableStack(), true);
++                    const sources = [];
++                    for (const [index, filePath] of localFilePaths.entries()) {
++                        const file = resources.use(await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW));
++                        const stat = await file.stat();
++                        if (!stat.isFile()) {
++                            throw new Error('Uploads require regular files.');
 +                        }
-+                        const transfer = new DataTransfer();
-+                        for (const file of payloads) {
-+                            const bytes = Uint8Array.from(atob(file.data), char => char.charCodeAt(0));
-+                            transfer.items.add(new File([bytes], file.name, {
-+                                type: file.mimeType,
-+                                lastModified: file.lastModified,
-+                            }));
++                        sources.push({
++                            file,
++                            name: path.basename(filePath),
++                            type: mimeTypes[index],
++                            lastModified: Math.trunc(stat.mtimeMs),
++                        });
++                    }
++                    const upload = async (input) => {
++                        const env_10 = { stack: [], error: void 0, hasError: false };
++                        try {
++                            const transfer = __addDisposableResource(env_10, await input.evaluateHandle((element, count) => {
++                                if (!element.multiple && count > 1) {
++                                    throw new Error('Multiple file uploads only work with <input type=file multiple>');
++                                }
++                                return new DataTransfer();
++                            }, sources.length), true);
++                            for (const source of sources) {
++                                const env_11 = { stack: [], error: void 0, hasError: false };
++                                try {
++                                    const receiver = __addDisposableResource(env_11, await input.evaluateHandle((_element, timeout) => {
++                                        const stream = new TransformStream();
++                                        const writer = stream.writable.getWriter();
++                                        const timer = setTimeout(() => {
++                                            void writer.abort().catch(() => { });
++                                        }, timeout);
++                                        const blob = new Response(stream.readable)
++                                            .blob()
++                                            .finally(() => clearTimeout(timer));
++                                        void blob.catch(() => { });
++                                        return { writer, blob };
++                                    }, Math.max(1, deadline - Date.now())), true);
++                                    try {
++                                        for await (const chunk of source.file.createReadStream({
++                                            highWaterMark: 1024 * 1024,
++                                            autoClose: false,
++                                        })) {
++                                            await receiver.evaluate((state, encoded) => {
++                                                const decoded = atob(encoded);
++                                                const bytes = new Uint8Array(decoded.length);
++                                                for (let index = 0; index < decoded.length; index++) {
++                                                    bytes[index] = decoded.charCodeAt(index);
++                                                }
++                                                return state.writer.write(bytes);
++                                            }, chunk.toString('base64'));
++                                        }
++                                        await receiver.evaluate(async (state, files, name, type, lastModified) => {
++                                            await state.writer.close();
++                                            files.items.add(new File([await state.blob], name, { type, lastModified }));
++                                        }, transfer, source.name, source.type, source.lastModified);
++                                    }
++                                    finally {
++                                        await receiver
++                                            .evaluate(state => state.writer.abort())
++                                            .catch(() => { });
++                                    }
++                                }
++                                catch (e_10) {
++                                    env_11.error = e_10;
++                                    env_11.hasError = true;
++                                }
++                                finally {
++                                    const result_2 = __disposeResources(env_11);
++                                    if (result_2)
++                                        await result_2;
++                                }
++                            }
++                            await input.evaluate((element, files) => {
++                                element.files = files.files;
++                                element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
++                                element.dispatchEvent(new Event('change', { bubbles: true }));
++                            }, transfer);
 +                        }
-+                        element.files = transfer.files;
-+                        element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-+                        element.dispatchEvent(new Event('change', { bubbles: true }));
-+                    }, files);
-+                };
-+                if (await handle.evaluate(element => element instanceof HTMLInputElement && element.type === 'file')) {
-+                    await upload(handle);
++                        catch (e_11) {
++                            env_10.error = e_11;
++                            env_10.hasError = true;
++                        }
++                        finally {
++                            const result_3 = __disposeResources(env_10);
++                            if (result_3)
++                                await result_3;
++                        }
++                    };
++                    if (await handle.evaluate(element => element instanceof HTMLInputElement && element.type === 'file')) {
++                        await upload(handle);
++                    }
++                    else {
++                        const [chooser] = await Promise.all([
++                            request.page.pptrPage.waitForFileChooser({ timeout: 3000 }),
++                            handle.asLocator().click(),
++                        ]);
++                        await chooser.acceptWith(upload);
++                    }
++                    if (request.params.includeSnapshot) {
++                        response.includeSnapshot();
++                    }
++                    response.appendResponseLine(`File uploaded: ${sources.map(source => source.name).join(', ')}.`);
++                    return;
 +                }
-+                else {
-+                    const [chooser] = await Promise.all([
-+                        request.page.pptrPage.waitForFileChooser({ timeout: 3000 }),
-+                        handle.asLocator().click(),
-+                    ]);
-+                    await chooser.acceptWith(upload);
++                catch (e_8) {
++                    env_9.error = e_8;
++                    env_9.hasError = true;
 +                }
-+                if (request.params.includeSnapshot) {
-+                    response.includeSnapshot();
++                finally {
++                    const result_1 = __disposeResources(env_9);
++                    if (result_1)
++                        await result_1;
 +                }
-+                response.appendResponseLine(`File uploaded: ${files.map(file => file.name).join(', ')}.`);
-+                return;
 +            }
 +            if (!filePaths) {
-+                throw new Error('Specify either filePaths or files.');
++                throw new Error('Specify either filePaths or localFilePaths.');
 +            }
              try {
                  await handle.uploadFile(...filePaths);
              }
+@@ -615,8 +757,8 @@ export const uploadFile = definePageTool(() => ({
+             }
+             response.appendResponseLine(`File uploaded from ${filePaths.join(', ')}.`);
+         }
+-        catch (e_8) {
+-            env_8.error = e_8;
++        catch (e_9) {
++            env_8.error = e_9;
+             env_8.hasError = true;
+         }
+         finally {
