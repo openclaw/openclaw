@@ -214,8 +214,12 @@ function readArchivedSessionOwnership(
           "Archived session registry changed during verification or contains invalid entries.",
         );
       }
-      records.push(...storeRecords);
-      issues.push(...benignStubIssues);
+      for (const record of storeRecords) {
+        records.push(record);
+      }
+      for (const issue of benignStubIssues) {
+        issues.push(issue);
+      }
     } catch (error) {
       verified = false;
       issues.push({
