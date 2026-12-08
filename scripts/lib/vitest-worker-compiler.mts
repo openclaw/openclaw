@@ -7,6 +7,7 @@ import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entry
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
+import { createPackageRuntimeUrlBuildPlugin } from "./package-runtime-url-build-plugin.mts";
 import { createPublicSessionCardAssetsPlugin } from "./public-session-card-assets.mts";
 import {
   createPublicSessionLocalesLoader,
@@ -14,6 +15,8 @@ import {
 } from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -168,6 +171,10 @@ async function compileVitestWorkerArtifacts(
     !id.startsWith("@openclaw/fs-safe/") &&
     id !== "@openclaw/proc-safe" &&
     !id.startsWith("@openclaw/proc-safe/");
+  const shouldBundleWorkerDependency = (id: string) =>
+    shouldBundleWorkspaceDependency(id) || shouldBundleRuntimeSqliteDependency(id);
+  const shouldBundleRuntimeDependency = (id: string) =>
+    shouldBundleWorkerDependency(id) || id === "zod" || id.startsWith("zod/");
   const loadLocales = createPublicSessionLocalesLoader(root);
   const createInputPlugins = (outputPrefix: string) => {
     const schemaPlugin = createStateSchemaInlinePlugin(root);
@@ -265,9 +272,8 @@ async function compileVitestWorkerArtifacts(
     clean: false,
     outExtensions: () => ({ js: ".js" }),
     deps: {
-      // Runtime entries share bundled query builders; other root dependencies stay external.
-      alwaysBundle: (id) =>
-        shouldBundleWorkspaceDependency(id) || shouldBundleRuntimeSqliteDependency(id),
+      alwaysBundle:
+        preset === "tooling" ? shouldBundleWorkerDependency : shouldBundleRuntimeDependency,
       // Installed tooling resolves native bindings and assets from its own package directory.
       neverBundle: [/^(?:vitest|vite|tsdown|rolldown|esbuild|typescript)(?:\/|$)/u],
     },
@@ -419,9 +425,27 @@ async function compileVitestWorkerArtifacts(
       return;
     }
     for (const group of standaloneRuntimeProcessBuildGroups(entry)) {
+      const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(
+        Object.keys(group),
+      );
       await build({
         ...config,
         entry: group,
+        minify: getStandaloneRuntimeProcessMinify(Object.keys(group)[0]!),
+        deps: {
+          ...config.deps,
+          alwaysBundle: (id) =>
+            shouldBundleRuntimeDependency(id) ||
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
+        },
+        plugins: [
+          config.plugins,
+          ...(bundledDependencies.includes("@openclaw/fs-safe")
+            ? [createPackageRuntimeUrlBuildPlugin("@openclaw/fs-safe")]
+            : []),
+        ],
         outputOptions: getStandaloneRuntimeProcessOutputOptions(Object.keys(group)[0]!),
       });
     }
@@ -454,6 +478,7 @@ async function compileVitestWorkerArtifacts(
       root,
       // Load hooks forward the complete original namespaces through query imports.
       unbundle: true,
+      deps: { ...config.deps, alwaysBundle: shouldBundleWorkerDependency },
       treeshake: false,
       inputOptions: { preserveEntrySignatures: "strict" },
       outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },

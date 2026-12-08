@@ -33,7 +33,8 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
-  brokerNativeResourceBuildEntries,
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -1109,23 +1110,9 @@ const configs: UserConfig[] = [
     ),
   ).map((entry) => {
     const firstEntry = Object.keys(entry)[0]!;
-    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
-    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
-      [
-        "config/sessions/disk-budget.worker",
-        "infra/fs-safe-copy.worker",
-        "infra/sqlite-readonly-location.worker",
-        "plugins/plugin-generation-preparation.worker",
-        "process/supervisor/service-child-group-anchor",
-        "state/openclaw-state-read.worker",
-        // Hosts the state reader and must load fs-safe the same way.
-        "infra/shared-worker-host.worker",
-      ].includes(name),
-    );
-    const bundleFsSafe =
-      isBrokerNativeResource ||
-      bundleWorkerHelpers ||
-      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
+    const minify = getStandaloneRuntimeProcessMinify(firstEntry);
+    const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(Object.keys(entry));
+    const bundleFsSafe = bundledDependencies.includes("@openclaw/fs-safe");
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
@@ -1133,9 +1120,7 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         entry,
         // Attached modules retain ordinary runtime codegen and module ownership labels.
-        ...(isBrokerNativeResource
-          ? {}
-          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
+        ...(minify ? { minify } : {}),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -1144,12 +1129,9 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe && isFsSafe(id)) ||
-            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
-            (bundleWorkerHelpers &&
-              ["semver", "tslog"].some(
-                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-              )),
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
         },
         outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
         ...(Object.keys(entry).length === 1 &&

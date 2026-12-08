@@ -367,7 +367,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         name: "postgres-final-receipt-crash",
         signal,
         entrypoint: resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl({ ...cliRecoveryEntrypoints.cli, root: process.cwd() }),
+          resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli),
           nodeExecutable,
         ),
         gatewayCommandPrefix: gatewayPrefix,
