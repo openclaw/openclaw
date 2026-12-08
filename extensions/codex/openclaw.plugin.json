@@ -26,6 +26,11 @@
     {
       "disposition": "regenerable",
       "scope": "agent",
+      "relativePath": "codex-home/.sqlite-maintenance.lock"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
       "relativePath": "codex-home/logs_2.sqlite",
       "profile": "local-companion"
     },
