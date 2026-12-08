@@ -388,10 +388,9 @@ describe("llama.cpp provider plugin", () => {
       const companion = path.join(root, recipe.draft!.artifact.fileName);
       await fs.writeFile(target, "GGUF");
       await fs.writeFile(companion, "GGUF");
-      await fs.writeFile(
-        preset,
-        `version = 1\n[${model.id}]\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\n`,
-      );
+      const draftOptions = `; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\n`;
+      const header = `[${model.id}]\n`;
+      await fs.writeFile(preset, `version = 1\n${header}${targetLoads ? "" : draftOptions}`);
       model.params = { modelPath: target, contextSize: 4096 };
       providerConfig.params = { modelCacheDir: root };
       providerConfig.localService!.args = ["--models-preset", preset];
@@ -408,6 +407,14 @@ describe("llama.cpp provider plugin", () => {
       const embedding = path.join(root, "updated-embedding.gguf");
       const attempts: boolean[] = [];
       const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
+        if (targetLoads && attempts.length === 0) {
+          // A canceled retry restores the pairing after this turn prepared the target alone.
+          const prepared = await fs.readFile(preset, "utf8");
+          await fs.writeFile(
+            preset,
+            prepared.replace(header, () => header + draftOptions),
+          );
+        }
         const drafted = (await fs.readFile(preset, "utf8")).includes("spec-draft-model");
         attempts.push(drafted);
         const stream = createAssistantMessageEventStream();

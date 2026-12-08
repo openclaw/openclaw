@@ -418,10 +418,7 @@ async function updatePreset(
     if (chatModel.mode !== "configure" || !chatModel.draft) {
       return;
     }
-    const changeDraft = resolveLlamaCppDraftChange(next, chatModel.id);
-    if (!changeDraft) {
-      return;
-    }
+    let changeDraft: ReturnType<typeof resolveLlamaCppDraftChange>;
     return (enabled) =>
       runPresetTransition(async () => {
         const current = await fsp.readFile(presetPath, "utf8");
@@ -430,6 +427,16 @@ async function updatePreset(
         }
         if (hasLlamaCppDraftOverride(current, chatModel.id, params.serviceSettings)) {
           return undefined;
+        }
+        if (!changeDraft) {
+          // Another chat can restore its draft between this turn's preparation and native load.
+          const change =
+            resolveLlamaCppDraftChange(current, chatModel.id) ??
+            resolveLlamaCppDraftChange(next, chatModel.id);
+          if (!change || change(next, false) === undefined) {
+            return undefined;
+          }
+          changeDraft = change;
         }
         const changed = changeDraft(current, enabled);
         if (changed === undefined) {
