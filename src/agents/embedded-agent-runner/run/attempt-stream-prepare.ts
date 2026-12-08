@@ -292,7 +292,10 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            const action = completionCheck.next(lastAssistantMessage);
+            const action = completionCheck.next(
+              lastAssistantMessage,
+              event.hadDeterministicSideEffect,
+            );
             if (!action) {
               acceptFinalPresentation();
               return;

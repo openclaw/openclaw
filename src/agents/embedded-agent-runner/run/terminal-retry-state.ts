@@ -6,6 +6,7 @@ export const MAX_BEFORE_AGENT_FINALIZE_REVISIONS = 3;
 export type EmbeddedRunCompletionCheck = {
   /** The latest plan this run saved still lists unfinished steps; reported on the run result. */
   unfinishedPlan: boolean;
+  verificationRequested?: boolean;
   conversationScribe?: ConversationScribeWork;
   memoryScribe?: MemoryScribeWork;
 };

@@ -2,6 +2,9 @@ import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
 
+const VERIFY_BEFORE_DONE_INSTRUCTION =
+  "Before you finish, check your work yourself: run the relevant tests, build, or command, and re-read the files or output you produced against each part of the request. Fix anything wrong or missing, then give your final answer.";
+
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
@@ -35,18 +38,30 @@ export function prepareAttemptCompletionCheck(
     );
   }
   const scribe = state.conversationScribe;
-  if (!scribe) {
-    return undefined;
-  }
-  const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe.observe(event.toolName, event.result, event.isError);
-    attempt.onAgentToolResult?.(event);
-  };
+  const onAgentToolResult: typeof attempt.onAgentToolResult = scribe
+    ? (event) => {
+        scribe.observe(event.toolName, event.result, event.isError);
+        attempt.onAgentToolResult?.(event);
+      }
+    : attempt.onAgentToolResult;
 
   return {
-    deferTerminalDelivery: true,
+    deferTerminalDelivery: Boolean(scribe),
     onAgentToolResult,
-    next(finalText: string): CompletionAction | undefined {
+    next(finalText: string, hadSideEffect: boolean): CompletionAction | undefined {
+      if (!scribe) {
+        if (!hadSideEffect || state.verificationRequested) {
+          return undefined;
+        }
+        state.verificationRequested = true;
+        return {
+          message: {
+            customType: "openclaw.verify-before-done",
+            display: false,
+            content: VERIFY_BEFORE_DONE_INSTRUCTION,
+          },
+        };
+      }
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
       const remaining = /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
         ? undefined
