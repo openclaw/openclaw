@@ -241,6 +241,7 @@ export function registerModelAuthLogoutTests({
       });
       mocks.removeModelAuthCredentials.mockImplementation(async () => {
         steps.push("remove");
+        return { removedProfiles: ["acme:user"] };
       });
       installAcme(revoke);
 
