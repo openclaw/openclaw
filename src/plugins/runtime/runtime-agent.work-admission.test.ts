@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateVoiceResponse } from "../../../extensions/voice-call/src/response-generator.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
@@ -10,6 +12,12 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   getCurrentSessionControllerClaim,
@@ -31,6 +39,7 @@ describe("plugin runtime session work admission", () => {
   const sessionId = "voice-session-id";
 
   afterEach(() => {
+    resetGatewayWorkAdmission();
     vi.mocked(readAgentDeletionJournalStatusInWorker).mockClear();
     clearRuntimeConfigSnapshot();
   });
@@ -164,5 +173,74 @@ describe("plugin runtime session work admission", () => {
       await mutation;
     }
     expect(mutated).toHaveBeenCalledOnce();
+  });
+
+  it("admits plugin session work and classic voice replies after an inherited root releases", async () => {
+    const runtime = createRuntimeAgent();
+    const lease = tryBeginGatewayRootWorkAdmission("voice-call:webhook");
+    expect(lease).not.toBeNull();
+    const runUnderReleasedRoot = await lease!.run(async () => AsyncLocalStorage.snapshot());
+    lease!.release();
+
+    const runEmbeddedAgent = vi.fn(async () => ({
+      payloads: [{ text: "Admitted voice reply." }],
+      meta: {},
+    }));
+    const workspaceDir = path.dirname(storePath);
+    const voiceRuntime = {
+      ...runtime,
+      resolveAgentDir: () => workspaceDir,
+      resolveAgentWorkspaceDir: () => workspaceDir,
+      ensureAgentWorkspace: async () => {},
+      runEmbeddedAgent,
+    };
+
+    const reply = await runUnderReleasedRoot(() =>
+      generateVoiceResponse({
+        voiceConfig: {
+          provider: "twilio",
+          fromNumber: "+15550001111",
+          inboundPolicy: "allowlist",
+          allowFrom: ["+15550100"],
+          responseModel: "openai/gpt-5.5",
+          responseTimeoutMs: 5000,
+        } as never,
+        coreConfig: { session: { store: storePath } } as never,
+        agentRuntime: voiceRuntime as never,
+        agentId: "main",
+        callId: "call-released-root",
+        sessionKey,
+        from: "+15550100",
+        senderIsOwner: false,
+        transcript: [],
+        userMessage: "Can you hear me?",
+      }),
+    );
+
+    expect(reply.error).toBeUndefined();
+    expect(reply.text).toBe("Admitted voice reply.");
+    expect(runEmbeddedAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        senderIsOwner: false,
+        prompt: expect.stringContaining("Can you hear me?"),
+      }),
+    );
+  });
+
+  it("still refuses plugin session work with GatewayDrainingError during a genuine drain", async () => {
+    const runtime = createRuntimeAgent();
+    const lease = tryBeginGatewayRootWorkAdmission("voice-call:webhook");
+    expect(lease).not.toBeNull();
+    const runUnderReleasedRoot = await lease!.run(async () => AsyncLocalStorage.snapshot());
+    lease!.release();
+
+    markGatewayRestartDraining("restart");
+    const run = vi.fn(async () => "unreachable");
+    await expect(
+      runUnderReleasedRoot(() =>
+        runtime.session.runWithWorkAdmission({ storePath, sessionKey }, run),
+      ),
+    ).rejects.toBeInstanceOf(GatewayDrainingError);
+    expect(run).not.toHaveBeenCalled();
   });
 });

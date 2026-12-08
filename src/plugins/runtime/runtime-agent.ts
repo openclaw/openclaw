@@ -124,13 +124,24 @@ async function runWithSessionWorkAdmission<T>(
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const params = { ...input };
-  const memory = captureMemoryExactSessionReader(params, () => params.signal?.throwIfAborted());
-  if (memory) {
-    return admit(memory.read(params.sessionKey, "list"), () =>
-      memory.read(params.sessionKey, "list"),
-    );
-  }
-  return runAdmittedWork();
+  params.signal?.throwIfAborted();
+  const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
+  // Plugin session work can outlive both the triggering request root and its async work scope.
+  return await runWithGatewayDetachedWorkContinuation(
+    async () => {
+      const memory = captureMemoryExactSessionReader(params, () => params.signal?.throwIfAborted());
+      if (memory) {
+        return await admit(
+          memory.read(params.sessionKey, "list"),
+          () => memory.read(params.sessionKey, "list"),
+          true,
+        );
+      }
+      return await runAdmittedWork();
+    },
+    `plugin:${pluginId ?? "unknown"}:session-work`,
+    params.signal,
+  );
 
   async function runAdmittedWork(): Promise<T> {
     return withSessionEntryReadOnlyInWorker(
@@ -156,14 +167,18 @@ async function runWithSessionWorkAdmission<T>(
             })
           : undefined;
         try {
-          return await admit(initialEntry, () => {
-            owner.assertCurrent();
-            const current = retained?.readCurrent();
-            if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
-            }
-            return current ? current.entry : initialEntry;
-          });
+          return await admit(
+            initialEntry,
+            () => {
+              owner.assertCurrent();
+              const current = retained?.readCurrent();
+              if (retained && !current) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              }
+              return current ? current.entry : initialEntry;
+            },
+            false,
+          );
         } finally {
           retained?.release();
         }
@@ -174,6 +189,7 @@ async function runWithSessionWorkAdmission<T>(
   async function admit(
     initialEntry: SessionEntry | undefined,
     readCurrentEntry: () => SessionEntry | undefined,
+    fromMemory: boolean,
   ): Promise<T> {
     const agentId = resolveSessionAgentIds({
       config: getRuntimeConfig(),
@@ -207,7 +223,7 @@ async function runWithSessionWorkAdmission<T>(
             ),
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
-            if (memory) {
+            if (fromMemory) {
               const changed = initialEntry
                 ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
                 : Boolean(currentEntry);
