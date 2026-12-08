@@ -85,6 +85,7 @@ export function resolveCliModelCapabilities(params: {
         model,
         modelContextWindow: params.run.modelContextWindow,
         modelContextTokens: params.run.modelContextTokens,
+        claudeCli1M: params.run.contextWindow === "1m",
         allowAsyncLoad: false,
         // A same-name API model may have a different native window from this CLI runtime.
         allowUnscopedModelLookup: false,

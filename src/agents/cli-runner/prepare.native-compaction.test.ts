@@ -141,7 +141,7 @@ it("reuses the selected reply's prompt and context window only on its model", as
     forkCliSessionOnResume: true,
     cliSessionResumeAt: "reply-1",
   } as const;
-  await run(config, { ...fork, model: "opus", nativeModelId: "claude-opus-5-5[1m]" });
+  await run(config, { ...fork, model: "opus[1m]", nativeModelId: "claude-opus-5-5[1m]" });
   await run(config, { ...fork, cliSessionResumeAt: "reply-2", model: "opus-5-5[1m]" });
   await run(config, { ...fork, model: "haiku" });
   const [first, second, bare, capped, override] = sent;
@@ -155,6 +155,17 @@ it("reuses the selected reply's prompt and context window only on its model", as
   });
   expect(override?.modelId).toBe("haiku");
   expect(override?.systemPrompt).toContain("claude-cli/haiku");
+
+  await run(config, { model: "claude-opus-4-7[1m]" });
+  await run(config, {
+    ...fork,
+    cliSessionResumeAt: `reply-${sent.length}`,
+    model: "claude-opus-4-7",
+  });
+  expect(sent.at(-1)).toMatchObject({
+    modelId: "claude-opus-4-7[1m]",
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000" },
+  });
 
   const node = await fixture.prepare({
     ...fork,
