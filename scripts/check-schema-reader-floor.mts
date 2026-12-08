@@ -119,6 +119,7 @@ function pickCompatibilityExports(
 
 function familyFiles(family: SchemaFamily): string[] {
   return [
+    ...(family === "agent" ? [SCHEMA_READER_FLOOR_VERSION_FILE] : []),
     ...SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family],
     SCHEMA_READER_FLOOR_ENGINE_FILES[family],
     ...SCHEMA_READER_FLOOR_STEP_FILES[family],
@@ -134,19 +135,22 @@ function floorSide(
   sql: string,
   modules: Modules,
 ): FloorSide {
+  const version = readVersion(versions, family);
   const engine = modules.get(SCHEMA_READER_FLOOR_ENGINE_FILES[family])?.[ENGINE_EXPORTS[family]] as
     | Pick<StoreSchema, "minReader" | "postgresMigrations">
     | undefined;
   return {
-    version: readVersion(versions, family),
+    version,
     sql,
     ...(family === "agent"
       ? {
+          agentReaderFloor: modules.get(SCHEMA_READER_FLOOR_VERSION_FILE)?.agentReaderFloor as
+            | FloorSide["agentReaderFloor"]
+            | undefined,
           agentReaderFloors: {
             // Releases before these named constants used schema43 and the current writer.
             strict: readConstant(versions, "AGENT_STRICT_READER_FLOOR") ?? 43,
-            fresh:
-              readConstant(versions, "AGENT_SCHEMA_READER_FLOOR") ?? readVersion(versions, family),
+            fresh: readConstant(versions, "AGENT_SCHEMA_READER_FLOOR") ?? version,
           },
           freshPostgresFloor: engine?.minReader,
           migrationSchema: modules.get("src/state/openclaw-agent-schema-history.ts")
@@ -332,10 +336,20 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
             )
             .get() as { schema_version: number; min_reader: number | null };
           const floor = row.min_reader ?? row.schema_version;
-          const expected = Math.min(
-            headVersion,
-            Math.max(seed.version >= 43 ? (seed.minReader ?? seed.version) : fresh, strict),
-          );
+          const expected = base.agentReaderFloor
+            ? base.agentReaderFloor(
+                seed.version > 0
+                  ? {
+                      version: seed.version,
+                      ...(seed.minReader === undefined ? {} : { minReader: seed.minReader }),
+                    }
+                  : undefined,
+                headVersion,
+              )
+            : Math.min(
+                headVersion,
+                Math.max(seed.version >= 43 ? (seed.minReader ?? seed.version) : fresh, strict),
+              );
           if (row.schema_version !== headVersion || floor !== expected) {
             messages.push(
               `schema-reader-floor: agent SQLite simulation (${seed.name}) publishes schema ${row.schema_version}, floor ${floor}; expected schema ${headVersion}, floor ${expected} under the base reader-floor policy.`,

@@ -181,11 +181,11 @@ it("fails a new PostgreSQL step above the stored floor and outside the strict-fl
   const messages = evaluate("agent", {
     bump: 1,
     sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
-    postgresSteps: [{ version: agent + 1, minReader: agent }],
+    postgresSteps: [{ version: agent + 1, minReader: agent + 1 }],
   });
   expect(messages).toHaveLength(2);
-  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
-  expect(messages[1]).toContain(`floor rises from ${floor} to ${agent}`);
+  expect(messages[0]).toContain("not the strict reader floor");
+  expect(messages[1]).toContain(`floor rises from ${floor} to ${agent + 1}`);
 });
 
 it.each([0, -1, 1.5])("fails a declared floor %s that the runtime rejects", (minReader) => {
@@ -215,7 +215,7 @@ it("fails a raised floor on an existing PostgreSQL step and names it", () => {
     ),
   });
   expect(messages).toHaveLength(2);
-  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
+  expect(messages[0]).toContain("not the strict reader floor");
   expect(messages[1]).toContain(
     `migration to schema ${target.version} raises its declared floor from ${target.minReader} to ${target.version}`,
   );
@@ -258,7 +258,11 @@ it("passes an additive step with a version bump next to unchanged existing steps
 });
 
 describe("an additive agent bump edits only content-checked files", () => {
-  const strict = () => current.agent.agentReaderFloors!.strict;
+  const strict = () =>
+    current.agent.agentReaderFloor!(
+      { version: 43, minReader: current.agent.agentReaderFloors!.strict },
+      current.agent.version + 1,
+    );
   const usageTable = (sql: string) =>
     `${sql}\nCREATE TABLE IF NOT EXISTS session_usage_probe (\n  source_id INTEGER PRIMARY KEY,\n  total REAL NOT NULL\n) STRICT;\n`;
   const newStep = (sql = "CREATE TABLE session_usage_probe (source_id bigint PRIMARY KEY);") => ({
@@ -327,12 +331,10 @@ describe("an additive agent bump edits only content-checked files", () => {
     const messages = bump({
       postgresSteps: [
         ...current.agent.postgresSteps,
-        { ...newStep(), minReader: current.agent.version },
+        { ...newStep(), minReader: current.agent.version + 1 },
       ],
     });
-    expect(messages.some((message) => message.includes("not AGENT_STRICT_READER_FLOOR"))).toBe(
-      true,
-    );
+    expect(messages.some((message) => message.includes("not the strict reader floor"))).toBe(true);
   });
 });
 
@@ -402,6 +404,10 @@ it.each(["strict", "fresh"] as const)(
 it("retains the stored PostgreSQL floor when the newest step declares a lower floor", () => {
   const agent = {
     ...current.agent,
+    version: 45,
+    freshPostgresFloor: 45,
+    migrationSchema: (version: number) =>
+      version === 46 ? current.agent.sql : current.agent.migrationSchema!(version),
     postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
   };
   const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };
@@ -412,7 +418,7 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
   });
   // The strict-floor violation is still red, but 44 does not raise the stored floor of 44.
   expect(messages).toHaveLength(1);
-  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
+  expect(messages[0]).toContain("not the strict reader floor");
 });
 
 /**
@@ -433,7 +439,12 @@ function simulate(policy?: { strict: number; fresh: number }): string[] {
       `const check = await import(${JSON.stringify(check)});
        const { agent } = await check.readHeadFloorSides();
        const policy = ${JSON.stringify(policy ?? null)};
-       const base = policy ? { ...agent, agentReaderFloors: policy } : agent;
+       const base = policy ? {
+         ...agent,
+         agentReaderFloor: (previous, target) => previous?.version >= 43
+           ? agent.agentReaderFloor!(previous, target)
+           : Math.min(target, Math.max(policy.strict, policy.fresh))
+       } : agent;
        const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
        console.log("FLOOR_RESULT=" + JSON.stringify(messages));`,
     ],

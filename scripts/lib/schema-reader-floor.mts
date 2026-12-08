@@ -17,6 +17,10 @@ export type FloorSide = {
   version: number;
   sql: string;
   agentReaderFloors?: { strict: number; fresh: number };
+  agentReaderFloor?: (
+    previous: { version: number; minReader?: number } | undefined,
+    targetVersion: number,
+  ) => number;
   /** Floor a fresh PostgreSQL agent store publishes (`agentEngineSchema.minReader`). */
   freshPostgresFloor?: number;
   migrationSchema?: (version: number) => string;
@@ -200,7 +204,9 @@ function evaluateAgentContent(input: FloorInput): string[] {
   const after = input.head.agent;
   const policy = before.agentReaderFloors;
   if (policy) {
-    const expected = Math.min(after.version, Math.max(policy.fresh, policy.strict));
+    const expected = before.agentReaderFloor
+      ? before.agentReaderFloor(undefined, after.version)
+      : Math.min(after.version, Math.max(policy.fresh, policy.strict));
     if (after.freshPostgresFloor !== expected) {
       messages.push(
         `schema-reader-floor: a fresh PostgreSQL agent store publishes floor ${after.freshPostgresFloor ?? after.version} (\`agentEngineSchema.minReader\`), not ${expected} from the reader-floor policy. ${LANDING}`,
@@ -330,14 +336,21 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
         );
         continue;
       }
+      const expectedStepFloor =
+        family === "agent" && afterFloors
+          ? (after.agentReaderFloor?.(
+              { version: afterFloors.strict, minReader: afterFloors.strict },
+              version,
+            ) ?? afterFloors.strict)
+          : undefined;
       if (
         family === "agent" &&
         afterFloors &&
         minReader !== undefined &&
-        minReader !== afterFloors.strict
+        minReader !== expectedStepFloor
       ) {
         messages.push(
-          `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, not AGENT_STRICT_READER_FLOOR (${afterFloors.strict}). ${LANDING}`,
+          `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, not the strict reader floor for schema ${version} (${expectedStepFloor}). ${LANDING}`,
         );
       }
       if (version <= before.version) {

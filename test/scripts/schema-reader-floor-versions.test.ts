@@ -11,6 +11,7 @@ afterEach(() => vi.restoreAllMocks());
 it("reads the agent version through its exported constant alias", async () => {
   const { agent } = await readHeadFloorSides();
   expect(agent.version).toBe(48);
+  expect(agent.agentReaderFloor?.(undefined, 48)).toBe(48);
 });
 
 it("keeps reading a numeric version literal", async () => {
@@ -18,6 +19,7 @@ it("keeps reading a numeric version literal", async () => {
     "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
     "OPENCLAW_AGENT_SCHEMA_VERSION = 48;",
   );
+  expect(literal).not.toBe(source);
   vi.spyOn(fs, "readFileSync").mockReturnValueOnce(literal);
   const { agent } = await readHeadFloorSides();
   expect(agent.version).toBe(48);
@@ -28,6 +30,7 @@ it("fails closed when a version alias cannot be resolved", async () => {
     "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
     "OPENCLAW_AGENT_SCHEMA_VERSION = MISSING_SCHEMA_VERSION;",
   );
+  expect(unresolved).not.toBe(source);
   vi.spyOn(fs, "readFileSync").mockReturnValueOnce(unresolved);
   await expect(readHeadFloorSides()).rejects.toThrow(
     "Cannot resolve OPENCLAW_AGENT_SCHEMA_VERSION: MISSING_SCHEMA_VERSION",
