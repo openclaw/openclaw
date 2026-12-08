@@ -534,9 +534,10 @@ export function buildCliRunResult(params: {
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
         : text
-          ? (output.textParts && text === output.text ? output.textParts : [text]).map(
-              (partText, assistantMessageIndex) =>
-                assistantTranscriptOwned || output.textParts
+          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
+              !partText
+                ? []
+                : assistantTranscriptOwned || output.textParts
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {

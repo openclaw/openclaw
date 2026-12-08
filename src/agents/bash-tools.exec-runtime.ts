@@ -245,6 +245,7 @@ export async function runExecProcess({
   requestOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
+  startedByRunId?: string;
   runtimePolicySessionKey?: string;
   agentId?: string;
   /** Start-time routing policy for detached exec system events. */
@@ -305,6 +306,7 @@ export async function runExecProcess({
         title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
+        startedByRunId: opts.startedByRunId,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -509,7 +511,10 @@ export async function runExecProcess({
           message: joinExecFailureOutput(outcome.message, detail),
           reason: joinExecFailureOutput(outcome.reason, detail),
         };
-        logWarn(`exec: finalization after process failure failed (${detail}).`);
+        const owner = opts.sessionKey ? `, agent session ${opts.sessionKey}` : "";
+        logWarn(
+          `exec: finalization after process failure failed (${detail}); process session ${sessionId}${owner}.`,
+        );
       }
       // Failed commands retain cleanup failures in the same bounded tool output.
       appendOutput(session, "stderr", `\n${detail}\n`);

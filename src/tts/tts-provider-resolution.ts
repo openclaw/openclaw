@@ -23,6 +23,7 @@ import {
   normalizeConfiguredSpeechProviderId,
   readTtsPrefs as readPrefs,
   readTtsPrefsAsync,
+  resolveModelOverridePolicy,
   resolveTtsPersonaFromPrefs,
   type ResolvedTtsConfig,
   type TtsUserPrefs,
@@ -112,15 +113,47 @@ function findInventoryProvider(providers: readonly SpeechProviderPlugin[], provi
   );
 }
 
+function normalizeSpeechVoiceModelConfig(
+  config: unknown,
+  providers: readonly SpeechProviderPlugin[],
+) {
+  const refs = resolveVoiceModelRefs(config);
+  const policy = resolveModelOverridePolicy(undefined);
+  const models = refs.map((ref) => {
+    const original = `${ref.provider}/${ref.model}`;
+    const provider = findInventoryProvider(providers, ref.provider);
+    if (!provider?.parseDirectiveToken || voiceProviderSupportsModel(provider, ref.model)) {
+      return original;
+    }
+    try {
+      const parsed = provider.parseDirectiveToken({
+        key: "model",
+        value: ref.model,
+        selectedProvider: provider.id,
+        policy,
+      });
+      const model = parsed.handled
+        ? (normalizeOptionalString(parsed.overrides?.modelId) ??
+          normalizeOptionalString(parsed.overrides?.model))
+        : undefined;
+      return model ? `${ref.provider}/${model}` : original;
+    } catch {
+      return original;
+    }
+  });
+  return { primary: models[0], fallbacks: models.slice(1), timeoutMs: refs[0]?.timeoutMs };
+}
+
 function resolveConfiguredSpeechVoiceModelRefs(
   cfg: OpenClawConfig | undefined,
   providers?: readonly SpeechProviderPlugin[],
   registry: TtsProviderRegistry = defaultProviderRegistry,
 ): VoiceModelRef[] {
   const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : undefined;
+  const inventory = sortSpeechProvidersForAutoSelection(effectiveCfg, providers, registry);
   return resolveSupportedVoiceModelRefs({
-    config: effectiveCfg?.agents?.defaults?.voiceModel,
-    providers: sortSpeechProvidersForAutoSelection(effectiveCfg, providers, registry),
+    config: normalizeSpeechVoiceModelConfig(effectiveCfg?.agents?.defaults?.voiceModel, inventory),
+    providers: inventory,
   });
 }
 
@@ -174,6 +207,7 @@ function resolveLazyProviderConfig(
   voiceModel?: VoiceModelRef,
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
+  isModelFallback = false,
 ): SpeechProviderConfig {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
@@ -217,7 +251,10 @@ function resolveLazyProviderConfig(
         ? voiceModel
         : undefined
       : resolveSupportedVoiceModelRefs({
-          config: effectiveCfg?.agents?.defaults?.voiceModel,
+          config: normalizeSpeechVoiceModelConfig(
+            effectiveCfg?.agents?.defaults?.voiceModel,
+            selectedProvider ? [selectedProvider] : [],
+          ),
           providers: selectedProvider ? [selectedProvider] : [],
           providerId: canonical,
         })[0];
@@ -227,7 +264,7 @@ function resolveLazyProviderConfig(
     const hasExplicitModel =
       normalizeOptionalString(providerConfig.model) ||
       normalizeOptionalString(providerConfig.modelId);
-    if (hasExplicitModel) {
+    if (hasExplicitModel && !isModelFallback) {
       return providerConfig;
     }
     return {
@@ -287,6 +324,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   provider: SpeechProviderPlugin;
   cfg: OpenClawConfig;
   voiceModel?: VoiceModelRef;
+  isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
 }): SpeechProviderConfig {
   const registry = params.registry ?? defaultProviderRegistry;
@@ -297,6 +335,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.voiceModel,
     params.provider,
     registry,
+    params.isModelFallback,
   );
 }
 
@@ -420,10 +459,14 @@ export function resolveTtsProviderCandidates(
 ): VoiceProviderCandidate[] {
   const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : undefined;
   const normalizedPrimary = registry.canonicalizeSpeechProviderId(primary, effectiveCfg) ?? primary;
+  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
   return resolveVoiceProviderCandidates({
     primaryProvider: normalizedPrimary,
-    providers: sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry),
-    voiceModelConfig: effectiveCfg?.agents?.defaults?.voiceModel,
+    providers,
+    voiceModelConfig: normalizeSpeechVoiceModelConfig(
+      effectiveCfg?.agents?.defaults?.voiceModel,
+      providers,
+    ),
   });
 }
 
@@ -433,10 +476,14 @@ export function resolvePrimaryTtsProviderCandidate(
   registry: TtsProviderRegistry = defaultProviderRegistry,
 ): VoiceProviderCandidate {
   const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : undefined;
+  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
   return resolvePrimaryVoiceProviderCandidate({
     primaryProvider: registry.canonicalizeSpeechProviderId(primary, effectiveCfg) ?? primary,
-    providers: sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry),
-    voiceModelConfig: effectiveCfg?.agents?.defaults?.voiceModel,
+    providers,
+    voiceModelConfig: normalizeSpeechVoiceModelConfig(
+      effectiveCfg?.agents?.defaults?.voiceModel,
+      providers,
+    ),
   });
 }
 

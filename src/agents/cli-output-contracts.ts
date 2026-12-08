@@ -45,6 +45,8 @@ export type CliOutput = {
   text: string;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
+  /** Indexes of held `textParts` whose own final message was a visible answer. */
+  answerTextParts?: number[];
   /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
   pendingNativeText?: string;
   rawText?: string;

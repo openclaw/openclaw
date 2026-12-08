@@ -132,9 +132,20 @@ Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
 Tray access is a shortcut fallback, not a native Wayland compatibility guarantee.
 
-The shell does not grant microphone capture to its embedded WebKitGTK WebView,
-so `getUserMedia` is expected to fail there. Open the Gateway's Control UI in a
-regular browser for [Talk mode](/nodes/talk).
+The Linux companion asks before allowing microphone capture in a Gateway
+dashboard. Choose **Allow** in the native **Microphone access** dialog to use
+voice input, or **Deny** to keep capture blocked.
+The dialog identifies the requesting Gateway origin. Pending requests are
+cancelled when the dashboard navigates or closes. Camera and screen capture
+are not granted by this microphone prompt; embedded reading tabs and widgets
+do not receive it. Browser secure-context requirements still apply: use HTTPS
+or a loopback Gateway address.
+
+[Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
+system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio
+for microphone input and require a compatible provider. To use the WebRTC
+transport on a runtime without `RTCPeerConnection`, open the Gateway dashboard
+in a WebRTC-capable browser.
 
 The desktop connects as a Gateway operator and uses the local CLI to share this
 computer's desktop with its Primary Gateway. Its app-owned node exposes desktop
@@ -503,6 +514,8 @@ and its reply.
 If the connection drops before Quick Chat confirms your send, it keeps your
 draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+If the message had already started and was then stopped, pressing Send recovers
+the stopped reply and clears the draft without starting another turn.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was

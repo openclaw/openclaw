@@ -8,6 +8,22 @@ title: "Updating"
 
 Keep OpenClaw up to date.
 
+## Check local inference scripts
+
+When upgrading from 2026.11.7 or earlier, audit scripts and cron jobs that use `openclaw infer model run --local` or the `openclaw capability model run` alias. Starting in 2026.11.8, an explicit `--local` run exits with an error while a Gateway owns the same state directory, before making a provider call.
+
+Remove `--local`, keeping your other arguments, to let the running Gateway handle the request:
+
+```bash
+openclaw infer model run --prompt "ping" --json
+```
+
+With a Gateway running, the JSON envelope reports `transport: "gateway"`. With no Gateway running, the command still runs locally. If you specifically need the local path, stop the Gateway through its service owner, wait for it to release the state directory, then rerun with `--local`. Run local model commands sharing a state directory one at a time; concurrent local runs fail.
+
+The refusal is intentional: a local process could refresh shared OAuth credentials and leave the running Gateway reading stale credentials. An explicit `--local` request is not silently rerouted because local and Gateway execution differ. Other inference commands have their own transport and sign-in rules; see [Inference CLI behavior](/cli/infer#behavior).
+
+## Update OpenClaw
+
 For Git checkouts and npm, pnpm, or Bun global installs, run:
 
 ```bash
@@ -267,10 +283,17 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -349,8 +372,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 
@@ -1979,7 +2003,10 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and only the data backed up for the trial. Other explicit package specs
+npm installation and only the data backed up for the trial. The first switch builds the
+current dev commit only. If that commit does not build, does not support release updates,
+or cannot read the package's databases, the switch refuses with the next command to run
+and the package stays installed. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

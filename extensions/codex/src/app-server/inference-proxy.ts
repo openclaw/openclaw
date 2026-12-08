@@ -332,7 +332,10 @@ export async function createCodexInferenceProxy(
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
         const denied = authorizationFailure(error);
         const tooLarge = requestTooLargeFailure(error);
-        if (!denied && !tooLarge) {
+        // Native owns response cancellation, including closing as soon as it reads response.completed.
+        const clientClosedResponse =
+          stage === "response" && controller.signal.aborted && error === controller.signal.reason;
+        if (!denied && !tooLarge && !clientClosedResponse) {
           logInferenceTransportFailure(stage, error, res.headersSent);
         }
         if (!res.headersSent && !res.destroyed) {

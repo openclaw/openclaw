@@ -111,6 +111,17 @@ export function readCliPlanLimitRetryAfterMs(error: unknown): number | undefined
   return retryAfterMs > 0 ? retryAfterMs : undefined;
 }
 
+// Auth refusals of a warm process before any model or tool work; a fresh process may retry once.
+const reusedProcessAuthFailures = new WeakSet<FailoverError>();
+
+export function markCliReusedProcessAuthFailure(error: FailoverError): void {
+  reusedProcessAuthFailures.add(error);
+}
+
+export function isCliReusedProcessAuthFailure(error: unknown): error is FailoverError {
+  return error instanceof FailoverError && reusedProcessAuthFailures.has(error);
+}
+
 export function resolveCliResumeAtError(
   error: unknown,
   resumeAt: CliResumeAttempt | undefined,
