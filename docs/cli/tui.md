@@ -2,7 +2,7 @@
 summary: "CLI reference for `openclaw tui` (Gateway-backed or local embedded terminal UI)"
 read_when:
   - You want a terminal UI for the Gateway (remote-friendly)
-  - You want to pass url/token/session from scripts
+  - You want to choose a Gateway or session when opening the TUI
   - You want to run the TUI in local embedded mode without a Gateway
   - You want to use openclaw chat or openclaw tui --local
 title: "openclaw tui"
@@ -12,6 +12,16 @@ title: "openclaw tui"
 
 Open the terminal UI connected to the Gateway, or run it in local embedded
 mode.
+
+Run `openclaw tui`, `openclaw chat`, and `openclaw terminal` with both standard
+input and standard output attached to an interactive terminal.
+
+For a scripted turn through the Gateway, run
+`openclaw agent --agent main --message "Summarize status" --json`.
+Replace `main` with the ID of an agent configured on your Gateway.
+For an embedded turn, add `--local` and use an agent ID from your local
+configuration. That mode requires exclusive ownership of the state directory.
+See [`openclaw agent`](/cli/agent).
 
 ```bash
 openclaw tui [target]
