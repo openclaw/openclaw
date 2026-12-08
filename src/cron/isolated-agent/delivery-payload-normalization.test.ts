@@ -139,3 +139,26 @@ it("drops the whitespace a stripped directive leaves before the labeled text", (
     { text: "[nightly]\ntick" },
   ]);
 });
+
+it("keeps a raw MEDIA-only result deliverable and unlabeled", () => {
+  const source = { text: "MEDIA:https://example.test/report.png" };
+  const normalized = normalizeDirectCronDeliveryPayloads({
+    deliveryPayloads: [source],
+    outputText: source.text,
+  });
+
+  assert(normalized.kind === "deliver", "expected media-only result to be delivered");
+  expect(normalized.payload).toEqual([source]);
+  expect(labelCronDeliveryPayloads(normalized.payload, { id: "job-1", name: "nightly" })).toBe(
+    normalized.payload,
+  );
+});
+
+it("still suppresses a reply-directive-only result", () => {
+  expect(
+    normalizeDirectCronDeliveryPayloads({
+      deliveryPayloads: [{ text: "[[reply_to:42]]" }],
+      outputText: "[[reply_to:42]]",
+    }),
+  ).toMatchObject({ kind: "suppress", reason: "empty" });
+});

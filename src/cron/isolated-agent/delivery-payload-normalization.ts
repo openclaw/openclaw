@@ -27,11 +27,17 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     normalizeOptionalString(params.outputText) ??
     normalizeOptionalString(params.summary) ??
     normalizeOptionalString(params.synthesizedText);
-  const hasContent = (payload: ReplyPayload) =>
-    hasReplyPayloadContent(
-      { ...payload, text: payload.text ? parseReplyDirectives(payload.text).text : payload.text },
+  const hasContent = (payload: ReplyPayload) => {
+    const parsed = payload.text ? parseReplyDirectives(payload.text) : undefined;
+    return hasReplyPayloadContent(
+      {
+        ...payload,
+        text: parsed ? parsed.text : payload.text,
+        mediaUrls: [...(payload.mediaUrls ?? []), ...(parsed?.mediaUrls ?? [])],
+      },
       { trimText: true },
     );
+  };
   const candidates = params.deliveryPayloads.filter(hasContent);
   if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
@@ -110,7 +116,8 @@ export function labelCronDeliveryPayloads(
 ): ReplyPayload[] {
   const index = payloads.findIndex(
     (payload) =>
-      Boolean(payload.text?.trim()) && hasReplyPayloadContent(payload, { trimText: true }),
+      Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
+      hasReplyPayloadContent(payload, { trimText: true }),
   );
   if (index < 0) {
     return payloads;
