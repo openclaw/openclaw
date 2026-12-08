@@ -43,6 +43,7 @@ import {
   createCliExitFailoverError,
   createCliFailoverError,
   createCliStreamRefusalError,
+  markCliReusedProcessAuthFailure,
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
@@ -167,6 +168,12 @@ export async function executeCliProcess(params: {
     });
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  // Live turns pinned to a warm generation cannot move to a fresh process.
+  const requiredLiveGeneration = params.cliSessionIdToUse
+    ? context.requiredClaudeLiveSessionGeneration
+    : undefined;
+  let reusedLiveProcess = false;
+  let sawNativeReply = false;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -243,6 +250,7 @@ export async function executeCliProcess(params: {
         },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
+          sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
@@ -427,9 +435,10 @@ export async function executeCliProcess(params: {
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
-                requiredGeneration: params.cliSessionIdToUse
-                  ? context.requiredClaudeLiveSessionGeneration
-                  : undefined,
+                requiredGeneration: requiredLiveGeneration,
+                onProcessReused: () => {
+                  reusedLiveProcess = true;
+                },
               },
             }
           : {}),
@@ -717,6 +726,19 @@ export async function executeCliProcess(params: {
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
+    // A warm process keeps the credential it started with. When it is refused before the
+    // model or any tool ran, a fresh process can retry this turn with the current login.
+    if (
+      parsedError.reason === "auth" &&
+      reusedLiveProcess &&
+      !requiredLiveGeneration &&
+      params.useResume &&
+      !sawNativeReply &&
+      params.events.getToolSummary().calls === 0 &&
+      !params.events.hasObservedCliActivity()
+    ) {
+      markCliReusedProcessAuthFailure(parsedError);
+    }
     throw parsedError;
   }
   const rawText = parsed.text;
