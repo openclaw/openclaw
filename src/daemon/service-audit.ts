@@ -407,6 +407,7 @@ export function checkManagedServiceEnvDrift(params: {
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
+  windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
@@ -520,6 +521,8 @@ export async function auditGatewayServiceConfig(params: {
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
+        undefined,
+        params.windowsTaskAutoStartSuspended,
       );
     }
   } catch {
