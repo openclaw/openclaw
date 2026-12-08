@@ -72,6 +72,12 @@ const TelemetryResponseSchema = z.object({
 
 let lastFailedAttempt: { at: number; endpoint: string; stateDirectory?: string } | undefined;
 const inFlightUpdates = new Map<string, Promise<TelemetryUpdate | null>>();
+const scopedInFlightUpdates = new WeakMap<AbortSignal, typeof inFlightUpdates>();
+
+function telemetryRequestSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 const pendingSuccesses = new Map<string, SuccessfulTelemetryState>();
 
 type TelemetryStorage = { databasePath: string; worker?: OpenClawStateWorkerContext };
@@ -130,10 +136,12 @@ async function reportInstallationCount(
   endpoint: string,
   day: number,
   getConfig: () => OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<void> {
   try {
     const config = getConfig();
     if (
+      signal?.aborted ||
       !context.worker ||
       isUpdateCheckDisabled(config, endpoint) ||
       !isInstallationCountEnabled(config)
@@ -145,6 +153,7 @@ async function reportInstallationCount(
     );
     const currentConfig = getConfig();
     if (
+      signal?.aborted ||
       count === null ||
       isUpdateCheckDisabled(currentConfig, endpoint) ||
       !isInstallationCountEnabled(currentConfig)
@@ -156,7 +165,7 @@ async function reportInstallationCount(
       method: "POST",
       headers: { "User-Agent": INSTALLATION_COUNT_USER_AGENT, [INSTALLATION_COUNT_HEADER]: count },
       redirect: "error",
-      signal: AbortSignal.timeout(TELEMETRY_TIMEOUT_MS),
+      signal: telemetryRequestSignal(signal),
     });
     await response.body?.cancel();
   } catch {
@@ -337,9 +346,10 @@ async function prepareTelemetryPayload(
 
 export async function checkTelemetryUpdate(
   getConfig: () => OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<TelemetryUpdate | null> {
   const config = getConfig();
-  if (isUpdateCheckDisabled(config)) {
+  if (signal?.aborted || isUpdateCheckDisabled(config)) {
     return null;
   }
 
@@ -349,7 +359,13 @@ export async function checkTelemetryUpdate(
     endpoint,
     context.worker?.admission.coordinationKey ?? context.databasePath,
   ]);
-  const inFlight = inFlightUpdates.get(pendingKey);
+  // A caller must not join a request another lifecycle can abort.
+  let flights = signal ? scopedInFlightUpdates.get(signal) : inFlightUpdates;
+  if (!flights && signal) {
+    flights = new Map();
+    scopedInFlightUpdates.set(signal, flights);
+  }
+  const inFlight = flights?.get(pendingKey);
   if (inFlight) {
     return inFlight;
   }
@@ -384,7 +400,7 @@ export async function checkTelemetryUpdate(
 
     try {
       const dispatchConfig = getConfig();
-      if (isUpdateCheckDisabled(dispatchConfig, endpoint)) {
+      if (signal?.aborted || isUpdateCheckDisabled(dispatchConfig, endpoint)) {
         return cached;
       }
       const featureStatsEnabled =
@@ -403,7 +419,7 @@ export async function checkTelemetryUpdate(
         );
       }
       const currentConfig = getConfig();
-      if (isUpdateCheckDisabled(currentConfig, endpoint)) {
+      if (signal?.aborted || isUpdateCheckDisabled(currentConfig, endpoint)) {
         return cached;
       }
       if (
@@ -414,7 +430,7 @@ export async function checkTelemetryUpdate(
         delete headers["Content-Type"];
         delete init.body;
       }
-      init.signal = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
+      init.signal = telemetryRequestSignal(signal);
       // A CI test receiver must not forward update or feature reports to production.
       init.redirect = isTruthyEnvValue(process.env.CI) ? "error" : "follow";
       const response = await fetch(endpoint, init);
@@ -425,6 +441,9 @@ export async function checkTelemetryUpdate(
         const parsed = TelemetryResponseSchema.parse(
           await readProviderJsonResponse(response, "Telemetry update response"),
         );
+        if (signal?.aborted) {
+          return cached;
+        }
         const note = parsed.note?.trim().slice(0, TELEMETRY_NOTE_MAX_LENGTH);
         const persisted = await persistTelemetrySuccess(
           pendingKey,
@@ -437,7 +456,7 @@ export async function checkTelemetryUpdate(
         );
         lastFailedAttempt = undefined;
         if (countDay !== null && !response.redirected) {
-          await reportInstallationCount(context, endpoint, countDay, getConfig);
+          await reportInstallationCount(context, endpoint, countDay, getConfig, signal);
         }
         return {
           version: persisted.latestVersion,
@@ -447,14 +466,16 @@ export async function checkTelemetryUpdate(
     } catch {
       // A failed check keeps the previous accepted update.
     }
-    lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
+    if (!signal?.aborted) {
+      lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
+    }
     return cached;
   };
 
   // Only callers for the same endpoint and physical installation share a check.
   const checking = check().finally(() => {
-    inFlightUpdates.delete(pendingKey);
+    flights?.delete(pendingKey);
   });
-  inFlightUpdates.set(pendingKey, checking);
+  flights?.set(pendingKey, checking);
   return checking;
 }
