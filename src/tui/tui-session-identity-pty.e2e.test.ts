@@ -428,7 +428,7 @@ it("does not send a deferred launch to Home when reconnect finds the remembered 
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-deleted-launch-");
   const initialMessage = "launch only for the deleted chat";
-  const notice = "initial message not sent — the remembered chat is no longer available";
+  const notice = "initial message not sent — remembered chat deleted; choose a chat and resend";
   await seedRememberedSession(stateDir, "agent:main:deleted-target");
   const fixture = await sessionFixture(
     stateDir,
