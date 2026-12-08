@@ -141,6 +141,8 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
 
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
+    case "eleven_monolingual_v1":
+      return DEFAULT_ELEVENLABS_MODEL_ID;
     case "eleven_turbo_v2_5":
       return "eleven_flash_v2_5";
     case "eleven_turbo_v2":
@@ -283,7 +285,6 @@ export function buildElevenLabsSpeechProvider({
     autoSelectOrder: 20,
     defaultModel: DEFAULT_ELEVENLABS_MODEL_ID,
     models: ELEVENLABS_TTS_MODELS,
-    legacyModels: ["eleven_monolingual_v1"],
     resolveConfig: ({ rawConfig }) => normalizeElevenLabsProviderConfig(rawConfig),
     parseDirectiveToken: createSpeechDirectiveParser(
       {

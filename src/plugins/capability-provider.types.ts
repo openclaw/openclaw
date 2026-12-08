@@ -631,8 +631,6 @@ export type SpeechProviderPlugin = {
   defaultTimeoutMs?: number;
   defaultModel?: string;
   models?: readonly string[];
-  /** Model IDs retained for explicit saved selections but not advertised. */
-  readonly legacyModels?: readonly string[];
   voices?: readonly string[];
   resolveConfig?: (ctx: SpeechProviderResolveConfigContext) => SpeechProviderConfig;
   parseDirectiveToken?: (ctx: SpeechDirectiveTokenParseContext) => SpeechDirectiveTokenParseResult;
