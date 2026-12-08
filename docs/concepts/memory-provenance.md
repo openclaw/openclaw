@@ -15,7 +15,7 @@ tracked entries and related artifacts, and records the selected sessions as
 forgotten so later ingestion does not restore them.
 
 Two controls serve different purposes: **admission policy** excludes matching
-sessions from future dreaming ingestion and session backfill; **forget** removes
+sessions from future session backfill; **forget** removes
 identifiable artifacts from selected sessions. Neither is a general erasure
 of everything the agent has seen or written.
 
@@ -84,10 +84,9 @@ describes the origin class and session kind. Entry origins instead associate
 an entry key with an agent and source session in SQLite. Promotion markers in
 `MEMORY.md` connect the visible entry to those origin rows.
 
-When [dreaming](/concepts/dreaming) merges or supersedes tracked entries,
-reconciliation transfers the parents' origins to the surviving entry. It
-runs in code around the model call, including for participating agents that
-share a workspace; the model does not own the origin rows.
+Historical Dreaming merges and supersessions retain their recorded entry origins,
+including origins from agents sharing a workspace. Retirement leaves that lineage
+available to `memory forget`.
 
 A file replacement can succeed before a later file error is reported. In that
 case, or when publication is uncertain, consolidation keeps the replacement's
@@ -120,7 +119,7 @@ references or exact corpus quotations may still match the file scrub.
 
 ## Admission: keeping sources out of memory
 
-To keep Gmail hook sessions out of **dreaming ingestion and session backfill**:
+To keep Gmail hook sessions out of **session backfill**:
 
 ```json5
 {
@@ -162,7 +161,6 @@ for exact matching rules and exclusion reasons.
 
 | Path                            | Configured admission exclusions          |
 | ------------------------------- | ---------------------------------------- |
-| Automatic dreaming ingestion    | Applied before transcript reads          |
 | Manual `session-backfill`       | Applied in preview, REM, and apply modes |
 | Raw transcript indexing         | Not applied                              |
 | Direct writes and session hooks | Not applied                              |
@@ -174,7 +172,7 @@ retained records may have only a coarse `webhook` classification; without the
 original exact source, OpenClaw does not infer `email` or `webhook` for matching.
 Select those sessions explicitly by full ID.
 
-Automatic dreaming separately skips retained archives. To exclude an
+To exclude an
 archived session from backfill and transcript indexing too, explicitly forget
 its full session ID. Those paths check forgotten-session records even when
 the former channel, chat type, or hook-source metadata is no longer available.
@@ -222,7 +220,7 @@ historical session backfill, and transcript indexing, including
 reason `forgotten`.
 
 Transcript updates check forgotten-session membership only for the selected
-sessions. Startup catch-up, dreaming, and backfill check their candidates in
+sessions. Startup catch-up and backfill check their candidates in
 bounded batches, preserving exclusions across the complete selection.
 
 The memory plugin coordinates purges with its staging and file mutations.
@@ -278,7 +276,7 @@ matching rules. It is not a certificate that no related information remains.
 Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
 one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
-`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
+`apply_patch` tools and `memory forget` rewrites.
 
 | Source                                                         | When a tracked agent write records `untrusted`                                                                     |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -312,7 +310,7 @@ A record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a
 tracked write, so the record no longer matches and counts as no record: the
 file is owner-controlled again. A tracked write on top of unchanged
-`untrusted` content keeps the file `untrusted`, including dreaming promotion
+`untrusted` content keeps the file `untrusted`, including retained promoted memories
 and `memory forget` rewrites.
 
 Automatic context excludes one of these files while its content is exactly
@@ -355,7 +353,7 @@ openclaw memory forget --agent <agent-id> --hook-source gmail --dry-run --json
 After applying the reviewed selection, inspect retained files and untracked
 memories, handle transcript and archive retention separately, and rerun the
 preview. Add an admission rule if future sessions from that source should
-also stay out of dreaming ingestion and session backfill.
+also stay out of session backfill.
 
 ## Related
 

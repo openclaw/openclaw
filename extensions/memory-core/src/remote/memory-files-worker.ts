@@ -265,22 +265,22 @@ async function runMaintenance(request: MaintenanceCommand, workspace: string): P
       return await commitMemoryContent(...request.args);
     }
     case "resolveDreamsPath": {
-      const { resolveDreamsPath } = await import("../dreaming-dreams-file.js");
+      const { resolveDreamsPath } = await import("../memory-backfill-diary.js");
       return await resolveDreamsPath(workspace);
     }
     case "readDreams": {
-      const { readDreamsFile } = await import("../dreaming-dreams-file.js");
+      const { readDreamsFile } = await import("../memory-backfill-diary.js");
       return await readDreamsFile(...request.args);
     }
     case "writeDreams": {
-      const { writeDreamsFileAtomic } = await import("../dreaming-dreams-file.js");
+      const { writeDreamsFileAtomic } = await import("../memory-backfill-diary.js");
       const [filePath, content, workspaceFileMode] = request.args;
       return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
     }
     case "replaceReport": {
-      const { replaceDreamingMarkdownFile } = await import("../dreaming-markdown.js");
+      const { writeDreamsFileAtomic } = await import("../memory-backfill-diary.js");
       const [filePath, content, workspaceFileMode] = request.args;
-      return await replaceDreamingMarkdownFile(filePath, content, undefined, workspaceFileMode);
+      return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
     }
     case "appendCorpus": {
       const { appendSessionCorpusText } = await import("../session-ingestion.js");

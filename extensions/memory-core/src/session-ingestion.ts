@@ -13,8 +13,8 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import {
-  formatMemoryDreamingDay,
-  resolveMemoryDreamingWorkspaces,
+  formatMemoryDay,
+  resolveMemoryWorkspaces,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import {
   appendRegularFile,
@@ -29,9 +29,9 @@ import {
 import {
   SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION,
   type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
-import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
+} from "./memory-ingestion-state.js";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import { normalizeMemoryCoreWorkspaceKey } from "./memory-state.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 
 export const SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
@@ -104,7 +104,7 @@ export function resolveSessionAgentsForWorkspace(params: {
 }): string[] {
   const { cfg, workspaceDir } = params;
   const target = normalizeMemoryCoreWorkspaceKey(workspaceDir);
-  const workspaces = resolveMemoryDreamingWorkspaces(cfg);
+  const workspaces = resolveMemoryWorkspaces(cfg);
   const match = workspaces.find(
     (entry) => normalizeMemoryCoreWorkspaceKey(entry.workspaceDir) === target,
   );
@@ -136,15 +136,12 @@ function sessionPathFromCorpus(entry: SessionTranscriptCorpusEntry): string {
 
 export function sessionIngestionSourceFromCorpus(
   entry: SessionTranscriptCorpusEntry,
-  purpose: "dreaming" | "backfill",
 ): SessionIngestionSource | null {
   const sessionPath = sessionPathFromCorpus(entry);
   if (
     entry.sessionKind !== "interactive" ||
-    (purpose === "dreaming"
-      ? entry.artifactKind !== "active-session" ||
-        /\.checkpoint\..+\.jsonl$/i.test(path.basename(entry.sessionFile))
-      : entry.generatedByDreamingNarrative || entry.generatedByCronRun)
+    entry.generatedByDreamingNarrative ||
+    entry.generatedByCronRun
   ) {
     return null;
   }
@@ -506,7 +503,7 @@ async function scanSessionEntryLines(
       return;
     }
     // Rendered provenance already falls back to the export's activity time.
-    const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
+    const day = formatMemoryDay(timestampMs || provenance.observedAt, params.timezone);
     const disposition = params.classifyDay(day);
     if (disposition !== "include") {
       if (disposition === "block") {

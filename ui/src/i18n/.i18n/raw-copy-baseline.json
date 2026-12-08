@@ -1094,34 +1094,6 @@
       "text": "Online person"
     },
     {
-      "count": 2,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view-scene.tsx",
-      "text": "z"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view-scene.tsx",
-      "text": "Z"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view.tsx",
-      "text": "memory-wiki"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/agents/memory/view.tsx",
-      "text": "plugins.entries.memory-wiki.enabled = true"
-    },
-    {
       "count": 1,
       "kind": "html-text",
       "name": "text",

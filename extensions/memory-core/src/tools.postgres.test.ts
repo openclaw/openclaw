@@ -14,7 +14,7 @@ import { closeAllMemorySearchManagers, getMemorySearchManager } from "./memory/i
 import * as memorySources from "./memory/manager-source-state.js";
 import { postgresProductScope } from "./postgres-product.test-support.js";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
@@ -80,7 +80,7 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       label: "memory-search-product-pg",
       layout: "state-only",
     });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await database.connect();
     for (const id of ["main", "other", "semantic", "trigram"]) {
       await fs.mkdir(path.join(workspace(id), "memory"), { recursive: true });

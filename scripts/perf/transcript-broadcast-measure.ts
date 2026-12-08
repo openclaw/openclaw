@@ -1599,7 +1599,7 @@ if (scenario !== "plugins.reload") {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
+      "memory-core": { config: {} },
     },
   };
 }

@@ -71,9 +71,7 @@ function memoryConfig(workspace: string, baseUrl?: string): OpenClawConfig {
     plugins: {
       allow: ["memory-core"],
       slots: { memory: "memory-core" },
-      entries: baseUrl
-        ? { "memory-core": { config: { dreaming: { enabled: false } } } }
-        : undefined,
+      entries: baseUrl ? { "memory-core": { config: {} } } : undefined,
     },
     memory: {
       search: baseUrl

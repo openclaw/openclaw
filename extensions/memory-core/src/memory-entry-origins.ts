@@ -4,11 +4,11 @@ import type { MemoryEntryOrigin } from "openclaw/plugin-sdk/memory-core-host-eng
 import { isFileMissingError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { DREAMS_FILENAMES, readDreamsFile } from "./dreaming-dreams-file.js";
 import {
   captureMemoryAgentDatabaseOptions,
   captureMemoryAgentReadTarget,
 } from "./memory-agent-database.js";
+import { DREAMS_FILENAMES, readDreamsFile } from "./memory-backfill-diary.js";
 import {
   MEMORY_SESSION_TOMBSTONE_BATCH_SIZE,
   type MemoryEntryOriginOperations,

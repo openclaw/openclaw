@@ -27,7 +27,7 @@ struct RootTabsPresentationTests {
             .activity: .dashboard("/activity"), .workboard: .dashboard("/workboard"),
             .systems: .dashboard("/systems"),
             .skillWorkshop: .dashboard("/skills/workshop"), .instances: .dashboard("/settings/devices"),
-            .dreaming: .dashboard("/settings/memory/dreams"), .usage: .usage,
+            .usage: .usage,
             .cron: .automations,
         ]
         #expect(Set(expected.keys) == Set(RootTabs.SidebarDestination.allCases))
@@ -315,7 +315,6 @@ struct RootTabsPresentationTests {
             .skillWorkshop,
             .instances,
             .files,
-            .dreaming,
             .desktop,
             .terminal,
         ])
@@ -328,7 +327,6 @@ struct RootTabsPresentationTests {
             "instances",
             "sessions",
             "files",
-            "dreaming",
             "usage",
             "cron",
             "desktop",

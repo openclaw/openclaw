@@ -15,52 +15,6 @@ const memoryStatus: DoctorMemoryStatusPayload = {
   agentId: "main",
   provider: "none",
   embedding: { ok: false, checked: false },
-  dreaming: {
-    enabled: true,
-    verboseLogging: false,
-    storageMode: "inline",
-    separateReports: false,
-    phases: {
-      light: {
-        enabled: true,
-        cron: "0 * * * *",
-        limit: 10,
-        managedCronPresent: true,
-        lookbackDays: 1,
-      },
-      rem: {
-        enabled: true,
-        cron: "0 2 * * *",
-        limit: 10,
-        managedCronPresent: true,
-        lookbackDays: 7,
-        minPatternStrength: 2,
-      },
-      deep: {
-        enabled: true,
-        cron: "0 3 * * *",
-        limit: 10,
-        managedCronPresent: true,
-        minScore: 1,
-        minRecallCount: 1,
-        minUniqueQueries: 1,
-        recencyHalfLifeDays: 7,
-      },
-    },
-    shortTermCount: 0,
-    recallSignalCount: 0,
-    dailySignalCount: 0,
-    groundedSignalCount: 0,
-    totalSignalCount: 0,
-    phaseSignalCount: 0,
-    lightPhaseHitCount: 0,
-    remPhaseHitCount: 0,
-    promotedTotal: 0,
-    promotedToday: 0,
-    shortTermEntries: [],
-    signalEntries: [],
-    promotedEntries: [],
-  },
 };
 
 suite.define(() => {
@@ -89,7 +43,7 @@ suite.define(() => {
                 plugins: {
                   entries: {
                     "memory-wiki": { enabled: true },
-                    "memory-core": { enabled: true, config: { dreaming: { enabled: true } } },
+                    "memory-core": { enabled: true, config: {} },
                   },
                 },
               },

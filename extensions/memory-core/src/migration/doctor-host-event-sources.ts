@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-import { normalizeMemoryCoreWorkspaceKey } from "../dreaming-state.js";
+import { normalizeMemoryCoreWorkspaceKey } from "../memory-state.js";
 // Doctor enumeration cold-loads this closure; memory-host-events pulls the
 // event-store/kysely graph, so the path resolver loads lazily in async bodies.
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";

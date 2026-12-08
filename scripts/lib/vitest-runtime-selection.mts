@@ -104,7 +104,6 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
   "src/plugins/update.test.ts",
-  "src/state/dreaming-startup-admission.test.ts",
   "src/status/status-text.test.ts",
   "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",

@@ -126,7 +126,7 @@ describe("memory tools", () => {
         config: asOpenClawConfig({
           memory: { citations: "on" },
           agents: { entries: { main: {} } },
-          plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+          plugins: { entries: { "memory-core": { config: {} } } },
         }),
       });
       const result = await tool.execute("call_recall_persist", {
@@ -342,7 +342,7 @@ it("keeps the wiki deadline independent of managed memory readiness", async () =
   const tool = createMemorySearchToolOrThrow({
     config: {
       memory: { citations: "off" },
-      plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
+      plugins: { entries: { "memory-core": { config: {} } } },
     },
   });
   const pending = tool.execute("independent-deadlines", { query: "credentials", corpus: "all" });

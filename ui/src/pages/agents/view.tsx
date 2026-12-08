@@ -55,9 +55,6 @@ registerEnglishCatalog(registerPluginManagementEnglish);
 // Matches the phone rules in agents.css, where New agent and Refresh move into the menu.
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
 const AGENTS_DOCS_URL = "https://docs.openclaw.ai/concepts/multi-agent";
-const AgentMemoryPanel = lazy(() => import("./memory/memory-panel.tsx"), {
-  export: "AgentMemoryPanel",
-});
 const AgentCron = lazy(() => import("./panel-cron.tsx"), { export: "AgentCron" });
 const AgentSkills = lazy(() => import("./panels-skills.tsx"), { export: "AgentSkills" });
 const AgentChannels = lazy(() => import("./panels-status-files.tsx"), { export: "AgentChannels" });
@@ -425,7 +422,6 @@ export function Agents(props: AgentsProps) {
                                   onClick={() => props.onOpenMemoryImport?.()}
                                 />
                               </div>
-                              <AgentMemoryPanel initialAgentTarget={props.memoryTarget} />
                             </Match>
                           </Switch>
                         </Errored>

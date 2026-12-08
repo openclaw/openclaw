@@ -191,7 +191,6 @@ export default definePluginEntry({
       }
       const currentCfg = memoryConfigSchema.parse({
         embedding: { ...cfg.embedding, baseUrl: cfg.embedding.baseUrl || undefined },
-        dreaming: cfg.dreaming,
         dbPath: cfg.dbPath,
         autoCapture: cfg.autoCapture,
         autoRecall: cfg.autoRecall,

@@ -149,7 +149,7 @@ suite.define(() => {
       expect(saved).toMatchObject({
         plugins: {
           slots: { memory: "memory-core" },
-          entries: { "memory-core": { config: { dreaming: { verboseLogging: true } } } },
+          entries: { "memory-core": { config: {} } },
         },
       });
       expect(saved).not.toHaveProperty("plugins.entries.memory-core.config.dreaming.frequency");

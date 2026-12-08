@@ -9,7 +9,7 @@ import {
   SHORT_TERM_LOCK_NAMESPACE,
   memoryCoreWorkspaceStateKey,
   openMemoryCoreStateStore,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 import {
   deleteShortTermLockEntryIfCurrent,
   isShortTermLockStealable,

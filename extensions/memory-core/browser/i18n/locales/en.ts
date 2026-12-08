@@ -51,23 +51,6 @@ const en = {
         retry: "Retry",
         refresh: "Refresh status",
       },
-      schedule: {
-        title: "Sleep schedule",
-        sweep: "Sweep",
-        guide: "Guide",
-        nextRun: "next {time}",
-        lastRun: "last {time}",
-        notScheduled: "Not scheduled",
-        learnMore: "How dreaming works",
-      },
-      activity: {
-        title: "Activity",
-        promoted: "Promoted",
-        promotedValue: "{today} today · {total} total",
-        shortTermCount: "Waiting for promotion",
-        phaseHitCount: "Phase signals",
-        phaseHitValue: "{light} light · {rem} REM",
-      },
       health: {
         provider: "Provider",
         embeddings: "Embeddings",
@@ -79,19 +62,6 @@ const en = {
         checking: "Checking…",
         test: "Test",
         testing: "Testing…",
-      },
-    },
-    dreaming: {
-      phases: {
-        light: {
-          title: "Light phase",
-        },
-        deep: {
-          title: "Deep phase",
-        },
-        rem: {
-          title: "REM phase",
-        },
       },
     },
   },

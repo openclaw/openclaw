@@ -28,9 +28,9 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { buildSessionEntry } from "./session-files.js";
 
-const { configureMemoryCoreDreamingState, getMemorySearchManager } = await vi.importActual<
+const { configureMemoryCoreState, getMemorySearchManager } = await vi.importActual<
   Pick<MemoryPluginRuntime, "getMemorySearchManager"> & {
-    configureMemoryCoreDreamingState: (
+    configureMemoryCoreState: (
       open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
     ) => void;
   }
@@ -99,7 +99,7 @@ describe("memory synchronization of canonical SQLite transcripts", () => {
       layout: "state-only",
     });
     const env = { ...state.env };
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
+    configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) =>
       createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env }),
     );
     cfg = {
@@ -140,7 +140,7 @@ describe("memory synchronization of canonical SQLite transcripts", () => {
     managers.clear();
     observer?.close();
     await state?.cleanup();
-    configureMemoryCoreDreamingState(() => {
+    configureMemoryCoreState(() => {
       throw new Error("memory test state is closed");
     });
   });

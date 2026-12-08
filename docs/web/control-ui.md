@@ -235,7 +235,7 @@ without reloading the page or adding a browser-history entry.
 ## Temporary disconnections
 
 When the connection drops, the Control UI keeps loaded catalogs, automation
-editors, Memory Import selections, Activity history, Dreaming results, approval
+editors, Memory Import selections, Activity history, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.

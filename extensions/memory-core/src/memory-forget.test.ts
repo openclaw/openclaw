@@ -10,7 +10,6 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
 import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
@@ -19,6 +18,7 @@ import {
   memoryIndexFixture,
 } from "./memory-forget.suite.test-support.js";
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
+import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./memory-state.js";
 import { runSessionBackfill } from "./session-backfill.js";
 import { readShortTermRecallEntries } from "./short-term-promotion.js";
 

@@ -165,15 +165,14 @@ in the Dashboard. **Advanced** opens the Dashboard settings.
 The sidebar opens these Gateway pages in the embedded Dashboard without web
 navigation chrome:
 
-| Sidebar destination | Dashboard path            |
-| ------------------- | ------------------------- |
-| Activity            | `/activity`               |
-| Systems             | `/systems`                |
-| Workboard           | `/workboard`              |
-| Skill Workshop      | `/skills/workshop`        |
-| Instances           | `/settings/devices`       |
-| Dreaming            | `/settings/memory/dreams` |
-| Usage               | `/usage`                  |
+| Sidebar destination | Dashboard path      |
+| ------------------- | ------------------- |
+| Activity            | `/activity`         |
+| Systems             | `/systems`          |
+| Workboard           | `/workboard`        |
+| Skill Workshop      | `/skills/workshop`  |
+| Instances           | `/settings/devices` |
+| Usage               | `/usage`            |
 
 These pages require the same connected `operator.admin` session as Settings.
 Without that access, they show the native Gateway connection guidance. Instances

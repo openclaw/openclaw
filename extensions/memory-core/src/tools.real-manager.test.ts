@@ -230,7 +230,7 @@ describe("memory_search real manager", () => {
     cfg.memory = { ...cfg.memory, citations: "on" };
     cfg.plugins = {
       ...cfg.plugins,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
+      entries: { "memory-core": { config: {} } },
     };
     await (await indexedManager(cfg, "cli")).close();
 

@@ -20,11 +20,11 @@ import {
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 
 // Load the real plugin fixture during collection, outside individual test deadlines.
-const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
+const { createMemoryRuntime, configureMemoryCoreState } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
-  configureMemoryCoreDreamingState: (
+  configureMemoryCoreState: (
     open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
   ) => void;
 }>(
@@ -66,7 +66,7 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
     // Dreaming state is instance-owned: configure it where the memory
     // registration runs, as Memory Core's own register() does.
     api.lifecycle.runInBackgroundContext(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
+      configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) =>
         createPluginStateKeyedStore<T>("memory-core", { ...options, env }),
       ),
     );

@@ -525,7 +525,7 @@ personal provider default takes precedence. The pin applies only to that primary
 other models retain their own account selection. An invalid pin remains unavailable
 even when native Claude login is ready.
 
-Fresh plugin completions, including Memory Dreaming, use the same account order.
+Fresh plugin completions, use the same account order.
 An explicit profile on the requested model stays authoritative; an empty account
 order preserves native Claude login.
 

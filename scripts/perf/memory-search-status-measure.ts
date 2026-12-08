@@ -127,7 +127,7 @@ try {
     },
     plugins: {
       enabled: true,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
+      entries: { "memory-core": { config: {} } },
     },
     gateway: {
       ...BASE_GATEWAY_BENCH_CONFIG.gateway,

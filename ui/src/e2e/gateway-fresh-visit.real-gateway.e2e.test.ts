@@ -84,7 +84,7 @@ const suite = createControlUiE2eSuite({
           enabled: true,
           entries: {
             browser: { enabled: false },
-            "memory-core": { config: { dreaming: { enabled: false } } },
+            "memory-core": { config: {} },
           },
         },
         tools: { codeMode: false, exec: { host: "gateway", security: "full", ask: "off" } },

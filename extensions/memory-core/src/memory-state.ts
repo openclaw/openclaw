@@ -19,7 +19,7 @@ export const SHORT_TERM_PHASE_SIGNAL_NAMESPACE = "short-term-phase-signals";
 export const SHORT_TERM_META_NAMESPACE = "short-term-meta";
 export const SHORT_TERM_LOCK_NAMESPACE = "short-term-locks";
 
-const DREAMING_WORKSPACE_STATE_MAX_ENTRIES = 50_000;
+const WORKSPACE_STATE_MAX_ENTRIES = 50_000;
 const WORKSPACE_STATE_YIELD_EVERY = 10;
 export const SHORT_TERM_LOCK_MAX_ENTRIES = 4_096;
 export const SESSION_SEEN_HASHES_PER_CHUNK = 512;
@@ -50,17 +50,17 @@ type WriteMemoryCoreWorkspaceEntriesParams<T> = MemoryCoreWorkspaceParams & {
 type WriteMemoryCoreWorkspaceEntryParams<T> = MemoryCoreWorkspaceParams &
   MemoryCoreWorkspaceEntry<T>;
 
-const dreamingState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
-  key: "memory-core:dreaming-state",
-  errorMessage: "memory-core dreaming SQLite state store is not configured",
+const memoryState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
+  key: "memory-core:workspace-state",
+  errorMessage: "memory-core SQLite state store is not configured",
 });
 
-export const configureMemoryCoreDreamingState = dreamingState.setRuntime;
+export const configureMemoryCoreState = memoryState.setRuntime;
 
 export function openMemoryCoreStateStore<T>(
   options: OpenKeyedStoreOptions,
 ): PluginStateKeyedStore<T> {
-  const store = dreamingState.getRuntime()<T>(options);
+  const store = memoryState.getRuntime()<T>(options);
   const assertCurrent = captureMemoryMutationAuthority();
   if (!assertCurrent) {
     return store;
@@ -93,7 +93,7 @@ export function memoryCoreStateReference(namespace: string, workspaceDir: string
 export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
-    maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    maxEntries: WORKSPACE_STATE_MAX_ENTRIES,
   });
 }
 

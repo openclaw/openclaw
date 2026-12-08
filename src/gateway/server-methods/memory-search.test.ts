@@ -186,7 +186,7 @@ describe("memory.search gateway method", () => {
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    cfg.plugins = { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } };
+    cfg.plugins = { entries: { "memory-core": { config: {} } } };
     const manager = createStubManager();
     const notice = { sequence: 0, warning: "" };
     manager.status.mockReturnValue({
@@ -323,8 +323,8 @@ describe("memory.search gateway method", () => {
 
   it("records routed recalls before replying and refuses revoked or mismatched owners", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    const { configureMemoryCoreDreamingState } = loadBundledPluginPublicArtifactModuleSync<{
-      configureMemoryCoreDreamingState: (
+    const { configureMemoryCoreState } = loadBundledPluginPublicArtifactModuleSync<{
+      configureMemoryCoreState: (
         openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
       ) => void;
     }>({ dirName: "memory-core", artifactBasename: "runtime-api.js" });
@@ -332,7 +332,7 @@ describe("memory.search gateway method", () => {
     let revokeOnRecall = false;
     const instance = new PluginInstance("memory-core");
     instance.run(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
+      configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) => {
         const store = createPluginStateKeyedStore<T>("memory-core", {
           ...options,
           env: testState.env,
@@ -755,7 +755,7 @@ describe("memory.search gateway method", () => {
   });
 
   it("shares one service-owned index and format repair across Gateway searches", async () => {
-    const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
+    const { createMemoryRuntime, configureMemoryCoreState } = await vi.importActual<{
       createMemoryRuntime: (host: { runInBackgroundContext: <T>(run: () => T) => T }) => Omit<
         MemoryPluginRuntime,
         "getMemorySearchManager"
@@ -764,13 +764,13 @@ describe("memory.search gateway method", () => {
           params: Parameters<MemoryPluginRuntime["getMemorySearchManager"]>[0],
         ) => Promise<{ manager: MemorySearchManager | null; error?: string }>;
       };
-      configureMemoryCoreDreamingState: (
+      configureMemoryCoreState: (
         openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
       ) => void;
     }>("../../../extensions/memory-core/runtime-api.js");
     const memoryRuntime = createMemoryRuntime({ runInBackgroundContext: (run) => run() });
     const stateEnv = testState.env;
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
+    configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) =>
       createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
     );
     const cfg: OpenClawConfig = {

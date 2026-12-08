@@ -115,15 +115,7 @@ import { createDoctorHandlers } from "./doctor.js";
 
 const doctorHandlers = createDoctorHandlers();
 
-export const DOCTOR_MEMORY_TARGET_METHODS = [
-  "doctor.memory.status",
-  "doctor.memory.dreamDiary",
-  "doctor.memory.backfillDreamDiary",
-  "doctor.memory.resetDreamDiary",
-  "doctor.memory.resetGroundedShortTerm",
-  "doctor.memory.repairDreamingArtifacts",
-  "doctor.memory.dedupeDreamDiary",
-] as const;
+export const DOCTOR_MEMORY_TARGET_METHODS = ["doctor.memory.status"] as const;
 
 type DoctorMemoryMethod = (typeof DOCTOR_MEMORY_TARGET_METHODS)[number];
 

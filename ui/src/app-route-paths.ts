@@ -34,7 +34,7 @@ export const CONTROL_UI_DOCUMENT_ROUTE_PATHS = {
   question: "/ask",
 } as const;
 
-export type MemoryRouteTab = "overview" | "memories" | "dreams" | "settings";
+export type MemoryRouteTab = "overview" | "memories" | "settings";
 
 type AgentRoutePath = {
   agentId: string;
@@ -384,7 +384,7 @@ export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteT
   if (segment === "") {
     return "overview";
   }
-  return segment === "memories" || segment === "dreams" || segment === "settings" ? segment : null;
+  return segment === "memories" || segment === "settings" ? segment : null;
 }
 
 function isLegacyPluginsDiscoveryPath(pathname: string, basePath = ""): boolean {

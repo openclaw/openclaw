@@ -29,7 +29,6 @@ import type { AgentsPageData, AgentsViewData } from "./agents-page-data.ts";
 import { createAgentsPageLifetime } from "./agents-page-lifetime.ts";
 import { createAgentFilePanel } from "./files.ts";
 import { resetIdentityDraft } from "./identity-actions.ts";
-import type { AgentMemoryTarget } from "./memory/memory-panel-state.ts";
 import {
   navigateToAgent,
   navigateToAgentPanel,
@@ -527,7 +526,6 @@ export function createAgentsPageState(
           ? (routeData?.requestedAgentId ?? null)
           : null,
       onOpenAgents: () => context.navigate("agents"),
-      memoryTarget,
       config: configState,
       channels: {
         onRefresh: () => void channelCapability.refresh(false),
@@ -632,10 +630,6 @@ export function createAgentsPageState(
     };
   }
 
-  const memoryTarget: AgentMemoryTarget = {
-    read: () => state.agentsSelectedId,
-    subscribe: observation.subscribe,
-  };
   onSettled(() => {
     gateway.connect();
     syncAgentState();

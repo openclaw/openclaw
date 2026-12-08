@@ -12,17 +12,11 @@ import {
 import type {
   MemoryCommandOptions,
   MemoryForgetCommandOptions,
-  MemoryPromoteExplainOptions,
   MemorySearchCommandOptions,
 } from "./cli.types.js";
-import { configureMemoryCoreDreamingState } from "./dreaming-state.js";
+import { configureMemoryCoreState } from "./memory-state.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import type { MemorySessionBackfillOptions } from "./session-backfill-contract.js";
-import {
-  DEFAULT_PROMOTION_MIN_RECALL_COUNT,
-  DEFAULT_PROMOTION_MIN_SCORE,
-  DEFAULT_PROMOTION_MIN_UNIQUE_QUERIES,
-} from "./short-term-promotion-types.js";
 
 const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 const DEFAULT_SESSION_BACKFILL_LIMIT_DAYS = 92;
@@ -70,18 +64,10 @@ function runMemoryCliCommand(run: () => Promise<void>): Promise<void> {
 
 export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRuntimeHost) {
   if (hostOptions?.openKeyedStore) {
-    configureMemoryCoreDreamingState(hostOptions.openKeyedStore);
+    configureMemoryCoreState(hostOptions.openKeyedStore);
   }
   const lazyAction =
-    (
-      name:
-        | "runMemoryStatus"
-        | "runMemoryIndex"
-        | "runMemoryReset"
-        | "runMemoryPromote"
-        | "runMemoryRemHarness"
-        | "runMemoryRemBackfill",
-    ) =>
+    (name: "runMemoryStatus" | "runMemoryIndex" | "runMemoryReset") =>
     async (opts: MemoryCommandOptions) => {
       await runMemoryCliCommand(async () => {
         const runtime = await import("./cli.runtime.js");
@@ -110,30 +96,6 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
           [
             "openclaw memory forget --hook-source gmail --dry-run",
             "Preview deletion of memories derived from matching sessions.",
-          ],
-          [
-            `openclaw memory promote --limit 10 --min-score ${DEFAULT_PROMOTION_MIN_SCORE}`,
-            "Review weighted short-term candidates for long-term memory.",
-          ],
-          [
-            "openclaw memory promote --apply",
-            "Append top-ranked short-term candidates into MEMORY.md.",
-          ],
-          [
-            'openclaw memory promote-explain "router vlan"',
-            "Explain why a specific candidate would or would not promote.",
-          ],
-          [
-            "openclaw memory rem-harness --json",
-            "Preview REM reflections, candidate truths, and deep promotion output.",
-          ],
-          [
-            "openclaw memory rem-backfill --path ./memory",
-            "Write grounded historical REM entries into DREAMS.md for UI review.",
-          ],
-          [
-            "openclaw memory rem-backfill --path ./memory --stage-short-term",
-            "Also seed durable grounded candidates into the live short-term promotion store.",
           ],
           [
             "openclaw memory session-backfill --agent main --from 2026-01-01",
@@ -234,75 +196,6 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
         await runtime.runMemoryForget(opts);
       });
     });
-
-  agentCommand("promote", "Rank short-term recalls and optionally append top entries to MEMORY.md")
-    .option("--limit <n>", "Max candidates", memoryCliNumberOption("--limit", "positive integer"))
-    .option(
-      "--min-score <n>",
-      `Minimum weighted score (default: ${DEFAULT_PROMOTION_MIN_SCORE})`,
-      memoryCliNumberOption("--min-score", "finite number"),
-    )
-    .option(
-      "--min-recall-count <n>",
-      `Minimum recall count (default: ${DEFAULT_PROMOTION_MIN_RECALL_COUNT})`,
-      memoryCliNumberOption("--min-recall-count", "non-negative integer"),
-    )
-    .option(
-      "--min-unique-queries <n>",
-      `Minimum distinct query count (default: ${DEFAULT_PROMOTION_MIN_UNIQUE_QUERIES})`,
-      memoryCliNumberOption("--min-unique-queries", "non-negative integer"),
-    )
-    .option("--apply", "Append selected candidates to MEMORY.md", false)
-    .option("--include-promoted", "Include already promoted candidates", false)
-    .option("--json", "Print JSON")
-    .action(lazyAction("runMemoryPromote"));
-
-  memory
-    .command("promote-explain")
-    .description("Explain a specific promotion candidate and its score breakdown")
-    .argument("<selector>", "Candidate key, path fragment, or snippet fragment")
-    .option("--agent <id>", "Agent id (default: default agent)")
-    .option("--include-promoted", "Include already promoted candidates", false)
-    .option("--json", "Print JSON")
-    .action(async (selectorArg: string | undefined, opts: MemoryPromoteExplainOptions) => {
-      const selector = selectorArg?.trim();
-      if (!selector) {
-        throw new Error("Memory promote-explain requires a non-empty selector.");
-      }
-      await runMemoryCliCommand(async () => {
-        const runtime = await import("./cli.runtime.js");
-        await runtime.runMemoryPromoteExplain(selector, opts, hostOptions);
-      });
-    });
-
-  agentCommand(
-    "rem-harness",
-    "Preview REM reflections, candidate truths, and deep promotions without writing",
-  )
-    .option("--path <file-or-dir>", "Seed the harness from historical daily memory file(s)")
-    .option("--grounded", "Also render a grounded day-level REM preview")
-    .option("--include-promoted", "Include already promoted deep candidates", false)
-    .option("--json", "Print JSON")
-    .action(lazyAction("runMemoryRemHarness"));
-
-  agentCommand(
-    "rem-backfill",
-    "Write grounded historical REM summaries into DREAMS.md for UI review",
-  )
-    .option("--path <file-or-dir>", "Historical daily memory file(s) or directory")
-    .option("--rollback", "Remove previously written grounded REM backfill entries", false)
-    .option(
-      "--stage-short-term",
-      "Also seed grounded durable candidates into the short-term promotion store",
-      false,
-    )
-    .option(
-      "--rollback-short-term",
-      "Remove previously seeded grounded short-term candidates",
-      false,
-    )
-    .option("--json", "Print JSON")
-    .action(lazyAction("runMemoryRemBackfill"));
 
   agentCommand("session-backfill", "Distill retained session history into staged memory candidates")
     .option("--from <YYYY-MM-DD>", "Oldest transcript day to include")

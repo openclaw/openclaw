@@ -64,9 +64,8 @@ engine unchanged, and tries that engine again on the next logical turn.
 
 Memory Core implements `runtime.searchForCli(...)` for Gateway-routed CLI
 searches. The host passes the acquired manager, requested agent, query, and
-current mutation guard to that same runtime instance. This keeps recall
-recording in the instance's configured state store so later dreaming sweeps
-can promote it. Other memory plugins continue to expose their own search tools.
+current mutation guard to that same runtime instance. Searches retain their
+requested agent scope without recording background-promotion signals. Other memory plugins continue to expose their own search tools.
 
 ## Pre-compaction memory flush
 
@@ -470,16 +469,13 @@ const providerRuntime: MemoryProviderRuntime = {
   is `"none"`, or on a plugin that is not a memory plugin; config validation
   warns in each case. A dual-kind plugin that lost the memory slot already loads
   for its other role; with the opt-in, its `providerRuntime` is also published
-  as a backend. The dreaming sidecar keeps its existing consolidation role and
-  does not become a backend. `openclaw plugins enable <id>` still selects the
+  as a backend. `openclaw plugins enable <id>` still selects the
   memory slot and does not set `memoryBackend`.
 
-### Dreaming remains separate
+### Bundled Dreaming is retired
 
-Dreaming is not a provider runtime capability. Selecting another memory plugin can
-still activate Memory Core as a dreaming sidecar under the existing loader policy.
-Explicitly disabling Memory Core prevents that sidecar. The Dreams UI and file-backed
-maintenance methods do not imply that the selected provider implements dreaming.
+Selecting a memory plugin no longer activates Memory Core as a Dreaming sidecar.
+Ordinary selected-provider and explicitly opted-in backend behavior is unchanged.
 
 ## Memory host event diagnostics
 

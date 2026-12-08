@@ -38,7 +38,7 @@ When debugging real providers/models (requires real creds):
 - Live Gateway concurrency: dispatch `OpenClaw Performance` on `main` with
   `mode=gateway-concurrency` and `live_openai_candidate=true`. It runs 96 real
   turns across 32 agents with 1,000 seeded sessions, concurrent session activity,
-  and load-phase CPU profiles. Dreaming is disabled while ordinary indexing and
+  and load-phase CPU profiles. Ordinary indexing and
   recaps remain enabled. Results stay in Actions artifacts. See
   [Gateway concurrency benchmark](/ci/scheduled-workflows#gateway-concurrency-benchmark).
 - Runtime performance reports: dispatch `OpenClaw Performance` with

@@ -257,7 +257,7 @@ describe("loadOpenClawPlugins", () => {
                 allow: [selectedId],
                 slots: { memory: selectedId },
                 entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                  [selectedId]: { enabled: true, config: {} },
                 },
               },
             },
@@ -288,7 +288,7 @@ describe("loadOpenClawPlugins", () => {
                 allow: [selectedId],
                 slots: { memory: selectedId },
                 entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                  [selectedId]: { enabled: true, config: {} },
                 },
               },
             },
@@ -317,7 +317,7 @@ describe("loadOpenClawPlugins", () => {
                 deny: ["memory-core"],
                 slots: { memory: selectedId },
                 entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                  [selectedId]: { enabled: true, config: {} },
                 },
               },
             },
@@ -346,7 +346,7 @@ describe("loadOpenClawPlugins", () => {
                 slots: { memory: selectedId },
                 entries: {
                   "memory-core": { enabled: false },
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                  [selectedId]: { enabled: true, config: {} },
                 },
               },
             },
@@ -375,7 +375,7 @@ describe("loadOpenClawPlugins", () => {
                 allow: [selectedId],
                 slots: { memory: selectedId },
                 entries: {
-                  [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                  [selectedId]: { enabled: true, config: {} },
                 },
               },
             },
@@ -418,7 +418,7 @@ describe("loadOpenClawPlugins", () => {
                 slots: { memory: "memory-lancedb" },
                 entries: {
                   "memory-core": { enabled: true },
-                  "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+                  "memory-lancedb": { enabled: true, config: {} },
                 },
               },
             },
@@ -455,7 +455,7 @@ describe("loadOpenClawPlugins", () => {
                   "memory-core": { enabled: true },
                   "memory-lancedb": {
                     enabled: true,
-                    config: { dreaming: { enabled: false } },
+                    config: {},
                   },
                 },
               },
@@ -491,7 +491,7 @@ describe("loadOpenClawPlugins", () => {
                 allow: ["memory-core"],
                 slots: { memory: "none" },
                 entries: {
-                  "memory-core": { enabled: true, config: { dreaming: { enabled: true } } },
+                  "memory-core": { enabled: true, config: {} },
                 },
               },
             },
@@ -596,7 +596,7 @@ describe("loadOpenClawPlugins", () => {
         load: { paths: [selected.file] },
         slots: { memory: selected.id },
         entries: {
-          [selected.id]: { enabled: true, config: { dreaming: { enabled: true } } },
+          [selected.id]: { enabled: true, config: {} },
           [sidecar.id]: { enabled: true },
         },
       },
@@ -628,7 +628,7 @@ describe("loadOpenClawPlugins", () => {
           allow: [selectedId],
           slots: { memory: selectedId },
           entries: {
-            [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+            [selectedId]: { enabled: true, config: {} },
           },
         },
       },

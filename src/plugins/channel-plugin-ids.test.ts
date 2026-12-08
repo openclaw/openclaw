@@ -767,21 +767,21 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       [],
     ],
     [
-      "includes memory-core as a dreaming sidecar for restrictive selected-memory allowlists",
+      "loads only the selected memory owner under a restrictive allowlist",
       {
         channels: {},
         plugins: {
           allow: ["browser", "memory-lancedb"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true, config: {} },
           },
         },
       } as OpenClawConfig,
-      ["browser", "memory-core", "memory-lancedb"],
+      ["browser", "memory-lancedb"],
     ],
     [
-      "does not include denied memory-core as a restrictive dreaming startup sidecar",
+      "does not include a denied unselected memory plugin",
       {
         channels: {},
         plugins: {
@@ -789,7 +789,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           deny: ["memory-core"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true, config: {} },
           },
         },
       } as OpenClawConfig,
@@ -1058,7 +1058,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
         ...activationSourceConfig.plugins,
         entries: {
           ...activationSourceConfig.plugins?.entries,
-          "memory-core": { config: { dreaming: { enabled: false } } },
+          "memory-core": { config: {} },
         },
       },
     } as OpenClawConfig;
@@ -1316,18 +1316,18 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       expected: undefined,
     },
     {
-      name: "includes memory-core in restrictive dreaming startup metadata scopes",
+      name: "keeps restrictive memory metadata scoped to the selected owner",
       config: {
         channels: {},
         plugins: {
           allow: ["browser", "memory-lancedb"],
           slots: { memory: "memory-lancedb" },
           entries: {
-            "memory-lancedb": { enabled: true, config: { dreaming: { enabled: true } } },
+            "memory-lancedb": { enabled: true, config: {} },
           },
         },
       } as OpenClawConfig,
-      expected: ["browser", "memory-core", "memory-lancedb"],
+      expected: ["browser", "memory-lancedb"],
     },
   ] satisfies Array<{ name: string; config: OpenClawConfig; expected: string[] | undefined }>)(
     "$name",
@@ -1389,7 +1389,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   it("does not treat persisted auth alone as gateway startup intent", () => {
     listPotentialConfiguredChannelIds.mockImplementation(
       (
-        configForTest: OpenClawConfig,
+        _configForTest: OpenClawConfig,
         _env: NodeJS.ProcessEnv,
         options?: { includePersistedAuthState?: boolean },
       ) => (options?.includePersistedAuthState === false ? [] : ["demo-channel"]),

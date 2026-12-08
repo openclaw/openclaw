@@ -22,15 +22,15 @@ import {
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
-import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
-import {
-  clearMemoryCoreWorkspaceNamespace,
-  SESSION_BACKFILL_REWIND_NAMESPACE,
-} from "./dreaming-state.js";
+import { writeBackfillDiaryEntries } from "./memory-backfill-diary.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
+import { writeSessionIngestionState } from "./memory-ingestion-state.js";
+import {
+  clearMemoryCoreWorkspaceNamespace,
+  SESSION_BACKFILL_REWIND_NAMESPACE,
+} from "./memory-state.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import {
   markSessionBackfillRewindBaseline,

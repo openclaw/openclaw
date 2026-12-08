@@ -10,7 +10,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   SESSION_SEEN_HASHES_PER_CHUNK,
   writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 
 export const DAILY_MEMORY_FILENAME_RE = /^(\d{4}-\d{2}-\d{2})(?:-[^/]+)?\.md$/i;
 

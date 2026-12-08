@@ -177,7 +177,7 @@ try {
       entries: {
         ...BASE_GATEWAY_BENCH_CONFIG.plugins.entries,
         imessage: { enabled: true },
-        "memory-core": { config: { dreaming: { enabled: false } } },
+        "memory-core": { config: {} },
       },
     },
   };

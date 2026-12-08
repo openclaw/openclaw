@@ -1333,8 +1333,6 @@ class NodeRuntime internal constructor(
 
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
   val channelsState: StateFlow<GatewaySummaryState<GatewayChannelsSummary>> = channelsSummary.state
-  private val dreamingSummary = GatewaySummaryOwner<GatewayDreamingSummary>()
-  val dreamingState: StateFlow<GatewaySummaryState<GatewayDreamingSummary>> = dreamingSummary.state
   private val healthLogsSummary = GatewaySummaryOwner<GatewayHealthLogsSummary>()
   val healthLogsState: StateFlow<GatewaySummaryState<GatewayHealthLogsSummary>> = healthLogsSummary.state
 
@@ -1847,7 +1845,6 @@ class NodeRuntime internal constructor(
     }
     mutableExecApprovalInbox.value = GatewayExecApprovalInboxState()
     channelsSummary.reset()
-    dreamingSummary.reset()
     healthLogsSummary.reset()
   }
 
@@ -2836,7 +2833,6 @@ class NodeRuntime internal constructor(
 
   fun refreshChannels() = launchGatewayRefresh { refreshChannelsFromGateway() }
 
-  fun refreshDreaming() = launchGatewayRefresh { refreshDreamingFromGateway() }
 
   fun refreshHealthLogs() = launchGatewayRefresh { refreshHealthLogsFromGateway() }
 
@@ -8691,18 +8687,6 @@ class NodeRuntime internal constructor(
       )
     }
 
-  private suspend fun refreshDreamingFromGateway() =
-    refreshGatewaySummary(
-      summary = dreamingSummary,
-      failureText = nativeText("Could not load dreaming."),
-    ) { gatewayScope ->
-      val agentId = resolveActiveAgentId().takeIf { it.isNotEmpty() } ?: error("No active agent")
-      val paramsJson = buildJsonObject { put("agentId", JsonPrimitive(agentId)) }.toString()
-      val statusRoot = requestGatewayObject(gatewayScope, "doctor.memory.status", paramsJson)
-      val diaryRoot = requestGatewayObject(gatewayScope, "doctor.memory.dreamDiary", paramsJson)
-      parseDreamingSummary(dreaming = statusRoot?.get("dreaming").asObjectOrNull(), diary = diaryRoot)
-    }
-
   private suspend fun refreshHealthLogsFromGateway() =
     refreshGatewaySummary(
       summary = healthLogsSummary,
@@ -8900,45 +8884,6 @@ class NodeRuntime internal constructor(
           ?.let { key to it }
       }?.toMap()
       .orEmpty()
-
-  private fun parseDreamingSummary(
-    dreaming: JsonObject?,
-    diary: JsonObject?,
-  ): GatewayDreamingSummary {
-    val diaryContent = diary?.get("content").asStringOrNull()
-    val entries = if (diary.boolean("found")) parseDreamDiaryEntries(diaryContent) else emptyList()
-    return GatewayDreamingSummary(
-      enabled = dreaming.boolean("enabled"),
-      timezone = dreaming.nonBlankString("timezone"),
-      shortTermCount = dreaming.long("shortTermCount")?.toInt() ?: 0,
-      totalSignalCount = dreaming.long("totalSignalCount")?.toInt() ?: 0,
-      promotedToday = dreaming.long("promotedToday")?.toInt() ?: 0,
-      promotedTotal = dreaming.long("promotedTotal")?.toInt() ?: 0,
-      nextRunAtMs = dreamingNextRunAtMs(dreaming),
-      storeHealthy = dreaming.nonBlankString("storeError") == null,
-      phaseSignalHealthy = dreaming.nonBlankString("phaseSignalError") == null,
-      diaryFound = diary.boolean("found"),
-      diaryEntries = entries,
-    )
-  }
-
-  private fun dreamingNextRunAtMs(dreaming: JsonObject?): Long? {
-    val phases = dreaming?.get("phases").asObjectOrNull()
-    return listOf("light", "deep", "rem")
-      .mapNotNull { phase -> phases?.get(phase).asObjectOrNull().long("nextRunAtMs") }
-      .minOrNull()
-  }
-
-  private fun parseDreamDiaryEntries(content: String?): List<GatewayDreamDiaryEntry> {
-    val raw = content?.trim().orEmpty()
-    if (raw.isEmpty()) return emptyList()
-    val body = raw.substringAfter("<!-- openclaw:dreaming:diary:start -->", raw).substringBefore("<!-- openclaw:dreaming:diary:end -->")
-    return body
-      .split(Regex("\\n---\\n"))
-      .mapNotNull(::parseGatewayDreamDiaryEntry)
-      .asReversed()
-      .take(4)
-  }
 
   private fun resolveActiveAgentId(): String = resolveAgentIdFromMainSessionKey(_mainSessionKey.value) ?: gatewayDefaultAgentId.value?.trim().orEmpty()
 }
@@ -9280,50 +9225,6 @@ data class GatewayChannelSummary(
   val connected: Boolean,
   val error: String?,
 )
-
-data class GatewayDreamingSummary(
-  val enabled: Boolean = false,
-  val timezone: String? = null,
-  val shortTermCount: Int = 0,
-  val totalSignalCount: Int = 0,
-  val promotedToday: Int = 0,
-  val promotedTotal: Int = 0,
-  val nextRunAtMs: Long? = null,
-  val storeHealthy: Boolean = true,
-  val phaseSignalHealthy: Boolean = true,
-  val diaryFound: Boolean = false,
-  val diaryEntries: List<GatewayDreamDiaryEntry> = emptyList(),
-)
-
-data class GatewayDreamDiaryEntry(
-  val date: NativeText,
-  val text: String,
-)
-
-internal fun parseGatewayDreamDiaryEntry(block: String): GatewayDreamDiaryEntry? {
-  val lines = block.trim().lines()
-  val date =
-    lines
-      .firstOrNull { line ->
-        val trimmed = line.trim()
-        trimmed.length > 2 && trimmed.startsWith("*") && trimmed.endsWith("*")
-      }?.trim()
-      ?.trim('*')
-      ?.takeIf { it.isNotEmpty() }
-  val text =
-    lines
-      .map { it.trim() }
-      .filter { line -> line.isNotEmpty() && !line.startsWith("#") && !line.startsWith("<!--") && !(line.startsWith("*") && line.endsWith("*")) }
-      .joinToString(" ")
-      .replace(Regex("\\s+"), " ")
-      .takeIf { it.isNotEmpty() }
-  return text?.let {
-    GatewayDreamDiaryEntry(
-      date = date?.let(::verbatimText) ?: nativeText("Dream"),
-      text = it,
-    )
-  }
-}
 
 data class GatewayHealthLogsSummary(
   val fileName: String? = null,

@@ -112,7 +112,7 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 
 | Plugin                                      | Role                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
+| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, `memory_search`/`memory_get`.                                                           |
 | [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
@@ -398,7 +398,7 @@ See [Scribes](/plugins/knowledge/scribes).
 | Git remotes, push, or sync                               | Not implemented                                                   |
 | Full backup/restore                                      | Not implemented                                                   |
 
-Knowledge does not replace workspace bootstrap files, dreaming, standing intents,
+Knowledge does not replace workspace bootstrap files, standing intents,
 `memory-core` tools and CLI, or the file-oriented Memory UI.
 
 ## Moving from a linked or path install

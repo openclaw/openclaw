@@ -14,7 +14,7 @@ import {
   SHORT_TERM_LOCK_NAMESPACE,
   memoryCoreStateReference,
   memoryCoreWorkspaceStateKey,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 import type { ShortTermLockEntry } from "./short-term-promotion-types.js";
 
 const SHORT_TERM_LOCK_STALE_MS = 60_000;

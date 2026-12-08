@@ -1,17 +1,17 @@
 import path from "node:path";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-  type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
+import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./memory-backfill-diary.js";
 import {
   findForgottenMemorySessionIds,
   recordMemoryEntryOrigins,
   type MemoryEntryOrigin,
 } from "./memory-entry-origins.js";
+import {
+  readSessionIngestionState,
+  writeSessionIngestionState,
+  type SessionIngestionFileState,
+} from "./memory-ingestion-state.js";
 import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { previewGroundedRemForFile } from "./rem-evidence.js";
@@ -102,7 +102,7 @@ async function listSessionBackfillSources(params: {
     sessionIds: corpus.map((entry) => entry.sessionId),
   });
   const candidates = corpus
-    .map((entry) => sessionIngestionSourceFromCorpus(entry, "backfill"))
+    .map((entry) => sessionIngestionSourceFromCorpus(entry))
     .filter((entry) => entry !== null);
   const excludedReasons = await sessionExclusionReasons(
     candidates,

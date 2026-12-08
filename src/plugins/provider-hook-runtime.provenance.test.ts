@@ -657,7 +657,7 @@ describe("provider runtime physical ownership", () => {
               allow: [selectedId, "memory-core"],
               slots: { memory: selectedId },
               entries: {
-                [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+                [selectedId]: { enabled: true, config: {} },
                 "memory-core": { enabled: true },
               },
             },

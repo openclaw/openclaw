@@ -16,7 +16,6 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readMemoryPreimages, storeMemoryPreimage } from "./dreaming-consolidation-artifacts.js";
 import { readMemoryOriginsInWorker } from "./memory-entry-origin-reads.js";
 import { deleteMemoryEntryOriginsInDatabase } from "./memory-entry-origins-delete.js";
 import {
@@ -36,7 +35,7 @@ import {
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
 import { buildPromotionMarker } from "./short-term-promotion-memory-write.js";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   readMemoryForgetTombstonesForTest,
   resetMemoryCoreDreamingStateForTests,
   seedMemoryForgetTombstones,
@@ -67,7 +66,7 @@ describe("memory entry origins", () => {
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-memory-origin-")),
     );
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.mkdir(path.dirname(databasePath()), { recursive: true });
   });
 
@@ -386,66 +385,4 @@ describe("memory entry origins", () => {
       reason: { message: "Memory reindex shadow file changed during its owned lifetime" },
     });
   });
-
-  it.each(["DREAMS.md"])(
-    "retains diary-only lineage in %s after backup rotation",
-    async (diaryName) => {
-      const workspaceDir = path.join(stateDir, "workspace");
-      await fs.mkdir(workspaceDir);
-      const diaryPath = path.join(workspaceDir, diaryName);
-      await fs.writeFile(
-        diaryPath,
-        `${buildPromotionMarker("diary")}\n- Retained diary excerpt.\n`,
-      );
-      const retainedEntryKeys = new Set(["current", "staged"]);
-      const save = (keys: string[], nowMs: number) =>
-        storeMemoryPreimage({
-          workspaceDir,
-          agentIds: ["main"],
-          content: keys.map((key) => `${buildPromotionMarker(key)}\n- ${key}`).join("\n"),
-          retainedEntryKeys,
-          nowMs,
-        });
-      await record(
-        ["current", "diary", "expired", "indexed", "shared", "staged"].map((key) =>
-          origin(key, key),
-        ),
-      );
-      const db = database();
-      db.prepare(
-        "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 2, ?, 'fts-only', ?, x'', 1000)",
-      ).run(
-        "older-memory",
-        "MEMORY.md",
-        "older-memory-hash",
-        `# Memory\n${buildPromotionMarker("indexed")}`,
-      );
-      await save(["diary", "expired", "indexed", "shared", "staged"], 1_000);
-      await save(["shared"], 2_000);
-      for (let index = 3; index <= 9; index += 1) {
-        await save(["current"], index * 1_000);
-      }
-      expect(await readMemoryPreimages(workspaceDir)).toHaveLength(8);
-      expect((await list()).map((entry) => entry.entryKey)).toEqual([
-        "current",
-        "diary",
-        "indexed",
-        "shared",
-        "staged",
-      ]);
-
-      await save(["current"], 10_000);
-
-      expect(await readMemoryPreimages(workspaceDir)).toHaveLength(8);
-      expect((await list()).map((entry) => entry.entryKey)).toEqual([
-        "current",
-        "diary",
-        "indexed",
-        "staged",
-      ]);
-      await fs.unlink(diaryPath);
-      await prune(["diary"], retainedEntryKeys, workspaceDir);
-      expect(await list({ entryKeys: ["diary"] })).toEqual([]);
-    },
-  );
 });

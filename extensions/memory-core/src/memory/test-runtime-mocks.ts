@@ -1,7 +1,7 @@
 // Memory indexing tests exercise explicit sync, not physical filesystem events.
 import { afterAll, beforeAll, vi } from "vitest";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 
@@ -25,7 +25,7 @@ vi.mock("./local-file-watcher.js", async (original) => {
 });
 
 beforeAll(async () => {
-  await configureMemoryCoreDreamingStateForTests();
+  await configureMemoryCoreStateForTests();
 });
 afterAll(() => {
   resetMemoryCoreDreamingStateForTests();

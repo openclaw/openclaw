@@ -6,7 +6,7 @@ import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
 import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
@@ -307,3 +307,35 @@ export function createMemoryLanceDbStateMigrations(
 }
 
 export const stateMigrations = createMemoryLanceDbStateMigrations();
+
+export const legacyConfigRules = [
+  {
+    path: ["plugins", "entries", "memory-lancedb", "config", "dreaming"],
+    message:
+      'Bundled Dreaming has been removed. Run "openclaw doctor --fix" to retire its settings.',
+  },
+];
+
+export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
+  const entry = cfg.plugins?.entries?.["memory-lancedb"];
+  const config = entry?.config;
+  if (!isRecord(config) || !Object.hasOwn(config, "dreaming")) {
+    return { config: cfg, changes: [] };
+  }
+  const { dreaming: _retired, ...remaining } = config;
+  return {
+    config: {
+      ...cfg,
+      plugins: {
+        ...cfg.plugins,
+        entries: {
+          ...cfg.plugins?.entries,
+          "memory-lancedb": { ...entry, config: remaining },
+        },
+      },
+    },
+    changes: [
+      "Removed retired memory-lancedb Dreaming settings; other memory settings are unchanged.",
+    ],
+  };
+}

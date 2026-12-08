@@ -1,5 +1,5 @@
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
-import type { MemoryCoreOpenKeyedStore } from "../dreaming-state.js";
+import type { MemoryCoreOpenKeyedStore } from "../memory-state.js";
 
 export type MemoryCoreRuntimeHost = {
   acquireLocalService?: AcquireConfiguredProviderLocalService;

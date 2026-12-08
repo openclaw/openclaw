@@ -61,7 +61,7 @@ after initial discovery; expanding the first catalog resumes it immediately.
 Failed requests and source errors retry every 30 seconds while polling is active.
 
 Use the **pencil beside Pages** to open Agents, Automations, Usage, Skills,
-Skill Workshop, Dreaming, Terminal, or Desktop (when available). Pin the pages
+Skill Workshop, Terminal, or Desktop (when available). Pin the pages
 you use often with **Edit pinned items**. These work pages also remain reachable
 through search; Settings focuses on this phone, connections, configuration, and
 diagnostics. Settings, sidebar, search, and detail headers share the Web UI's
@@ -433,7 +433,7 @@ Opening or replying to a conversation notification reconnects its saved Gateway 
 
 **Reply queued** confirms that the reply entered the durable send queue, not that it was delivered. The notification keeps a private preview of the submitted text and offers **Open conversation**. If the reply status is unknown, open the conversation to check before sending again; the notification does not offer another Reply action. Feedback updates only the latest notification for that conversation, so an older result cannot replace a newer notice. A notification posted before an app update can still send replies. Its result does not rewrite or dismiss that notification, so open the conversation to check its status.
 
-The **Channels**, **Dreaming**, **Health** logs, **Skills**, and **Usage** pages keep their last loaded data while refreshing. A failed first load shows an error rather than empty counts or default health values. When refreshes overlap, only the latest request updates the page's data, error, and progress. Disconnecting clears the displayed summaries.
+The **Channels**, **Health** logs, **Skills**, and **Usage** pages keep their last loaded data while refreshing. A failed first load shows an error rather than empty counts or default health values. When refreshes overlap, only the latest request updates the page's data, error, and progress. Disconnecting clears the displayed summaries.
 
 On **Health**, **Chat: Not ready** means chat health is unconfirmed or its check failed; the Gateway can still be **Online**. The chat header's accessibility status uses the same readiness wording. Use **Refresh chat** in chat actions to check again; **Refresh Logs** only reloads logs. The Overview's Gateway card reports connection status and highlights known issues, not overall system health.
 

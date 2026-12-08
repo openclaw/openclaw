@@ -90,7 +90,6 @@ function createRecordWithBuildVersion(openclawVersion: unknown) {
       shouldLoadModules: true,
     },
     onlyPluginIdSet: null,
-    dreamingSidecar: null,
     registry: { plugins: [] },
     seenIds: new Map(),
   })?.record;

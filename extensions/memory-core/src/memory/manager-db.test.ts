@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import {
@@ -123,7 +123,7 @@ describe("memory manager database publication", () => {
   }
 
   beforeAll(async () => {
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
   });
   afterAll(() => resetMemoryCoreDreamingStateForTests());
 

@@ -2,31 +2,30 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import { writeSessionIngestionState } from "./memory-ingestion-state.js";
 import {
-  configureMemoryCoreDreamingState,
+  configureMemoryCoreState,
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE as FILES,
   DREAMING_SESSION_INGESTION_SEEN_NAMESPACE as SEEN,
   SESSION_BACKFILL_REWIND_NAMESPACE as REWIND,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE as PHASE,
   SHORT_TERM_RECALL_NAMESPACE as RECALL,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { recallResult } from "./recall-result.test-support.js";
 import { rewindSessionBackfillIngestionState } from "./session-backfill-lifecycle.js";
 import { removeGroundedShortTermCandidates } from "./short-term-promotion-artifacts.js";
 import { recordShortTermRecalls } from "./short-term-promotion-record.js";
-import { recordDreamingPhaseSignals } from "./short-term-promotion-stats.js";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   createMemoryCoreTestHarness,
   shortTermTestState,
 } from "./test-helpers.js";
 
 const { createTempWorkspace } = createMemoryCoreTestHarness();
 
-afterEach(() => configureMemoryCoreDreamingStateForTests());
+afterEach(() => configureMemoryCoreStateForTests());
 
 it.each([
   ["grounded rollback", "delete", PHASE, RECALL],
@@ -48,11 +47,14 @@ it.each([
         workspaceDir,
         new Date().toISOString(),
       );
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "light",
-        keys: Object.keys(recall.entries),
-      });
+      for (const key of Object.keys(recall.entries)) {
+        await writeMemoryCoreWorkspaceEntry({
+          namespace: PHASE,
+          workspaceDir,
+          key,
+          value: { key, lightHits: 1 },
+        });
+      }
     } else if (operation === "rewind journal") {
       for (const key of ["first-batch", "second-batch"]) {
         await writeMemoryCoreWorkspaceEntry({
@@ -93,7 +95,7 @@ it.each([
         throw new Error("later sibling failure");
       }
     };
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
+    configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) => {
       const store = createPluginStateKeyedStoreForTests<T>("memory-core", options);
       const intercept =
         <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>

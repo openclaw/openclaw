@@ -17,18 +17,6 @@ import {
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
-import {
-  DREAMING_MEMORY_BACKUP_NAMESPACE,
-  SHORT_TERM_RECALL_NAMESPACE,
-  SHORT_TERM_META_NAMESPACE,
-  SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
-  memoryCoreWorkspaceStateKey,
-  writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
 import {
   memoryForgetHarness,
@@ -37,6 +25,15 @@ import {
   memoryIndexFixture,
 } from "./memory-forget.suite.test-support.js";
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
+import { readSessionIngestionState, writeSessionIngestionState } from "./memory-ingestion-state.js";
+import {
+  DREAMING_MEMORY_BACKUP_NAMESPACE,
+  SHORT_TERM_RECALL_NAMESPACE,
+  SHORT_TERM_META_NAMESPACE,
+  SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
+  memoryCoreWorkspaceStateKey,
+  writeMemoryCoreWorkspaceEntries,
+} from "./memory-state.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
 import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
@@ -428,7 +425,7 @@ describe("memory forget phase-signal failures", () => {
     const writeEntries = writeMemoryCoreWorkspaceEntries;
     let rowsStarted = false;
     const rowWrites = vi
-      .spyOn(await import("./dreaming-state.js"), "writeMemoryCoreWorkspaceEntries")
+      .spyOn(await import("./memory-state.js"), "writeMemoryCoreWorkspaceEntries")
       .mockImplementation(async (params) => {
         if (params.namespace === SHORT_TERM_PHASE_SIGNAL_NAMESPACE) {
           rowsStarted = true;

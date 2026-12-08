@@ -402,7 +402,7 @@ final reply" save is the only capture point.
 
 ## What Knowledge does not replace
 
-Workspace bootstrap files, reset hooks, dreaming, standing intents, `memory-core`
+Workspace bootstrap files, reset hooks, standing intents, `memory-core`
 tools and CLI, and the file-oriented Memory UI are not provided by Knowledge.
 The Knowledge page and the `knowledge_*` tools are its inspection and
 change surfaces.

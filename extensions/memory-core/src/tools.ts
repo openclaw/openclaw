@@ -11,10 +11,8 @@ import {
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
-  resolveMemoryDreamingPluginConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { resolveMemoryDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   attemptMemoryCorpus,
@@ -460,24 +458,6 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   sessionKey: options.agentSessionKey,
                 }),
               );
-              const dreaming = resolveMemoryDreamingConfig({
-                pluginConfig: resolveMemoryDreamingPluginConfig(cfg),
-                cfg,
-              });
-              if ((memory?.outcome === "ok" || memory?.outcome === "partial") && dreaming.enabled) {
-                const recall = {
-                  workspaceDir: memoryValue?.workspaceDir,
-                  query,
-                  results: recalled,
-                  nowMs: Date.now(),
-                  timezone: dreaming.timezone,
-                };
-                void import("./short-term-promotion-record.js")
-                  .then(({ recordShortTermRecalls }) => recordShortTermRecalls(recall))
-                  .catch(() => {
-                    // Gateway recall persistence stays off the reply latency path.
-                  });
-              }
               const attempts = [
                 ...((requestedCorpus === "all" || memory?.outcome === "partial") && memory
                   ? [memory]

@@ -4,7 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveModelRefFromString } from "openclaw/plugin-sdk/agent-runtime";
 import { formatErrorMessage as formatQaErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
+import { formatMemoryDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-host-core";
 import { buildAgentSessionKey, resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -104,7 +104,7 @@ const qaSuiteScenarioIdentityDeps = {
   hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
   hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
   seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
-  formatMemoryDreamingDay,
+  formatMemoryDay,
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,
   resolveAgentRoute,

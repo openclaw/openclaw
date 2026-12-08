@@ -1,21 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { replaceManagedMarkdownBlock } from "openclaw/plugin-sdk/memory-host-markdown";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile, replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import { readStore } from "./short-term-promotion-store.js";
 import { resolveWorkspaceCreationMode, type WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export const DREAMS_FILENAMES = ["DREAMS.md", "dreams.md"] as const;
 export const FALLBACK_NARRATIVE =
   "A memory trace surfaced, but details were unavailable in this run.";
-const DEEP_START_MARKER = "<!-- openclaw:dreaming:deep:start -->";
-const DEEP_END_MARKER = "<!-- openclaw:dreaming:deep:end -->";
 
 export async function resolveDreamsPath(workspaceDir: string): Promise<string> {
   const files = getMemoryWorkspaceMaintenance(workspaceDir);
@@ -145,52 +141,11 @@ export async function updateDreamsFile<T>(params: {
   });
 }
 
-export async function updateDeepDreamsFile(params: {
-  workspaceDir: string;
-  workspaceFileMode?: WorkspaceFileMode;
-  bodyLines: string[];
-}): Promise<string> {
-  const body = params.bodyLines.join("\n");
-  return await updateDreamsFile({
-    workspaceDir: params.workspaceDir,
-    workspaceFileMode: params.workspaceFileMode,
-    updater: (existing, dreamsPath) => ({
-      content: replaceManagedMarkdownBlock({
-        original: existing,
-        heading: "## Deep Sleep",
-        startMarker: DEEP_START_MARKER,
-        endMarker: DEEP_END_MARKER,
-        body,
-      }),
-      result: dreamsPath,
-      shouldWrite: params.bodyLines.length > 0,
-    }),
-  });
-}
-
 const DIARY_START_MARKER = "<!-- openclaw:dreaming:diary:start -->";
 const DIARY_END_MARKER = "<!-- openclaw:dreaming:diary:end -->";
 const BACKFILL_ENTRY_MARKER = "openclaw:dreaming:backfill-entry";
 const RECENT_DIARY_CONTEXT_LIMIT = 3;
 const RECENT_DIARY_CONTEXT_MAX_CHARS = 360;
-
-function formatNarrativeDate(epochMs: number, timezone?: string): string {
-  const opts: Intl.DateTimeFormatOptions = {
-    timeZone: timezone ?? process.env.TZ,
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    // Always include the timezone abbreviation so the reader knows which
-    // timezone the timestamp refers to.  Without this, users who haven't
-    // configured a timezone see bare times that look local but are actually
-    // UTC, causing confusion.
-    timeZoneName: "short",
-  };
-  return new Intl.DateTimeFormat("en-US", opts).format(new Date(epochMs));
-}
 
 function ensureDiarySection(existing: string): string {
   if (existing.includes(DIARY_START_MARKER) && existing.includes(DIARY_END_MARKER)) {
@@ -440,57 +395,6 @@ export async function dedupeDreamDiaryEntries(params: {
         result: { dreamsPath, removed, kept },
         shouldWrite: removed > 0,
       };
-    },
-  });
-}
-
-export async function appendNarrativeEntry(params: {
-  workspaceDir: string;
-  workspaceFileMode?: WorkspaceFileMode;
-  narrative: string;
-  nowMs: number;
-  timezone?: string;
-  sourceEntryKeys?: readonly string[];
-  recentDiaryEntries?: readonly string[];
-}): Promise<string | undefined> {
-  const dateStr = formatNarrativeDate(params.nowMs, params.timezone);
-  const entry = `\n---\n\n*${dateStr}*\n\n${params.narrative}\n`;
-  return await updateDreamsFile<string | undefined>({
-    workspaceDir: params.workspaceDir,
-    workspaceFileMode: params.workspaceFileMode,
-    updater: async (existing, dreamsPath) => {
-      const sourceKeys = params.sourceEntryKeys ?? [];
-      const currentSources =
-        sourceKeys.length > 0
-          ? (await readStore(params.workspaceDir, new Date(params.nowMs).toISOString())).entries
-          : undefined;
-      const currentDiary = new Set(getDiaryContextEntries(existing));
-      // The updater holds the purge lock. Model work ran outside it, so both
-      // staged inputs and prior diary quotes must survive until this commit.
-      if (
-        sourceKeys.some((key) => !currentSources?.[key]) ||
-        params.recentDiaryEntries?.some((block) => !currentDiary.has(block))
-      ) {
-        return { content: existing, result: undefined, shouldWrite: false };
-      }
-      let updated: string;
-      if (existing.includes(DIARY_START_MARKER) && existing.includes(DIARY_END_MARKER)) {
-        const endIdx = existing.lastIndexOf(DIARY_END_MARKER);
-        updated = existing.slice(0, endIdx) + entry + "\n" + existing.slice(endIdx);
-      } else if (existing.includes(DIARY_START_MARKER)) {
-        const startIdx = existing.indexOf(DIARY_START_MARKER) + DIARY_START_MARKER.length;
-        updated =
-          existing.slice(0, startIdx) +
-          entry +
-          "\n" +
-          DIARY_END_MARKER +
-          "\n" +
-          existing.slice(startIdx);
-      } else {
-        const diarySection = `# Dream Diary\n\n${DIARY_START_MARKER}${entry}\n${DIARY_END_MARKER}\n`;
-        updated = existing.trim().length === 0 ? diarySection : `${diarySection}\n${existing}`;
-      }
-      return { content: updated, result: dreamsPath };
     },
   });
 }

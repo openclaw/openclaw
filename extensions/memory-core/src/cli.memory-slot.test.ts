@@ -242,7 +242,7 @@ it("reports recall recording failure without discarding search results", async (
   };
   getRuntimeConfig.mockReturnValue({
     ...diagnosticConfig,
-    plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+    plugins: { entries: { "memory-core": { config: {} } } },
   });
   const promotion = await import("./short-term-promotion-record.js");
   vi.spyOn(promotion, "recordShortTermRecalls").mockRejectedValueOnce(

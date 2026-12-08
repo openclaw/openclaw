@@ -39,9 +39,7 @@ import {
   prepareRuntimePluginConfig,
   type PreparedPluginConfig,
   createPluginCandidatesFromManifestRegistry,
-  matchesScopedPluginOrDreamingSidecar,
   maybeThrowOnPluginLoadError,
-  resolveAuthorizedDreamingSidecar,
 } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 import {
@@ -393,13 +391,6 @@ export function* loadOpenClawPluginsSteps(
       ...(options.moduleRecoveries?.keys() ?? []),
     ]);
     const memorySlot = context.normalized.slots.memory;
-    const dreamingSidecar = resolveAuthorizedDreamingSidecar({
-      cfg: context.cfg,
-      normalized: context.normalized,
-      activationSource: context.activationSource,
-      manifestRegistry,
-      memorySlot,
-    });
     const inputs = new Map<string, PluginLoadInput>();
     const retained = new Map<string, PluginRegistry["plugins"][number]>();
     const lendingConfig =
@@ -411,11 +402,7 @@ export function* loadOpenClawPluginsSteps(
     for (const { candidate, manifest } of orderedCandidates) {
       if (
         inputs.has(manifest.id) ||
-        !matchesScopedPluginOrDreamingSidecar({
-          onlyPluginIdSet,
-          pluginId: manifest.id,
-          sidecar: dreamingSidecar,
-        })
+        (onlyPluginIdSet !== null && !onlyPluginIdSet.has(manifest.id))
       ) {
         continue;
       }
@@ -453,7 +440,6 @@ export function* loadOpenClawPluginsSteps(
           ? degradedPlugin
           : undefined,
         hasKind(manifest.kind, "memory") ? memorySlot : undefined,
-        manifest.id === dreamingSidecar?.engineId ? dreamingSidecar : undefined,
         context.channelPluginLoadIntent,
         context.includeSetupOnlyChannelPlugins,
         context.forceSetupOnlyChannelPlugins,
@@ -577,7 +563,6 @@ export function* loadOpenClawPluginsSteps(
         context,
         options,
         onlyPluginIdSet,
-        dreamingSidecar,
         validateOnly,
         registryBuilder,
         loadPluginModule,

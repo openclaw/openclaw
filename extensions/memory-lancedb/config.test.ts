@@ -75,13 +75,13 @@ it("defaults non-finite character budgets and rejects invalid dimensions", () =>
 
 it("accepts custom trigger literals in the manifest schema and runtime parser", () => {
   const triggers = ["记住", "important project"];
-  const config = configWith({ customTriggers: triggers, dreaming: { enabled: true } });
+  const config = configWith({ customTriggers: triggers });
   expect(validate(config).ok).toBe(true);
-  const { customTriggers, dreaming } = parse({
+  const { customTriggers } = parse({
     ...config,
     customTriggers: ["  记住  ", triggers[1]],
   });
-  expect([customTriggers, dreaming]).toEqual([triggers, { enabled: true }]);
+  expect(customTriggers).toEqual(triggers);
 });
 
 it("resolves storage environment references", () => {
@@ -112,10 +112,10 @@ it.each([
     { embedding: { provider: "", model: "text-embedding-3-small" } },
     "embedding.provider must not be empty",
   ],
-  [{ dreaming: { enabled: true }, unexpected: true }, "memory config has unknown keys: unexpected"],
+  [{ unexpected: true }, "memory config has unknown keys: unexpected"],
   [{ customTriggers: ["记住", ""] }, "customTriggers.1 must not be empty"],
   [{ customTriggers: ["x".repeat(101)] }, "customTriggers.0 must be at most 100 characters"],
-  [{ dreaming: true }, "dreaming config must be an object"],
+  [{}, "dreaming config must be an object"],
 ])("rejects invalid config: %j", (overrides, message) => {
   vi.stubEnv("TEST_MEMORY_STORAGE_MISSING", undefined);
   rejects(configWith(overrides), message);

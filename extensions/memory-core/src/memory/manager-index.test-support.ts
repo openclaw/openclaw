@@ -24,7 +24,7 @@ import {
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
@@ -517,7 +517,7 @@ export function createManagerIndexFixture(deps: {
     createConfig({});
     const memory = path.join(state.workspaceDir, "memory");
     await fs.mkdir(memory, { recursive: true });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.writeFile(
       path.join(memory, "2026-01-12.md"),
       "# Log\nAlpha memory line.\nZebra memory line.",

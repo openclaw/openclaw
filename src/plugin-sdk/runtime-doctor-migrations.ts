@@ -520,3 +520,5 @@ export function defineLegacyJsonStateMigration<TSource>(params: {
     },
   };
 }
+
+export { classifyDreamingCronJob } from "../cron/retired-dreaming.js";

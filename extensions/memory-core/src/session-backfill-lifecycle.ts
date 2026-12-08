@@ -2,17 +2,14 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
+import { referencesSession } from "./memory-forget-content.js";
+import { readSessionIngestionState, writeSessionIngestionState } from "./memory-ingestion-state.js";
 import {
   deleteMemoryCoreWorkspaceEntry,
   readMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
-import { referencesSession } from "./memory-forget-content.js";
+} from "./memory-state.js";
 import { listWorkspaceDirectory, readWorkspaceText } from "./memory-workspace-files.js";
 import {
   renderSessionCorpusLine,
