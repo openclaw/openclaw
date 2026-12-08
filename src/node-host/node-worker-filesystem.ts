@@ -60,6 +60,15 @@ export async function prepareNodeWorkerFilesystem(params: {
     "/lib64",
     "/etc/ssl",
     "/etc/ca-certificates",
+    // RHEL-family OpenSSL config, includes, and public trust bundles. Do not
+    // grant the whole PKI tree: it can also contain host private keys.
+    "/etc/pki/tls/openssl.cnf",
+    "/etc/pki/tls/openssl.d",
+    "/etc/pki/tls/fips_local.cnf",
+    "/etc/crypto-policies/back-ends/opensslcnf.config",
+    "/etc/pki/tls/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/tls/certs/ca-bundle.trust.crt",
     "/etc/resolv.conf",
     "/etc/hosts",
     "/etc/nsswitch.conf",
