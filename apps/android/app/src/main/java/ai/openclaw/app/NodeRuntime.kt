@@ -2833,7 +2833,6 @@ class NodeRuntime internal constructor(
 
   fun refreshChannels() = launchGatewayRefresh { refreshChannelsFromGateway() }
 
-
   fun refreshHealthLogs() = launchGatewayRefresh { refreshHealthLogsFromGateway() }
 
   val cameraEnabled: StateFlow<Boolean> = prefs.cameraEnabled

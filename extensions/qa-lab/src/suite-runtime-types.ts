@@ -58,20 +58,5 @@ export type QaConfigSnapshot = {
   config?: Record<string, unknown>;
 };
 
-export type QaDreamingStatus = {
-  enabled?: boolean;
-  shortTermCount?: number;
-  promotedTotal?: number;
-  phaseSignalCount?: number;
-  lightPhaseHitCount?: number;
-  remPhaseHitCount?: number;
-  phases?: {
-    deep?: {
-      managedCronPresent?: boolean;
-      nextRunAtMs?: number;
-    };
-  };
-};
-
 export type QaRuntimeActionHandlerEnv = Pick<QaSuiteRuntimeEnv, "cfg" | "transport">;
 export type { QaTransportActionName };

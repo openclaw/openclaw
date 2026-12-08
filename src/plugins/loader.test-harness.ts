@@ -120,42 +120,6 @@ export function memoryPluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, kind: "memory", register() {} };`;
 }
 
-export function setupBundledDreamingMemoryPlugins(params?: {
-  selectedId?: string;
-  selectedKind?: unknown;
-  coreBody?: string;
-}) {
-  const selectedId = params?.selectedId ?? "memory-lancedb";
-  const bundledDir = makePluginLoaderTempDir();
-  const memoryCoreDir = path.join(bundledDir, "memory-core");
-  const selectedMemoryDir = path.join(bundledDir, selectedId);
-  mkdirSafe(memoryCoreDir);
-  mkdirSafe(selectedMemoryDir);
-  writePlugin({
-    id: "memory-core",
-    dir: memoryCoreDir,
-    filename: "index.cjs",
-    body: params?.coreBody ?? memoryPluginBody("memory-core"),
-  });
-  writePlugin({
-    id: selectedId,
-    dir: selectedMemoryDir,
-    filename: "index.cjs",
-    body:
-      params?.selectedKind === "utility"
-        ? `module.exports = { id: ${JSON.stringify(selectedId)}, kind: "utility", register() {} };`
-        : memoryPluginBody(selectedId),
-  });
-  const openSchema = { type: "object", additionalProperties: true };
-  updatePluginManifest({ dir: memoryCoreDir }, { kind: "memory" });
-  updatePluginManifest(
-    { dir: selectedMemoryDir },
-    { kind: params?.selectedKind ?? "memory", configSchema: openSchema },
-  );
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledDir;
-  return { bundledDir, selectedId };
-}
-
 export const RESERVED_ADMIN_PLUGIN_METHOD = "config.plugin.inspect";
 
 export const RESERVED_ADMIN_SCOPE_WARNING =

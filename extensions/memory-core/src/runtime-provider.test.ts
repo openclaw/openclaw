@@ -29,6 +29,7 @@ vi.mock("./session-search-visibility.js", () => ({
   filterMemorySearchHitsBySessionVisibility: filterMemorySearchHitsBySessionVisibilityMock,
 }));
 
+// mock-isolation: Observe runtime state setup without configuring a shared memory store.
 vi.mock("./memory-state.js", () => ({
   configureMemoryCoreState: configureMemoryCoreStateMock,
 }));

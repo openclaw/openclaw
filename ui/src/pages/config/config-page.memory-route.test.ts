@@ -30,9 +30,9 @@ function createRoute(params: Partial<Parameters<typeof createMemoryPage>[0]> = {
 
 it("normalizes a legacy Memory URL again after leaving and reentering Settings", () => {
   const replace = vi.fn();
-  const fixture = createRoute({ replace, routeData: memoryRoute("/settings/memory?tab=dreaming") });
+  const fixture = createRoute({ replace, routeData: memoryRoute("/settings/memory?tab=search") });
   const view = fixture.mount();
-  const destination = { pathname: "/settings/memory/dreams", search: "", hash: "" };
+  const destination = { pathname: "/settings/memory/settings", search: "", hash: "" };
   expect(replace).toHaveBeenCalledExactlyOnceWith("memory", destination);
   view.update({ pageId: "advanced", routeData: memoryRoute("/settings/advanced") });
   view.update({ pageId: "memory", routeData: { ...fixture.routeData } });

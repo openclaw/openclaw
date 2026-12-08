@@ -1583,7 +1583,6 @@ class MainViewModel internal constructor(
 
   fun refreshChannels(): Unit = ensureRuntime().refreshChannels()
 
-
   fun refreshHealthLogs(): Unit = ensureRuntime().refreshHealthLogs()
 
   fun loadCurrentChat(): Unit = ensureRuntime().loadCurrentChat()

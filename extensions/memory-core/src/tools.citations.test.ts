@@ -101,7 +101,7 @@ describe("memory tools", () => {
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
   });
 
-  it("persists only surfaced raw recall evidence before citation formatting", async () => {
+  it("formats surfaced citations without recording Dreaming signals", async () => {
     const workspaceDir = await createTempWorkspace("memory-tools-recall-");
     try {
       setMemoryWorkspaceDir(workspaceDir);
@@ -147,21 +147,14 @@ describe("memory tools", () => {
       });
 
       await vi.dynamicImportSettled();
-      // The lazy producer has enqueued its write; join it before reading durable state.
       await withMemoryWorkspacePreparation(workspaceDir, async () => {
         const store = await shortTermPromotionTesting.readRecallStore(
           workspaceDir,
           new Date().toISOString(),
         );
-        expect(Object.values(store.entries)).toMatchObject([
-          {
-            path: "memory/2026-04-03.md",
-            recallCount: 1,
-            snippet: "Move backups to S3 Glacier. <!-- importance: 8 -->",
-          },
-        ]);
+        expect(Object.values(store.entries)).toEqual([]);
         const events = await readMemoryHostEvents({ workspaceDir });
-        expect(events).toMatchObject([{ type: "memory.recall.recorded", query: "glacier backup" }]);
+        expect(events).toEqual([]);
       });
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });

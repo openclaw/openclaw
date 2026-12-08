@@ -154,11 +154,10 @@ async function readCronState({
   // journal and artifact preservation for Doctor's all-partition inventory.
   const preserveArtifacts =
     !isStatePostgres() &&
-    (storeKey === undefined ||
-      (isArtifactPreservingStateRead() &&
-        (!maintenance?.ownsSchemaMaintenance ||
-          !isLiveStateRead() ||
-          pathMayExistSync(`${canonicalPath}-journal`))));
+    (storeKey === undefined || isArtifactPreservingStateRead()) &&
+    (!maintenance?.ownsSchemaMaintenance ||
+      !isLiveStateRead() ||
+      pathMayExistSync(`${canonicalPath}-journal`));
   // Snapshot files and maintenance custody need confirmed retirement before cleanup.
   // Ordinary reads close their connection in the worker and reuse only its isolate.
   const dedicated = preserveArtifacts || maintenance !== undefined;

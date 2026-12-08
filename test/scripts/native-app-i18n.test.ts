@@ -690,7 +690,6 @@ describe("native app i18n inventory", () => {
         "What would you like to work on?",
         "Check OpenClaw status",
         "Summarize the current OpenClaw status and tell me what needs attention.",
-        "DIARY",
         "ask OpenClaw $prompt",
         "OpenClaw is paused",
         "No threads yet",
@@ -709,7 +708,6 @@ describe("native app i18n inventory", () => {
     );
     for (const source of [
       "n${nodes.size}",
-      '\\(day.entryCount) \\(day.entryCount == 1 ? "entry" : "entries")',
       "$(PRODUCT_BUNDLE_IDENTIFIER)",
       "ai.openclaw.screenRecord.writer",
       "false",

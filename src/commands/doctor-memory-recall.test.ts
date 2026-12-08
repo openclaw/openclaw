@@ -11,9 +11,7 @@ const { note, agentIds, memory, artifacts, workspace } = vi.hoisted(() => ({
       vi.fn<() => { backend: "builtin" } | { backend: "provider-runtime"; providerId: string }>(),
   },
   artifacts: {
-    auditDreamingArtifacts: vi.fn(),
     auditShortTermPromotionArtifacts: vi.fn(),
-    repairDreamingArtifacts: vi.fn(),
     repairShortTermPromotionArtifacts: vi.fn(),
   },
   workspace: { maybeRepairWorkspaceMemoryHealth: vi.fn(async () => undefined) },
@@ -31,6 +29,7 @@ vi.mock("../plugins/memory-runtime.js", () => memory);
 vi.mock("../plugin-sdk/memory-core-bundled-runtime.js", () => artifacts);
 // mock-isolation: Observe repair delegation without mutating a real workspace.
 vi.mock("./doctor-workspace.js", () => workspace);
+// mock-isolation: Supply retirement output without loading or inspecting real workspace state.
 vi.mock("../plugins/public-surface-loader.js", () => ({
   loadBundledPluginPublicArtifactModuleSync: () => ({
     inspectRetiredDreamingOutput: async () => ({ outputs: [], exportPath: "" }),
@@ -64,8 +63,6 @@ beforeEach(() => {
   agentIds.mockReturnValue(["agent-default"]);
   memory.resolveActiveMemoryBackendConfig.mockReturnValue({ backend: "builtin" });
   artifacts.auditShortTermPromotionArtifacts.mockResolvedValue(audit());
-  artifacts.auditDreamingArtifacts.mockResolvedValue({ issues: [] });
-  artifacts.repairDreamingArtifacts.mockResolvedValue({ changed: false });
   artifacts.repairShortTermPromotionArtifacts.mockResolvedValue({ changed: false });
   workspace.maybeRepairWorkspaceMemoryHealth.mockResolvedValue(undefined);
   memory.getActiveMemorySearchManagerCore.mockImplementation(async ({ agentId }) => {
@@ -99,60 +96,32 @@ it.each(["provider-runtime", "builtin"] as const)("reports %s recall health", as
   }
 });
 
-it.each(["recall"] as const)("repairs %s artifacts with isolated agent paths", async () => {
-  const dreaming = false;
-  const agentId = dreaming ? "agent-default" : "secondary";
-  agentIds.mockReturnValue(dreaming ? [agentId] : ["agent-default", agentId]);
-  if (dreaming) {
-    artifacts.auditDreamingArtifacts.mockResolvedValueOnce({
-      issues: [warning("Self-ingested narrative content.")],
-    });
-    artifacts.repairDreamingArtifacts.mockResolvedValueOnce({
-      changed: true,
-      archiveDir: "/tmp/dreaming-archive",
-      archivedSessionCorpus: true,
-      archivedSessionIngestion: true,
-      warnings: [],
-    });
-  } else {
-    artifacts.auditShortTermPromotionArtifacts.mockImplementation(async ({ workspaceDir }) =>
-      audit(workspaceDir.includes("secondary") ? [warning("Secondary recall is invalid.")] : []),
-    );
-    artifacts.repairShortTermPromotionArtifacts.mockResolvedValue({
-      changed: true,
-      removedInvalidEntries: 1,
-      rewroteStore: true,
-      removedStaleLock: true,
-    });
-  }
+it("repairs recall artifacts with isolated agent paths", async () => {
+  agentIds.mockReturnValue(["agent-default", "secondary"]);
+  artifacts.auditShortTermPromotionArtifacts.mockImplementation(async ({ workspaceDir }) =>
+    audit(workspaceDir.includes("secondary") ? [warning("Secondary recall is invalid.")] : []),
+  );
+  artifacts.repairShortTermPromotionArtifacts.mockResolvedValue({
+    changed: true,
+    removedInvalidEntries: 1,
+    rewroteStore: true,
+    removedStaleLock: true,
+  });
   const prompter = createPrompter(true, true);
   await maybeRepairMemoryRecallHealth({ cfg: {}, prompter });
   expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();
-  const repair = dreaming
-    ? artifacts.repairDreamingArtifacts
-    : artifacts.repairShortTermPromotionArtifacts;
-  expect(repair).toHaveBeenCalledExactlyOnceWith({ workspaceDir: `/tmp/${agentId}/workspace` });
+  expect(artifacts.repairShortTermPromotionArtifacts).toHaveBeenCalledExactlyOnceWith({
+    workspaceDir: "/tmp/secondary/workspace",
+  });
   for (const close of closes.values()) {
     expect(close).toHaveBeenCalledOnce();
   }
-  if (dreaming) {
-    expect(workspace.maybeRepairWorkspaceMemoryHealth).toHaveBeenCalledWith({
-      prompter,
-      scope: { agentId, workspaceDir: `/tmp/${agentId}/workspace`, labelAgent: false },
-    });
-    expectNotes(
-      "Dreaming artifacts repaired:",
-      "archived session corpus",
-      "archived session-ingestion state",
-    );
-  } else {
-    expect(memory.getActiveMemorySearchManagerCore).toHaveBeenCalledTimes(2);
-    expect([...closes.keys()]).toEqual(["agent-default", "secondary"]);
-    expectNotes(
-      'Agent "secondary":',
-      "Memory recall artifacts repaired:",
-      "rewrote recall store",
-      "removed stale promotion lock",
-    );
-  }
+  expect(memory.getActiveMemorySearchManagerCore).toHaveBeenCalledTimes(2);
+  expect([...closes.keys()]).toEqual(["agent-default", "secondary"]);
+  expectNotes(
+    'Agent "secondary":',
+    "Memory recall artifacts repaired:",
+    "rewrote recall store",
+    "removed stale promotion lock",
+  );
 });

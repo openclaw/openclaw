@@ -29,7 +29,6 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../test/helpers/openclaw-test-instance.js";
-import { awaitGateBeforeSettlement } from "../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../test/helpers/qa-gateway-test-lifetime.js";
 import { createTempDirTracker } from "../test/helpers/temp-dir.js";
 import { withConsoleLogsRoutedToStderrForJson } from "./cli/json-output-mode.js";
@@ -45,7 +44,6 @@ import { resetLogger, setLoggerOverride } from "./logging/logger.js";
 import { createPluginCliLoadSession } from "./plugins/cli-registry-loader.js";
 import { registerPluginCliCommandsFromValidatedConfig } from "./plugins/cli.js";
 import { createPluginCache, retirePluginCache } from "./plugins/plugin-cache.js";
-import { createDeferredCore } from "./shared/deferred.js";
 import { resolveTestNodeExecPath } from "./test-utils/node-process.js";
 import { acquireTestPortBlock } from "./test-utils/port-claims.js";
 
@@ -187,28 +185,6 @@ async function withMemoryRoot(run: (fixture: MemoryRootFixture) => Promise<void>
   }
 }
 
-async function prepareHistoricalMemoryControl(
-  fixture: MemoryRootFixture,
-  command: "rem-harness" | "rem-backfill",
-) {
-  const { workspaceDir, invoke, stdout } = fixture;
-  const historyPath = path.join(workspaceDir, "2025-01-01.md");
-  const history =
-    "## Preferences Learned\n- Always choose the copper telescope for observations.\n";
-  await fs.writeFile(historyPath, history, "utf8");
-  const args = [command, "--agent", "main", "--path", historyPath, "--json"];
-  await invoke(args);
-  expect(JSON.parse(stdout())).toMatchObject({
-    sourcePath: historyPath,
-    sourceFiles: [historyPath],
-    ...(command === "rem-harness"
-      ? { historicalImport: { importedFileCount: 1 } }
-      : { groundedFiles: 1, writtenEntries: 1 }),
-  });
-  expect(process.exitCode).toBe(0);
-  return { historyPath, history, args };
-}
-
 describe("memory command failures at the root JSON boundary", () => {
   it("writes one actionable JSON failure for a queryless search", async () => {
     await withMemoryRoot(async (fixture) => {
@@ -219,75 +195,6 @@ describe("memory command failures at the root JSON boundary", () => {
       );
     });
   });
-
-  it.each(["rem-harness", "rem-backfill"] as const)(
-    "%s writes one failure document when historical scratch removal rejects",
-    async (command) => {
-      await withMemoryRoot(async (fixture) => {
-        const { invoke, stdout } = fixture;
-        const { historyPath, history, args } = await prepareHistoricalMemoryControl(
-          fixture,
-          command,
-        );
-        const realCopyFile = fs.copyFile.bind(fs);
-        const realRm = fs.rm.bind(fs);
-        const cleanupStarted = createDeferredCore();
-        const cleanupRelease = createDeferredCore();
-        const cleanupError = new Error("synthetic historical scratch removal denied");
-        let scratchDir: string | undefined;
-        let cleanupAttempts = 0;
-        vi.spyOn(fs, "copyFile").mockImplementation(async (source, destination, mode) => {
-          await realCopyFile(source, destination, mode);
-          if (source === historyPath && typeof destination === "string") {
-            const copiedRoot = path.dirname(path.dirname(destination));
-            if (
-              path.basename(path.dirname(destination)) === "memory" &&
-              path.basename(copiedRoot).startsWith(`openclaw-${command}-`)
-            ) {
-              scratchDir = copiedRoot;
-            }
-          }
-        });
-        vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-          if (scratchDir !== undefined && target === scratchDir) {
-            cleanupAttempts += 1;
-            cleanupStarted.resolve();
-            await cleanupRelease.promise;
-            throw cleanupError;
-          }
-          await realRm(target, options);
-        });
-        // Observe rejection before racing cleanup so early failures cannot go unhandled.
-        const settled = invoke(args);
-        void settled.catch(() => {});
-        try {
-          await awaitGateBeforeSettlement(
-            cleanupStarted.promise,
-            settled,
-            "memory command settled before scratch cleanup",
-          );
-          const beforeRemovalSettled = stdout();
-          cleanupRelease.resolve();
-          await expect(settled).resolves.toBeUndefined();
-
-          // Parsing the whole stream rejects a success document followed by a failure document.
-          expectJsonFailure(fixture, cleanupError.message);
-          expect({
-            beforeRemovalSettled,
-            cleanupAttempts,
-            history: await fs.readFile(historyPath, "utf8"),
-          }).toEqual({ beforeRemovalSettled: "", cleanupAttempts: 1, history });
-        } finally {
-          // Restoring the spy cannot settle work already waiting on this promise.
-          cleanupRelease.resolve();
-          await settled.catch(() => {});
-          if (scratchDir !== undefined) {
-            await realRm(scratchDir, { recursive: true, force: true });
-          }
-        }
-      });
-    },
-  );
 });
 
 it(

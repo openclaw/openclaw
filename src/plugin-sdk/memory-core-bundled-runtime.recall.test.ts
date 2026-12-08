@@ -7,11 +7,10 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cach
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   auditShortTermPromotionArtifacts,
-  repairDreamingArtifacts,
   repairShortTermPromotionArtifacts,
 } from "./memory-core-bundled-runtime.js";
 
-it("prunes archived and dangling recall through the bundled Doctor facade", async () => {
+it("prunes dangling recall through the bundled Doctor facade", async () => {
   await withOpenClawTestState({ label: "bundled-recall-prune" }, async (state) => {
     const workspaceDir = state.workspaceDir;
     const sourcePath = "memory/.dreams/session-corpus/2026-10-12.txt";
@@ -52,15 +51,7 @@ it("prunes archived and dangling recall through the bundled Doctor facade", asyn
     };
     try {
       await seed();
-      await expect(repairDreamingArtifacts({ workspaceDir })).resolves.toMatchObject({
-        archivedSessionCorpus: true,
-        warnings: [],
-      });
-      expect(await recall.lookup(storedKey)).toBeUndefined();
-      expect(await phase.lookup(storedKey)).toBeUndefined();
-
-      // A crash after rename can leave the old rows for the nightly repair entry point.
-      await seed();
+      await fs.rm(path.join(workspaceDir, sourcePath));
       await expect(repairShortTermPromotionArtifacts({ workspaceDir })).resolves.toMatchObject({
         changed: true,
         removedDanglingEntries: 1,

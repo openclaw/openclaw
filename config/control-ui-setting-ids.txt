@@ -22,12 +22,6 @@ agents.defaults.thinkingDefault
 agents.defaults.utilityModel.fallbacks
 agents.defaults.utilityModel.primary
 agentsPage.defaults
-agentsPage.dreaming
-agentsPage.dreamingDailyLog
-agentsPage.dreamingInsights
-agentsPage.dreamingPromotions
-agentsPage.dreamingWaiting
-agentsPage.dreamingWiki
 agentsPage.memoryImport
 agentsPage.memorySettings
 agentsPage.moreModels
@@ -187,8 +181,6 @@ notifications.device.sessionScope
 notifications.device.timeZone
 notifications.permission
 notifications.pushSubscription
-plugin.memory-core.dreamingPhase.*
-plugin.memory-core.dreamingSchedule
 plugin.nostr.profile
 plugin.nostr.profile.*
 plugin.whatsapp.linkedPhone

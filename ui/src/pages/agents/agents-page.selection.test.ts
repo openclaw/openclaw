@@ -87,7 +87,7 @@ describe("AgentsPage routing", () => {
       });
 
       expect(page.data().agentsPanel).toBe("tools");
-      expect(page.read().memoryTarget.read()).toBe(expectedAgentId);
+      expect(page.read().selectedAgentId).toBe(expectedAgentId);
       expect(selection.state.selectedId).toBe(expectedAgentId ?? selectedId);
       expect(page.read().unavailableAgentId).toBe(expectedAgentId ? null : requestedAgentId);
       expect(agentFileValues(page.data(), "draft")).toEqual(
@@ -95,48 +95,6 @@ describe("AgentsPage routing", () => {
       );
     },
   );
-
-  it("publishes admitted memory targets from the retained page owner", () => {
-    const currentGateway = gateway(snapshot(null, false));
-    const selection = settingsSelection(roster, "main");
-    const agents = agentsCapability(async () => files("main", "main"));
-    agents.state.agentsList = roster;
-    const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
-    const target = page.read().memoryTarget;
-    const notify = vi.fn((agentId: string | null) => agentId);
-    const stop = target.subscribe(() => notify(target.read()));
-    try {
-      expect(target.read()).toBe("main");
-      const staleRoute = agentsRouteData(currentGateway, roster, "research", selection);
-      selection.set("research");
-      expect(notify).toHaveBeenLastCalledWith("research");
-      selection.set("main");
-      expect(notify).toHaveBeenLastCalledWith("main");
-      page.setRouteData(staleRoute);
-      expect(target.read()).toBe("main");
-      expect(page.read().memoryTarget).toBe(target);
-      expect(selection.state.selectedId).toBe("main");
-      expect(page.read().selectedAgentId).toBe("main");
-      expect(context.replace).toHaveBeenCalledWith("agents", {
-        pathname: "/settings/agents/main/files",
-        search: "",
-        hash: "",
-      });
-
-      stop();
-      notify.mockClear();
-      selection.set("research");
-      expect(notify).not.toHaveBeenCalled();
-    } finally {
-      stop();
-      page.dispose();
-      selection.dispose();
-    }
-  });
 
   it("keeps Back at Settings when the roster defaults after Agents route data", async () => {
     const previousUrl = window.location.href;

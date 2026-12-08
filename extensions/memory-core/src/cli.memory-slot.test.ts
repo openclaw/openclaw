@@ -231,30 +231,6 @@ it("rejects a whitespace-only --query with a missing-query error", async () => {
   ).rejects.toThrow("Missing search query");
 });
 
-it("reports recall recording failure without discarding search results", async () => {
-  const result = {
-    path: "MEMORY.md",
-    snippet: "The fixture uses a copper telescope.",
-    source: "memory" as const,
-    startLine: 1,
-    endLine: 1,
-    score: 0.91,
-  };
-  getRuntimeConfig.mockReturnValue({
-    ...diagnosticConfig,
-    plugins: { entries: { "memory-core": { config: {} } } },
-  });
-  const promotion = await import("./short-term-promotion-record.js");
-  vi.spyOn(promotion, "recordShortTermRecalls").mockRejectedValueOnce(
-    new Error("fixture recall persistence failed"),
-  );
-  const { json } = await runDiagnostic(["search", "telescope", "--json"], [result]);
-  expect(json).toEqual({
-    results: [result],
-    warning: "Memory recall recording failed: fixture recall persistence failed",
-  });
-});
-
 it("records the selected memory plugin in forget --json while Memory Core is the sidecar", async () => {
   const report = { agentId: "main", dryRun: true, sessionIds: ["session-one"], entryKeys: [] };
   const agents = { ownership: "explicit" as const, entries: { main: {} } };

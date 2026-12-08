@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
@@ -31,7 +32,7 @@ async function directoryEntries(directory: string) {
     }
     return await fs.readdir(directory, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (extractErrorCode(error) === "ENOENT") {
       return [];
     }
     throw error;
@@ -50,7 +51,7 @@ async function textFile(filePath: string) {
     });
     return decodeUtf8Input((await readRegularFile({ filePath })).buffer, filePath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (extractErrorCode(error) === "ENOENT") {
       return undefined;
     }
     throw error;
@@ -72,12 +73,15 @@ function extractOutput(original: string) {
   return { remaining, output: sections.join("\n\n") };
 }
 
-export async function inspectRetiredDreamingOutput(workspaceDir: string, openStore: Store) {
+export async function inspectRetiredDreamingOutput(
+  workspaceDir: string,
+  openStore: Store,
+): Promise<{ outputs: Output[]; exportPath: string }> {
   const receipt = openStore({ namespace: "retired-dreaming-output", maxEntries: 50_000 });
   const key = memoryCoreWorkspaceStateKey(workspaceDir);
   if (await receipt.lookup(key)) {
     return {
-      outputs: [] as Output[],
+      outputs: [],
       exportPath: path.join(workspaceDir, "retired-dreaming-output"),
     };
   }

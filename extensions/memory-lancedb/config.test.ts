@@ -115,7 +115,6 @@ it.each([
   [{ unexpected: true }, "memory config has unknown keys: unexpected"],
   [{ customTriggers: ["记住", ""] }, "customTriggers.1 must not be empty"],
   [{ customTriggers: ["x".repeat(101)] }, "customTriggers.0 must be at most 100 characters"],
-  [{}, "dreaming config must be an object"],
 ])("rejects invalid config: %j", (overrides, message) => {
   vi.stubEnv("TEST_MEMORY_STORAGE_MISSING", undefined);
   rejects(configWith(overrides), message);

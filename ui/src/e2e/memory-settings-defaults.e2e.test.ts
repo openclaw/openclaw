@@ -66,12 +66,6 @@ function requestRaw(request: MockGatewayRequest): Record<string, unknown> {
   return JSON.parse(String((params as Record<string, unknown>).raw)) as Record<string, unknown>;
 }
 
-function settingsRow(page: Page, title: string): Locator {
-  return page.locator(".settings-row").filter({
-    has: page.locator(".settings-row__title").getByText(title, { exact: true }),
-  });
-}
-
 suite.define(() => {
   it("reveals advanced Memory search matches across navigation, reload, and legacy links", () =>
     withMemoryPage(async (page) => {
@@ -120,47 +114,60 @@ suite.define(() => {
       await expectCollapsed(advanced);
     }));
 
-  it("persists a cleared dreaming frequency and preserves the explicit engine across reload", () =>
+  it("persists a cleared Memory search limit and preserves the explicit engine across reload", () =>
     withMemoryPage(async (page) => {
-      const dreaming = { frequency: "0 6 * * *", verboseLogging: true };
       const config = {
         agents: { defaults: { userTimezone: "Asia/Singapore" } },
-        plugins: {
-          slots: { memory: "memory-core" },
-          entries: { "memory-core": { config: { dreaming } } },
-        },
+        memory: { search: { enabled: true, query: { maxResults: 9 } } },
+        plugins: { slots: { memory: "memory-core" } },
       };
-      const gateway = await installMemoryGateway(page, config);
+      const gateway = await installMemoryGateway(page, config, {
+        schema: objectSchema({
+          memory: objectSchema({
+            search: objectSchema({
+              query: objectSchema({
+                maxResults: {
+                  type: "integer",
+                  title: "Memory Search Max Results",
+                  minimum: 1,
+                  default: 6,
+                },
+              }),
+            }),
+          }),
+        }),
+        uiHints: { "memory.search.query.maxResults": { advanced: false } },
+        version: "memory-defaults-e2e",
+      });
 
       const response = await page.goto(`${suite.server.baseUrl}settings/memory/settings`);
       expect(response?.status()).toBe(200);
 
       const engine = page.getByRole("combobox", { name: "Memory engine", exact: true });
-      const frequencyRow = settingsRow(page, "Schedule (cron)");
-      const frequency = frequencyRow.getByRole("textbox");
+      const section = page.locator("#config-section-memory");
+      const limit = section.getByRole("spinbutton");
       await expect.poll(() => engine.inputValue()).toBe("memory-core");
-      await expect.poll(() => frequency.getAttribute("placeholder")).toBe("0 3 * * *");
-      await expect.poll(() => frequency.inputValue()).toBe("0 6 * * *");
+      await expect.poll(() => limit.getAttribute("placeholder")).toBe("Default: 6");
+      await expect.poll(() => limit.inputValue()).toBe("9");
 
-      await frequency.fill("");
-      await frequency.blur();
+      expect(await gateway.getRequests("config.set")).toHaveLength(0);
+      await limit.fill("");
+      await limit.blur();
 
       const saved = requestRaw(await gateway.waitForRequest("config.set"));
-      expect(saved).toMatchObject({
-        plugins: {
-          slots: { memory: "memory-core" },
-          entries: { "memory-core": { config: {} } },
-        },
+      expect(saved).toEqual({
+        ...config,
+        memory: { search: { enabled: true, query: {} } },
       });
-      expect(saved).not.toHaveProperty("plugins.entries.memory-core.config.dreaming.frequency");
+      expect(saved).not.toHaveProperty("memory.search.query.maxResults");
       await expect
         .poll(() => page.locator("openclaw-settings-save-indicator").textContent())
         .toContain("Apply changes");
 
       await page.reload();
       await expect.poll(() => engine.inputValue()).toBe("memory-core");
-      await expect.poll(() => frequencyRow.textContent()).not.toContain("Using default:");
-      await expect.poll(() => frequency.inputValue()).toBe("");
-      await expect.poll(() => frequency.getAttribute("placeholder")).toBe("0 3 * * *");
+      await expect.poll(() => section.textContent()).not.toContain("Using default:");
+      await expect.poll(() => limit.inputValue()).toBe("");
+      await expect.poll(() => limit.getAttribute("placeholder")).toBe("Default: 6");
     }));
 });
