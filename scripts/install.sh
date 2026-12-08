@@ -1060,11 +1060,8 @@ run_verified_npm_global_install() {
         return $?
     fi
 
-    if [[ -z "${npm_gateway_before:-}" ]]; then
-        mktempfile npm_gateway_before
-        if [[ -x "$live/openclaw.mjs" ]]; then
-            bounded_probe_output "openclaw daemon status" "$live/openclaw.mjs" daemon status --no-probe --json >"$npm_gateway_before" || : >"$npm_gateway_before"
-        fi
+    if [[ -z "${gateway_status_before:-}" ]]; then
+        capture_gateway_status_before_install "$live/openclaw.mjs" "$live"
     fi
 
     # npm retires the live tree before extracting its replacement. Prepare on the
@@ -1101,7 +1098,7 @@ fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
     env -i HOME="$stage/cli-home" TMPDIR="$stage/cli-home" PATH="$stage:$PATH" \
         OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 "$candidate/openclaw.mjs" --help >/dev/null || return 1
     local release=""
-    if [[ -s "$npm_gateway_before" ]]; then
+    if [[ -s "$gateway_status_before" ]]; then
         release="$(node -e '
 const fs = require("node:fs"), path = require("node:path");
 const [statusFile, live, candidate] = process.argv.slice(1);
@@ -1123,7 +1120,7 @@ if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runti
       ? sockets.filter(l => l.pid === pid || l.ppid === pid).map(l => l.pid) : [];
     process.stdout.write(JSON.stringify({directory: [stat.dev, stat.ino].join(":"), pid, listeners}));
   }
-}' "$npm_gateway_before" "$live" "$candidate")" || return 1
+}' "$gateway_status_before" "$live" "$candidate")" || return 1
     fi
     ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
     publish_macos_npm_package "$candidate" "$live" || return 1
@@ -3126,6 +3123,8 @@ install_openclaw_from_git() {
         # (unlike --depth 1) so ref switching and later updates still work, and
         # git warns and falls back to a full clone if the server cannot filter.
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
+    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper; then
+        capture_gateway_status_before_install "$HOME/.local/bin/openclaw" "$repo_dir"
     fi
 
     local git_ref
@@ -3239,8 +3238,6 @@ resolve_package_install_spec() {
 
 install_openclaw() {
     local package_name="openclaw"
-    # The first npm attempt records the outgoing Gateway for every retry below.
-    local npm_gateway_before=""
     if [[ -z "${OPENCLAW_VERSION}" ]]; then
         OPENCLAW_VERSION="latest"
     fi
@@ -3391,26 +3388,39 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --no-probe --json" "$claw" daemon status --no-probe --json || true; } | "$status_runtime" -e '
+    gateway_service_status_json "$claw" | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
-  if (process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting)) console.log("verify");
-  else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
+  const before = service?.layout?.packageRootReal === process.argv[2] && !service?.installationDrift ? process.argv[1] : "";
+  if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") console.log("load");
+  else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
+  else if (verifyDisabled) console.log("verify");
+  else if (before === "stopped" && service.runtime?.status === "stopped" && service.command && require("fs").existsSync(service.layout.entrypointReal ?? "")) console.log("stopped");
+  else if (before === "running") console.log("resume" + port);
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
   else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
 }
-'
+' "${gateway_before_install:-}" "${gateway_install_root:-}"
 }
 
-gateway_service_should_restart() {
-    local mode
-    read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
+resume_macos_gateway() {
+    if [[ "$2" == unloaded ]]; then
+        run_quiet_step "Resuming gateway service" "$1" gateway start
+    else
+        run_quiet_step "Resuming gateway service" "$1" gateway restart --preserve-definition
+    fi
+}
+
+report_unmanaged_gateway_service() {
+    ui_info "This install leaves the Gateway service unchanged, so nothing needs fixing."
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3430,7 +3440,8 @@ refresh_gateway_service_if_loaded() {
             can_refresh_stopped_gateway "$claw" || return 0
             install_args+=(--stage-only)
             ;;
-        restart) ;;
+        restart|resume) ;;
+        diagnostic-only) report_unmanaged_gateway_service; return 0 ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
     esac
@@ -3440,7 +3451,7 @@ refresh_gateway_service_if_loaded() {
     if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*service management skipped: non-default state dir or config path.*/service-management-skipped/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
         if [[ "$refresh_output" == service-management-skipped ]]; then
-            ui_info "Gateway service left unchanged for this custom configuration; nothing needs fixing."
+            report_unmanaged_gateway_service
         elif [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
             ui_info "Run openclaw gateway status --deep, verify the installation owner, and restart it manually if needed."
@@ -3459,7 +3470,7 @@ refresh_gateway_service_if_loaded() {
     # A non-staged install activates the replacement service. Keep the
     # explicit lifecycle restart in the finalization phase so doctor/plugin
     # changes can still be applied without restarting twice here.
-    if [[ "$mode" == restart ]]; then
+    if [[ "$mode" == restart || "$mode" == resume ]]; then
         run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
     fi
 }
@@ -3544,6 +3555,9 @@ verify_installation() {
         if [[ -z "$mode" ]]; then read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown; fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
+        if [[ "$mode" == restart ]]; then
+            run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
+        fi
         local -a probe=("$claw" gateway status --deep --require-rpc)
         if [[ -n "$NPM_GATEWAY_RELEASE" ]]; then probe=(verify_npm_gateway_release "$claw"); fi
         run_quiet_step "Checking gateway service" "${probe[@]}" || {
@@ -3840,25 +3854,40 @@ gateway_service_status_json() {
     bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
 }
 
+capture_gateway_status_before_install() {
+    gateway_install_root="$(cd "$2" && pwd -P)"
+    mktempfile gateway_status_before
+    if [[ -x "$1" ]]; then
+        bounded_probe_output "openclaw daemon status" "$1" daemon status --no-probe --json >"$gateway_status_before" || : >"$gateway_status_before"
+    fi
+}
+
 macos_gateway_runtime_before_install() {
     [[ "${OS:-}" == macos ]] || return 0
     local claw="$1"
     if [[ -z "$claw" && -n "${2:-}" ]]; then claw="$("$2" pm bin -g)/openclaw"; fi
     [[ -x "$claw" ]] || claw="$(resolve_openclaw_bin || true)"
     if [[ ! -x "$claw" ]]; then echo unknown; return 0; fi
-    gateway_service_status_json "$claw" | "${2:-node}" -e '
+    gateway_service_status_json "$claw" | macos_gateway_runtime_from_status "${2:-node}"
+}
+
+macos_gateway_runtime_from_status() {
+    "$1" -e '
 try {
   const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  console.log(service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown");
+  const root = process.argv[1];
+  if (root && (service?.targetRole === "diagnostic-only" || service?.layout?.packageRootReal !== root)) console.log("unknown");
+  else console.log(service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown");
 } catch { console.log("unknown"); }
-'
+' "${2:-}"
 }
 
 macos_bun_gateway_refresh_plan() {
     gateway_service_status_json "$1" | "$BUN_PATH" -e '
 try {
   const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  if (process.argv[1] === "running") {
+  if (service?.targetRole === "diagnostic-only" && typeof service.loaded === "boolean") console.log("diagnostic-only");
+  else if (process.argv[1] === "running") {
     if (service?.loaded === true) console.log("resume " + (service.runtime?.status ?? "unknown"));
     else console.log(service?.loaded === false ? "resume unloaded" : "unknown");
   } else if (!service?.command) console.log(service?.loaded === false ? "unloaded" : "unknown");
@@ -4079,7 +4108,7 @@ install_with_bun() {
                 }
             ')"; then
                 if [[ "$result" == service-management-skipped ]]; then
-                    ui_info "Gateway service left unchanged for this custom configuration; nothing needs fixing."
+                    report_unmanaged_gateway_service
                     mode=skipped
                 else
                     ui_warn "Could not refresh the saved Gateway. Check it with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
@@ -4090,10 +4119,8 @@ install_with_bun() {
             printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
         fi
         if [[ "$mode" == resume ]]; then
-            if [[ "$detail" == unloaded ]]; then
-                run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway start || return 1
-            elif [[ "$result" == installed || "$detail" != running ]]; then
-                run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway restart --preserve-definition || return 1
+            if [[ "$result" == installed || "$detail" != running ]]; then
+                resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
             fi
             VERIFY_INSTALL=1
         fi
@@ -4102,8 +4129,8 @@ install_with_bun() {
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
         [[ "$gateway_before_install" != running ]] || return 1
-    elif [[ "$NO_ONBOARD" != 1 && ( "$mode" == unloaded || "$mode" == verify ) ]] && ! has_openclaw_config; then
-        if [[ "$mode" == verify ]]; then
+    elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
+        if [[ "$mode" != unloaded ]]; then
             ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
         elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
@@ -4114,6 +4141,8 @@ install_with_bun() {
             ui_info "Run: $OPENCLAW_BIN onboard --install-daemon --daemon-runtime bun"
             ui_info "Then: $OPENCLAW_BIN gateway install --runtime bun --runtime-path $BUN_PATH --force"
         fi
+    elif [[ "$mode" == diagnostic-only ]]; then
+        report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
     [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}"
@@ -4189,7 +4218,7 @@ main() {
     fi
 
     # Check for existing installation
-    local is_upgrade=false
+    local is_upgrade=false gateway_status_before="" gateway_install_root="" gateway_before_install=""
     if check_existing_openclaw; then
         is_upgrade=true
         VERIFY_INSTALL=1
@@ -4247,7 +4276,14 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    local config_present=false defer_success=false
+    if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
+        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" < "$gateway_status_before")"
+        if [[ "$gateway_before_install" == running || "$gateway_before_install" == stopped ]]; then
+            is_upgrade=true
+            VERIFY_INSTALL=1
+        fi
+    fi
+    local config_present=false defer_success=false verify_mode=""
     if has_openclaw_config; then
         config_present=true
         refresh_gateway_service_if_loaded
@@ -4275,9 +4311,9 @@ main() {
             ui_info "Running openclaw doctor"
             local doctor_exit=0
             if [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
             else
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
             fi
             if (( doctor_exit == 130 )); then
                 abort_install_int
@@ -4290,7 +4326,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            OPENCLAW_UPDATE_IN_PROGRESS=1 run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
@@ -4308,7 +4344,16 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw"; then
+        local mode=unknown
+        if [[ -n "$claw" ]]; then
+            read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown
+        fi
+        if [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then verify_mode=resume; fi
+        if [[ "$mode" == load ]]; then
+            resume_macos_gateway "$claw" unloaded || return 1
+        elif [[ "$mode" == resume ]]; then
+            resume_macos_gateway "$claw" loaded || return 1
+        elif [[ "$mode" == restart ]]; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"
@@ -4320,7 +4365,7 @@ main() {
         fi
     fi
 
-    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present"; then
+    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "$verify_mode"; then
         if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"

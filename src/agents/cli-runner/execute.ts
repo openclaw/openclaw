@@ -61,6 +61,7 @@ import { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import {
   recallNativeSessionSystemPrompt,
+  rememberNativeReplyPrompt,
   rememberNativeSessionSystemPrompt,
 } from "./native-session-system-prompt.js";
 import { composeCliPromptContext } from "./prompt-context.js";
@@ -128,9 +129,8 @@ export async function executePreparedCliRun(
   const systemPromptArg = resolveSystemPromptUsage({
     backend,
     isNewSession: isNew || resendSystemPromptForSoftResume,
-    // A control operation resends the exact prompt the session's turns cached.
     systemPrompt:
-      (params.controlOperation &&
+      (params.controlOperation === "compact" &&
         resolvedSessionId &&
         recallNativeSessionSystemPrompt(context.backendResolved.id, resolvedSessionId)) ||
       context.systemPrompt,
@@ -713,6 +713,11 @@ export async function executePreparedCliRun(
       },
       { abortSignal: params.abortSignal },
     );
+    const checkpointId =
+      completedOutput.sourceReplyCheckpoint?.resultId ?? completedOutput.resumeCheckpointId;
+    if (!params.controlOperation && !nodePlacement && completedOutput.sessionId && checkpointId) {
+      rememberNativeReplyPrompt(context, completedOutput.sessionId, checkpointId);
+    }
     if (completedOutput.sessionId) {
       observeForkSuccessor(completedOutput.sessionId);
     }

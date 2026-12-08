@@ -405,6 +405,8 @@ A liveness check sent to your own number can therefore become agent input with `
   </Accordion>
 
   <Accordion title="Pending group history injection">
+    If you edit a pending group message without tagging the bot, the next mention uses the corrected text. To get a reply to the edit itself, add a WhatsApp @mention of the bot. Once the bot has received that message as part of a turn, editing it won't start another reply.
+
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 

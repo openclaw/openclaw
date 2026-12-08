@@ -183,7 +183,9 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
+          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
+            (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },

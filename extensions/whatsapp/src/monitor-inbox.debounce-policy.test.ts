@@ -1,6 +1,10 @@
+import type { proto } from "baileys";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
+import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import {
@@ -24,6 +28,77 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
     remoteJid: group + "@g.us",
   }).messages[0]!;
 }
+
+it("keeps corrections to unread group text and dispatches only the edit with a native mention", async () => {
+  const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
+  const control = createDeferred<void>();
+  const turns: unknown[] = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "group-edit-test" }),
+    verbose: false,
+    connectionId: "group-edit",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 1,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push([
+        ctx.MessageSid,
+        ctx.RawBody,
+        ctx.InboundHistory?.map((entry) => entry.body) ?? [],
+      ]);
+      if (ctx.MessageSid === "control") {
+        control.resolve();
+      }
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(handler, {
+    cfg,
+    debounceMs: 60_000,
+    shouldDebounce: (msg) => msg.event.id !== "control",
+  });
+  const text = "corrected @123";
+  const editedMessage = {
+    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
+  };
+  const edit = (id: string, n: number, target: string, content: proto.IMessage) => {
+    const protocolMessage = { type: 14, key: { id: target }, editedMessage: content };
+    return {
+      ...groupMessage(id, "", n),
+      message: { editedMessage: { message: { protocolMessage } } },
+    };
+  };
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        groupMessage("original", "quiet draft", 0),
+        groupMessage("sibling", "keep this detail", 1),
+        edit("quiet-edit", 2, "sibling", { conversation: "bring the @123 file" }),
+        groupMessage("next-sibling", "and this one", 3),
+        edit("unmatched-edit", 4, "missing", editedMessage),
+        edit("stored-edit", 5, "next-sibling", { conversation: "and the revised note" }),
+        edit("edit", 6, "original", editedMessage),
+        edit("later-edit", 7, "original", editedMessage),
+        { ...groupMessage("control", "", 8, "222"), message: editedMessage },
+      ],
+    });
+    await control.promise;
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns).toEqual([
+    ["original", text, ["bring the @123 file\nand the revised note"]],
+    ["control", text, []],
+  ]);
+});
 
 it("delivers both shared contacts with the follow-up text in the same batch", async () => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});

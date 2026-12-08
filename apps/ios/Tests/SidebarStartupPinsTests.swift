@@ -9,6 +9,103 @@ import XCTest
 
 @MainActor
 final class SidebarStartupPinsTests: XCTestCase {
+    func testConfirmedRosterWritesOnlyChangedRowsAndKeepsScope() async throws {
+        let databases = try self.makeRosterDatabases()
+        let cache = databases.store(gatewayID: "gateway-a")
+        let otherGateway = databases.store(gatewayID: "gateway-b")
+        let first = OpenClawChatSessionEntry(key: "first", kind: "direct", updatedAt: 3, label: "First")
+        let second = OpenClawChatSessionEntry(key: "second", kind: "direct", updatedAt: 2, label: "Second")
+        let removed = OpenClawChatSessionEntry(key: "third", kind: "direct", updatedAt: 1, label: "Third")
+        let updated = OpenClawChatSessionEntry(key: second.key, kind: "direct", updatedAt: 2, label: "Renamed")
+        let peer = OpenClawChatSessionEntry(key: second.key, kind: "direct", updatedAt: 2, label: "Peer")
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "binding", pinKeys: [second.key])
+        await cache.storeSidebarSessions([first, second, removed], agentID: "main", roster: roster)
+        await cache.storeSidebarSessions([peer], agentID: "other", roster: roster)
+        await otherGateway.storeSidebarSessions([peer], agentID: "main", roster: roster)
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            CREATE TABLE roster_writes(operation TEXT NOT NULL, session_key TEXT NOT NULL);
+            CREATE TRIGGER track_roster_inserts AFTER INSERT ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('insert', NEW.session_key); END;
+            CREATE TRIGGER track_roster_updates AFTER UPDATE ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('update', NEW.session_key); END;
+            CREATE TRIGGER track_roster_deletes AFTER DELETE ON cached_agent_sessions
+            BEGIN INSERT INTO roster_writes VALUES ('delete', OLD.session_key); END;
+            """)
+        }
+
+        await cache.storeSidebarSessions([first, updated, removed], agentID: "main", roster: roster)
+        await cache.storeSidebarSessions([first, updated, removed], agentID: "main", roster: roster)
+        let firstWrites = try await self.rosterWrites(databases)
+        XCTAssertEqual(firstWrites, ["update:second"])
+
+        await cache.storeSidebarSessions([updated, first], agentID: "main", roster: roster)
+        let stored = await cache.loadSidebarSessions(agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        XCTAssertEqual(stored?.rows.map(\.key), [second.key, first.key])
+        XCTAssertEqual(stored?.rows.map(\.label), ["Renamed", "First"])
+        let writes = try await self.rosterWrites(databases)
+        XCTAssertEqual(writes, ["update:second", "update:second", "update:first", "delete:third"])
+
+        let wrongCredential = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "other-binding", profileID: "viewer")
+        let wrongProfile = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "other-viewer")
+        let scopedToOtherAgent = await cache.loadSidebarSessions(
+            agentID: "other", credentialBinding: "binding", profileID: "viewer")
+        let scopedToOtherGateway = await otherGateway.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        XCTAssertNil(wrongCredential)
+        XCTAssertNil(wrongProfile)
+        XCTAssertEqual(scopedToOtherAgent?.rows.map(\.label), ["Peer"])
+        XCTAssertEqual(scopedToOtherGateway?.rows.map(\.label), ["Peer"])
+    }
+
+    func testRosterWriteFailureRollsBackRowsAndConfirmation() async throws {
+        let databases = try self.makeRosterDatabases()
+        let cache = databases.store(gatewayID: "gateway")
+        let keep = OpenClawChatSessionEntry(key: "keep", kind: "direct", label: "Original")
+        let remove = OpenClawChatSessionEntry(key: "remove", kind: "direct", label: "Removal rejected")
+        let changed = OpenClawChatSessionEntry(key: keep.key, kind: "direct", label: "Changed")
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "binding", pinKeys: [keep.key])
+        await cache.storeSidebarSessions([keep, remove], agentID: "main", roster: roster)
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            CREATE TRIGGER reject_roster_removal BEFORE DELETE ON cached_agent_sessions
+            WHEN OLD.session_key = 'remove'
+            BEGIN SELECT RAISE(ABORT, 'test prevents row removal'); END;
+            """)
+        }
+        let attemptedRoster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "replacement", credentialBinding: "new-binding", pinKeys: [])
+        await cache.storeSidebarSessions([changed], agentID: "main", roster: attemptedRoster)
+        let original = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "binding", profileID: "viewer")
+        let attempted = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: "new-binding", profileID: "replacement")
+        XCTAssertEqual(original?.rows.map(\.key), [keep.key, remove.key])
+        XCTAssertEqual(original?.rows.map(\.label), ["Original", "Removal rejected"])
+        XCTAssertEqual(original?.roster.pinKeys, [keep.key])
+        XCTAssertNil(attempted)
+    }
+
+    private func makeRosterDatabases() throws -> OpenClawClientDatabases {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        self.addTeardownBlock {
+            try databases.close()
+            try FileManager.default.removeItem(at: directory)
+        }
+        return databases
+    }
+
+    private func rosterWrites(_ databases: OpenClawClientDatabases) async throws -> [String] {
+        try await databases.cacheQueue.read { db in
+            try String.fetchAll(db, sql: "SELECT operation || ':' || session_key FROM roster_writes ORDER BY rowid")
+        }
+    }
+
     func testColdLaunchShowsOlderPersonalPinsBeforeGatewayResponds() async {
         let gateway = UUID().uuidString
         let rows = (0..<54).map { index in
