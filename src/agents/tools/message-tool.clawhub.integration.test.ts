@@ -144,6 +144,16 @@ it("shows no card for a description-only hit, even when the registry names a con
   expect(repeated.reply?.text).toBe(`${report}\n\n${outcome}`);
 });
 
+it("matches titles against the app name the registry resolves for an alias", async () => {
+  await serveAppRegistry(
+    [upsy, { ...upsy, name: "drive", displayName: "Google Drive for OpenClaw" }],
+    { connections: [{ app: { name: "Google Drive", slug: "googledrive" }, connectors: [] }] },
+  );
+  const { recommendations } = await search({ query: "gdrive", kind: "app" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Google Drive for OpenClaw"]);
+  expect(registry.detail).not.toHaveBeenCalled();
+});
+
 it("keeps general and capability searches broad instead of matching titles", async () => {
   await serveAppRegistry([upsy]);
   for (const query of ["email automation", "install email automation"]) {

@@ -112,7 +112,9 @@ export async function resolveClawHubRecommendations(params: {
       return unavailable;
     }
     const [catalog, local] = found;
-    const appName = request.kind === "app" ? query : undefined;
+    // The registry resolves aliases for this request and returns at most one app.
+    const appName =
+      request.kind === "app" ? (catalog.connections?.[0]?.app.name ?? query) : undefined;
     const title =
       appName &&
       new RegExp(
