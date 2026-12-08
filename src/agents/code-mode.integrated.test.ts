@@ -17,6 +17,14 @@ import {
 } from "./code-mode.test-support.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 
+const otherGlobals = (prompt: string) =>
+  prompt
+    .split("\n")
+    .find((line) => line.startsWith("Other globals"))
+    ?.split(": ")[1]
+    ?.slice(0, -1)
+    .split(", ") ?? [];
+
 describe("Code Mode guest execution", () => {
   afterEach(resetCodeModeTestState);
 
@@ -88,7 +96,7 @@ describe("Code Mode guest execution", () => {
     const catalogPrompt = buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
     for (const name of value.names) {
       expect(name.startsWith("__openclaw")).toBe(false);
-      expect(catalogPrompt).toContain(`- ${name} `);
+      expect(otherGlobals(catalogPrompt)).toContain(name);
     }
     expect(details).toMatchObject({ value: { encoding: "still works" } });
     expect(value.results).toEqual(

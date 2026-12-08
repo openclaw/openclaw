@@ -49,6 +49,14 @@ import { createInstalledSkillTools } from "../../tools/installed-skill-tools.js"
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { wrapEmbeddedAttemptToolWithActivity } from "./tool-activity-heartbeat.js";
 
+const otherGlobals = (prompt: string) =>
+  prompt
+    .split("\n")
+    .find((line) => line.startsWith("Other globals"))
+    ?.split(": ")[1]
+    ?.slice(0, -1)
+    .split(", ") ?? [];
+
 const CODE_MODE_CONFIG: OpenClawConfig = { tools: { codeMode: true, toolSearch: false } };
 const TOOL_SEARCH_CONFIG: OpenClawConfig = {
   tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
@@ -517,7 +525,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     });
     const initialPrompt = buildCodeModeCatalogPrompt(context, catalogRef.current?.entries ?? []);
     const initialDescription = compacted.tools.find((tool) => tool.name === "exec")?.description;
-    expect(initialPrompt).toContain("- llm_task { secret: string } -> { receipt: string }");
+    expect(otherGlobals(initialPrompt)).toContain("llm_task");
     expect(initialPrompt).toContain("skills.read(name)");
 
     const prepared = prepare({
@@ -541,9 +549,11 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     const providerExec = prepared.allCustomTools.find((tool) => tool.name === "exec");
     expect(providerExec?.description).toBe(initialDescription);
     const providerPrompt = buildCodeModeCatalogPrompt(context, catalogRef.current?.entries ?? []);
-    expect(providerPrompt).toContain("- llm_task unknown -> ?");
-    expect(providerPrompt).toContain(
-      `- ${trustedBinding?.callableName} { secret: string } -> { receipt: string }`,
+    expect(otherGlobals(providerPrompt)).toEqual(
+      expect.arrayContaining(["llm_task", trustedBinding!.callableName]),
+    );
+    expect(projection.byCallableName.get(trustedBinding!.callableName)?.input).toBe(
+      "{ secret: string }",
     );
     expect(providerPrompt).toContain("skills.read(name)");
 
@@ -569,8 +579,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       codeModeControlsEnabled: true,
     }).apply({ toolsAllow: ["llm-task"] });
     const restrictedPrompt = buildCodeModeCatalogPrompt(context, catalogRef.current?.entries ?? []);
-    expect(restrictedPrompt).toContain("- llm_task { secret: string } -> { receipt: string }");
-    expect(restrictedPrompt).not.toContain("- llm_task unknown -> ?");
+    expect(otherGlobals(restrictedPrompt)).toEqual(["llm_task"]);
     expect(restrictedPrompt).not.toContain(trustedBinding?.callableName);
     expect(restrictedPrompt).not.toContain("skills.read(");
     expect(restrictedPrompt).not.toContain("skills.search(");

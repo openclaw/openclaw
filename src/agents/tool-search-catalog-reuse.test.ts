@@ -17,6 +17,7 @@ import {
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
+import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -384,10 +385,9 @@ describe("catalog reuse across run lifetimes", () => {
       try {
         expect(surface.compactTools([tool]).catalog.catalogReused).toBe(index === 2);
         prompts.push(
-          buildCodeModeCatalogPrompt(
-            { config, catalogRef: surface.toolSearchCatalogRef },
-            surface.toolSearchCatalogRef!.current!.entries,
-          ),
+          getPreparedCodeModeCatalogBindings(surface.toolSearchCatalogRef!.current!.entries).find(
+            (binding) => binding.name === "reuse_revision",
+          )!.input!,
         );
       } finally {
         surface.cleanup();
