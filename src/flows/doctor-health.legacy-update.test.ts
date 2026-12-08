@@ -11,6 +11,7 @@ import { ensureHeartbeatMonitorJobs } from "../commands/doctor-heartbeat-cadence
 import { decodeDoctorHeartbeatJobRows } from "../commands/doctor-heartbeat-jobs.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
 import { recoverDoctorHeartbeatRun } from "../commands/doctor-heartbeat-run-recovery.js";
+import { assertStaleDoctorGatewayStopped } from "../commands/doctor-maintenance-stale-service.js";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
 import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -43,6 +44,7 @@ import * as legacyGatewayLock from "../infra/gateway-lock-legacy.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import * as packageJson from "../infra/package-json.js";
+import { createDoctorServiceInspectionBudget } from "../infra/update-doctor-deadline.js";
 import * as builtRuntime from "../infra/update-git-runtime.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
@@ -576,6 +578,39 @@ it("imports retained legacy sessions after verified stop and before any candidat
     expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
   });
 });
+
+it.each(["active", "deactivating"])(
+  "verifies an accepted %s stop within the inspection deadline",
+  async (state) => {
+    vi.useFakeTimers();
+    try {
+      const now = performance.now();
+      const pending = {
+        state,
+        status: state === "active" ? "running" : "unknown",
+        pid: 4200,
+        systemd: {},
+      };
+      mocks.service.mockReturnValue({
+        readRuntime: async () => (performance.now() - now < 20 ? pending : { status: "stopped" }),
+      });
+      vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockResolvedValue(undefined);
+      const verified = expect(
+        assertStaleDoctorGatewayStopped({
+          env: {},
+          stopped: { stopped: true, inspected: true, runtimeInspected: true, running: true },
+          stale: { pid: 4200, port: 19754, version: candidateVersion, buildId: candidateBuildId },
+          stopDeadline: now + 500,
+          remainingServiceInspectionMs: createDoctorServiceInspectionBudget(Date.now() + 60),
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toBeUndefined();
+      await Promise.all([verified, vi.advanceTimersByTimeAsync(60)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([
   "manager-refused",

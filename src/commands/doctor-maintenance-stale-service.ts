@@ -162,15 +162,22 @@ export async function assertStaleDoctorGatewayStopped(params: {
   }
   const service = resolveGatewayService();
   let runtime = await service.readRuntime(params.env);
-  while (params.stopped.stopped && runtime.systemd && runtime.state === "deactivating") {
+  while (
+    params.stopped.stopped &&
+    runtime.systemd &&
+    (runtime.state === "deactivating" ||
+      (runtime.state === "active" && runtime.pid !== undefined && runtime.pid === params.stale.pid))
+  ) {
     const remaining = remainingStopMs();
     if (remaining <= 0) {
       break;
     }
-    await sleep(Math.min(100, remaining), params.signal);
-    runtime = await service.readRuntime(params.env, {
-      timeoutMs: Math.max(1, Math.ceil(remainingStopMs())),
-    });
+    await sleep(Math.min(100, remaining / 2), params.signal);
+    const timeoutMs = Math.ceil(remainingStopMs());
+    if (timeoutMs <= 0) {
+      break;
+    }
+    runtime = await service.readRuntime(params.env, { timeoutMs });
     legacy = await readLegacyGatewayLockIdentity(params.env);
   }
   const port = await probePortUsage(params.stale.port);
