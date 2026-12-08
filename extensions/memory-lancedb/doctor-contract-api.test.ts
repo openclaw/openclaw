@@ -10,6 +10,7 @@ import type {
   PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readMemoryImportPage } from "./api.js";
 import {
   createMemoryLanceDbStateMigrations,
   resolveMemoryLanceDbPluginRoot,
@@ -169,6 +170,40 @@ describe("MemoryDB agent isolation", () => {
     } finally {
       query.mockRestore();
       now.mockRestore();
+    }
+  });
+
+  test("imports the agent’s effective-home table without skipping rows deleted behind the cursor", async () => {
+    vi.stubEnv("HOME", path.join(getTmpDir(), "other-home"));
+    vi.stubEnv("OPENCLAW_HOME", getTmpDir());
+    try {
+      const config = migrationParams(undefined, "~/lancedb").config;
+      const source = { config, stateDir: getTmpDir(), pluginRoot: getTmpDir(), agentId: "alpha" };
+      const own = [];
+      for (let i = 0; i < 5; i++) {
+        own.push(await db.store("alpha", entry(`alpha ${i}`)));
+      }
+      const foreign = await db.store("beta", entry("private beta memory"));
+      const rows = own
+        .map(({ id, text, createdAt }) => ({ id, text, createdAt }))
+        .toSorted((a, b) => a.id.localeCompare(b.id));
+      const cursor = rows[3]!.id;
+      await expect(readMemoryImportPage({ ...source, idFilter: rows[4]!.id })).resolves.toEqual({
+        entries: rows.slice(4),
+      });
+      await expect(readMemoryImportPage({ ...source, idFilter: foreign.id })).resolves.toEqual({
+        entries: [],
+      });
+      await expect(readMemoryImportPage(source)).resolves.toEqual({
+        entries: rows.slice(0, 4),
+        nextCursor: cursor,
+      });
+      await db.delete("alpha", cursor);
+      await expect(readMemoryImportPage({ ...source, cursor })).resolves.toEqual({
+        entries: rows.slice(4),
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

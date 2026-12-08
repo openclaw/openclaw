@@ -31,7 +31,7 @@ which can be started again.
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
-| Learn from Memory       | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
+| Learn from Memory       | Once            | `MEMORY.md`, saved LanceDB memories, daily notes, and `DREAMS.md`                | `knowledge-ingest`              |
 | Learn from Slack        | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
 
 - **Knowledge Consolidation** files claims that
@@ -92,6 +92,9 @@ which can be started again.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  **Saved memories** also includes the agent’s rows from an installed and allowed
+  [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
+  Doctor migration. Workspace files can still be imported when the reader is unavailable.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects

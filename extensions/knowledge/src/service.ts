@@ -25,6 +25,7 @@ import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
+  listLanceDbImportSources,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
@@ -387,7 +388,11 @@ export function createKnowledgeService(
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+          check
+            ? (requestedFiles ?? []).map((file) => file.path)
+            : finishing
+              ? [finishing.file.path]
+              : ["lancedb:"],
         );
         const result = await withStore(
           context,
@@ -398,6 +403,13 @@ export function createKnowledgeService(
               const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
+            }
+            const page =
+              input.operation === "lancedb"
+                ? await listLanceDbImportSources(tool, input.cursor, context.signal)
+                : undefined;
+            if (page && !page.files.length) {
+              return { ...page, completed: [] };
             }
             if (finishing && decision) {
               if (
@@ -467,7 +479,7 @@ export function createKnowledgeService(
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
-              const files: Array<{ path: string; sha256?: string }> = [];
+              const files = page?.files ?? [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
@@ -485,9 +497,11 @@ export function createKnowledgeService(
                 }
                 if (file.sha256 !== undefined && current.value === file.sha256) {
                   completed.push(file.path);
+                  delete file.text;
                 }
               }
               return {
+                ...page,
                 ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
                 files,
                 completed,
@@ -501,6 +515,7 @@ export function createKnowledgeService(
           const nextAction: unknown = await observe(
             result,
             input.operation === "complete" ? input.file : undefined,
+            input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

@@ -44,6 +44,16 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     onTestFinished(resolution.release);
   }
   expect(memoryAudience).toBeDefined();
+  // A CLI bridge grant carries serializable selections and a separately admitted audience.
+  const bindings = (sources: string[]) =>
+    resolve({
+      agentSessionKey: sessionKey,
+      memoryAudience,
+      toolBindings: structuredClone({ knowledge_scribe: { kind: "memory", sources } }),
+    }).toolBindings;
+  expect(typeof bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBe("function");
+  expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
+
   const result = resolve({ memoryAudience, agentSessionKey: sessionKey });
 
   expect(result.memoryAudience).toBe(memoryAudience);

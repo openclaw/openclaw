@@ -4,6 +4,8 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
+  nextCursor?: string;
+  lanceDbStatus?: "unavailable" | "failed";
   noDurableFacts?: string;
   unchanged?: true;
 };
@@ -22,6 +24,10 @@ export class MemoryScribeWork {
     { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private workspaceChecked = false;
+  private lanceDbChecked = false;
+  private nextLanceDbCursor?: string;
+  private lanceDbStatus?: ImportProgress["lanceDbStatus"];
+
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
@@ -41,9 +47,21 @@ export class MemoryScribeWork {
   observe = async (
     progress: ImportProgress,
     completedFile?: ImportFile,
+    pageCursor?: string | null,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
+    // A null cursor starts the scan. Later pages only advance the continuation they answered.
+    if (
+      pageCursor === null ||
+      (pageCursor !== undefined && pageCursor === this.nextLanceDbCursor)
+    ) {
+      this.lanceDbChecked = true;
+      this.lanceDbStatus = progress.lanceDbStatus;
+      if (!progress.lanceDbStatus) {
+        this.nextLanceDbCursor = progress.nextCursor;
+      }
+    }
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
       if (
@@ -58,26 +76,28 @@ export class MemoryScribeWork {
             : "processed";
       }
     } else if (progress.files) {
-      const paths = requestedPaths ?? progress.files.map((file) => file.path);
-      if (this.missingWorkspace.has("memory/") && listDaily) {
-        this.dailyInventory ??= listDaily()
-          .then((names) => {
-            if (names !== undefined) {
-              this.missingWorkspace.delete("memory/");
-              for (const name of names) {
-                this.missingWorkspace.add(name);
+      if (pageCursor === undefined) {
+        const paths = requestedPaths ?? progress.files.map((file) => file.path);
+        if (this.missingWorkspace.has("memory/") && listDaily) {
+          this.dailyInventory ??= listDaily()
+            .then((names) => {
+              if (names !== undefined) {
+                this.missingWorkspace.delete("memory/");
+                for (const name of names) {
+                  this.missingWorkspace.add(name);
+                }
               }
-            }
-          })
-          .catch((error: unknown) => {
-            this.dailyInventory = undefined;
-            throw error;
-          });
-        await this.dailyInventory;
-      }
-      this.workspaceChecked = true;
-      for (const path of paths) {
-        this.missingWorkspace.delete(path);
+            })
+            .catch((error: unknown) => {
+              this.dailyInventory = undefined;
+              throw error;
+            });
+          await this.dailyInventory;
+        }
+        this.workspaceChecked = true;
+        for (const path of paths) {
+          this.missingWorkspace.delete(path);
+        }
       }
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
@@ -105,7 +125,9 @@ export class MemoryScribeWork {
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
+      const read = path.startsWith("lancedb:")
+        ? `Use the saved text returned for ${JSON.stringify(path)}.`
+        : `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
@@ -119,6 +141,14 @@ export class MemoryScribeWork {
     if (missing && missing !== "memory/") {
       const check = { operation: "check", files: [{ path: missing }] };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
+    }
+    if (
+      this.sources.includes("memory-md") &&
+      !this.lanceDbStatus &&
+      (!this.lanceDbChecked || this.nextLanceDbCursor)
+    ) {
+      const page = { operation: "lancedb", cursor: this.nextLanceDbCursor };
+      return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
     }
     return undefined;
   }
@@ -158,7 +188,12 @@ export class MemoryScribeWork {
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
     const unverified = states.length - processed - skipped - reviewed;
-    const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+    const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
+      ? "source"
+      : "file";
+    const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+    const morePages = this.nextLanceDbCursor !== undefined;
+    const uncheckedLanceDb = this.sources?.includes("memory-md") && !this.lanceDbChecked;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
       this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
@@ -166,11 +201,25 @@ export class MemoryScribeWork {
         ? "daily notes"
         : undefined,
     ].filter(Boolean);
-    const issues = !this.workspaceChecked
-      ? "This run did not check the selected Memory files."
-      : missing.length
-        ? `This run did not finish checking ${missing.join(", ")}.`
-        : "";
+    const lanceDbIssue =
+      this.lanceDbStatus === "failed"
+        ? "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database."
+        : morePages
+          ? "More LanceDB memories remain to check."
+          : this.lanceDbStatus === "unavailable"
+            ? "LanceDB memories were skipped in this conversation."
+            : undefined;
+    const issues = [
+      !this.workspaceChecked
+        ? "This run did not check the selected Memory files."
+        : missing.length
+          ? `This run did not finish checking ${missing.join(", ")}.`
+          : undefined,
+      uncheckedLanceDb ? "This run did not check the selected LanceDB memories." : undefined,
+      lanceDbIssue,
+    ]
+      .filter(Boolean)
+      .join(" ");
     let counts: string;
     if (!states.length) {
       counts = issues ? "" : "No Memory files to import.";
@@ -190,6 +239,9 @@ export class MemoryScribeWork {
     const needsRetry =
       !this.workspaceChecked ||
       missing.length > 0 ||
+      uncheckedLanceDb ||
+      morePages ||
+      this.lanceDbStatus === "failed" ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
     return needsRetry
       ? `Scribe status: needs attention — ${summary} Start the import again.`

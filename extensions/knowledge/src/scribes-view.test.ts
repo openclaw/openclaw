@@ -258,7 +258,7 @@ it("keeps the start dialog open with the error when the Gateway rejects the star
   });
   buttonNamed(view, "Import…").click();
   const dialog = page.querySelector("dialog")!;
-  expect(dialog.textContent).toContain("8 KB in Main’s workspace.");
+  expect(dialog.textContent).toContain("MEMORY.md (8 KB) and any saved LanceDB memories for Main.");
   buttonNamed(dialog, "Start import").click();
   await vi.waitFor(() =>
     expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(

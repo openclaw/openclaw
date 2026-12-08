@@ -111,6 +111,8 @@ The prompt names the Memory files to read: `MEMORY.md`, daily notes
 (`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
 agent workspace.
 
+Saved memories also include the selected agent’s LanceDB memories.
+
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
@@ -119,8 +121,11 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. A daily note’s date dates its facts unless
-   the text gives another.
+2. Read each pending workspace file with `read`. For **Saved memories**, also
+   call `knowledge_memory_import_progress` with `operation: "lancedb"`. A
+   pending row already contains the current agent’s source text. A daily note’s
+   date or a row’s creation time dates its facts unless the text says otherwise.
+   Never open the database with file or shell tools.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
@@ -134,5 +139,7 @@ completed path with the same hash is already covered. Leave all originals intact
    cite the diary entry, then complete its path and hash. A legacy file-only
    import that exposes `knowledge_remember` uses it for workspace claims and
    retains its original path-and-hash completion call.
-5. Follow each `nextAction`. Finish the other files if a source cannot be read
-   and report the gap. End with `done` only when all selected files are accounted for.
+5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
+   as `cursor`, including after a page of completed rows. If a source cannot be
+   read, finish any other available sources and identify the gap. End with
+   `done` only when all selected files and rows are accounted for.

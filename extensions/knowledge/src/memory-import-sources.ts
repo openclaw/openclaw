@@ -5,7 +5,12 @@ import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Check } from "typebox/value";
-import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
+import {
+  MemoryImportPath,
+  LanceDbImportPage,
+  MEMORY_IMPORT_CHECK_LIMIT,
+  type CheckedMemorySource,
+} from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 /** Match the operator's source selection before reading a file or recording its checkpoint.
@@ -24,7 +29,7 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
       : sourcePath === "DREAMS.md"
         ? "dreams"
         : "memory-md";
-    if (sources && !sources.includes(source)) {
+    if (sources ? !sources.includes(source) : sourcePath.startsWith("lancedb:")) {
       throw new Error("This source was not selected for the Memory import.");
     }
   }
@@ -177,6 +182,42 @@ sha256sum < "$1"
   return { path: file.path, sha256: hash.digest("hex") };
 }
 
+/** Read the private source before queuing checkpoint work in the destination vault. */
+export async function listLanceDbImportSources(
+  tool: OpenClawPluginToolContext,
+  cursor?: string,
+  signal?: AbortSignal,
+  idFilter?: string,
+): Promise<{
+  files: CheckedMemorySource[];
+  nextCursor?: string;
+  lanceDbStatus?: "unavailable" | "failed";
+}> {
+  const read = tool.toolBindings?.knowledge_memory_import_lancedb;
+  if (tool.sandboxed || tool.sandbox || typeof read !== "function") {
+    return { files: [], lanceDbStatus: "unavailable" };
+  }
+  try {
+    const page: unknown = await read(cursor, signal, idFilter);
+    if (Check(LanceDbImportPage, page)) {
+      return {
+        files: page.entries.map(({ id, text, createdAt }) => ({
+          path: `lancedb:${id}`,
+          text,
+          createdAt,
+          sha256: createHash("sha256")
+            .update(JSON.stringify([text, createdAt]))
+            .digest("hex"),
+        })),
+        ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
+      };
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return { files: [], lanceDbStatus: "failed" };
+}
+
 /** Validate evidence against the selected source before submitting it to the vault writer. */
 export async function verifyMemoryImportSource(
   tool: OpenClawPluginToolContext,
@@ -190,27 +231,41 @@ export async function verifyMemoryImportSource(
   ) {
     throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
   }
-  if (
-    (!tool.workspaceDir && !tool.fsPolicy?.root && !tool.sandbox) ||
-    (tool.sandboxed && !tool.sandbox)
-  ) {
-    if (
-      file.sha256 &&
-      createHash("sha256")
-        .update(excerpt ?? "")
-        .digest("hex") !== file.sha256
-    ) {
+  let hash: string | undefined;
+  if (file.path.startsWith("lancedb:")) {
+    const page = await listLanceDbImportSources(
+      tool,
+      undefined,
+      signal,
+      file.path.slice("lancedb:".length),
+    );
+    const row = page.files.find((entry) => entry.path === file.path);
+    if (!row || (excerpt !== undefined && !row.text?.includes(excerpt))) {
       throw new Error(
-        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
+        "The LanceDB row is unavailable or its text does not contain the excerpt. Check the row again.",
       );
     }
-    return;
+    hash = row.sha256;
+  } else {
+    if (!tool.sandbox && ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed)) {
+      if (
+        file.sha256 &&
+        createHash("sha256")
+          .update(excerpt ?? "")
+          .digest("hex") !== file.sha256
+      ) {
+        throw new Error(
+          "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
+        );
+      }
+      return;
+    }
+    const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
+    if (!found) {
+      throw new Error(`The selected file no longer exists: ${file.path}`);
+    }
+    hash = found.sha256;
   }
-  const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
-  if (!found) {
-    throw new Error(`The selected file no longer exists: ${file.path}`);
-  }
-  const hash = found.sha256;
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
