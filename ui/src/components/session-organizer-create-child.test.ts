@@ -77,6 +77,21 @@ describe("persistent child-session creation", () => {
     expect(h.selectSession).not.toHaveBeenCalled();
   });
 
+  it("does not navigate when the pane moves on while a background move settles", async () => {
+    const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+    Object.assign(h.scope.sessions, {
+      createResult: vi.fn(async () => ({ key: "agent:main:nested-child", entry: {} })),
+    });
+    h.patch.mockImplementationOnce(async (key: string) => {
+      h.retireScope();
+      return { ok: true, key };
+    });
+    expect(
+      await createChildSession(h.host, sessionRow(1), h.scope, { fork: true, background: true }),
+    ).toBe("stale");
+    expect(h.selectSession).not.toHaveBeenCalled();
+  });
+
   it("publishes a create failure without navigating", async () => {
     const h = createHarness({ methods: ["sessions.create"] });
     h.create.mockRejectedValueOnce(new Error("Parent is no longer available"));

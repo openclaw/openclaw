@@ -563,6 +563,9 @@ export async function createChildSession(
         scope,
         { sessionScope: true },
       );
+      if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+        return "stale";
+      }
       const navigation = scope.context.navigation;
       const pinned = serializeSidebarEntry({ type: "session", key: session.key });
       navigation.update({
