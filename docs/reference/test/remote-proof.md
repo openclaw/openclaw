@@ -188,6 +188,23 @@ Unset all `CRABBOX_TAILSCALE*` overrides, force `--network public
 --tailscale=false`, clear exit-node/LAN flags, and require `crabbox inspect` to
 report public networking with no Tailscale state before uploading any script.
 
+## Published heartbeat installer upgrade
+
+Build a self-contained candidate package, then exercise the npm shell installer
+with the published CLI and its original saved config:
+
+```bash
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir .artifacts/heartbeat-upgrade --output-name openclaw-candidate.tgz
+node scripts/e2e/heartbeat-installer-upgrade.mjs 2026.10.34 \
+  .artifacts/heartbeat-upgrade/openclaw-candidate.tgz
+```
+
+The opt-in regression checks the owner-only heartbeat written by roster expansion,
+both supported disabled intervals, config backups, and an unchanged second standalone
+Doctor pass. It installs real published packages and removes its isolated state afterward.
+Use `2026.9.7` as the baseline argument for the older supported updater contract.
+
 ## Focused Android proof
 
 Select the Android entry when a focused Gradle task needs a fresh Testbox:
@@ -450,7 +467,12 @@ These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
-unchanged staging. A claim that still names staging requires an operator to stop
+unchanged staging. The disposable transport index may change its Git cache bytes,
+but its paths, modes, and staged blobs must still match the sealed source and
+transport bundle. Older capsules also allow the one final root tree that native
+sync derives from those same entries; other changed or added Git files remain
+protected. New capsules write that tree before sealing. A claim that still names
+staging requires an operator to stop
 the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
@@ -479,6 +501,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
 ```
 
 Witness verification proves that the selected ref's objects are present and connected.
+For settled capsules, the same witness can also preserve regular-file outputs added
+outside the sealed source and Git metadata. Retain their exact relative paths, modes,
+and bytes in the selected ref before retrying recovery. Recovery verifies those
+outputs again before removal; changed sealed files, added symlinks, and files or
+directories absent from the witness remain protected. This does not
+replace recorded writer settlement or diagnostic preservation. Failure downloads
+using `--download-on-failure remote=local` resolve relative local destinations
+from the original checkout, just like successful downloads, instead of staging.
 On Git 2.50+, it skips unrelated reference-database checks, so stray files such as
 Finder `.DS_Store` under `.git/refs` do not block recovery. Explicit `staging recover`
 scales its work budget with witness object storage: 120 seconds plus 30 seconds per

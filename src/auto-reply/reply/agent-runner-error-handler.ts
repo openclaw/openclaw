@@ -4,6 +4,7 @@ import {
   classifyOAuthRefreshFailureError,
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
+import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import { CONTEXT_OVERFLOW_REPLY_CAUSE } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
@@ -11,9 +12,16 @@ import { isLikelyContextOverflowError } from "../../agents/failover/context-over
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
-import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import {
+  AgentHarnessToolPolicyError,
+  isAgentHarnessPreflightError,
+} from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
-import { resolveReplyCompletion, resolveReplyExpectation } from "../../agents/reply-completion.js";
+import {
+  createMissingReplyNotice,
+  resolveReplyCompletion,
+  resolveReplyExpectation,
+} from "../../agents/reply-completion.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -258,6 +266,17 @@ export async function handleAgentExecutionError(params: {
   // The exhausted preflight is deliberate, even if its diagnostic cause looks
   // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
+    if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
+      const text = renderUserFacingText(
+        `${err.runtimeLabel ?? "The selected model"} couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.`,
+        { errorContext: true },
+      );
+      const failure = await settleFailure({ text, summaryAsTitle: true });
+      return {
+        ...failure,
+        payload: markAgentRunFailureReplyPayload(createMissingReplyNotice(text)),
+      };
+    }
     return await settleFailure(
       buildExternalRunFailureReply(
         { message, error: err },

@@ -912,7 +912,7 @@ packages/ai/src/transports/openai-completions-params.ts	3
 packages/ai/src/transports/openai-completions-replay.ts	1
 packages/ai/src/transports/openai-completions-stream.ts	8
 packages/ai/src/transports/openai-completions-transport.ts	5
-packages/ai/src/transports/openai-responses-client.ts	8
+packages/ai/src/transports/openai-responses-client.ts	7
 packages/ai/src/transports/openai-responses-contracts.ts	1
 packages/ai/src/transports/openai-responses-debug.ts	8
 packages/ai/src/transports/openai-responses-params-internal.ts	1
@@ -1060,7 +1060,6 @@ src/agents/embedded-agent-helpers/openai.ts	8
 src/agents/embedded-agent-live-edit-diff.ts	1
 src/agents/embedded-agent-messaging-extraction.ts	1
 src/agents/embedded-agent-messaging.ts	1
-src/agents/embedded-agent-runner/cli-backend-dispatch.ts	1
 src/agents/embedded-agent-runner/compact.hooks.harness.ts	7
 src/agents/embedded-agent-runner/delivery-evidence.ts	1
 src/agents/embedded-agent-runner/extensions.ts	1
@@ -1866,8 +1865,8 @@ src/infra/state-migrations.audit-records.ts	4
 src/infra/state-migrations.audit-recovery-protocol.ts	3
 src/infra/state-migrations.channel-pairing.ts	5
 src/infra/state-migrations.config-machine-state.ts	1
-src/infra/state-migrations.cron-run-logs.ts	4
-src/infra/state-migrations.debug-proxy.ts	4
+src/infra/state-migrations.cron-run-logs.ts	3
+src/infra/state-migrations.debug-proxy.ts	2
 src/infra/state-migrations.doctor.ts	3
 src/infra/state-migrations.exec-approvals.ts	1
 src/infra/state-migrations.fs.ts	1
@@ -2167,7 +2166,7 @@ src/snapshot/manifest.ts	1
 src/state/openclaw-agent-db-permissions.ts	1
 src/state/openclaw-agent-db-session-migrations.ts	1
 src/state/openclaw-state-db-delivery-queue-backfill.ts	1
-src/state/openclaw-state-db-legacy-backfills.ts	4
+src/state/openclaw-state-db-legacy-backfills.ts	3
 src/state/openclaw-state-db-schema-helpers.ts	1
 src/state/openclaw-state-db-schema-repair.ts	2
 src/state/openclaw-state-ownership.ts	1
@@ -2199,7 +2198,7 @@ src/trajectory/runtime-store.sqlite.ts	1
 src/trajectory/runtime.ts	2
 src/transcripts/config.ts	2
 src/transcripts/store-export-ownership.ts	2
-src/transcripts/store-sqlite.ts	2
+src/transcripts/store-sqlite.ts	1
 src/tts/openai-compatible-speech-provider.ts	1
 src/tts/tts-config.ts	4
 src/tts/tts-core.ts	1

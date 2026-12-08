@@ -29,7 +29,7 @@ const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const assistantMarkdown = [
   selectionParagraph,
-  fractionSentence,
+  fractionSentence.replace("The probability", "[The probability](https://example.com/probability)"),
   `\`\`\`ts\n${code}\n\`\`\``,
   tableMarkdown + "\n| Half | \\[\\frac{1}{2}\\] |",
   "[Reference](https://example.com/copy-reference)",
@@ -200,6 +200,20 @@ suite.define(() => {
       await fraction.waitFor();
       await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await copy(fraction, "Copy", fractionSentence);
+      await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
+      await page.keyboard.press("ControlOrMeta+C");
+      await polledClipboard(page).toBe(fractionSentence);
+      await sentence.evaluate((element) => {
+        const label = document
+          .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)
+          .nextNode()!;
+        const end = element.lastChild!;
+        window.getSelection()?.setBaseAndExtent(end, end.textContent!.length, label, 4);
+      });
+      await page.evaluate(() => navigator.clipboard.writeText("Before link-start keyboard copy."));
+      await page.keyboard.press("ControlOrMeta+C");
+      await polledClipboard(page).toBe(fractionSentence.slice(4));
+      expect(await page.evaluate(() => window.getSelection()?.direction)).toBe("backward");
 
       const display = page.locator('.chat-bubble[data-entry-id="copy-display"]');
       await display.locator(".katex").waitFor();

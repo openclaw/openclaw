@@ -44,7 +44,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
-import { runCronCommandUnderSource } from "./cron-command-source.js";
+import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
   type CronExitWatcherHandlers,
@@ -195,7 +195,7 @@ export function buildGatewayCronService(params: {
           scheduler: params.scheduler,
           storePath,
           storeKey: getStoreKey(),
-          getRuntimeConfig,
+          resolveGatewayContext: scheduledGatewayContextResolver,
           getJob: (id) => cron.getJob(id),
           assertCurrent: () => {
             if (streamWatchersStopped || !cronEnabled || !cronTriggersEnabled) {
@@ -607,6 +607,12 @@ export function buildGatewayCronService(params: {
   });
 
   const exitWatcherHandlers = {
+    runUnderSource: (job, sourceGuard, run) =>
+      withCronHostProcessSource(
+        { job, deliveryAttemptFence: null, sourceGuard },
+        scheduledGatewayContextResolver,
+        run,
+      ),
     getDefaultAgentId: () => cron.getDefaultAgentId(),
     getJob: (id) => cron.getJob(id),
     getProcessSupervisor,

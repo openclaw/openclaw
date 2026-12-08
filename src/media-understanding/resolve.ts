@@ -13,6 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
+  resolveConfiguredBearerToken,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -102,14 +103,14 @@ type MediaEntryRunParams = {
   request?: { timeoutMs?: number };
 };
 
-export type ResolveImageModelHeaders = (
+export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
-) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
-  resolveModelHeaders?: ResolveImageModelHeaders,
+  resolveModelRequest?: ResolveImageModelRequest,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -117,11 +118,22 @@ export async function resolveImageRequestEndpoint(
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
+  const request = entry && resolveModelRequest ? await resolveModelRequest(entry) : entry?.request;
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  const inheritsAuth =
+    !request?.auth &&
+    !Object.keys(modelHeaders ?? {}).some((name) => name.toLowerCase() === "authorization");
+  const imageAuth = inheritsAuth
+    ? (image && resolveModelRequest ? await resolveModelRequest(image) : image?.request)?.auth
+    : undefined;
+  const auth = request?.auth ?? imageAuth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
     image?.request?.headers,
-    entry?.headers,
-    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
+      : undefined,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {

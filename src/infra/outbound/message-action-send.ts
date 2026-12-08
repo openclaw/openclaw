@@ -463,6 +463,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
@@ -564,7 +565,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
-    (channelPlugin.actions?.resolveExecutionMode?.({ action }) === "gateway" ||
+    (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
       channelPlugin.outbound?.deliveryMode === "gateway");
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
