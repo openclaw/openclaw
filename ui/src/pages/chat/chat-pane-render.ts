@@ -93,6 +93,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const onMoveToBackground =
       workflowRun &&
       selectedSession &&
+      !selectedSession.spawnedBy &&
       !selectedSession.channel &&
       selectedSession.createdVia !== "channel" &&
       !resolveChannelSessionInfo(selectedSession.key).channelSession &&

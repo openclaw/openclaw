@@ -1,4 +1,7 @@
-import { registerSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
+import {
+  getSubagentRunByRunId,
+  registerSubagentRun,
+} from "../agents/subagents/registry/subagent-registry.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext, listLiveAgentRunIds } from "../infra/agent-run-registry.js";
@@ -20,7 +23,8 @@ export type BackgroundTurn = {
 
 /**
  * The session's running turn that can move to the background: one using a skill its author
- * declared a workflow. Instruction and reference skills never qualify.
+ * declared a workflow. Instruction and reference skills never qualify, and neither does a turn
+ * that already reports to another chat, such as one moved before.
  */
 export function findBackgroundableTurn(
   cfg: OpenClawConfig,
@@ -28,7 +32,7 @@ export function findBackgroundableTurn(
 ): BackgroundTurn | undefined {
   const sessionKey = resolveSessionStoreKey({ cfg, sessionKey: requestedKey });
   for (const runId of listLiveAgentRunIds()) {
-    if (getAgentRunContext(runId)?.sessionKey !== sessionKey) {
+    if (getAgentRunContext(runId)?.sessionKey !== sessionKey || getSubagentRunByRunId(runId)) {
       continue;
     }
     const skill = readRunWorkflowSkill(runId);
