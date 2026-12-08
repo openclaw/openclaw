@@ -516,8 +516,16 @@ it("imports retained legacy sessions after verified stop and before any candidat
     await seedCompletedRuntimePinMigration(state.env);
     const events: string[] = [];
     const service = managedService(state, events);
+    const readRuntime = service.readRuntime;
+    const settling = vi.fn(readRuntime).mockResolvedValueOnce({
+      status: "unknown",
+      state: "deactivating",
+      pid: 4200,
+      systemd: { scope: "user" },
+    });
+    service.readRuntime = () => (events.at(-1) === "stop" ? settling() : readRuntime());
     vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockImplementation(async () => {
-      const runtime = await service.readRuntime();
+      const runtime = await readRuntime();
       return runtime.pid === 4200
         ? { pid: 4200, state: "alive", path: state.path("legacy-gateway.lock") }
         : undefined;
