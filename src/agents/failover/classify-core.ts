@@ -129,6 +129,7 @@ function classifyFailoverClassificationFromMessage(
   raw: string,
   provider?: string,
   errorType?: string,
+  status?: number,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
@@ -139,7 +140,7 @@ function classifyFailoverClassificationFromMessage(
   if (priorityReason) {
     return toReasonClassification(priorityReason);
   }
-  if (isContextOverflowErrorFromTables(raw)) {
+  if (isContextOverflowErrorFromTables(raw, status)) {
     return { kind: "context_overflow" };
   }
   if (isReplayInvalidErrorMessage(raw)) {
@@ -183,9 +184,15 @@ function classifyFailoverClassificationFromMessage(
 function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
+  status: number | undefined,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
-    const classification = classifyFailoverClassificationFromMessage(detail, provider);
+    const classification = classifyFailoverClassificationFromMessage(
+      detail,
+      provider,
+      undefined,
+      status,
+    );
     if (classification) {
       return classification;
     }
@@ -249,9 +256,18 @@ export function classifyFailoverSignalCore(
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(signal.message, signal.provider, signal.errorType)
+    ? classifyFailoverClassificationFromMessage(
+        signal.message,
+        signal.provider,
+        signal.errorType,
+        inferredStatus,
+      )
     : null;
-  const detailClassification = classifyFailoverDetailCandidates(signal.details, signal.provider);
+  const detailClassification = classifyFailoverDetailCandidates(
+    signal.details,
+    signal.provider,
+    inferredStatus,
+  );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
