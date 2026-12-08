@@ -211,14 +211,24 @@ export function registerChatAdmittedMediaTests(harness: {
             expect.objectContaining({
               path: expect.any(String),
               contentType: "image/png",
-              ...(vision
-                ? { hydrationSuppressed: true }
-                : { url: expect.stringMatching(/^media:\/\/inbound\//u), fileName: "dot.png" }),
+              hydrationSuppressed: true,
+              ...(vision ? {} : { fileName: "dot.png" }),
             }),
           ]);
           const media = expectDefined(
             input.ctx.media?.[0],
             "accepted image must retain its media fact",
+          );
+          expect(input.replyOptions?.media).toEqual(
+            vision
+              ? undefined
+              : [
+                  {
+                    path: media.path,
+                    url: expect.stringMatching(/^media:\/\/inbound\//u),
+                    contentType: "image/png",
+                  },
+                ],
           );
           expect(media.workspaceDir).toBeUndefined();
           expect(media.staged).not.toBe(true);
