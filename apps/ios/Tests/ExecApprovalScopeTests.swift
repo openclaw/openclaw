@@ -14,7 +14,10 @@ struct ExecApprovalScopeTests {
             #"Always allow runs this exact command for "Daily digest" without asking, for 7 days (revocable)"#,
             "echo digest"),
         (
-            #"{"kind":"message-send","target":"email","recipientCount":2,"recipients":["a@example.test","b@example.test"],"audience":"external"}"#,
+            #"""
+            {"kind":"message-send","target":"email","recipientCount":2,
+             "recipients":["a@example.test","b@example.test"],"audience":"external"}
+            """#,
             "Sends to 2 recipient(s) via email",
             nil),
         (
@@ -38,12 +41,14 @@ struct ExecApprovalScopeTests {
             {"approval":{
               "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
               "createdAtMs":100,"expiresAtMs":200,
-              "presentation":{"kind":"\#(kind)",\#(fields),"allowedDecisions":["allow-once","allow-always","deny"]\#(scopeField)}
+              "presentation":{"kind":"\#(kind)",\#(fields),
+              "allowedDecisions":["allow-once","allow-always","deny"]\#(scopeField)}
             }}
             """#
-            let prompt = try #require(NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+            let decodedPrompt = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
                 payload,
-                approvalID: "scope-approval"))
+                approvalID: "scope-approval")
+            let prompt = try #require(decodedPrompt)
             #expect(prompt.scope?.summary == scope.summary)
             #expect(prompt.scope?.command == scope.command)
             #expect(prompt.allowedDecisions == ["allow-once", "allow-always", "deny"])
