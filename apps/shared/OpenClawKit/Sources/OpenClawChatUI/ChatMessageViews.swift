@@ -1055,7 +1055,8 @@ extension ChatMessageBubble {
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
         ChatMessagePhotoStack(album: album)
-            .id(album.pages.map(\.item.artifactId))
+            .id(album.pages.map(\.previewID))
+            .id(self.inlineWidgetScope)
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {

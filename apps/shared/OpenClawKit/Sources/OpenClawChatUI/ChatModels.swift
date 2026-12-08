@@ -169,6 +169,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     #if os(iOS)
+    var confirmedAlbumPreviewID: String?
+
     var localImageData: Data? {
         if case let .localImage(bytes) = self.payload { return bytes }
         return nil
