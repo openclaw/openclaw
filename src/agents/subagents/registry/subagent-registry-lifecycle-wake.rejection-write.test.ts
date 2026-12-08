@@ -125,6 +125,7 @@ function buildHarness(wakeFailure: Error): Harness {
     // mutateRequesterCompletionBatch below, so this proof needs no persistence stub.
     clearPendingLifecycleError: vi.fn(),
     countPendingDescendantRuns: async () => 0,
+    adoptDescendantReview: unexpected,
     getLatestRunForChildSession: () => null,
     suppressAnnounceForSteerRestart: () => false,
     shouldEmitEndedHookForRun: () => false,

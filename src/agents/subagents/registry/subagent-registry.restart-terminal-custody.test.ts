@@ -290,8 +290,6 @@ it("4: the parent inspects a crash-settled delegate as interrupted by the restar
       capabilityToolNames: new Set(["sessions_spawn", "subagents", "continue_delegate"]),
       sessionKey: parent,
       agentId: "main",
-      // Nothing sent yet, so every snapshot is rendered in full (upstream #206766).
-      sentHistory: [],
     })
   )
     .map((fragment) => fragment.text)
@@ -932,8 +930,6 @@ it("7: a later session at an unbound outcome's requester key is not its requeste
       capabilityToolNames: new Set(["sessions_spawn", "subagents", "continue_delegate"]),
       sessionKey: parent,
       agentId: "main",
-      // Nothing sent yet, so every snapshot is rendered in full (upstream #206766).
-      sentHistory: [],
     })
   )
     .map((fragment) => fragment.text)
