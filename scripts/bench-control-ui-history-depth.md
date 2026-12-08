@@ -96,9 +96,10 @@ interval, so offscreen virtualization cannot masquerade as missing sessions.
 The retrieved older conversation and the persistent child are opened after timing.
 A timing-only artifact survives a later functional failure; it is not a successful sample. Held-row reveals and
 server reads are reported separately in `clicks`; `fetchClick` identifies the
-first click that requested a page. The retained count is the union of the primary
-and observed sidebar query windows plus visible descriptor-backed rows, not just
-the rendered conversation count.
+first click that requested a page. The retained count is the union of session keys
+in the primary and observed sidebar list-query windows. It excludes descriptor
+caches and does not depend on which rows virtualization currently mounts; it is
+not a heap measurement.
 
 Native pointer-to-visible intervals are browser-local, sampled at an animation
 frame with the resulting row or active transcript present. They are not INP or

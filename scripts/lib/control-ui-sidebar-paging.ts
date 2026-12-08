@@ -188,20 +188,18 @@ function observePages(page: Page) {
   return { requests, pending };
 }
 
-async function retainedRows(page: Page, requests: PagingRpc[]) {
+async function retainedListRows(page: Page, requests: PagingRpc[]) {
   return evaluateControlUiContext(
     page,
     ({ sessions }, queries) => {
-      const keys = new Set(sessions.state.result?.sessions.map((row) => row.key));
+      const windows = new Set([sessions.state.result]);
       for (const query of queries) {
-        for (const row of sessions.listSnapshot(query).result?.sessions ?? []) {
-          keys.add(row.key);
-        }
+        windows.add(sessions.listSnapshot(query).result);
       }
-      for (const row of document.querySelectorAll("openclaw-app-sidebar [data-session-key]")) {
-        const key = row.getAttribute("data-session-key");
-        if (key) {
-          keys.add(key);
+      const keys = new Set<string>();
+      for (const result of windows) {
+        for (const row of result?.sessions ?? []) {
+          keys.add(row.key);
         }
       }
       return keys.size;
@@ -239,6 +237,7 @@ export async function runSidebarPagingSample(params: {
     args: ["--disable-smooth-scrolling"],
   });
   let page: Page | undefined;
+  let observedPages: ReturnType<typeof observePages> | undefined;
   let phase = "browser setup";
   try {
     await browser.context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
@@ -251,6 +250,7 @@ export async function runSidebarPagingSample(params: {
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
     }
     const rpc = observePages(activePage);
+    observedPages = rpc;
     activePage.on(
       "pageerror",
       (error) => void writeFile(path.join(sampleDir, "page-error.txt"), String(error)),
@@ -389,7 +389,7 @@ export async function runSidebarPagingSample(params: {
     };
     const siblings = await siblingRows();
     await settle();
-    const before = await retainedRows(activePage, rpc.requests);
+    const before = await retainedListRows(activePage, rpc.requests);
     const clicks: Array<{
       pointerToVisibleMs: number;
       automationMs: number;
@@ -482,13 +482,13 @@ export async function runSidebarPagingSample(params: {
         pointerToVisibleMs,
         automationMs,
         pages: rpc.requests.slice(requestStart),
-        retained: await retainedRows(activePage, rpc.requests),
+        retained: await retainedListRows(activePage, rpc.requests),
         anchorShiftPx,
       });
       assert.deepEqual(await siblingRows(), siblings, "sibling membership and order");
     }
     assert.equal(await sessionRow(older).count(), 1, "older requested-group session reached");
-    const after = await retainedRows(activePage, rpc.requests);
+    const after = await retainedListRows(activePage, rpc.requests);
     assert.equal(
       await group(section).getByRole("button", { name: "Show more", exact: true }).count(),
       0,
@@ -548,6 +548,8 @@ export async function runSidebarPagingSample(params: {
     }
     const timing = {
       section,
+      rowCountScope:
+        "distinct session keys in the primary and observed sidebar list windows; excludes descriptor caches",
       profiled: params.profile === true,
       entryScripts: await activePage
         .locator("script[src]")
@@ -587,7 +589,7 @@ export async function runSidebarPagingSample(params: {
       ...timing,
       childNavigation: true,
       olderNavigation: true,
-      finalRows: await retainedRows(activePage, rpc.requests),
+      finalRows: await retainedListRows(activePage, rpc.requests),
       allPages: rpc.requests,
     };
     await writeFile(path.join(sampleDir, "sidebar-result.json"), JSON.stringify(result, null, 2));
@@ -597,6 +599,19 @@ export async function runSidebarPagingSample(params: {
       path.join(sampleDir, "failure.txt"),
       `${phase}\n${error instanceof Error ? error.stack : String(error)}`,
     );
+    if (observedPages) {
+      await writeFile(
+        path.join(sampleDir, "paging-requests.json"),
+        JSON.stringify(
+          {
+            requests: observedPages.requests,
+            pending: [...observedPages.pending.keys()],
+          },
+          null,
+          2,
+        ),
+      );
+    }
     if (page) {
       await page
         .screenshot({ path: path.join(sampleDir, "failure.png") })
