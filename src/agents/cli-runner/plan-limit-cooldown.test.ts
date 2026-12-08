@@ -195,6 +195,10 @@ it.each([
       failed("You've hit your Sonnet limit · resets 4pm (UTC)"),
     ],
   },
+  ...["weekly", "Opus", "Fable"].map((label) => ({
+    name: `a subagent's 5-hour refusal before a ${label} notice`,
+    records: [limitEvent(), failed(`You've hit your ${label} limit · resets 4pm (UTC)`)],
+  })),
   {
     name: "a subagent refusal before an unrelated 429",
     records: [
