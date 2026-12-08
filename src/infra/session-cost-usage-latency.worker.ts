@@ -156,7 +156,13 @@ function readP95(
   // Reuse the narrow field object for timestamp, duration, and rewrite checks without returning
   // the decoded event body to SQLite.
   const field = <T>(name: string) =>
-    jsonPathValue<T>(db, sql.ref("candidate_events.payload_fields"), sql.val(`$.${name}`));
+    jsonPathValue<T>(
+      db,
+      /* kysely-allow-raw: fixed literal subquery column holding only the projected scalars. */ sql.ref(
+        "candidate_events.payload_fields",
+      ),
+      sql.val(`$.${name}`),
+    );
   const candidateExpression = expressionBuilder<
     Record<"candidate_events", CandidateLatencyEvent>,
     "candidate_events"

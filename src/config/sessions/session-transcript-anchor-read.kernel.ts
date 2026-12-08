@@ -352,17 +352,23 @@ export function readSessionTranscriptAnchorFactsInDatabase(
                 "seq",
                 jsonPathValue<unknown>(
                   database.db,
-                  sql.ref("tail_fields.payload_fields"),
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
                   sql.val("$.entryId"),
                 ).as("entry_id"),
                 jsonPathValue<unknown>(
                   database.db,
-                  sql.ref("tail_fields.payload_fields"),
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
                   sql.val("$.role"),
                 ).as("role"),
                 jsonPathValue<unknown>(
                   database.db,
-                  sql.ref("tail_fields.payload_fields"),
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
                   sql.val("$.runId"),
                 ).as("run_id"),
               ])
