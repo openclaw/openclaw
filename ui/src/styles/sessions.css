@@ -1054,37 +1054,9 @@ a.session-row__main {
 }
 
 @media (max-width: 640px) {
-  openclaw-sessions-page .hub-page-header .page-subtitle {
-    display: none;
-  }
-
-  openclaw-sessions-page .content-header.hub-page-header--stacked {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "title"
-      "tabs";
-  }
-
+  openclaw-sessions-page .sessions-hub-header .page-subtitle,
   openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
     display: none;
-  }
-
-  openclaw-sessions-page
-    .content-header.hub-page-header--stacked.sessions-hub-header
-    .hub-page-header__tabs {
-    min-width: 0;
-    margin-block-start: 0;
-  }
-
-  openclaw-sessions-page .sessions-hub-header .hub-tabs {
-    gap: 0;
-  }
-
-  openclaw-sessions-page .sessions-hub-header .hub-tab {
-    flex: 1 1 0;
-    justify-content: center;
-    padding: 12px 0 13px;
-    font-size: 15px;
   }
 
   openclaw-sessions-page .session-row input.oc-checkbox.oc-checkbox {

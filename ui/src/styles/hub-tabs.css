@@ -289,29 +289,34 @@
 }
 
 .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs > .hub-tabs {
-  gap: 24px;
-  margin-inline-start: 0;
+  gap: 14px;
+  margin-inline-start: -5px;
   padding-block-end: 0;
   box-shadow: none;
 }
 
 .sessions-hub-header .hub-tab {
   position: relative;
-  padding: 10px 0 11px;
+  padding: 10px 5px 11px;
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
 }
 
-.sessions-hub-header .hub-tab[active],
-.sessions-hub-header .hub-tab[active]:focus-visible {
+.sessions-hub-header .hub-tab[active] {
   box-shadow: none;
+}
+
+.sessions-hub-header .hub-tab:focus-visible {
+  box-shadow: none;
+  outline: var(--control-ui-focus-ring);
+  outline-offset: -4px;
 }
 
 .sessions-hub-header .hub-tab[active]::after {
   content: "";
   position: absolute;
-  inset-inline: 0;
+  inset-inline: 5px;
   inset-block-end: 0;
   height: 2px;
   border-radius: 2px;
@@ -358,6 +363,41 @@
   :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
     .content-header.hub-page-header--stacked.sessions-hub-header {
     padding: 8px 16px 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "tabs"
+      "title"
+      "actions";
+    reading-flow: grid-rows;
+  }
+
+  .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
+    min-width: 0;
+    margin-block-start: 0;
+  }
+
+  .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs > .hub-tabs {
+    gap: 0;
+    margin-inline-start: 0;
+  }
+
+  .sessions-hub-header .hub-tab {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 12px 0 13px;
+    font-size: 15px;
+  }
+
+  .sessions-hub-header .hub-tab[active]::after {
+    inset-inline: 0;
+  }
+
+  :is(openclaw-projects-page, openclaw-worktrees-page) .sessions-hub-header .page-subtitle {
+    margin-block-start: 12px;
+  }
+
+  .sessions-hub-header .hub-page-header__actions:not(:empty) {
+    margin-block-start: 8px;
   }
 
   :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page) .settings-page {
