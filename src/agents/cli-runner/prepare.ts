@@ -96,6 +96,7 @@ import {
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
+import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-system-prompt.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -507,7 +508,15 @@ async function prepareCliRunContextWithinReadFence(
   // A producer-marked turn section (conversation metadata, a returned session result) goes
   // beside this turn; the session's reusable system prompt keeps only the rest.
   const extraPrompt = splitExtraSystemPrompt(params);
-  const persistentExtraSystemPrompt = extraPrompt.persistent?.trim() ?? "";
+  const persistentExtraSystemPrompt =
+    (
+      await withSubagentStandingInstructions(
+        params,
+        sessionAgentId,
+        extraPrompt.persistent,
+        params.sessionEntry?.spawnDepth,
+      )
+    )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const bindingExtraSystemPromptStatic =
     bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;

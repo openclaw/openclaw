@@ -3,7 +3,9 @@ import {
   DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
-import { isCronSessionKey } from "../../../routing/session-key.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isCronSessionKey, isSubagentSessionKey } from "../../../routing/session-key.js";
+import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 /** Model-facing child task, runtime rules, and requester receipt for one resolved spawn. */
 import {
@@ -74,6 +76,42 @@ export function buildSubagentStandingInstructions(params: {
   }
 
   return lines.join("\n");
+}
+
+/** Every runner rebuilds a helper's standing policy from its session on each turn, in place of the spawn turn's copy. */
+export async function withSubagentStandingInstructions(
+  run: { sessionKey?: string; config?: OpenClawConfig; cleanupBundleMcpOnRunEnd?: boolean },
+  agentId: string | undefined,
+  persistent: string | undefined,
+  spawnDepth?: number,
+): Promise<string | undefined> {
+  const sessionKey = run.sessionKey;
+  if (!sessionKey || !isSubagentSessionKey(sessionKey)) {
+    return persistent;
+  }
+  const [{ getSubagentDepthFromSessionStoreInWorker }, { getLatestSubagentRunByChildSessionKey }] =
+    await Promise.all([
+      import("./subagent-depth.js"),
+      import("../registry/subagent-registry-read.js"),
+    ]);
+  const [childDepth, recordedRun] = await Promise.all([
+    spawnDepth ??
+      getSubagentDepthFromSessionStoreInWorker(sessionKey, { cfg: run.config, agentId }),
+    getLatestSubagentRunByChildSessionKey(sessionKey, agentId),
+  ]);
+  // Ordinary launches precede registry registration; their cleanup flag carries
+  // the producer's mode until the retained child record is available.
+  const instructions = buildSubagentStandingInstructions({
+    childDepth,
+    maxSpawnDepth: run.config?.agents?.defaults?.subagents?.maxSpawnDepth,
+    spawnMode:
+      recordedRun?.spawnMode ?? (run.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
+  });
+  const rest =
+    persistent === instructions || persistent?.startsWith(`${instructions}\n\n`)
+      ? persistent.slice(instructions.length).trimStart()
+      : persistent;
+  return joinPresentTextSegments([instructions, rest]);
 }
 
 export function buildSubagentTaskMessage(params: {

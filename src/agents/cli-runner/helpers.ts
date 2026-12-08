@@ -22,6 +22,7 @@ import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.j
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -178,6 +179,8 @@ export async function buildCliAgentSystemPrompt(params: {
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",
+    // Helpers render from their session, as embedded runs do, not from the waking turn's chat.
+    promptMode: isSubagentSessionKey(params.sessionKey) ? "minimal" : undefined,
     nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
       surface: "cli_backend",
     }),
