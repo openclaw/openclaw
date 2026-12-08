@@ -21,10 +21,18 @@ import { sessionDeleteHandlers } from "../../../gateway/server-methods/sessions-
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { registerInternalHook, unregisterInternalHook } from "../../../hooks/internal-hooks.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { CONTINUATION_RESET_HOLD_MAX_MS } from "./subagent-continuation-reset-retention.js";
 import { killSubagentRunAdmin } from "./subagent-control-kill.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import {
+  mutateSubagentRuns,
+  restoreSubagentRunsFromDisk,
+} from "./subagent-registry-persistence.js";
+import {
+  resetSubagentRegistryForTests,
+  resumeSubagentRun,
+} from "./subagent-registry.test-helpers.js";
 import {
   childKey,
   createResetRetentionFixture,
@@ -467,3 +475,66 @@ it("a retained run with suppressed session effects keeps its completion obligati
   expect(subagentRuns.get("elected")?.requesterSettleWake).toBeDefined();
   expect(retentionState("elected")).toBe("adopted");
 });
+
+it.each(["adopted", "aborted", "orphaned"] as const)(
+  "holds a retained child's settle wake across reset and restart until %s resolution",
+  async (outcome) => {
+    const storePath = await writeSession(parentKey, "parent", "before-reset");
+    await addChild("elected", true);
+    const retention = await leavePendingRetention(storePath);
+    await mutateSubagentRuns(["elected"], (rows) => {
+      const draft = structuredClone(rows.get("elected")!);
+      draft.pauseReason = undefined;
+      draft.execution = {
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "error", error: "child ended during reset" },
+        suppressSessionEffects: true,
+      };
+      draft.completion = { required: false, capturedAt: Date.now(), resultText: "child result" };
+      draft.requesterSettleWake = { status: "pending", attemptCount: 0 };
+      return { value: undefined, postimages: new Map([[draft.runId, draft]]) };
+    });
+    const observedRevisions: string[] = [];
+    vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(async () => {
+      observedRevisions.push(readParent(storePath)?.lifecycleRevision ?? "missing");
+      return false;
+    });
+
+    resumeSubagentRun("elected");
+    await fixture.settle();
+    expect(observedRevisions).toEqual([]);
+
+    await resetSubagentRegistryForTests({ persist: false });
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    expect(retentionState("elected")).toBe("pending");
+    resumeSubagentRun("elected");
+    await fixture.settle();
+    expect(observedRevisions).toEqual([]);
+
+    if (outcome === "adopted") {
+      await patchSessionEntryCore({ storePath, sessionKey: parentKey }, (entry) => ({
+        ...entry,
+        lifecycleRevision: retention.successorRevision,
+      }));
+    } else if (outcome === "orphaned") {
+      removeSessionRow(parentKey);
+    }
+    await resolveContinuationResetRetentions({
+      cfg: getRuntimeConfig(),
+      markedBefore: Date.now() + 1,
+    });
+    expect(retentionState("elected")).toBe(outcome);
+    expect(subagentRuns.get("elected")?.requesterSettleWake).toBeDefined();
+    if (outcome === "orphaned") {
+      await fixture.settle();
+      expect(observedRevisions).toEqual([]);
+    } else {
+      await vi.waitFor(() =>
+        expect(observedRevisions).toEqual([
+          outcome === "adopted" ? retention.successorRevision : "before-reset",
+        ]),
+      );
+    }
+  },
+);

@@ -7,6 +7,7 @@ import {
   settleContinuationResetRetentions,
 } from "../../agents/subagents/registry/subagent-continuation-reset-retention.js";
 import { killSubagentRunAdmin } from "../../agents/subagents/registry/subagent-control-kill.js";
+import { resumeSubagentRun } from "../../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { isSessionRecipientAuthorityCurrentInWorker } from "../../config/sessions/session-recipient-authority-current.js";
@@ -172,6 +173,17 @@ export async function resolveContinuationResetRetentions(params: {
     );
   }
   const settled = new Set(await settleContinuationResetRetentions(outcomes));
+  for (const runId of settled) {
+    const outcome = outcomes.get(runId);
+    if (
+      outcome?.state !== "orphaned" &&
+      outcome?.expected.requesterSettleWake &&
+      outcome.expected.execution.status === "terminal"
+    ) {
+      // The committed mark releases this child's blocked requester settle wake.
+      resumeSubagentRun(runId);
+    }
+  }
   const { scheduleSessionDelivery } = await import("../../infra/session-delivery-queue-runtime.js");
   for (const row of heldRows) {
     const runId = row.kind === "systemEvent" ? row.continuationSourceRunId : undefined;

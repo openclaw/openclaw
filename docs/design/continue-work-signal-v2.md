@@ -24,6 +24,10 @@
 
 A reset proves its successor against the session row, as the retention marks do: the commit names the successor revision. After the commit, every head swap (chat `/new` and `/reset`, the Gateway `sessions.reset`, and automatic rollovers that reset) re-arms the kept records from custody alone, with chain state read from and written to the row, the way startup recovery drives them; with continuation disabled the rows stay durable for a re-enable. Nothing the replaced head held in memory (timers, hedge closures, dispatch claims) survives; only the durable election does. The successor gets the same elections the replaced head would have, at their original times, and never more authority: delegate returns and kept `continue_work` wakes stay bound to the recipient-authority epochs captured at election, and a delete, owner change, visibility narrowing or member removal fences each of them through the recipient-authority refusal.
 
+A retained child's requester settle wake waits while its reset-retention mark is pending,
+including after registry restore. Resolving the mark against the session row re-arms
+the blocked wake; only then can it address the proven successor head.
+
 `/continuations` lists a session's live records with their IDs; `/continuations cancel <id...>` (owner only) cancels exactly those records, ends the in-process wake or spawn holding a claim on them, and replies with one receipt line per ID: `cancelled`, `fenced`, `handed-off` (with the admitted child to stop through the subagent controls), `already-ended`, or `not-found`.
 
 **Kept `continue_work` wakes and recipient authority.**

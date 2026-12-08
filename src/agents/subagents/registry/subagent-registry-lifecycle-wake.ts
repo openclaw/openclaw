@@ -259,6 +259,15 @@ export function scheduleRequesterSettleWake(
   }
   const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
   const admittedWake = entry.requesterSettleWake;
+  const resetRetentionPending = () =>
+    (admittedWake?.batchRunIds ?? [entry.runId]).some(
+      (id) => params.runs.get(id)?.continuationResetRetention?.state === "pending",
+    );
+  // A reset still deciding the successor owns this completion obligation. Its resolution
+  // resumes this wake after the retained mark commits.
+  if (resetRetentionPending()) {
+    return;
+  }
   // A committed settlement can remove the wake before its publication is acknowledged.
   const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
   if (scope === undefined) {
@@ -317,6 +326,9 @@ export function scheduleRequesterSettleWake(
   const admittedIdentity = captureRequesterSettleRunIdentity(entry);
   const isSourceCurrent = () => {
     try {
+      if (resetRetentionPending()) {
+        return false;
+      }
       assertSubagentRegistryWriteSourceCurrent(stateContext);
       entry = currentSubagentRunOrObserved(params.runs, entry);
       assertSubagentRegistryWriteOutcomeKnown(
