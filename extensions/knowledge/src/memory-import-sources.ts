@@ -8,8 +8,6 @@ import { Check } from "typebox/value";
 import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
-/** Match the operator's source selection before reading a file or recording its checkpoint.
- * Earlier file-only Scribes carry the string "memory" instead of source selections. */
 export function hasMemorySourceSelection(
   scope: unknown,
 ): scope is { kind: "memory"; sources: string[] } {
@@ -30,7 +28,6 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
   }
 }
 
-/** List the files visible in the importing workspace, including an isolated workspace. */
 export async function listDailyMemoryPaths(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
@@ -67,7 +64,6 @@ cd memory && exec find . -maxdepth 1 -type f -name "*.md" -print0`,
   return names.map((name) => `memory/${name}`).filter((file) => Check(MemoryImportPath, file));
 }
 
-/** The picker already specifies the workspace sources. Page their names before hashing files. */
 export async function selectedMemoryFilePage(
   scope: unknown,
   cursor: string | undefined,
@@ -101,7 +97,6 @@ export async function resolveMemoryImportFile(
 ) {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
-    // The quote stays on stdin. Keep at most its trailing bytes between source lines.
     const result = await tool.sandbox.run({
       argv: [
         "sh",
@@ -177,7 +172,6 @@ sha256sum < "$1"
   return { path: file.path, sha256: hash.digest("hex") };
 }
 
-/** Validate evidence against the selected source before submitting it to the vault writer. */
 export async function verifyMemoryImportSource(
   tool: OpenClawPluginToolContext,
   file: { path: string; sha256?: string },
