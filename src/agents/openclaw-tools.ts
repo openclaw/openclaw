@@ -42,7 +42,6 @@ import {
   resolveOptionalMediaToolFactoryPlan,
 } from "./openclaw-tools.media-factory-plan.js";
 import { resolveWebSearchToolContext } from "./openclaw-tools.model-context.js";
-import { createOpenClawPdfToolForRun } from "./openclaw-tools.pdf-tool.js";
 import type { ListedFactoryOptions, ToolFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareOpenClawTools } from "./openclaw-tools.preparation.js";
 import {
@@ -87,6 +86,7 @@ import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
 import { createMusicGenerateTool } from "./tools/music-generate-tool.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
+import { createPdfTool } from "./tools/pdf-tool.js";
 import { createAvailablePortalTools } from "./tools/portal-tool.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { createScreenTool } from "./tools/screen-tool.js";
@@ -332,11 +332,23 @@ function* createOpenClawToolsSteps(
     ? createMusicGenerateTool(mediaGenerationToolOptions, prepared.mediaTools ? true : undefined)
     : null;
   options?.recordToolPrepStage?.("openclaw-tools:music-generate-tool");
-  const pdfTool = createOpenClawPdfToolForRun(options, optionalMediaTools.pdf, {
-    agentId: sessionAgentId,
-    workspaceDir,
-    sandbox,
-  });
+  const pdfTool =
+    optionalMediaTools.pdf && options?.agentDir?.trim()
+      ? createPdfTool({
+          ...options,
+          agentId: sessionAgentId,
+          workspaceDir,
+          sandbox,
+          activeModel:
+            options?.modelProvider && options.modelId
+              ? {
+                  provider: options.modelProvider,
+                  model: options.modelId,
+                  supportsImages: options.modelHasVision === true,
+                }
+              : undefined,
+        })
+      : null;
   options?.recordToolPrepStage?.("openclaw-tools:pdf-tool");
   const searchContext = resolveWebSearchToolContext(resolvedConfig ?? {}, sessionAgentId, options);
   let webSearchTool = createWebSearchTool({
