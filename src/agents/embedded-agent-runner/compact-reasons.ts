@@ -1,8 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isSummaryProviderError } from "../../../packages/agent-core/src/harness/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
-import type { CompactionSafeguardCancellation } from "../agent-hooks/compaction-safeguard-runtime.js";
 import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
@@ -16,7 +14,10 @@ const COMPACTION_PROVIDER_5XX = new Set([500, 502, 503, 504]);
 const COMPACTION_TEXT_REASONS: ReadonlyArray<
   readonly [reason: CompactionReasonCode, fragments: readonly string[], match?: "all"]
 > = [
-  ["unshrinkable_request", ["estimated foreground request budget still exceeds"]],
+  [
+    "unshrinkable_request",
+    ["estimated foreground request budget still exceeds", "no complete recent message fits beside"],
+  ],
   ["no_compactable_entries", ["nothing to compact", "no real conversation messages"]],
   // Surfaced when DEFAULT_PROVIDER/DEFAULT_MODEL fallback hits an unsupported
   // model, e.g. volitional compaction without provider/model passed.
@@ -27,7 +28,6 @@ const COMPACTION_TEXT_REASONS: ReadonlyArray<
   ["deferred_background", ["deferred to background"]],
   ["live_context_still_exceeds_target", ["still exceeds target"]],
   ["transcript_persistence_failed", ["session transcript", "not persisted"], "all"],
-  ["guard_blocked", ["guard"]],
   ["summary_failed", ["summary"]],
   ["timeout", ["timed out", "timeout"]],
 ];
@@ -84,31 +84,15 @@ export function buildCompactionFailureResult(
   return { ok: false, compacted: false, reason, ...(failure ? { failure } : {}) };
 }
 
-function isGenericCompactionCancelledReason(reason: string): boolean {
-  const normalized = normalizeLowercaseStringOrEmpty(reason);
-  return normalized === "compaction cancelled" || normalized === "error: compaction cancelled";
-}
-
 /** Preserve terminal failures; otherwise project display text and failure provenance together. */
-export function resolveCompactionFailure(params: {
+export function resolveCompactionFailure(params: { error: unknown; abortSignal?: AbortSignal }): {
+  reason: string;
   error: unknown;
-  safeguardCancellation?: CompactionSafeguardCancellation | null;
-  abortSignal?: AbortSignal;
-}): { reason: string; error: unknown } {
+} {
   if (hasModelFallbackStop(params.error)) {
     throw params.error;
   }
-  const reason = formatErrorMessage(params.error);
-  // AgentSessionCompaction wraps hook cancellation in a plain Error("Compaction cancelled").
-  // Only that wrapper yields to safeguard provenance; genuine errors and caller aborts win.
-  const cancellation =
-    !params.abortSignal?.aborted &&
-    params.error instanceof Error &&
-    params.error.name === "Error" &&
-    isGenericCompactionCancelledReason(reason)
-      ? params.safeguardCancellation
-      : undefined;
-  return { reason: cancellation?.reason ?? reason, error: cancellation?.error ?? params.error };
+  return { reason: formatErrorMessage(params.error), error: params.error };
 }
 
 function findSummaryProviderError(error: unknown) {
@@ -167,7 +151,8 @@ export function isSummaryTimeoutFailure(params: {
   return status === 408 || status === 504;
 }
 
-export function classifyCompactionReason(reason?: string): CompactionReasonCode {
+/** `status` is the provider HTTP status kept on the failure; the reason text only wraps it. */
+export function classifyCompactionReason(reason?: string, status?: number): CompactionReasonCode {
   const text = normalizeLowercaseStringOrEmpty(reason);
   if (!text) {
     return "unknown";
@@ -178,20 +163,21 @@ export function classifyCompactionReason(reason?: string): CompactionReasonCode 
   ) {
     return "auth_failed";
   }
+  const providerStatus =
+    status ?? extractFailoverHttpStatus(reason, { includeLabeledStatus: true });
+  let providerClass: CompactionReasonCode | undefined;
+  if (providerStatus !== undefined && COMPACTION_PROVIDER_4XX.has(providerStatus)) {
+    providerClass = "provider_error_4xx";
+  } else if (providerStatus !== undefined && COMPACTION_PROVIDER_5XX.has(providerStatus)) {
+    providerClass = "provider_error_5xx";
+  }
   for (const [classification, fragments, match] of COMPACTION_TEXT_REASONS) {
     const includes = (fragment: string) => text.includes(fragment);
     if (match === "all" ? fragments.every(includes) : fragments.some(includes)) {
       return classification;
     }
   }
-  const status = extractFailoverHttpStatus(reason, { includeLabeledStatus: true });
-  if (status !== undefined && COMPACTION_PROVIDER_4XX.has(status)) {
-    return "provider_error_4xx";
-  }
-  if (status !== undefined && COMPACTION_PROVIDER_5XX.has(status)) {
-    return "provider_error_5xx";
-  }
-  return "unknown";
+  return providerClass ?? "unknown";
 }
 
 export function isBenignCompactionSkipReason(reason?: string): boolean {

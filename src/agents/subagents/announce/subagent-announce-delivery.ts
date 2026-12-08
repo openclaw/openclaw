@@ -19,6 +19,10 @@ import {
   isAgentMediatedCompletionSourceTool,
   type InputProvenance,
 } from "../../../sessions/input-provenance.js";
+import {
+  hasNetworkChildResult,
+  markNetworkChildResult,
+} from "../../../sessions/session-controller.child-result.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -263,8 +267,11 @@ async function deliverSubagentAnnouncementBound(
       sourceTool: sourceTool ?? "subagent_announce",
     };
     // The recorder guards the exact requester session the completion steers into.
-    createCompletionUserTurnTranscriptRecorder = (sessionId) =>
-      createUserTurnTranscriptRecorder({
+    createCompletionUserTurnTranscriptRecorder = (sessionId) => {
+      const receivingOperation = hasNetworkChildResult(params.controllerInput)
+        ? params.controllerInput?.mailbox.owner.active
+        : undefined;
+      return createUserTurnTranscriptRecorder({
         input: {
           text: transcriptMessage,
           subagentCompletions: params.subagentCompletions,
@@ -289,8 +296,12 @@ async function deliverSubagentAnnouncementBound(
             config: loaded.cfg,
           };
         },
+        onMessagePersisted: receivingOperation
+          ? () => markNetworkChildResult(receivingOperation)
+          : undefined,
         errorContext: "active requester completion transcript",
       });
+    };
   }
   if (sourceOwnerChanged()) {
     return { delivered: false, path: "none", reason: "source_owner_changed" };

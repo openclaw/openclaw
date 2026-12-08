@@ -37,8 +37,8 @@ function isNonZeroHex(value: string): boolean {
   return !/^0+$/.test(value);
 }
 
-function randomNonZeroHex(bytes: number): string {
-  let value = randomBytes(bytes).toString("hex");
+function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("hex")): string {
+  let value = initial;
   while (!isNonZeroHex(value)) {
     value = randomBytes(bytes).toString("hex");
   }
@@ -166,12 +166,13 @@ export function createDiagnosticTraceContext(
   input: DiagnosticTraceContextInput = {},
 ): DiagnosticTraceContext {
   const parsed = parseDiagnosticTraceparent(input.traceparent);
-  const traceId =
-    normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ??
-    parsed?.traceId ??
-    randomNonZeroHex(16);
   const explicitSpanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId);
-  const spanId = explicitSpanId ?? parsed?.spanId ?? randomNonZeroHex(8);
+  let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
+  let spanId = explicitSpanId ?? parsed?.spanId;
+  // A fresh root draws both independent IDs at once. Each must still reject its own all-zero value.
+  const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
+  traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
+  spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
   const parentSpanId = normalizeTraceField(input.parentSpanId, isValidDiagnosticSpanId);
   const spanIdSource =
     input.spanIdSource === "remote" || (!explicitSpanId && parsed?.spanId) ? "remote" : undefined;

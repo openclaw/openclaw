@@ -530,7 +530,7 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockImplementationOnce(() => {
       const source = rpcSourceTesting.get(runId);
       if (source) {
-        requestRpcSourceCancellation(source);
+        requestRpcSourceCancellation(source, undefined);
       }
       return Promise.reject(abortError);
     });
@@ -1704,4 +1704,3 @@ describe("gateway agent handler", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

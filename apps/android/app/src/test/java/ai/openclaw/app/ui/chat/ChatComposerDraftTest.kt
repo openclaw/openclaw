@@ -8,6 +8,7 @@ import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
@@ -105,16 +106,31 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun lateForkPreservesTheEntireDraftAlreadyStartedInTheChild() {
+    val child = ChatComposerOwner("gateway", "main", "child")
+    val image = PendingAttachment("mine", "mine.jpg", "image/jpeg", "YQ==")
+    for (textOnly in listOf(true, false)) {
+      val state = ChatComposerStateStore()
+      if (textOnly) state.textDrafts[child] = "new caption" else state.addAttachments(child, listOf(image))
+      state.seedForkDraft(child, "forked prompt", emptyList())
+      assertEquals(if (textOnly) "new caption" else "", state.textDrafts[child])
+      assertEquals(if (textOnly) emptyList() else listOf(image), state.attachments.value[child].orEmpty())
+    }
+  }
+
+  @Test
   fun restoredAttachmentsReplaceTheCurrentComposerSet() {
     val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
     val state = ChatComposerStateStore()
     val existing = PendingAttachment("existing", "existing.jpg", "image/jpeg", "YQ==")
-    val restored = PendingAttachment("restored", "image-1", "image/png", "Yg==")
+    val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.replaceAttachments(owner, listOf(restored))
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("image/png", "Yg==")))
 
-    assertEquals(listOf(restored), state.attachments.value[owner])
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("image/png", restored.mimeType)
+    assertEquals("Yg==", restored.base64)
   }
 
   @Test
@@ -577,28 +593,24 @@ class ChatComposerDraftTest {
   @Test
   fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
     val owner = ChatComposerOwner("gateway", "main", "first")
-    val store = ChatComposerTextDraftStore()
-    store[owner] = "before"
-    val draft = ChatDraft(text = "rewound text", placement = ChatDraftPlacement.Replace, expectedInput = store.captureForRestore(owner))
-
-    store[owner.copy(sessionKey = "second")] = "another draft"
-    store[owner] = "before"
-    assertEquals("rewound text", mergeChatDraft(draft, store[owner]))
-    store[owner] = "typed while waiting"
-    assertNull(mergeChatDraft(draft, store[owner]))
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner] = "typed while waiting"
+    state.restoreSessionEditor(guard, "rewound text", emptyList())
+    assertEquals("typed while waiting", state.textDrafts[owner])
   }
 
   @Test
   fun rewindReplacementCanIntentionallyClearTheComposer() {
-    val draft =
-      ChatDraft(
-        text = "",
-        placement = ChatDraftPlacement.Replace,
-        expectedInput = ChatDraftTextGuard("before"),
-        acceptsEmptyText = true,
-      )
-
-    assertEquals("", mergeChatDraft(draft, "before"))
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner.copy(sessionKey = "second")] = "another draft"
+    state.textDrafts[owner] = "before"
+    state.restoreSessionEditor(guard, null, emptyList())
+    assertEquals("", state.textDrafts[owner])
   }
 
   @Test

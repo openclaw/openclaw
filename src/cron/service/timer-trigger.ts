@@ -24,7 +24,7 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
+/** Default max retries for cron jobs on transient errors. */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -62,9 +62,9 @@ export function applyTriggerRunResult(
     errorClassification?: CronRunErrorClassification;
     interruptedByRestart?: boolean;
   },
-  opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
+  opts: { ownsOnceDisarm: boolean; triggerOwnership: "current" | "stale" },
 ): void {
-  if (!result.triggerEval || opts?.triggerOwnership === "stale") {
+  if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
   // Ordinary failed payloads re-detect the event from the old state. This native
@@ -83,7 +83,7 @@ export function applyTriggerRunResult(
       ? result.triggerEval
       : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
+  if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }

@@ -336,9 +336,10 @@ it.each(["captured", "unavailable"] as const)(
             : { kind: "unavailable" },
       });
       if (sourceKind === "unavailable") {
-        await expect(preparation.then((result) => result?.release())).rejects.toThrow(
-          "cannot be recovered",
-        );
+        await expect(preparation.then((result) => result?.release())).rejects.toMatchObject({
+          name: "OperatorRefusalError",
+          refusal: "requester-source-unavailable",
+        });
         return;
       }
       const restored = (await preparation)!;

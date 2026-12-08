@@ -32,7 +32,11 @@ import { restoreSnapshotSession } from "./sidebar-snapshot-model.ts";
 import { installTitleTooltips } from "./tooltip-title.ts";
 import { dispatchMousePointer, settleTooltip } from "./tooltip.test-support.ts";
 
-async function fixture(properties: Partial<Sidebar> = {}, agents?: typeof TWO_AGENTS) {
+async function fixture(
+  properties: Partial<Sidebar> = {},
+  agents?: typeof TWO_AGENTS,
+  kind: GatewaySessionRow["kind"] = "direct",
+) {
   const gateway = createGatewayHarness({} as GatewayBrowserClient);
   gateway.publish({ selfUser: { id: "self", name: "Self" } });
   const sessions = createSessionsHarness("main", [
@@ -46,6 +50,9 @@ async function fixture(properties: Partial<Sidebar> = {}, agents?: typeof TWO_AG
     { type: "human", id: "other", label: "Other" },
   ];
   for (const row of result.sessions) {
+    if (row.key === "agent:main:mine") {
+      row.kind = kind;
+    }
     row.owner = {
       actor: { type: "human", id: row.key.endsWith(":mine") ? "self" : "other" },
     };
@@ -90,6 +97,13 @@ function tooltip() {
   return document.body.querySelector<HTMLElementTagNameMap["openclaw-tooltip"]>(
     ":scope > openclaw-tooltip",
   )!;
+}
+/** Rail pins and the Pages control in drawn order. */
+function railOrder(sidebar: Sidebar) {
+  return Array.from(
+    sidebar.querySelectorAll<HTMLElement>(".sidebar-rail__pin, .sidebar-rail [data-rail-more]"),
+    (element) => element.dataset.sidebarEntry ?? "more",
+  );
 }
 async function openAgentMenu(sidebar: Sidebar) {
   await click(sidebar, ".sidebar-agent-card__main");
@@ -362,6 +376,169 @@ describe("personal navigation rail", () => {
     await sidebar.updateComplete;
     await removePin(sidebar);
     expect(sidebar.sidebarEntries).toEqual(retained);
+  });
+
+  const notesPortal = {
+    id: "p8080",
+    title: "Notes app",
+    port: 8080,
+    listenPort: 41_000,
+    publicUrl: "http://127.0.0.1:41000/",
+    permanent: { name: "notes" },
+    createdAtMs: 1,
+  };
+
+  it.each([false, true])(
+    "opens a pinned portal expanded, marks it current, and unpins it like any rail pin (mobile: %s)",
+    async (mobile) => {
+      mockMobile((query) => query.includes("max-width") && mobile);
+      const originalLocation = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", originalLocation));
+      const { sidebar, gateway } = await fixture({
+        sidebarEntries: ["route:cron", "portal:notes"],
+      });
+      const navigate = vi.fn();
+      sidebar.onNavigate = navigate;
+      // Portal links load lazily, off the boot path; their directory then follows portal events.
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(rail(sidebar, "portal:notes")?.querySelector("a")).not.toBeNull(),
+      );
+      gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+      await sidebar.updateComplete;
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").textContent).toContain("Notes app"),
+      );
+      expect(link(sidebar, "portal:notes").getAttribute("href")).toBe(
+        "/portals?portal=notes&view=expanded",
+      );
+      // A portal pin sits with the page pins, before the Pages ("more") control.
+      expect(railOrder(sidebar)).toEqual(["route:cron", "portal:notes", "more"]);
+      link(sidebar, "portal:notes").click();
+      expect(navigate).toHaveBeenCalledWith("portals", { search: "?portal=notes&view=expanded" });
+      window.history.replaceState(null, "", "/portals?portal=notes&view=expanded");
+      await update(sidebar, { activeRouteId: "portals" });
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").getAttribute("aria-current")).toBe("page"),
+      );
+      expect(sidebar.querySelector("[data-rail-more]")?.getAttribute("aria-pressed")).not.toBe(
+        "true",
+      );
+      await sidebar.sidebarMenus.preloadMenuRenderer();
+      rail(sidebar, "portal:notes")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await sidebar.updateComplete;
+      await removePin(sidebar);
+      expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
+      expect(rail(sidebar, "portal:notes")).toBeNull();
+    },
+  );
+
+  it("orders portal pins among page pins by menu and drag, keeps the order, and re-pins at the end", async () => {
+    const { sidebar, gateway } = await fixture({
+      sidebarEntries: ["route:cron", "route:plugins", "route:usage", "portal:notes"],
+    });
+    await vi.dynamicImportSettled();
+    gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "route:plugins",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+    // The pin menu's Move up moves it between two built-in pins, like any page pin.
+    await sidebar.sidebarMenus.preloadMenuRenderer();
+    for (let step = 0; step < 2; step += 1) {
+      rail(sidebar, "portal:notes")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await sidebar.updateComplete;
+      await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
+    }
+    expect(sidebar.sidebarEntries).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+    ]);
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+      "more",
+    ]);
+    // A built-in pin dragged past the portal pin lands after it.
+    const transfer = createDataTransferStub();
+    drag(link(sidebar, "route:cron"), "dragstart", transfer);
+    const target = rail(sidebar, "route:plugins")!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 40, 40));
+    drag(target, "dragover", transfer, 30);
+    drag(target, "drop", transfer, 30);
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+    ]);
+    // The order is the saved preference: a fresh rail draws the same order.
+    const reloaded = await fixture({ sidebarEntries: [...sidebar.sidebarEntries] });
+    expect(railOrder(reloaded.sidebar)).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "more",
+    ]);
+    // Unpinned and pinned again from More, it goes where a new page pin goes: last before "more".
+    rail(sidebar, "portal:notes")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    await sidebar.updateComplete;
+    await removePin(sidebar);
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(
+        sidebar.querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]'),
+      ).not.toBeNull(),
+    );
+    sidebar
+      .querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]')!
+      .parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!
+      .click();
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+  });
+
+  it("keeps a pin whose portal is closed and pins open portals from More", async () => {
+    const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
+    // A closed portal's pin stays reachable for unpinning and names its key.
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(link(sidebar, "portal:gone").textContent).toContain("gone"));
+    gateway.publishEvent("portal.changed", {
+      portals: [{ ...notesPortal, id: "p3000", title: "Scratch app", permanent: undefined }],
+    });
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    const row = () => dom.query('.sidebar-pages-menu [data-sidebar-entry="portal:p3000"]');
+    await waitForSolid(() => expect(row()?.textContent).toContain("Scratch app"));
+    row()!.parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!.click();
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual(["portal:gone", "portal:p3000"]);
+    expect(
+      row()!.parentElement!.querySelector(".sidebar-pages__pin")?.getAttribute("aria-label"),
+    ).toBe("Unpin");
   });
 
   it("retires pending pin hints while a context menu owns keyboard focus", async () => {
@@ -722,6 +899,91 @@ describe("personal navigation rail", () => {
     await settleLitElement(sidebar);
     expect(link(sidebar, `session-rail:${key}`).getAttribute("aria-label")).toBe("Current title");
   });
+
+  it("keeps the personal pin until a group drop is confirmed, including after a rejected move", async () => {
+    const key = "agent:main:mine";
+    const pin = `session:${key}`;
+    const shortcut = `session-rail:${key}`;
+    const { sidebar, sessions, publish, dom } = await fixture({ sidebarEntries: [pin, shortcut] });
+    publish({ category: "Research" }, "agent:main:other");
+    await sidebar.updateComplete;
+    const target = dom.query('[data-session-section="category:Research"]')!;
+    const assignCategory = vi.spyOn(sidebar.sessionOrganizer, "assignSessionCategory");
+    const drop = () => {
+      const source = dom.query(`[data-session-section="pinned"] [data-session-key="${key}"]`)!;
+      const transfer = createDataTransferStub();
+      drag(source, "dragstart", transfer);
+      drag(target, "dragover", transfer);
+      drag(target, "drop", transfer);
+      // DOM dispatch discards the category assignment promise.
+      return assignCategory.mock.results.findLast((result) => result.type === "return")!.value;
+    };
+    const patch = vi.spyOn(sessions.sessions, "patch");
+    patch.mockRejectedValueOnce(new Error("Move rejected"));
+    await drop();
+    expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected");
+    expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
+    const receipt = {
+      ok: true as const,
+      key,
+      path: "",
+      entry: { sessionId: `session:${key}`, category: "Research" },
+    };
+    const requested = createDeferred();
+    const confirmation = createDeferred();
+    patch.mockImplementationOnce(async (_key, _patch, options) => {
+      requested.resolve();
+      await confirmation.promise;
+      publish({ category: "Research" }, key);
+      options?.onConfirmed?.(receipt);
+      return receipt;
+    });
+    const move = drop();
+    await requested.promise;
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch.mock.lastCall?.[1]).toEqual({ category: "Research" });
+    expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
+    confirmation.resolve();
+    await move;
+    expect(sidebar.sidebarEntries).toEqual([shortcut]);
+    await sidebar.updateComplete;
+    expect(target.querySelector(`[data-session-key="${key}"]`)).not.toBeNull();
+  });
+
+  it.each([
+    ["ungrouped", false],
+    ["ungrouped", true],
+    ["groups", false],
+    ["groups", true],
+  ] as const)(
+    "unpins back into the current %s section without a shared write (read-only: %s)",
+    async (section, readOnly) => {
+      const key = "agent:main:mine";
+      const { sidebar, sessions, gateway, dom } = await fixture(
+        { sidebarEntries: [`session:${key}`] },
+        undefined,
+        section === "groups" ? "group" : "direct",
+      );
+      if (section === "groups") {
+        sidebar.setSessionsEmptyGroupsMode("never");
+      }
+      if (readOnly) {
+        gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
+      }
+      await sidebar.updateComplete;
+      const transfer = createDataTransferStub();
+      const target = dom.query(`[data-session-section="${section}"]`)!;
+      expect(target).not.toBeNull();
+      const row = `[data-session-key="${key}"]`;
+      drag(dom.query(`[data-session-section="pinned"] ${row}`)!, "dragstart", transfer);
+      expect(drag(target, "dragover", transfer).defaultPrevented).toBe(true);
+      drag(target, "drop", transfer);
+      await vi.waitFor(() => expect(sidebar.sidebarEntries).toEqual([]));
+      await sidebar.updateComplete;
+      expect(target.querySelector(row)).not.toBeNull();
+      expect(sessions.patch).not.toHaveBeenCalled();
+    },
+  );
 
   it("reorders a descriptor-only personal pin without requiring a loaded roster row", async () => {
     const { sidebar, gateway, sessions, result, key, pending, read, dom } =

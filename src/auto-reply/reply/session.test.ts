@@ -3,6 +3,8 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -426,6 +428,34 @@ describe("initSessionState guarded initialization", () => {
   });
 });
 
+describe("initSessionState runtime policy key", () => {
+  it.each([
+    {
+      name: "a channel DM in the shared main session",
+      ctx: { OriginatingChannel: "whatsapp", ChatType: "direct", SenderId: "+15550002" },
+      expected: "agent:main:whatsapp:default:direct:+15550002",
+    },
+    {
+      name: "a local main-session turn",
+      ctx: { Provider: "webchat", ChatType: "direct", SenderId: "operator" },
+      expected: "agent:main:main",
+    },
+  ] as const)("fixes the policy key once for $name", async ({ ctx, expected }) => {
+    const root = await makeCaseDir("openclaw-runtime-policy-key-");
+    const cfg = {
+      agents: { defaults: { sandbox: { mode: "non-main" } } },
+      session: { store: path.join(root, "sessions.json") },
+    } as OpenClawConfig;
+    const result = await initSessionState({
+      ctx: { Body: "hello", SessionKey: "agent:main:main", ...ctx },
+      cfg,
+    });
+
+    expect(result.sessionKey).toBe("agent:main:main");
+    expect(result.runtimePolicySessionKey).toBe(expected);
+  });
+});
+
 describe("initSessionState thread forking", () => {
   it("forks a new SQLite session from the parent session with native consent preseeded", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -815,6 +845,7 @@ describe("initSessionState RawBody", () => {
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
+        previousSessionId: "earlier-transcript",
         thinkingLevel: "medium",
         verboseLevel: "on",
         traceLevel: "high",
@@ -1032,6 +1063,35 @@ describe("initSessionState RawBody", () => {
       errorMessage: "placement identity changed",
     });
     expect(placement.workspace).toEqual({ kind: "local", path: worktree.repoRoot });
+  });
+
+  it("creates a sandbox-required channel session without adopting an unsandboxed row", async () => {
+    const root = await makeCaseDir("openclaw-required-channel-session-");
+    const storePath = path.join(root, "sessions.json");
+    const sessionKey = "agent:main:discord:channel:required-fresh";
+    const existingKey = "agent:main:discord:channel:existing-open";
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "required-channel-person",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: ["main"] },
+    });
+    await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, async () => {
+      const cfg: OpenClawConfig = { session: { store: storePath } };
+      const ctx = { RawBody: "hello", ChatType: "direct", SessionKey: sessionKey };
+      const created = await initSessionState({ ctx, cfg, operatorAuthority });
+      expect(created.sessionEntry.sandbox).toBe("required");
+      expect(loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" })?.sandbox).toBe(
+        "required",
+      );
+      await initSessionState({ ctx: { ...ctx, SessionKey: existingKey }, cfg });
+      await expect(
+        initSessionState({ ctx: { ...ctx, SessionKey: existingKey }, cfg, operatorAuthority }),
+      ).rejects.toThrow("requires a sandboxed session");
+      expect(
+        loadSessionEntry({ storePath, sessionKey: existingKey, readConsistency: "latest" })
+          ?.sandbox,
+      ).toBeUndefined();
+    });
   });
 
   it.each(["required"] as const)(
@@ -2728,4 +2788,3 @@ describe("initSessionState internal channel routing preservation", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

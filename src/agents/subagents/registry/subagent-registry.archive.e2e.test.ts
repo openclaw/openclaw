@@ -79,9 +79,11 @@ vi.mock("../../../infra/agent-events.js", () => ({
   onAgentEvent: vi.fn((_handler: unknown) => noop),
   registerAgentEventLifecycleRotationHandler: vi.fn(),
 }));
+// mock-isolation: archive flows must not see live run contexts from other tests.
 vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: vi.fn(() => undefined),
   hasLiveAgentRunContext: vi.fn(() => false),
+  getAgentRunLifecycleGeneration: vi.fn(() => "test-lifecycle"),
 }));
 
 vi.mock("../../../config/config.js", { spy: true });

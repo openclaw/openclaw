@@ -229,6 +229,7 @@ export async function clearSessionResetRuntimeState(
   }
   const cleared = clearSessionQueues(
     ownedKeys,
+    opts.reason === "delete" ? "delete" : "reset",
     opts.controllerTarget,
     undefined,
     opts.assertCurrent,

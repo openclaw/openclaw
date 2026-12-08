@@ -15,9 +15,11 @@ import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as hostIoPressure from "../infra/host-io-pressure.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -430,6 +432,24 @@ it.each(["stop", "configuration"])("withdraws refill authority on %s", async (ch
   expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("refill failed"));
 });
 
+it("only wakes for automatic archives routed to this runtime's store", async () => {
+  const store = path.resolve("configured-session-store.sqlite");
+  await using fixture = maintenanceFixture({ session: { store } });
+  const gc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());
+  fixture.start();
+  await fixture.run();
+  await fixture.run();
+  await emitMaintenanceWorktreeArchive(resolveStateDir(), {
+    agentId: "main",
+    databasePath: path.resolve("unconfigured-session-store.sqlite"),
+  });
+  await fixture.run();
+  expect(gc).toHaveBeenCalledOnce();
+  await emitMaintenanceWorktreeArchive(resolveStateDir(), { agentId: "main", databasePath: store });
+  await fixture.run();
+  expect(gc).toHaveBeenCalledTimes(2);
+});
+
 it("includes archives during scratch cleanup without repeating the upcoming GC census", async () => {
   await using fixture = maintenanceFixture();
   const entered = createDeferred();
@@ -759,7 +779,7 @@ it.each<[string, OpenClawConfig, boolean?, boolean?]>([
     const { onComplete } = fixture;
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(config);
-    const { owner, receipt, running, guard, release } = await fixture.runHeld(true, {
+    const { owner, receipt, running, guard, release, gc } = await fixture.runHeld(false, {
       getRuntimeConfig: () => getRuntimeConfigSnapshot()!,
     });
     setRuntimeConfigSnapshot(inPlace ? Object.assign(config, change) : { ...config, ...change });
@@ -771,11 +791,20 @@ it.each<[string, OpenClawConfig, boolean?, boolean?]>([
     }
     release.resolve(completedResult());
     await running;
-    expect(owner.request({ jobId: receipt.jobId })).toMatchObject(
-      cancels
-        ? { state: "failed", error: expect.stringContaining("configuration changed") }
-        : { state: "completed", error: null },
-    );
-    expect(onComplete).toHaveBeenCalledTimes(cancels ? 0 : 1);
+    if (cancels) {
+      expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("configuration changed"),
+      );
+      expect(onComplete).not.toHaveBeenCalled();
+    } else {
+      expect(owner.request({ jobId: receipt.jobId })).toMatchObject({
+        state: "completed",
+        error: null,
+      });
+    }
+    await fixture.run();
+    await fixture.run();
+    expect(gc).toHaveBeenCalledTimes(cancels ? 2 : 1);
+    expect(onComplete).toHaveBeenCalledOnce();
   },
 );

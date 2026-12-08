@@ -48,9 +48,17 @@ which can be started again.
   and lessons from sessions belonging to the agent running the scribe.
   This applies even when session tools normally allow cross-agent reads.
   Ongoing runs check for newly finished
-  sessions daily at 4:00 AM in your time zone. Sessions already
-  learned from are skipped. Defaults are active sessions from the last 30
-  days.
+  sessions daily at 4:00 AM in your time zone. Sessions already learned from
+  are skipped. If a listed session disappears before its history can be read,
+  the scribe skips it without advancing its checkpoint and continues with the
+  remaining sessions. Each readable window publishes its lessons and checkpoint
+  together. The checkpoint records the last message read and the activity time
+  from the session list. An unchanged listing is already covered. Replaying a
+  published window returns its original receipt and adds zero claims. When only
+  the activity time changes, a reread refreshes that time on the checkpoint.
+  Existing Markdown checkpoints retain their cursor, and incremental reads stop
+  at the last learned message. Defaults
+  are active sessions from the last 30 days.
 - **Learn from Granola** turns each Granola meeting into a meeting page, updates
   the people, companies, and projects it discusses, and saves its decisions and
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
@@ -73,7 +81,9 @@ which can be started again.
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also
-  start it again with the same files selected. Your original Memory files stay intact.
+  start it again with the same files selected. In an OpenClaw model session, the
+  reply reports what this run checked and processed, not earlier import counts.
+  Your original Memory files stay intact.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects

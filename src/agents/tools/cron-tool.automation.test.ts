@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   claimAgentRunContext,
@@ -8,6 +9,12 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "../tool-search.js";
 import {
   callGatewayMock,
   createTestCronTool,
@@ -23,7 +30,7 @@ let ownedClaim: string | undefined;
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
-function createInvocation(nextCheckEnabled = false) {
+function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () => number) {
   const invocation: Invocation = { nextCheckEnabled, assertCurrent: () => {} };
   ownedClaim = claimAgentRunContext(
     runId,
@@ -37,6 +44,7 @@ function createInvocation(nextCheckEnabled = false) {
     invocation,
     tool: createTestCronTool({
       runId,
+      getToolResultMaxBytes,
       selfRemoveOnlyJobId: jobId,
       agentSessionKey: sessionKey,
     }),
@@ -197,6 +205,161 @@ describe("automation invocation tools", () => {
       expect(callGatewayMock).not.toHaveBeenCalled();
     },
   );
+
+  it("reads every character of a large checkpoint at one revision through the bounded tool response", async () => {
+    const { tool } = createInvocation();
+    const content = JSON.stringify({ items: '"🐾\u0000界'.repeat(8000), hold: true });
+    const snapshot = {
+      scratch: { content, revision: 3, updatedAtMs: 1 },
+      currentRevision: 3,
+      maxBytes: 262144,
+    };
+    callGatewayMock.mockResolvedValue(snapshot);
+    const { boundToolResult } = await import("../embedded-agent-runner/tool-result-bound.js");
+    async function readPage(offset?: number) {
+      const result = await tool.execute("read", {
+        action: "scratch_get",
+        ...(offset === undefined ? {} : { offset, expectedRevision: 3 }),
+      });
+      const bounded = await boundToolResult(result, undefined, false);
+      const [block] = bounded.content;
+      if (block?.type !== "text") {
+        throw new Error("Expected a scratch page");
+      }
+      return JSON.parse(block.text) as {
+        scratch: { content: string };
+        nextOffset: number | null;
+        currentRevision: number;
+      };
+    }
+    let page = await readPage();
+    let received = page.scratch.content;
+    while (page.nextOffset !== null) {
+      expect(page.nextOffset).toBe(received.length);
+      expect(page.currentRevision).toBe(3);
+      page = await readPage(page.nextOffset);
+      expect(page.scratch.content.length).toBeGreaterThan(0);
+      received += page.scratch.content;
+    }
+    expect(received === content).toBe(true);
+    callGatewayMock.mockResolvedValue({ ...snapshot, currentRevision: 4 });
+    await expect(readPage(100)).rejects.toThrow(/discard earlier pages/i);
+  });
+
+  it("keeps a fitting checkpoint whole and fits every continuation to the active reader", async () => {
+    let maxBytes = 16_000;
+    const { tool } = createInvocation(false, () => maxBytes);
+    const content = "x".repeat(12000);
+    const snapshot = {
+      scratch: { content, revision: 1, updatedAtMs: 1 },
+      currentRevision: 1,
+      maxBytes: 262144,
+    };
+    callGatewayMock.mockResolvedValue(snapshot);
+    const read = async (params: Record<string, unknown>) => {
+      const result = await tool.execute("read", { action: "scratch_get", ...params });
+      const block = result.content[0];
+      if (block?.type !== "text") {
+        throw new Error("Expected scratch text");
+      }
+      expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(maxBytes);
+      return JSON.parse(block.text) as {
+        scratch: { content: string };
+        totalChars: number;
+        nextRead?: { offset: number; expectedRevision: number };
+      };
+    };
+    const whole = await read({});
+    expect(whole.nextRead).toBeUndefined();
+    expect(whole.scratch.content).toBe(content);
+    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
+    maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
+    expect(await read({})).toMatchObject({
+      totalChars: content.length,
+      nextRead: { expectedRevision: 1 },
+    });
+    maxBytes = 4096;
+    let page = await read({});
+    let received = page.scratch.content;
+    while (page.nextRead) {
+      expect(page.nextRead.offset).toBe(received.length);
+      page = await read(page.nextRead);
+      received += page.scratch.content;
+    }
+    expect(received.length).toBe(page.totalChars);
+    expect(received === content).toBe(true);
+    const retry = await read({ offset: 0, expectedRevision: 1, maxChars: 128 });
+    expect(retry.nextRead).toMatchObject({ offset: 128, expectedRevision: 1, maxChars: 128 });
+    expect((await read(retry.nextRead ?? {})).scratch.content.length).toBe(128);
+  });
+
+  it.each([
+    { tokens: 32, content: '{"hold":true}', first: '{"hold":true}' },
+    { tokens: 55, content: "🐾界" + "a".repeat(112), first: "🐾" },
+    { tokens: 128, content: "A🐾B", first: "A", maxChars: 1 },
+  ])(
+    "reads the complete checkpoint within $tokens tokens",
+    async ({ tokens, content, first, maxChars }) => {
+      const { tool } = createInvocation(false, () => tokens * 4);
+      callGatewayMock.mockResolvedValue({
+        scratch: { content, revision: 1, updatedAtMs: 1796022360000 },
+        currentRevision: 1,
+        maxBytes: 262144,
+      });
+      let args: Record<string, unknown> | undefined = { action: "scratch_get", maxChars };
+      let received = "";
+      while (args) {
+        const result = await tool.execute("read", args);
+        const [block] = result.content;
+        if (block?.type !== "text") {
+          throw new Error("Expected scratch text");
+        }
+        expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(tokens * 4);
+        const page = JSON.parse(block.text);
+        const part: string = page.scratch.content;
+        if (!received) {
+          expect(part).toBe(first);
+        }
+        expect(part.length).toBeGreaterThan(0);
+        expect(part.isWellFormed()).toBe(true);
+        received += part;
+        expect(content.startsWith(received)).toBe(true);
+        args = page.nextRead;
+        if (args) {
+          expect(args).toMatchObject({ offset: received.length, expectedRevision: 1 });
+        }
+      }
+      expect(received).toBe(content);
+    },
+  );
+
+  it("returns the same whole scratch through dispatch_action as a direct call at 128 tokens", async () => {
+    const budget = 128 * 4;
+    const { tool } = createInvocation(false, () => budget);
+    const content = '"'.repeat(150);
+    callGatewayMock.mockResolvedValue({
+      scratch: { content, revision: 1, updatedAtMs: 1 },
+      currentRevision: 1,
+      maxBytes: 262144,
+    });
+    const first = { action: "scratch_get" };
+    const direct = await tool.execute("direct", first);
+    const block = direct.content[0];
+    if (block?.type !== "text") {
+      throw new Error("Expected direct scratch");
+    }
+    expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(budget);
+    expect(JSON.parse(block.text).scratch.content).toBe(content);
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
+    // A quote-heavy snapshot that fits a direct call is not paged again for dispatch.
+    expect(call.content).toEqual(direct.content);
+  });
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {
     const { invocation, tool } = createInvocation();

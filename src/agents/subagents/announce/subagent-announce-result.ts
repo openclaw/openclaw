@@ -43,6 +43,7 @@ export type PreparedAnnounceResult = {
    * Rendering drops continuation brackets, which the announce continuation owner still parses.
    */
   continuationParts?: string[];
+  turnTainted?: true;
 };
 
 type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
@@ -98,6 +99,7 @@ export async function readSubagentRunAnnounceResultUsing(
   }
   return {
     text: answer.text,
+    turnTainted: answer.turnTainted,
     isCurrent,
     ...(continuationParts?.length ? { continuationParts } : {}),
   };
@@ -115,7 +117,7 @@ export async function readSubagentRunFinalAnswerUsing(
   return (await readSubagentRunFinalMessageUsing(child, deps, assertCurrent)).answer;
 }
 
-type SubagentRunFinalAnswer = { text: string; completedAt?: number };
+type SubagentRunFinalAnswer = { text: string; completedAt?: number; turnTainted?: true };
 
 async function readSubagentRunFinalMessageUsing(
   child: SubagentRunRecord,
@@ -159,12 +161,19 @@ async function readSubagentRunFinalMessageUsing(
     // Explicit delivery records already own their display text, including literal NO_REPLY.
     // Parent review keeps media references as data rather than extracting channel attachments.
     // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
+    const metadata = asOptionalObjectRecord(message?.["__openclaw"]);
     const completedAt =
-      message?.stopReason === "stop" &&
-      asOptionalObjectRecord(message["__openclaw"])?.runTerminal === true
+      message?.stopReason === "stop" && metadata?.runTerminal === true
         ? asFiniteNumber(message.timestamp)
         : undefined;
-    const final = (text: string | undefined) => (text ? { text, completedAt } : undefined);
+    const final = (text: string | undefined) =>
+      text
+        ? {
+            text,
+            completedAt,
+            ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
+          }
+        : undefined;
     if (message?.display === true || readTerminalSourceReplyDeliveryMirror(message)) {
       return { answer: final(extractStoredAssistantText(message)) };
     }
@@ -210,6 +219,7 @@ export type ChildCompletionRow = Pick<
   "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
 > & {
   announceResult?: string;
+  turnTainted?: true;
   execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
     Pick<
@@ -219,9 +229,7 @@ export type ChildCompletionRow = Pick<
   >;
 };
 
-export function buildChildCompletionFindings(
-  children: Array<ChildCompletionRow>,
-): string | undefined {
+export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   const sorted = children.toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {
       return a.createdAt - b.createdAt;
@@ -272,6 +280,7 @@ export function buildChildCompletionFindings(
     };
     const resultBlock = wrapPromptDataBlock(result) || "Child result: (no output)";
     sections.push({
+      turnTainted: child.turnTainted,
       result,
       childSessionKey: child.childSessionKey,
       resultBlock,
@@ -341,9 +350,12 @@ export function buildChildCompletionFindings(
     }
     remaining -= section.resultBlock.length - section.minimumChars;
   }
-  return [
-    heading,
-    ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
-    ...(summary ? [summary] : []),
-  ].join("\n\n");
+  return {
+    text: [
+      heading,
+      ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
+      ...(summary ? [summary] : []),
+    ].join("\n\n"),
+    ...(visible.some((section) => section.turnTainted) ? { turnTainted: true as const } : {}),
+  };
 }

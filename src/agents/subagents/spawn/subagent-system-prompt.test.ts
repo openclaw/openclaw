@@ -25,7 +25,7 @@ it("gives child and requester the same collector contract", () => {
       /auto-announce|auto-reported|sessions_yield|agents_wait|`message`|NO_REPLY/,
     );
   }
-  expect(systemPrompt).toContain("Always return a meaningful result or a concrete blocker");
+  expect(systemPrompt).toContain("Your final reply is the task result.");
   expect(systemPrompt.length).toBeLessThan(4_000);
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);

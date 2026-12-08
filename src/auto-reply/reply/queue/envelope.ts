@@ -15,9 +15,10 @@ import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { getFollowupOriginRouting, hasPreparedCurrentTurnImages } from "./delivery-context.js";
 import type { FollowupRun, InternalFollowupRun } from "./types.js";
 type OriginRoutingMetadata = Pick<
-  FollowupRun,
+  InternalFollowupRun,
   | "originatingChannel"
   | "originatingTo"
+  | "originatingDeliveryTo"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"
@@ -168,7 +169,7 @@ export function buildCollectTranscriptInput(
   return { text, mentions };
 }
 
-export async function resolveFollowupTranscriptTarget(source: FollowupRun) {
+async function resolveFollowupTranscriptTarget(source: FollowupRun) {
   const sessionKey = normalizeOptionalString(source.run.sessionKey) ?? source.run.sessionId;
   const storePath = resolveSessionStorePathCore(source.run.config.session?.store, {
     agentId: source.run.agentId,

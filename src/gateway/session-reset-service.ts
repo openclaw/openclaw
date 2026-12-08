@@ -112,6 +112,10 @@ import {
   retireSessionWorkerPlacementBeforeMutation,
 } from "./worker-environments/session-placement-lifecycle.js";
 
+// Reset starts no model work, so a pending provider review does not block it; its new
+// lifecycle drops the review.
+const RESET_WORK = { allowPendingWorkspace: true, purpose: "lifecycle-reset" } as const;
+
 export {
   emitGatewayBeforeResetPluginHook,
   emitGatewaySessionEndPluginHook,
@@ -277,9 +281,7 @@ async function performPreparedGatewaySessionReset({
       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
     }
     // Reset drains pending preparation before replacing the session.
-    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, {
-      allowPendingWorkspace: true,
-    });
+    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK);
     if (archivedSessionError) {
       return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
     }
@@ -333,7 +335,7 @@ async function performPreparedGatewaySessionReset({
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
         stopChildren: async (applyParentStop) => {
           const cleanup = await prepareSessionResetCleanupGuard({
@@ -772,6 +774,7 @@ async function performPreparedGatewaySessionReset({
                 : {};
             const nextEntry: InternalSessionEntry = {
               sessionId: nextSessionId,
+              previousSessionId: currentEntry?.previousSessionId,
               lifecycleRevision: retention.successorRevision,
               updatedAt: now,
               sessionStartedAt: now,
@@ -846,7 +849,7 @@ async function performPreparedGatewaySessionReset({
             };
             // Drop CLI provider bindings so the next turn after reset starts a fresh
             // CLI conversation on the provider side. Preserved only for spawned
-            // subagents (canonical `:subagent:` keys), where Tak Hoffman's fa56682b3ced
+            // subagents (canonical `:subagent:` keys), where Tak Hoffman's
             // regression fix intentionally protects CLI continuity for
             // orchestration-driven resets. Non-subagent sessions that happen to set
             // `parentSessionKey` (e.g. dashboard children) are not exempt.
@@ -1042,4 +1045,3 @@ async function performPreparedGatewaySessionReset({
     throw error;
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

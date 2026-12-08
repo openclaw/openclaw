@@ -4,6 +4,7 @@ import net from "node:net";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   WebSocket,
   WebSocketServer,
@@ -25,6 +26,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { PRESENCE_QUERY_TIMEOUT_MS } from "../agents/tools/presence-tool-contract.js";
 import {
   WorkerAdmissionDeadlineExceededError,
@@ -38,6 +40,7 @@ import { WorkerConnectionEndpointError } from "./worker-connection-endpoint.js";
 import { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { registerWorkerGatewayToolTransportTests } from "./worker-connection-gateway-tools.suite.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 const FRAME_CONNECT_PARAMS: WorkerConnectParams = {
   minProtocol: 1,
@@ -171,6 +174,151 @@ function interruptReadyPeer(
   peer.terminate();
   return changed.promise;
 }
+
+it.each(["open", "closing", "replaced"] as const)(
+  "starts a prepared placement tool only on the admitting socket (%s)",
+  async (state) => {
+    const { server, endpoint } = await listen();
+    const admitted = acceptHello(server);
+    let socket: WebSocket | undefined;
+    const connection = makeConnection({
+      endpoint,
+      reconnectBackoff: { initialMs: 1, maxMs: 1, factor: 1, jitter: 0 },
+      createSocket: (url) => (socket = new WebSocket(url)),
+    });
+    const [peer] = await Promise.all([admitted, connection.start()]);
+    const requests: string[] = [];
+    peer.on("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data));
+      requests.push(frame.method);
+      reply(peer, frame.id, { outcome: "allow" });
+    });
+    const execute = vi.fn(async (_id: string, _args: unknown) => ({ content: [], details: {} }));
+    const reportToolAttempt = vi.fn();
+    const tool = wrapToolWithBeforeToolCallHook(
+      {
+        name: "exec",
+        label: "Exec",
+        description: "Execute a command",
+        parameters: { type: "object", properties: { command: { type: "string" } } },
+        execute,
+      },
+      {
+        runId: "run-1",
+        sessionId: "session-1",
+        sessionKey: "worker:session-1",
+        reportToolAttempt,
+        admitToolCall: createWorkerToolAdmission(connection, { runId: "run-1" }),
+      },
+    );
+    const prepared = await getInternalToolExecutionPreparer(tool)!({
+      toolCallId: "prepared",
+      args: { command: "original" },
+    });
+    if (prepared.kind !== "ready") {
+      throw new Error("Expected a prepared placement tool");
+    }
+    const started = vi.fn();
+    try {
+      if (state === "closing") {
+        socket!.close();
+        expect(socket!.readyState).toBe(WebSocket.CLOSING);
+        expect(connection.state.kind).toBe("ready");
+      } else if (state === "replaced") {
+        const replacement = acceptHello(server);
+        await interruptReadyPeer(connection, peer);
+        await Promise.all([replacement, connection.waitForReady()]);
+      }
+      if (state === "open") {
+        await prepared.execute(started);
+        expect(started).toHaveBeenCalledOnce();
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.[1]).toEqual({ command: "original" });
+      } else {
+        await expect(prepared.execute(started)).rejects.toMatchObject({
+          name: "BeforeToolCallFailureError",
+          disposition: "failed",
+        });
+        expect(started).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(reportToolAttempt).not.toHaveBeenCalled();
+      }
+      expect(requests).toEqual(["worker.tool.admit"]);
+    } finally {
+      prepared.dispose();
+    }
+  },
+);
+
+it("denies a slow tool call and consumes only its first late reply on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const assertCurrent = connection.captureToolAdmissionAuthority();
+  const admit = createWorkerToolAdmission(connection, { runId: "run-1" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  const request = once(peer, "message");
+  const decision = admit({ toolName: "exec", toolCallId: "slow", params: {} });
+  const [data] = await request;
+  const { id } = JSON.parse(rawDataToString(data));
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(decision).resolves.toMatchObject({ blocked: true, disposition: "timed_out" });
+  assertCurrent();
+
+  // A successful heartbeat proves the worker processed the preceding late allow.
+  peer.once("message", (message) => {
+    const pulse = JSON.parse(rawDataToString(message));
+    reply(peer, pulse.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+  });
+  reply(peer, id, { outcome: "allow" });
+  await expect(
+    connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" }),
+  ).resolves.toMatchObject({ ok: true });
+  assertCurrent();
+
+  const closed = once(peer, "close");
+  reply(peer, id, { outcome: "allow" });
+  await expect(closed).resolves.toEqual([1008, Buffer.from("invalid-frame")]);
+});
+
+it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const frames: string[] = [];
+  peer.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data)) as { id: string; method: string };
+    if (frame.method === "worker.model.observe") {
+      frames.push(frame.id);
+    } else if (frame.method === "worker.heartbeat") {
+      reply(peer, frame.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const observation = {
+    modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+    runEpoch: 1,
+    occurredAtMs: 1,
+    stage: "started" as const,
+  };
+  for (let i = 0; i < 20; i++) {
+    connection.rpc.sendModelObservation(observation);
+  }
+  const heartbeat = () => connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(8);
+  expect(warning).toHaveBeenCalledOnce();
+  // A malformed observation ACK returns its slot and never closes the turn socket.
+  reply(peer, frames[0]!, { recorded: false });
+  await heartbeat();
+  connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(9);
+  expect(connection.state.kind).toBe("ready");
+});
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
   const { server, endpoint } = await listen();

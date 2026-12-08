@@ -1,4 +1,4 @@
-// A client-selected publisher must reach the outbound ClawHub request unchanged (#117633).
+// A client-selected publisher must reach the outbound ClawHub request unchanged.
 // Search, the Gateway handlers, and the detail client are real.
 
 import { createServer } from "node:http";

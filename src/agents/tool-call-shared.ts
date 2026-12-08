@@ -261,7 +261,7 @@ export function createCompletedToolCallPredicate(
     completed.has(block) && isAllowedToolCallName(block.name, null);
 }
 
-export type ReplayToolBlockFacts = {
+type ReplayToolBlockFacts = {
   /** Contract calls include snake_case aliases; ID rewriting uses only the camelCase types. */
   toolCall: boolean;
   idToolCall: boolean;
@@ -316,7 +316,7 @@ export interface ToolReplayAdapter<Message, Block> {
   role(message: Message): string | undefined;
   content(message: Message): readonly Block[] | undefined;
   block(message: Message, block: Block): ReplayToolBlockFacts;
-  withContent(message: Message, content: Block[], repair: "inputs" | "ids"): Message;
+  withContent(message: Message, content: Block[]): Message;
   withBlock(block: Block, update: ReplayToolBlockUpdate): Block;
   pairing(message: Message): ToolPairingMessageFact | undefined;
   result(message: Message): ReplayToolResultFacts;
@@ -339,7 +339,7 @@ export function hasReplayToolCallInput(block: {
 }
 
 /** Derive once while a source row is decoded; none of the returned fields retains payloads. */
-export function collectReplayToolBlockFacts(
+function collectReplayToolBlockFacts(
   message: { role?: unknown; stopReason?: unknown },
   block: unknown,
 ): ReplayToolBlockFacts {
@@ -382,7 +382,7 @@ export function collectReplayToolBlockFacts(
   };
 }
 
-export function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
+function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
   const record = asOptionalObjectRecord(message)!;
   const ids: ReplayToolResultFacts["ids"] = {};
   for (const field of TOOL_RESULT_ID_FIELDS) {
@@ -459,15 +459,12 @@ export const agentMessageToolReplayAdapter: ToolReplayAdapter<AgentMessage, unkn
       : undefined;
     return continueDelegateSnapshot ? { ...facts, continueDelegateSnapshot } : facts;
   },
-  withContent(message, content, repair) {
+  withContent(message, content) {
     if (message.role !== "assistant") {
       return message;
     }
     // SAFETY: repair kernels only filter this assistant's blocks or rewrite their call IDs/names.
-    const nextContent = content as typeof message.content;
-    return repair === "inputs"
-      ? replaceCompactionReplayOwnerContent(message, nextContent)
-      : { ...message, content: nextContent };
+    return { ...message, content: content as typeof message.content };
   },
   withBlock(block, update) {
     const next = {

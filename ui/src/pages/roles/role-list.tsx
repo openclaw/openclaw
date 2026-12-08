@@ -7,6 +7,7 @@ import {
   SettingsSection,
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { buildDefaultRole, isAdminRole } from "./role-catalog.ts";
@@ -50,6 +51,7 @@ export function RoleList(props: {
     <>
       <SettingsSection title={t("rolesPage.newPeople")}>
         <SettingsRow
+          setting="gateway.roles.default"
           title={t("rolesPage.defaultRole")}
           description={t("rolesPage.defaultRoleDescription")}
           stackedOnNarrow
@@ -69,6 +71,7 @@ export function RoleList(props: {
           }
         />
         <SettingsRow
+          info
           title={t("rolesPage.githubMappings")}
           description={t("rolesPage.githubMappingsDescription")}
           control={
@@ -103,6 +106,7 @@ export function RoleList(props: {
               const people = () => props.roles.people().get(role.name) ?? [];
               return (
                 <SettingsNavRow
+                  info
                   title={
                     <span class="roles-list__title">
                       {role.name}
@@ -114,7 +118,11 @@ export function RoleList(props: {
                       </Show>
                     </span>
                   }
-                  description={roleFacts(role.definition, agentCount())}
+                  description={
+                    settingsDraftFor(props.roles.drafts.edits, role.name)
+                      ? t("rolesPage.unsaved")
+                      : roleFacts(role.definition, agentCount())
+                  }
                   control={
                     <span class="roles-list__people">
                       <RoleFacepile people={people()} />

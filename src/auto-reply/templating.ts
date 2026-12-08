@@ -284,6 +284,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
+  /** Prepared transcript text without model-only attachment notices; keeps later link enrichment. */
+  MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
   MaxChars?: number;
@@ -323,6 +325,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  SenderTimeZone?: string | null;
   /** Trusted in-process creation provenance; never populated from channel payloads. */
   SessionCreation?: {
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
@@ -378,6 +381,11 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   CommandSource?: "text" | "native";
   CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
+  /**
+   * Pending messages from this sender that the channel dropped from its own inbound batch for this
+   * Stop command, before dispatch. The Stop reply counts them as cancelled queued messages.
+   */
+  CommandCancelledQueuedCount?: number;
   /**
    * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
    * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.

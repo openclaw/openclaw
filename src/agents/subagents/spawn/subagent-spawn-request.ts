@@ -92,7 +92,7 @@ export async function resolveSubagentSpawnRequest(
   // Reject malformed agentId before normalizeAgentId can mangle it.
   // Without this gate, error-message strings like "Agent not found: xyz" pass
   // through normalizeAgentId and become "agent-not-found--xyz", which later
-  // creates ghost workspace directories and triggers cascading cron loops (#31311).
+  // creates ghost workspace directories and triggers cascading cron loops.
   if (requestedAgentId && !isValidAgentId(requestedAgentId)) {
     return rejectSubagentSpawnRequest(
       "error",

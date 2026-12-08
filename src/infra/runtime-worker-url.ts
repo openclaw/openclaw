@@ -74,13 +74,14 @@ export function runtimeNeedsTypeScriptLoader(modulePath: string, execPath = proc
   return /\.[cm]?ts$/.test(modulePath) && !isBunTargetRuntime(execPath);
 }
 
+function sourceWorkerPreload(): string[] {
+  return ["--import", resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerThreadLoader).href];
+}
+
 export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath): string[] {
   const entry = fileURLToPath(url);
-  // Resolve the preload here: Node resolves bare imports from the child cwd.
-  const loader = runtimeNeedsTypeScriptLoader(entry, execPath)
-    ? ["--import", import.meta.resolve("tsx")]
-    : [];
-  return [...resolveRuntimeArgs(execPath), ...loader, entry];
+  const preload = runtimeNeedsTypeScriptLoader(entry, execPath) ? sourceWorkerPreload() : [];
+  return [...resolveRuntimeArgs(execPath), ...preload, entry];
 }
 
 /** Self-hosted embedded entries use the image dispatcher; transferred scripts use Bun's runner. */
@@ -103,6 +104,6 @@ export function resolveRuntimeWorkerThreadExecArgv(
     return [];
   }
   return url.protocol === "file:" && runtimeNeedsTypeScriptLoader(fileURLToPath(url), execPath)
-    ? ["--import", resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerThreadLoader).href]
+    ? sourceWorkerPreload()
     : [];
 }

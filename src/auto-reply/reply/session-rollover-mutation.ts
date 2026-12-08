@@ -36,6 +36,7 @@ export async function runReplySessionRolloverMutation<T>(params: {
         activeRun: "abort",
         waitingInputs: "cancel",
         reason: createAgentRunRestartAbortError(),
+        cause: "restart",
         shouldPreempt: params.shouldPreempt,
         stopChildren: params.stopChildren,
       },

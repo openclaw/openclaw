@@ -192,10 +192,14 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
-/** The source session's last checkpointed system prompt and tool definitions. */
+/** The source session's last checkpointed system prompt, tool definitions, and cache identity. */
 export type SessionForkPin = {
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
+  sessionId?: string;
+  /** Authoritative compaction/reset boundary count recorded when this pin was written. */
+  boundaryCount?: number;
 };
 
 export type SessionForkRequest = {
@@ -207,13 +211,20 @@ export type SessionForkRequest = {
   ownOutputLimit: boolean;
   /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
+  /** One reply on the session's cached prefix; its prompt takes no cache checkpoint. */
+  cachedReply?: true;
 };
 
 /**
- * The source's pinned tool definitions in their sent order, then any tool only the fork
- * built (a plugin's granted tool). A pinned tool the fork did not build refuses its calls.
+ * A cache prewarm only replays the pinned declarations. Other forks keep their rebuilt
+ * executors and can append a granted tool the source never listed.
  */
-export function listSessionForkTools(pin: SessionForkPin, tools: AnyAgentTool[]): AnyAgentTool[] {
+export function listSessionForkTools(
+  pin: SessionForkPin,
+  builtTools: AnyAgentTool[],
+  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+): AnyAgentTool[] {
+  const tools = cachePrewarm ? [] : builtTools;
   const built = new Map(tools.map((tool) => [tool.name, tool]));
   return [
     ...pin.tools.map((definition) => {
@@ -229,7 +240,11 @@ export function listSessionForkTools(pin: SessionForkPin, tools: AnyAgentTool[])
         );
       }
       return sameToolParameters(definition.parameters, tool.parameters)
-        ? copyAgentToolMetadata(tool, { ...tool, description: definition.description })
+        ? copyAgentToolMetadata(tool, {
+            ...tool,
+            description: definition.description,
+            parameters: definition.parameters,
+          })
         : tool;
     }),
     ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),

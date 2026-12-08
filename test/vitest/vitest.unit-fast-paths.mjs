@@ -1,7 +1,10 @@
 // Unit-fast test discovery and classification helpers for fast local routing.
 import fs from "node:fs";
 import path from "node:path";
-import { isAgentsCoreIsolatedTestFile } from "./vitest.agents-paths.mjs";
+import {
+  isAgentsCoreIsolatedTestFile,
+  isAgentsSpawnProductionBoundaryTestFile,
+} from "./vitest.agents-paths.mjs";
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { commandsLightTestFiles } from "./vitest.commands-light-paths.mjs";
 import { isDatabaseWorkerCoreTestFile } from "./vitest.database-worker-core-paths.mjs";
@@ -85,6 +88,7 @@ export const forcedUnitFastTestFiles = [
   "src/acp/persistent-bindings.test.ts",
   "src/acp/server.startup.test.ts",
   "src/auto-reply/reply/reply-turn-admission.module-identity.test.ts",
+  "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
   "src/browser-lifecycle-cleanup.test.ts",
   "src/system-agent/assistant.configured.test.ts",
   "src/system-agent/system-agent.test.ts",
@@ -96,6 +100,8 @@ export const forcedUnitFastTestFiles = [
   "src/entry.version-fast-path.test.ts",
   "src/entry.test.ts",
   "src/flows/doctor-startup-channel-maintenance.test.ts",
+  // This source guard does not use Gateway runtime fixtures.
+  "src/gateway/client-callsites.guard.test.ts",
   "src/image-generation/openai-compatible-image-provider.test.ts",
   "src/install-sh-version.test.ts",
   "src/logger.test.ts",
@@ -134,6 +140,7 @@ export const forcedUnitFastTestFiles = [
   "src/test-utils/temp-home.test.ts",
   "src/utils.test.ts",
   "src/version.test.ts",
+  "src/wizard/i18n/index.test.ts",
   "test/scripts/pr-ci-sweeper.reopen-timer.test.ts",
 ];
 const forcedUnitFastTestFileSet = new Set(forcedUnitFastTestFiles);
@@ -424,6 +431,30 @@ function collectUnitFastCandidateInventory(cwd, selected) {
   return inventory;
 }
 
+export function prepareUnitFastTestFileInventory(files) {
+  const cwd = normalizeRepoPath(process.cwd());
+  if (unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, undefined]))) {
+    return;
+  }
+  const selected = [...new Set(files.map(normalizeRepoPath))].filter(
+    (file) =>
+      isUnitFastCandidateFile(file) &&
+      !unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, [file]])),
+  );
+  if (selected.length < 2) {
+    return;
+  }
+  const inventory = new Set(collectUnitFastCandidateInventory(cwd, selected));
+  // Carry this batch's membership into the existing per-file process snapshot.
+  // Do not analyze bodies or seed a full inventory for a partial selection.
+  for (const file of selected) {
+    unitFastCandidateInventoryByCwd.set(
+      JSON.stringify([cwd, [file]]),
+      inventory.has(file) ? [file] : [],
+    );
+  }
+}
+
 function normalizeScopedDir(dir) {
   const normalized = normalizeRepoPath(dir ?? "").replace(/^\.\/+|\/+$/gu, "");
   return normalized === "." ? "" : normalized;
@@ -526,6 +557,8 @@ function analyzeUnitFastTestFile(cwd, file) {
     analysis = { file, unitFast: false, reasons: ["database-worker-owner"] };
   } else if (isAgentsCoreIsolatedTestFile(file)) {
     analysis = { file, unitFast: false, reasons: ["agents-core-isolated-owner"] };
+  } else if (isAgentsSpawnProductionBoundaryTestFile(file)) {
+    analysis = { file, unitFast: false, reasons: ["agents-spawn-production-boundary-owner"] };
   } else if (isToolingIsolatedTestFile(file)) {
     // Explicit project ownership wins over inferred eligibility so full-suite
     // configs cannot run the same stateful tooling test in two worker pools.
@@ -726,6 +759,10 @@ export function resolveUnitFastTestIncludePattern(file) {
   if (isUnitFastTestFile(normalized)) {
     return normalized;
   }
+  // An explicit test must not borrow another test file's lane.
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   if (isUnitFastTimerTestFile(siblingTestFile)) {
     return null;
@@ -741,6 +778,9 @@ export function resolveUnitFastTimerTestIncludePattern(file) {
   if (isUnitFastTimerTestFile(normalized)) {
     return normalized;
   }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastTimerTestFile(siblingTestFile) ? siblingTestFile : null;
 }
@@ -749,6 +789,9 @@ export function resolveUnitFastIsolatedTestIncludePattern(file) {
   const normalized = normalizeRepoPath(file);
   if (isUnitFastIsolatedTestFile(normalized)) {
     return normalized;
+  }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
   }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastIsolatedTestFile(siblingTestFile) ? siblingTestFile : null;

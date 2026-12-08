@@ -272,6 +272,7 @@ export function bindSqliteWorkerBackend(
                 command.input.expected,
                 command.input.expectedSessionId,
                 command.input.expectedEntry,
+                command.input.revokedProfileId,
               );
               const result: SessionSharingWorkerOperations["remove"]["output"] = { value };
               membershipResult = result;

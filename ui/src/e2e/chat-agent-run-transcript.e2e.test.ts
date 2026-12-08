@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
 import { createNestedToolActivity } from "../../../src/sessions/nested-tool-activity.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -59,6 +62,64 @@ async function flushSnapshot(page: Page) {
 }
 
 suite.define(() => {
+  it("shows measured generation speed only in completed reply details", async () => {
+    const runId = "local-model-speed";
+    const otherRunId = "unmeasured-model-speed";
+    const messages = projectChatDisplayMessages([
+      transcriptMessage("user", "How should I tune a local model?", runId, "request", 1),
+      {
+        ...transcriptMessage(
+          "assistant",
+          "Measure prompt processing and generation separately. A cold start can delay the first token without slowing generation.",
+          runId,
+          "reply",
+          2,
+        ),
+        model: "qwen3.5:9b",
+        usage: { input: 4800, output: 190, generationTokensPerSecond: 38 },
+      },
+      transcriptMessage("user", "Does every backend report timing?", otherRunId, "next", 3),
+      {
+        ...transcriptMessage(
+          "assistant",
+          "No. Some backends report token counts only.",
+          otherRunId,
+          "other",
+          4,
+        ),
+        model: "opaque-provider",
+        usage: { input: 5000, output: 12 },
+      },
+    ]);
+    const { page } = await openTranscript({ historyMessages: messages }, { locale: "en-US" });
+    await page.getByText("No. Some backends report token counts only.", { exact: true }).waitFor();
+    const first = page.locator(".chat-group.assistant").first();
+    await first.hover();
+    const rate = page.getByText("38 tok/s", { exact: true });
+    expect(await rate.isVisible()).toBe(false);
+    await first.locator(".msg-meta__summary").click();
+    const output = first.getByText("↓190", { exact: true });
+    await output.waitFor();
+    await rate.waitFor();
+    expect(
+      await first.locator(".msg-meta__details").getByText("38 tok/s", { exact: true }).count(),
+    ).toBe(1);
+    const frame = await takeControlUiScreenshotFrame(
+      page,
+      page.locator("openclaw-app"),
+      [first, output],
+      { animations: "disabled" },
+    );
+    await writeFile(path.join(suite.artifactDir, "details-after.png"), frame.png);
+    await page.keyboard.press("Escape");
+    await rate.waitFor({ state: "hidden" });
+    const second = page.locator(".chat-group.assistant").nth(1);
+    await second.hover();
+    await second.locator(".msg-meta__summary").click();
+    await second.getByText("↓12", { exact: true }).waitFor();
+    expect(await second.locator(".msg-meta__rate").count()).toBe(0);
+  });
+
   it("reconciles a cached failure resolved while away from the session", async () => {
     const key = "agent:main:main";
     const runId = "cached-failure";
@@ -173,6 +234,57 @@ suite.define(() => {
     expect(await assistant.getByText(commentary, { exact: true }).count()).toBe(1);
     expect(await assistant.getByText("Draft before reload.", { exact: true }).count()).toBe(0);
     expect(await page.getByRole("button", { name: "Stop", exact: true }).isVisible()).toBe(true);
+  });
+
+  it("keeps the run gap between an opening tool and the working indicator", async () => {
+    const runId = "tool-then-working";
+    const { page } = await openTranscript(
+      {
+        sessionKey: "agent:main:main",
+        historyMessages: [
+          transcriptMessage("user", "Check the report.", `${runId}:user`, "request", 1),
+          {
+            ...transcriptMessage(
+              "assistant",
+              [
+                {
+                  type: "toolCall",
+                  id: "read-report",
+                  name: "edit",
+                  arguments: { path: "README.md", oldText: "Draft", newText: "Ready" },
+                },
+              ],
+              runId,
+              "tool-call",
+              2,
+            ),
+            stopReason: "toolUse",
+          },
+          {
+            ...transcriptMessage(
+              "toolResult",
+              [{ type: "text", text: "Done" }],
+              runId,
+              "tool-result",
+              3,
+            ),
+            toolCallId: "read-report",
+            toolName: "edit",
+          },
+        ],
+        ...activeRun(runId),
+      },
+      { colorScheme: "light", reducedMotion: "reduce" },
+    );
+    const indicator = page.locator(
+      ".chat-agent-run-body > .chat-activity-group:first-child:visible + .chat-working-indicator",
+    );
+    await indicator.waitFor();
+    const gap = await indicator.evaluate((element) => {
+      const opening = element.previousElementSibling!;
+      return element.getBoundingClientRect().top - opening.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeCloseTo(16, 1);
   });
 
   it("collapses nested tool activity after commentary across history reload", async () => {

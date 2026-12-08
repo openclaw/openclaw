@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Run as a fresh disposable Linux user with a systemd user bus and a packed candidate.
+set -euo pipefail
+if [[ ${1:-} == --vm ]]; then
+  # Use only on a disposable Linux VM, never the operator's install.
+  shift
+  test "$(id -u)" = 0
+  test "$(ps -p 1 -o comm=)" = systemd
+  if id openclaw-e2e >/dev/null 2>&1; then
+    echo 'Refusing to reuse an existing openclaw-e2e account.' >&2
+    exit 1
+  fi
+  uid=
+  # shellcheck disable=SC2329 # Called by the EXIT trap.
+  cleanup() {
+    local status=$? cleanup_status=0
+    trap - EXIT
+    cd /
+    if [[ -n "$uid" ]]; then
+      loginctl disable-linger openclaw-e2e || cleanup_status=1
+      # Wait for the user manager and its sessions to stop before userdel.
+      systemctl stop "user-$uid.slice" || cleanup_status=1
+      userdel -r openclaw-e2e || cleanup_status=1
+    fi
+    if (( status == 0 )); then status=$cleanup_status; fi
+    exit "$status"
+  }
+  trap 'cleanup' EXIT
+  useradd --create-home --shell /bin/bash openclaw-e2e
+  uid="$(id -u openclaw-e2e)"
+  # The test user may not be able to traverse the runner's workspace or TMPDIR.
+  payload=/home/openclaw-e2e/installer-payload
+  install -d -m 755 "$payload"
+  install -m 644 "$0" "$payload/test.sh"
+  install -m 644 "$1" "$payload/candidate.tgz"
+  install -m 644 "$2" "$payload/install.sh"
+  loginctl enable-linger openclaw-e2e
+  systemctl start "user@$uid.service"
+  cd /home/openclaw-e2e
+  runuser -u openclaw-e2e -- env -i HOME="$PWD" USER=openclaw-e2e LOGNAME=openclaw-e2e PATH="$PATH" \
+    XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+    bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" </dev/null
+  exit
+fi
+pkg="$(realpath "${1:?expected a packed candidate}")"
+installer="${2:?expected the selected install.sh}"
+unit=openclaw-gateway.service
+port=28789
+token=synthetic-installer-survivor-token
+field() { systemctl --user show "$unit" --property="$1" --value; }
+if [[ $(id -un) != openclaw-e2e || -e "$HOME/.openclaw" || $(field LoadState) != not-found ]]; then
+  echo 'Expected a fresh disposable openclaw-e2e account with no Gateway.' >&2
+  exit 1
+fi
+export npm_config_prefix="$HOME/.local" PATH="$HOME/.local/bin:$PATH"
+claw="$HOME/.local/bin/openclaw"
+build_info="$HOME/.local/lib/node_modules/openclaw/dist/build-info.json"
+expected="$(tar -xOf "$pkg" package/dist/build-info.json)"
+build="$(jq -er '.buildId | select(length > 0)' <<< "$expected")"
+version="$(jq -er '.version | select(length > 0)' <<< "$expected")"
+
+ready() {
+  curl -fsS --retry-all-errors --retry 60 --retry-delay 1 --max-time 5 "http://127.0.0.1:$port/readyz" >/dev/null
+}
+rpc() {
+  "$claw" gateway status --url "ws://127.0.0.1:$port" --token "$token" --require-rpc --timeout 30000 --json
+}
+reinstall() {
+  setsid --wait bash "$installer" --install-method npm --version "$pkg" "$@" </dev/null 2>&1 | tee "$HOME/installer.log"
+}
+candidate_cli() {
+  "$claw" --version | grep -F " $version"
+  jq -e --arg build "$build" '.buildId == $build' "$build_info" >/dev/null
+}
+
+npm install --global --no-audit --no-fund openclaw@2026.10.34
+mkdir -p "$HOME/.openclaw"
+jq -n --argjson port "$port" --arg token "$token" \
+  '{gateway: {mode: "local", bind: "loopback", port: $port, auth: {mode: "token", token: $token}}}' \
+  > "$HOME/.openclaw/openclaw.json"
+"$claw" gateway install --force --runtime node --port "$port" --token "$token"
+systemctl --user start "$unit"
+ready
+systemctl --user stop "$unit"
+seed="$(mktemp -d "$HOME/installer-seed.XXXXXXXX")"
+cp -a --reflink=auto "$HOME/.local" "$HOME/.openclaw" "$HOME/.config" "$seed/"
+
+stopped() {
+  test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
+  local last_start
+  last_start="$(field ExecMainStartTimestampMonotonic)"
+  sed -i 's/^Description=.*/Description=Stale test description/' "$(field FragmentPath)"
+  systemctl --user daemon-reload
+  test "$(field Description)" = 'Stale test description'
+  reinstall
+  candidate_cli
+  test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
+  test "$(field ExecMainStartTimestampMonotonic)" = "$last_start"
+  test "$(field Description)" != 'Stale test description'
+  echo "Stopped: stayed inactive and enabled with candidate $build."
+}
+running() {
+  systemctl --user start "$unit"
+  ready
+  rpc | jq -e '.rpc.ok' >/dev/null
+  local before
+  before="$(field InvocationID)"
+  test -n "$before"
+  reinstall --no-prompt --no-onboard --verify
+  candidate_cli
+  ready
+  rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
+  test "$(field ActiveState)" = active
+  test "$(field InvocationID)" != "$before"
+  if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
+    echo 'Installer reported restart failure although the replacement Gateway is ready and serving RPC.' >&2
+    return 1
+  fi
+  echo "Running: replacement is ready and serving candidate $build on $port."
+}
+
+set +e
+(set -e; stopped)
+stopped_status=$?
+set -e
+printf 'Stopped snapshot exit: %s (unit: %s, PID: %s, enablement: %s)\n' \
+  "$stopped_status" "$(field ActiveState)" "$(field MainPID)" "$(field UnitFileState)"
+systemctl --user stop "$unit"
+mkdir "$seed/after-stopped"
+mv "$HOME/"{.local,.openclaw,.config} "$seed/after-stopped/"
+mv "$seed/"{.local,.openclaw,.config} "$HOME/"
+systemctl --user daemon-reload
+running
+test "$stopped_status" -eq 0

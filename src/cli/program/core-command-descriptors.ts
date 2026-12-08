@@ -4,6 +4,8 @@ import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { hasMachineOutputOption } from "../machine-output-argv.js";
 import type { NamedCommandDescriptor } from "./command-group-descriptors.js";
 
+export const DASHBOARD_COMMAND_DESCRIPTION = "Open the Control UI for the local Gateway";
+
 function command(
   name: string,
   description: string,
@@ -70,7 +72,7 @@ export const CORE_CLI_COMMAND_DESCRIPTORS: readonly NamedCommandDescriptor[] = [
       machineOutput: ({ argv }) => hasMachineOutputOption(argv, "--json"),
     },
   ),
-  command("dashboard", "Open the Control UI with your current token", false),
+  command("dashboard", DASHBOARD_COMMAND_DESCRIPTION, false),
   command("reset", "Reset local config/state (keeps the CLI installed)", false),
   command("uninstall", "Uninstall the gateway service + local data", false),
   command("message", "Send, read, and manage messages and channel actions", true),

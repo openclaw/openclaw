@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, Loading, Show } from "solid-js";
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
-import "../../styles/channels.css";
 import { ChannelIcon } from "../../components/solid/channel-icon.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -20,6 +19,7 @@ import {
   type ChannelRead,
   type ChannelsState,
 } from "../../lib/channels/index.ts";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -33,8 +33,11 @@ import {
   resolveChannelHealth,
 } from "./view.shared.tsx";
 import type { ChannelsProps } from "./view.types.ts";
+import { WhatsAppSetup } from "./whatsapp-setup.tsx";
 import type { ChannelWizardState } from "./wizard-runner.ts";
 registerEnglishCatalog(registerSettingsEnglish);
+
+const DEFAULT_ACCOUNT_ID = "default";
 
 const RECOMMENDED_CHANNEL_ORDER: string[] = [
   "whatsapp",
@@ -242,7 +245,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
   );
   const description = createMemo(() => {
     const issue = statusIssue() ? formatUiExternalText(statusIssue()?.message) : null;
-    if (params.props.configEdits[params.channelId]) {
+    if (settingsDraftFor(params.props.configEdits, params.channelId)) {
       // Unsaved edits never hide what is wrong with the channel.
       return issue
         ? t("channels.config.unsavedWithDetail", { detail: issue })
@@ -259,6 +262,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id={`channelsPage.channel.${params.channelId}`}
       onClick={() => params.props.onShowDetail(params.channelId)}
     >
       <ChannelIcon
@@ -285,14 +289,14 @@ function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
   const plugin = createMemo(() => resolveChannelPlugin(params.props, params.channelId));
   const label = createMemo(() => resolveChannelLabel(params.props, params.channelId));
   const description = createMemo(() =>
-    params.props.configEdits[params.channelId]
+    settingsDraftFor(params.props.configEdits, params.channelId)
       ? t("channels.config.unsaved")
       : (plugin()?.description ??
         resolveChannelDetailLabel(params.props, params.channelId) ??
         t("channels.hub.guidedSetup")),
   );
   return (
-    <div class="settings-row channels-item">
+    <div class="settings-row channels-item" id={`channelsPage.setup.${params.channelId}`}>
       <button
         type="button"
         class="channels-item__detail"
@@ -330,6 +334,7 @@ function renderBrowseAllRow(props: ChannelsProps) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id="channelsPage.browseAll"
       disabled={!props.channels.connected}
       onClick={() => props.onStartSetup(null)}
     >
@@ -432,70 +437,14 @@ function WizardStepBody(props: {
   );
 }
 
-function renderWhatsAppLinking(props: ChannelsProps) {
-  const connected = () => props.channels.whatsappLoginConnected === true;
-  const busy = () => props.mutationBusy?.whatsapp || props.channels.whatsappBusy;
-  return (
-    <>
-      <div class="channels-wizard__message" role="status">
-        {connected() ? t("channels.setup.whatsappLinked") : t("channels.setup.whatsappScanTitle")}
-      </div>
-      {props.channels.whatsappLoginMessage ? (
-        <div class="channels-wizard__note" role="status">
-          {props.channels.whatsappLoginMessage}
-        </div>
-      ) : undefined}
-      {connected() ? undefined : (
-        <>
-          <div class="channels-wizard__qr">
-            {props.channels.whatsappLoginQrDataUrl ? (
-              <img
-                src={props.channels.whatsappLoginQrDataUrl}
-                alt={t("channels.setup.whatsappQrAlt")}
-              />
-            ) : busy() ? undefined : (
-              <div class="channels-wizard__spinner">{t("channels.setup.whatsappQrHint")}</div>
-            )}
-          </div>
-          <div class="channels-wizard__note">{t("channels.setup.whatsappScanHelp")}</div>
-        </>
-      )}
-      <openclaw-modal-actions class="channels-wizard__footer">
-        {connected() ? (
-          renderCloseButton(props, "channels.setup.finish", true)
-        ) : (
-          <>
-            {renderCloseButton(props, "channels.setup.linkLater")}
-            {busy() ? (
-              <WizardBusyButton statusLabel={t("channels.setup.whatsappQrLoading")} />
-            ) : (
-              <>
-                <button type="button" class="btn" onClick={() => void props.onWhatsAppStart(true)}>
-                  {props.channels.whatsappLoginQrDataUrl
-                    ? t("channels.setup.regenerateQr")
-                    : t("common.showQr")}
-                </button>
-                {props.channels.whatsappLoginQrDataUrl ? (
-                  <button
-                    type="button"
-                    class="btn primary"
-                    onClick={() => void props.onWhatsAppWait()}
-                  >
-                    {t("common.waitForScan")}
-                  </button>
-                ) : undefined}
-              </>
-            )}
-          </>
-        )}
-      </openclaw-modal-actions>
-    </>
-  );
-}
-
 function renderDoneBody(channels: readonly string[], props: ChannelsProps) {
   if (channels.includes("whatsapp")) {
-    return renderWhatsAppLinking(props);
+    return (
+      <WhatsAppSetup
+        controls={props}
+        accountId={props.wizardHost.whatsappAccountId() ?? DEFAULT_ACCOUNT_ID}
+      />
+    );
   }
   const changed = channels.length > 0;
   return (

@@ -14,8 +14,8 @@ changes can first ship together in a release that writes a higher version.
 `Unreleased` is reserved for changes absent from both stable and beta tags.
 Use the target release's history when planning an upgrade: the installed
 version's `openclaw update --dry-run` does not reveal the target's migration plan.
-Older builds refuse newer schemas; rollback requires the verified pre-upgrade
-backup and its matching build, not just reinstalling the older package.
+If the older build cannot read the newer schema, rollback requires the verified
+pre-upgrade backup and its matching build. Reinstalling the older package is not enough.
 
 | Version | Change                                                                                                                                                                                                                                                 | Published in |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
@@ -62,7 +62,9 @@ backup and its matching build, not just reinstalling the older package.
 | 43      | Pending-input terminal causes and original-source storage; legacy user Stop and dismissal facts become `user-stop` without changing accepted message bytes                                                                                             | `Unreleased` |
 | 44      | Optional `session_members.access` invitation levels; existing memberships retain null access                                                                                                                                                           | `Unreleased` |
 | 45      | Private nullable archive occurrence marker on the logical session node; no historical issuance                                                                                                                                                         | `Unreleased` |
-| 46      | Continuation: durable session-key recipient-authority generations for delayed named returns                                                                                                                                                            | `Unreleased` |
+| 46      | Retain PostgreSQL transcripts that exceed the full-text search vector limit; metadata-only SQLite advance                                                                                                                                              | `Unreleased` |
+| 47      | Locale-independent PostgreSQL keyword search for transcripts and installed text-search extensions; SQLite advances metadata only                                                                                                                       | `Unreleased` |
+| 48      | Continuation: durable session-key recipient-authority generations for delayed named returns                                                                                                                                                            | `Unreleased` |
 
 Schema 1 first appeared in `v2026.5.30-beta.1` and was also written by the
 extended-stable `v2026.7.35`. Versions 2, 4, 5–6, and 7 were development-only
@@ -82,6 +84,18 @@ including shared agent registration. Run `openclaw doctor --fix` with OpenClaw
 be verified, follow the explicit agent-restoration instructions it reports, then
 rerun Doctor before upgrading the copy. Schema-8 and later session migrations
 remain supported.
+
+### Agent schema 46
+
+If PostgreSQL cannot fit a message into its full-text search index, OpenClaw now saves
+the whole message. You can read it in chat history, but transcript full-text search won’t
+find it. Other messages remain searchable, even equally large ones whose search entries fit.
+If a note failed to save before the upgrade, send it again; the migration cannot recover it.
+
+The upgrade replaces the PostgreSQL transcript search function without rewriting existing
+rows. SQLite advances only its version metadata. Neither engine raises its reader floor.
+A compatible schema-45 build can reopen the migrated agent store without restoring a
+backup. The store stays at schema 46.
 
 ### Agent schema 45
 

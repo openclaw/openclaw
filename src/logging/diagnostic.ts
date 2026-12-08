@@ -809,5 +809,3 @@ export function stopGatewayDiagnosticHeartbeat() {
   updateHeartbeatOptions = undefined;
   stopDiagnosticObservations();
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

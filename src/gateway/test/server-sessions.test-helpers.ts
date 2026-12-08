@@ -471,6 +471,7 @@ export function expectActiveRunCleanup(
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledTimes(1);
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledWith(
     expect.arrayContaining(expectedQueueKeys),
+    "reset",
     expect.objectContaining({
       agentId: requesterAgentId,
       aliases: expect.arrayContaining(expectedQueueKeys),

@@ -11,6 +11,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   ensureOpenClawAgentDatabaseSchema,
@@ -42,9 +43,8 @@ async function historicalStore(
   const native = requireNativeSqliteDatabase(initial.db);
   restoreEmptyV21StorageForHistoricalFixture(native);
   removeCanonicalValidationFromHistoricalAgentFixture(native);
-  initial.db.exec(
-    `DROP TABLE session_participants; PRAGMA user_version = ${version}; UPDATE schema_meta SET schema_version = ${version};`,
-  );
+  initial.db.exec(`DROP TABLE session_participants; PRAGMA user_version = ${version};`);
+  persistAgentSchemaMetadata(native, "main", version);
   return initial;
 }
 function migrate(

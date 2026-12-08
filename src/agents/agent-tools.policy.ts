@@ -68,7 +68,6 @@ const SUBAGENT_TOOL_DENY_ALWAYS = [
   // Status/scheduling - main agent coordinates
   "session_status",
   "progress_card",
-  AUTOMATIONS_TOOL_NAME,
   // Direct user/session sends - subagents communicate through announce chain
   "message",
   "sessions_send",
@@ -98,6 +97,7 @@ export function resolveSubagentToolPolicyForSession(
   sessionKey: string,
   opts?: {
     store?: SessionCapabilityStore;
+    personalAutomations?: boolean;
   },
 ): SandboxToolPolicy {
   const configured = cfg?.tools?.subagents?.tools;
@@ -114,6 +114,7 @@ export function resolveSubagentToolPolicyForSession(
     !visibleSpawn && resolveStoredSubagentCapabilities(sessionKey, { cfg, store }).role === "leaf";
   const deny = [
     ...(visibleSpawn ? [] : SUBAGENT_TOOL_DENY_ALWAYS),
+    ...(!visibleSpawn && !opts?.personalAutomations ? [AUTOMATIONS_TOOL_NAME] : []),
     ...(leaf ? SUBAGENT_TOOL_DENY_LEAF : []),
     ...(configured?.deny ?? []),
   ];
@@ -276,7 +277,7 @@ function profileAllowsGatewayManagementActions(profile?: string, alsoAllow?: str
   return allow.length > 0 && createToolPolicyMatcher({ allow })("gateway");
 }
 
-/** Detect removed implicit grants for migration warnings only (#47487). */
+/** Detect removed implicit grants for migration warnings only. */
 function detectImplicitProfileGrants(params: {
   globalTools?: OpenClawConfig["tools"];
   agentTools?: AgentToolsConfig;

@@ -3,6 +3,7 @@ import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { NODE_SERVICE_KIND } from "./constants.js";
 import { parseLaunchctlJob } from "./launchctl-job.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
@@ -11,6 +12,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "./launchd-restart-handoff.js";
 import {
   bootstrapLaunchAgentOrThrow,
@@ -67,6 +69,7 @@ function readLaunchAgentPidForCleanupSync(serviceTarget: string): number {
 }
 
 export async function repairLaunchAgentBootstrap(args: {
+  repairMissingNode?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
   env?: Record<string, string | undefined>;
   warn?: (message: string) => void;
@@ -94,7 +97,14 @@ export async function repairLaunchAgentBootstrap(args: {
   // Rewrite first so legacy inline environment secrets move into the private
   // env file before the plist becomes world-readable for launchd.
   const warn = args.warn ?? ((message: string) => console.warn(formatLine("Warning", message)));
-  await rewriteLaunchAgentPlistForRestart({ env, label, plistPath, warn });
+  await rewriteLaunchAgentPlistForRestart({
+    env,
+    label,
+    plistPath,
+    warn,
+    repairMissingNode: args.repairMissingNode,
+  });
+  let status: "repaired" | "already-loaded" = "already-loaded";
   try {
     const bootstrap = await bootstrapLaunchAgentOrThrow({
       domain,
@@ -104,7 +114,7 @@ export async function repairLaunchAgentBootstrap(args: {
       deadline: args.deadline,
     });
     if (bootstrap === "bootstrapped") {
-      return { ok: true as const, status: "repaired" as const };
+      status = "repaired";
     }
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
@@ -145,11 +155,10 @@ export async function repairLaunchAgentBootstrap(args: {
     }
   }
 
-  // Service is already bootstrapped. Only kickstart if it is not actively running —
-  // kickstarting a healthy running service causes unnecessary session disconnects.
+  // Bootstrap registers demand-only jobs without starting them.
   const runtime = await readLaunchAgentRuntime(env, { timeoutMs: args.deadline?.remainingMs() });
   if (runtime.status === "running") {
-    return { ok: true as const, status: "already-loaded" as const };
+    return { ok: true as const, status };
   }
 
   const kick = await execLaunchctl(["kickstart", serviceTarget], args.deadline);
@@ -160,19 +169,22 @@ export async function repairLaunchAgentBootstrap(args: {
       detail: (kick.stderr || kick.stdout).trim() || undefined,
     };
   }
-  return { ok: true as const, status: "already-loaded" as const };
+  return { ok: true as const, status };
 }
 type LaunchAgentRestoreResult =
   | { loaded: true; stopped?: boolean }
   | { loaded: false; detail: string };
 
-function writeLaunchAgentActionLine(
-  stdout: NodeJS.WritableStream,
+async function finishLaunchAgentActivation(
+  params: GatewayServiceControlArgs,
   label: string,
   value: string,
-): void {
+): Promise<void> {
+  if (!params.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
+    await clearLaunchAgentOperatorDisable(params.env ?? process.env);
+  }
   try {
-    stdout.write(`${formatLine(label, value)}\n`);
+    params.stdout.write(`${formatLine(label, value)}\n`);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code !== "EPIPE") {
       throw err;
@@ -305,10 +317,8 @@ async function prepareLaunchAgentActivation(
       ...options,
     });
     // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
-    if (action === "start" || preserveDefinition) {
-      assertCurrent?.();
-      finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
-    }
+    assertCurrent?.();
+    finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
   };
   return {
     serviceEnv,
@@ -323,6 +333,9 @@ async function prepareLaunchAgentActivation(
       assertCurrent?.();
       const result = await execLaunchctl(["enable", serviceTarget], deadline);
       if (result.code === 0) {
+        if (!isUpdateOwnedGatewayServiceCommand()) {
+          await clearLaunchAgentOperatorDisable(serviceEnv);
+        }
         reportMutation("enable");
       }
       return result.code === 0;
@@ -349,7 +362,6 @@ async function prepareLaunchAgentActivation(
 }
 
 export async function startLaunchAgent(params: GatewayServiceControlArgs): Promise<void> {
-  const { stdout } = params;
   const activation = await prepareLaunchAgentActivation(params, "start");
 
   // Enable is an independent mutation; audit it even if the later launch fails.
@@ -361,7 +373,7 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
     await activation.rethrow(error);
   }
 
-  writeLaunchAgentActionLine(stdout, "Started LaunchAgent", activation.serviceTarget);
+  await finishLaunchAgentActivation(params, "Started LaunchAgent", activation.serviceTarget);
 }
 
 export async function restartLaunchAgent(
@@ -440,6 +452,7 @@ export async function restartLaunchAgent(
         env: serviceEnv,
         label,
         plistPath,
+        repairMissingNode: serviceEnv.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND,
         stdout,
         warn,
       }))) ||
@@ -466,7 +479,7 @@ export async function restartLaunchAgent(
       throw new Error("launchd restart handoff failed: helper failed to spawn");
     }
     reportMutation(plistReloadNeeded ? "handoff-reload" : "handoff-kickstart");
-    writeLaunchAgentActionLine(stdout, "Scheduled LaunchAgent restart", serviceTarget);
+    await finishLaunchAgentActivation(params, "Scheduled LaunchAgent restart", serviceTarget);
     return { outcome: "scheduled" };
   }
 
@@ -493,6 +506,6 @@ export async function restartLaunchAgent(
   } catch (error) {
     await activation.rethrow(error, preserveDefinition || plistReloadNeeded);
   }
-  writeLaunchAgentActionLine(stdout, "Restarted LaunchAgent", serviceTarget);
+  await finishLaunchAgentActivation(params, "Restarted LaunchAgent", serviceTarget);
   return { outcome: "completed" };
 }

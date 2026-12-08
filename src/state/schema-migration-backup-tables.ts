@@ -53,7 +53,11 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     44: ["session_members"],
     // Only the node definition changes; existing nodes are not rewritten.
     45: ["session_nodes"],
-    // Continuation (karmaterminal): the authority step only creates its table.
+    // PostgreSQL-only transcript trigger replacement; SQLite advances metadata only.
+    46: [],
+    // PostgreSQL search-only migration; SQLite advances metadata only.
+    47: [],
+    // Continuation: recipient authority is a strict reader-floor step.
     [AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION]: ["session_recipient_authority"],
   },
   state: {

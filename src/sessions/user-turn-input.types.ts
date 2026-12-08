@@ -39,6 +39,8 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
     humanMentions?: readonly HumanMention[];
     /** Addressed to the selected people: no agent turn, and transparent to an active turn. */
     humanAddressed?: true;
+    /** Input text originated from an agent-authored widget prompt; command interpretation stays off. */
+    widgetPrompt?: true;
     /** Accepted delivery intent; readmission still checks the sender's current authority. */
     chatSendDelivery?: {
       deliver?: boolean;
@@ -106,6 +108,8 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   transport?: {
     /** Reported client sources retained through collection; never sender authority. */
     clients?: readonly MessageClientSource[];
+    /** Absent for solo turns; null when an explicitly shared turn has no named sender zone. */
+    senderTimeZone?: string | null;
     channel?: string;
     conversationRef?: string;
     messageId?: string;

@@ -212,6 +212,18 @@ it("falls back to read-only add-on status rows without operator.admin", async ()
   expect(element.querySelector("a.memory-page__nav-row")?.textContent).toContain("All plugins");
 });
 
+it("skips plugins.list and config.schema.lookup without operator.read", async () => {
+  const { element, request, lookupSchemaPath, publishPluginGeneration } = createPage({
+    catalog: [addon("active-memory", true)],
+    scopes: ["operator.sessions.read"],
+  });
+  await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
+  publishPluginGeneration(1);
+  flush();
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(lookupSchemaPath).not.toHaveBeenCalled();
+});
+
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
   const firstReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
   const secondReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
@@ -460,13 +472,18 @@ it("mounts the presentation for the Settings agent and keeps it through a same-c
 it("passes a replaced pinned engine to a new presentation", async () => {
   const { element, settingsViews } = createPage({
     configObject: { plugins: { slots: { memory: "engine-a" } } },
-    catalog: [engine("engine-a", true), engine("engine-b", true)],
+    catalog: [engine("engine-a", true, "Archive"), engine("engine-b", true, "Archive")],
     routeData: memoryTabRoute("overview"),
   });
   await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("engine-a"));
   const first = settingsViews.at(-1)!;
   element.configObject = { plugins: { slots: { memory: "engine-b" } } };
-  await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("engine-b"));
+  await waitForSolid(() =>
+    expect(settingsViews.at(-1)?.snapshot.engine).toMatchObject({
+      id: "engine-b",
+      label: "Archive (engine-b)",
+    }),
+  );
   expect(first.context.signal.aborted).toBe(true);
 });
 

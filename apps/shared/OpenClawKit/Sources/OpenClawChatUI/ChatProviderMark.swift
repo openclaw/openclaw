@@ -32,7 +32,7 @@ struct ChatProviderMark: View {
 
 /// Provider id to mark, from the Control UI's table (ui/src/components/provider-icon-data.ts). The app
 /// ships the same SVGs as `ProviderIcon-<name>` template images.
-enum ChatProviderMarks {
+public enum ChatProviderMarks {
     private static let names: Set<String> = [
         "abacus", "abliteration", "alibaba", "amp", "antigravity", "arcee", "augment", "baseten", "bedrock",
         "byteplus", "cerebras", "chutes", "claude", "clawrouter", "cloudflare", "codebuff", "codex", "cohere",
@@ -63,7 +63,8 @@ enum ChatProviderMarks {
         "gemini": Color(red: 66 / 255, green: 133 / 255, blue: 244 / 255),
     ]
 
-    static func iconName(for providerID: String) -> String? {
+    /// The mark a provider ID resolves to. Two IDs with the same mark are the same provider to the person reading.
+    public static func iconName(for providerID: String) -> String? {
         let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let icon = self.aliases[normalized] ?? normalized
         if self.names.contains(icon) {
@@ -75,11 +76,25 @@ enum ChatProviderMarks {
         return nil
     }
 
-    static func assetName(for providerID: String) -> String? {
+    /// Public so app screens outside the chat can draw the same marks in their own ink.
+    public static func assetName(for providerID: String) -> String? {
         guard let icon = self.iconName(for: providerID) else { return nil }
         let asset = "ProviderIcon-\(icon)"
         // Package previews and tests run without the app's asset catalog.
         return UIImage(named: asset) == nil ? nil : asset
+    }
+
+    /// The provider whose mark stands for one model: its maker when a routed id names one with a shipped mark
+    /// (ClawRouter serving `google/gemini-…` draws Google), else the provider serving it. Nil when neither
+    /// has a mark.
+    static func markProviderID(provider: String, modelID: String) -> String? {
+        if let slash = modelID.firstIndex(of: "/") {
+            let maker = String(modelID[..<slash])
+            if self.iconName(for: maker) != nil {
+                return maker
+            }
+        }
+        return self.iconName(for: provider) == nil ? nil : provider
     }
 
     static func tint(for providerID: String) -> Color? {

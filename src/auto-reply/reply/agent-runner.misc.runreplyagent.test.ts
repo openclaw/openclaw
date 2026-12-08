@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -33,7 +32,6 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
@@ -183,24 +181,6 @@ it("refuses an unbound question without falling through to active-run queueing",
 });
 
 describe("runReplyAgent auto-compaction token update", () => {
-  it("keeps an unarmed preflight drain visible instead of dropping the reply", async () => {
-    const { reply } = await storedSession(
-      {
-        totalTokens: 200_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-      },
-      "agent:main:main",
-    );
-    compactState.compactEmbeddedAgentSessionMock.mockRejectedValueOnce(new GatewayDrainingError());
-
-    const result = await agentRun({ run: { reasoningLevel: "on" }, reply }).run();
-
-    expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
-    expectReplyText(result, "⚠️ Gateway is restarting. Please wait a few seconds and try again.");
-    expect(result).toMatchObject({ isError: true });
-  });
-
   it.each([
     { preempted: false, retiredGateway: false },
     { preempted: true, retiredGateway: false },
@@ -792,7 +772,11 @@ it.each([
     meta: {},
     successfulCronAdds: 0,
   });
-  const result = await channelRun("telegram", "chat", { context: { Surface: "telegram" } }).run();
+  const result = await channelRun("telegram", "chat", {
+    context: { Surface: "telegram" },
+    reply: { sessionKey: "main" },
+  }).run();
+  expect(loadCronStoreMock).toHaveBeenCalled();
   expectReplyText(
     result,
     text +
@@ -800,64 +784,127 @@ it.each([
   );
 });
 
-it.each([false, true])("enforces fallback <final> tags (memory flush=%s)", async (memoryFlush) => {
-  const provider = memoryFlush ? "google-gemini-cli" : "google";
-  const model = memoryFlush ? "gemini-3" : "gemini-2.5-pro";
+describe("completed reminder confirmations", () => {
+  const text = "Done! I've set a reminder for 9am tomorrow.";
+  const note =
+    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
+  const noCalls = { calls: 0, tools: [] };
+
+  it.each([
+    ["bundled, omitted tool summary", { meta: bundled, successfulCronAdds: 0 }, true],
+    [
+      "bundled, zero tool calls",
+      { meta: { ...bundled, toolSummary: noCalls }, successfulCronAdds: 0 },
+      true,
+    ],
+    ["bundled, created a job", { meta: bundled, successfulCronAdds: 1 }, false],
+    [
+      "bundled, used another tool",
+      { meta: { ...bundled, toolSummary: { calls: 1, tools: ["exec"] } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["bundled, missing scheduler count", { meta: { ...bundled, toolSummary: noCalls } }, false],
+    [
+      "fallback recorded by the harness",
+      { meta: { ...bundled, executionTrace: { fallbackUsed: true } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["no tool or harness facts", { meta: {} }, false],
+    [
+      "unknown harness, zero counts",
+      { meta: { toolSummary: noCalls }, successfulCronAdds: 0 },
+      false,
+    ],
+    [
+      "Codex, zero counts",
+      {
+        meta: { agentMeta: { agentHarnessId: "codex" }, toolSummary: noCalls },
+        successfulCronAdds: 0,
+      },
+      false,
+    ],
+    [
+      "foreign harness, no summary",
+      { meta: { agentMeta: { agentHarnessId: "third-party" } }, successfulCronAdds: 0 },
+      false,
+    ],
+  ] as const)(
+    "uses only observable scheduling and tool activity (%s)",
+    async (_label, runResult, flagged) => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text }], ...runResult });
+      const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+      expectReplyText(result, flagged ? `${text}\n\n${note}` : text);
+    },
+  );
+
+  it("does not infer a tool-free turn from a tool-free fallback result", async () => {
+    runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
+      result: await runFallbackModelAttempt(params, "anthropic", "claude", "rate_limit"),
+      provider: "anthropic",
+      model: "claude",
+      attempts: [
+        { provider: "openai", model: "gpt-5.5", error: "rate limited", reason: "rate_limit" },
+      ],
+    }));
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text }],
+      meta: bundled,
+      successfulCronAdds: 0,
+    });
+    const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+    expect(replyText(result)).toContain(text);
+    expect(replyText(result)).not.toContain(note);
+  });
+
+  it("does not interpret zero parsed CLI calls as proof of no tool use", async () => {
+    runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text }], meta: { toolSummary: noCalls } });
+    const result = await channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      reply: { sessionKey: "main", defaultModel: "claude-cli/opus-4.5" },
+    }).run();
+    expect(runCliAgentMock).toHaveBeenCalledTimes(1);
+    expectReplyText(result, text);
+  });
+
+  it.each(["enabled session job", "unreadable store", "missing session key"] as const)(
+    "leaves a confirmation alone without verified absence of a session job (%s)",
+    async (store) => {
+      if (store === "enabled session job") {
+        loadCronStoreMock.mockResolvedValueOnce({
+          version: 1,
+          jobs: [{ id: "existing", enabled: true, sessionKey: "main" }],
+        });
+      } else if (store === "unreadable store") {
+        loadCronStoreMock.mockRejectedValueOnce(new Error("store read failed"));
+      }
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text }],
+        meta: bundled,
+        successfulCronAdds: 0,
+      });
+      const result = await channelRun("telegram", "chat", {
+        reply: { sessionKey: store === "missing session key" ? undefined : "main" },
+      }).run();
+      if (store !== "missing session key") {
+        expect(loadCronStoreMock).toHaveBeenCalled();
+      }
+      expectReplyText(result, text);
+    },
+  );
+});
+
+it("enforces fallback <final> tags", async () => {
   const fallback = async (params: RunWithModelFallbackParams) => ({
-    result: await runFallbackModelAttempt(params, provider, model, "unknown"),
-    provider,
-    model,
+    result: await runFallbackModelAttempt(params, "google", "gemini-2.5-pro", "unknown"),
+    provider: "google",
+    model: "gemini-2.5-pro",
     attempts: [],
   });
-  let options: BaseRunOptions = {};
-  if (memoryFlush) {
-    const root = await fs.realpath(tempDirs.make("openclaw-memory-flush-tags-"));
-    const { sessionKey, reply } = await storedSession(
-      {
-        totalTokens: 1_000_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-        compactionCount: 0,
-      },
-      "agent:main:memory-flush-tags",
-      root,
-    );
-    registerMemoryFlushPlanResolverForTest(() =>
-      flushPlan({
-        softThresholdTokens: 1_000,
-        systemPrompt: "Flush memory into the configured memory file.",
-      }),
-    );
-    runEmbeddedAgentMock.mockResolvedValue({ payloads: [], meta: {} });
-    runCliAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementation(fallback);
-    compactState.compactEmbeddedAgentSessionMock.mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      result: { tokensAfter: 1_000_000 },
-    });
-    options = {
-      run: {
-        agentDir: path.join(root, "agent"),
-        sessionKey,
-        workspaceDir: root,
-      },
-      reply,
-    };
-  } else {
-    runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementationOnce(fallback);
-  }
-  const result = await agentRun(options).run();
-  const params = memoryFlush
-    ? runEmbeddedAgentMock.mock.calls.find(([call]) =>
-        call?.prompt?.includes("Pre-compaction memory flush."),
-      )?.[0]
-    : runEmbeddedAgentMock.mock.calls[0]?.[0];
-  expect(params?.enforceFinalTag).toBe(true);
-  if (memoryFlush) {
-    expect(runCliAgentMock).toHaveBeenCalledOnce();
-  }
+  runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
+  runWithModelFallbackMock.mockImplementationOnce(fallback);
+  const result = await agentRun().run();
+  expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.enforceFinalTag).toBe(true);
   expect(
     (Array.isArray(result) ? result : [result]).filter((payload) => payload?.text === "ok"),
   ).toHaveLength(1);

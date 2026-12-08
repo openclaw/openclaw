@@ -786,7 +786,7 @@ describe("managed service update handoff", () => {
   });
 
   it("refuses a Windows Scheduled Task handoff before spawning the updater", async () => {
-    // Stopping the task would end the Job that also holds the helper (#169844).
+    // Stopping the task would end the Job that also holds the helper.
     await expect(
       startHandoff({
         supervisor: "schtasks",

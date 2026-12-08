@@ -366,7 +366,7 @@ describe("clearSessionResetRuntimeState", () => {
       expect(queued.abortSignal.aborted).toBe(true);
       expect(peekSystemEvents(sessionKey)).toStrictEqual([]);
       // A clear outside that turn still cancels its claimed input.
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       expect(resetTurn.abortSignal.aborted).toBe(true);
     } finally {
       operation.complete();

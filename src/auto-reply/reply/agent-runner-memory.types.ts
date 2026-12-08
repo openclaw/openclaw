@@ -1,12 +1,9 @@
-import type { AcceptedCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { GetReplyOptions } from "../types.js";
-import type { CompactionNoticePhase } from "./compaction-notice.js";
 import type { FollowupRun } from "./queue/types.js";
 
 export type SessionCompactionRunParams = {
@@ -64,4 +61,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  /** Claims the turn's maintenance before the flush starts model work. */
+  beforeFlush?: () => Promise<void>;
 };

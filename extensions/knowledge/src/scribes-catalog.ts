@@ -365,7 +365,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Follow "Learn from Memory" in the "Scribe runs" section of the knowledge-ingest skill, for the Memory files in the settings. Use knowledge_memory_import_progress to check their current hashes before reading them and save progress after each file. Never change Memory files.',
+    'Follow "Learn from Memory" in the "Scribe runs" section of the knowledge-ingest skill, for the Memory files in the settings. Use knowledge_memory_import_progress to check their current hashes in this run, even if a previous import is in this conversation. Save progress after each file. Report only work done since this request. Never change Memory files.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };
@@ -431,6 +431,15 @@ const RUN_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_NEVER_WRITTEN },
   { access: ACCESS_NEVER_WRITTEN, ...GRANOLA_ATTENTION },
   { access: ACCESS_NEVER_WRITTEN, ...GRANOLA_ATTENTION, amounts: true },
+  {
+    access: ACCESS_NEVER_WRITTEN,
+    amounts: true,
+    ...GRANOLA_ATTENTION,
+    work: {
+      conversations:
+        'Read references/learning.md from the knowledge-ingest skill with skills_read. The skill is a document, not a tool to execute. List the sources in the settings with sessions_list. Submit those eligible rows to knowledge_plan_conversations (even an empty list) before reading. Process each returned pending key with sessions_history. "No session found" skips only that key: immediately read the next pending key. For readable messages call knowledge_finish_conversation with their source key, last processed timestamp, and excerpt-backed lessons. Its published receipt saves the lessons and checkpoint together. Do not finish while any readable window lacks its checkpoint.',
+    },
+  },
 ];
 
 // The access step, work step, closing counts and extra rules a wording generates for one scribe.
@@ -505,7 +514,7 @@ export function setupPrompt(setup: ScribeSetup) {
     "Steps:",
     ...numbered([
       accessStep("Starting the scribe again from the Scribes page fixes it."),
-      WORK[scribe.id],
+      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",

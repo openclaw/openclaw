@@ -4,7 +4,10 @@ import { resetContinuationCustodyProjection } from "../../../auto-reply/continua
 import { hydrateContinuationCustody } from "../../../auto-reply/continuation/custody/custody-store.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import {
+  loadExactSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
 import { readDescendantSubagentFallbackReply } from "../../../cron/isolated-agent/subagent-followup.js";
 import { callGateway } from "../../../gateway/call.js";
 import { getAgentEventLifecycleGeneration, onAgentEvent } from "../../../infra/agent-events.js";
@@ -769,6 +772,36 @@ describe("requester settle wake product flow", () => {
       expect(getAgentCalls()).toHaveLength(0);
     },
   );
+
+  it("keeps the requester yielded until its last missed child wake settles", async () => {
+    const context = createGatewayContext();
+    await registry.initSubagentRegistry();
+    await registry.activateSubagentRegistry(() => context);
+    const runId = "requester-yield";
+    const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
+    const first = visibleChild("first");
+    const last = visibleChild("last");
+    for (const child of [first, last]) {
+      await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
+    }
+    await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
+    await settleTurn(runId, [first, last], true);
+    await flushOwnedWork();
+    await replaceSessionEntry(scope, {
+      ...sessionStore[scope.sessionKey]!,
+      lifecycleRunId: runId,
+      endedAt: Date.now(),
+    });
+    for (const child of [first, last]) {
+      rejectNextRequesterWake = true;
+      emitCompleted(child.runId, child.childSessionKey, child.runId);
+      await waitForDeliveredCleanup(child.runId);
+      await flushOwnedWork();
+      expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+        child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+      );
+    }
+  });
 
   it.each(["after", "before"] as const)(
     "wakes a yielded requester with a result that finished %s the yield while its sibling is exec-yielded",

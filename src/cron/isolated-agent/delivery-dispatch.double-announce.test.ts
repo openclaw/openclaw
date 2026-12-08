@@ -771,6 +771,27 @@ describe("dispatchCronDelivery", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["08:00", true],
+    ["12:00", false],
+  ] as const)("measures one-shot lateness after quiet hours at %s", async (time, delivered) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`2026-03-18T${time}:00Z`));
+    const params = makeBaseParams({ synthesizedText: "Morning reminder." });
+    params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
+    params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
+    params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
+    params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
+    const state = await dispatchCronDelivery(params);
+    expect(state.delivered).toBe(delivered);
+    if (delivered) {
+      expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
+    } else {
+      expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(state.deliveryError).toContain("skipping stale delivery");
+    }
+  });
+
   it("suppresses a late cron start without deleting its session", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-18T17:00:00.000Z"));
@@ -1411,4 +1432,3 @@ describe("dispatchCronDelivery", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

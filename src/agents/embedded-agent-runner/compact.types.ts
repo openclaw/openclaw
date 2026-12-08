@@ -2,7 +2,10 @@ import type { Model } from "openclaw/plugin-sdk/llm";
 import type { CliSessionBinding, SessionEntry } from "../../config/sessions.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { ContextEngine, ContextEngineRuntimeContext } from "../../context-engine/types.js";
-import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyOperation,
+  SessionControllerSourceAdapter,
+} from "../../sessions/session-controller.contracts.js";
 import type { ExecToolDefaults } from "../bash-tools.exec-types.js";
 import type { AgentHarnessCompactionSourceAuthority } from "../harness/host-source-authority.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
@@ -125,11 +128,6 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   trigger?: "budget" | "overflow" | "manual" | "volitional";
   /** Source-turn urgency survives replacing its trigger with a compaction reason. */
   modelCallUrgency?: ModelCallUrgency;
-  /**
-   * Preflight callers can allow native/current-session harness compaction but
-   * move plugin-owned budget compaction onto background turn maintenance.
-   */
-  deferOwningContextEngineCompaction?: boolean;
   diagId?: string;
   traceparent?: string;
   attempt?: number;
@@ -158,7 +156,6 @@ export type CompactEmbeddedAgentSessionRuntimeParams = Omit<
 type QueuedCompactionHostCommit = {
   entry: AcceptedCompactionSuccessor["entry"];
   tokensAfter?: number;
-  compactionKind: "context-engine" | "server-endpoint";
 };
 
 /** Host-only bookkeeping, deliberately separate from plugin compaction parameters. */
@@ -166,9 +163,13 @@ export type QueuedCompactionHostOptions = CompactionRequestConstraints & {
   /** Exact in-band turn, never forwarded as plugin authority. */
   replyOperation?: ReplyOperation;
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
+  /** The connection that asked for this compaction; Stop authorizes other devices against it. */
+  requester?: SessionControllerSourceAdapter["requester"];
   assertActive?: SessionSourceAssertion;
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   onCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
+  /** The transcript commit itself, on every path; a later Stop must not undo or relabel it. */
+  onTranscriptCommitted?: () => void;
   onHostCompactionCommitted?: (commit: QueuedCompactionHostCommit) => Promise<void> | void;
 };

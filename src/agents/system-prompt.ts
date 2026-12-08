@@ -367,7 +367,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? sanitizedSandboxContainerWorkspace
       : sanitizedWorkspaceDir;
-  // Reply file paths (#202534): repo-relative paths in a reply opened from the session
+  // Reply file paths: repo-relative paths in a reply opened from the session
   // workspace instead of the repository, so chat file links showed "session file not found".
   const workspaceGuidance =
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace

@@ -20,6 +20,7 @@ import { isCurrentSessionControllerOperation } from "../../sessions/session-cont
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
@@ -528,10 +529,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   }
   activeSessionEntry = completion?.current() ?? activeSessionEntry;
 
+  let compactionNotice;
+  if (verboseEnabled && autoCompactionCount > 0) {
+    const suffix = compactionCount !== undefined ? ` (count ${compactionCount})` : "";
+    compactionNotice = setReplyPayloadMetadata(
+      { text: `🧹 Auto-compaction complete${suffix}.` },
+      { hostNotice: true },
+    );
+  }
   return {
     activeSessionEntry,
     autoCompactionCount,
-    compactionCount,
+    compactionNotice,
     expectedSession,
     configuredFallbackModel,
     contextTokensUsed,
@@ -686,7 +695,10 @@ export async function accountFollowupTurn(params: {
     }
     if (accounting.verboseEnabled) {
       const suffix = count !== undefined ? ` (count ${count})` : "";
-      compactionNotice = { text: `🧹 Auto-compaction complete${suffix}.` };
+      compactionNotice = setReplyPayloadMetadata(
+        { text: `🧹 Auto-compaction complete${suffix}.` },
+        { hostNotice: true },
+      );
     }
   }
   // The caller runs this after the terminal completion commits, so a wake is never

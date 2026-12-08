@@ -12,6 +12,7 @@ import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
@@ -42,6 +43,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../runs.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { prepareAttemptCompletionCheck } from "./attempt-completion-check.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
@@ -100,15 +102,7 @@ function prepareStream(
   };
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
-  const settlingChildren =
-    attempt.inputProvenance?.kind === "inter_session" &&
-    attempt.inputProvenance.sourceTool === "subagent_settle";
-  const completionCheck =
-    canRevise &&
-    (settlingChildren ||
-      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
-      ? attempt.completionCheck
-      : undefined;
+  const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
   const onBeforeTerminalDelivery: Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"] =
@@ -253,6 +247,10 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
+              // An explicit plugin finalization also ends the saved plan's follow-up check.
+              if (attempt.completionCheck) {
+                attempt.completionCheck.unfinishedPlan = false;
+              }
               acceptFinalPresentation();
               return;
             }
@@ -275,14 +273,8 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
-            const userToolWork =
-              (attempt.currentInboundEventKind === "user_request" ||
-                attempt.inputProvenance?.kind === "external_user") &&
-              event.messages.some((message) => message.role === "toolResult");
             if (
               !completionCheck ||
-              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
-              completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
               event.hasPendingContinuation ||
@@ -300,18 +292,18 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            // This is a same-prompt follow-up, not a replay or draft rewind.
-            // Retain every completed effect and consume the check across retries.
-            completionCheck.checked = true;
-            await activeSession.sendCustomMessage(
-              {
-                customType: "openclaw.plan-completion-check",
-                display: false,
-                content:
-                  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
-              },
-              { deliverAs: "followUp" },
-            );
+            const action = completionCheck.next(lastAssistantMessage);
+            if (!action) {
+              acceptFinalPresentation();
+              return;
+            }
+            if ("failure" in action) {
+              keepAdmissionClosed = true;
+              beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+              beforeAgentFinalizeRevisionReason = action.failure;
+              return { suppressTerminalDelivery: true };
+            }
+            await activeSession.sendCustomMessage(action.message, { deliverAs: "followUp" });
             return { continueCurrentTurn: true };
           } finally {
             if (!keepAdmissionClosed) {
@@ -349,7 +341,7 @@ function prepareStream(
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onToolResult: attempt.onToolResult,
-    onAgentToolResult: attempt.onAgentToolResult,
+    onAgentToolResult: completionCheck?.onAgentToolResult ?? attempt.onAgentToolResult,
     observeToolTerminal: attempt.observeToolTerminal,
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
@@ -358,13 +350,16 @@ function prepareStream(
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
+    onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
     onExecutionPhase: attempt.onExecutionPhase,
     onToolStreamBoundary: attempt.onToolStreamBoundary,
     enforceFinalTag: attempt.enforceFinalTag,
     silentExpected: attempt.silentExpected,
-    suppressLiveStreamOutput: attempt.suppressLiveStreamOutput,
+    suppressLiveStreamOutput:
+      attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
     config: attempt.config,
+    clientCaps: attempt.clientCaps,
     sessionPersistence: attempt.sessionPersistence,
     currentChannelId: attempt.currentChannelId,
     currentMessagingTarget: attempt.currentMessagingTarget,
@@ -384,6 +379,7 @@ function prepareStream(
     toolUsageIdsByName: agentSession.toolUsageIdsByName,
     trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
     session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     onModelUsage: input.onModelUsage,
     messageChannel: input.runtimeChannel,
@@ -396,7 +392,8 @@ function prepareStream(
     onBlockReply: input.onBlockReply,
     onBlockReplyFlush: input.onBlockReplyFlush,
     onBeforeTerminalDelivery,
-    deferTerminalDelivery: shouldRunBeforeAgentFinalize === true,
+    deferTerminalDelivery:
+      shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>
@@ -482,17 +479,22 @@ function prepareStream(
     if (!options || !isUserReply || options.terminalReplyExpectation === "optional") {
       return;
     }
-    if (!supportsUserReplyPromotion || getAgentRunContext(attempt.runId) !== runContext) {
+    if (
+      !supportsUserReplyPromotion ||
+      !attempt.replyOperation ||
+      getAgentRunContext(attempt.runId) !== runContext
+    ) {
       throw new Error("Accepted user input lost its reply owner");
     }
-    runContext.acceptedUserReply = {
-      operationalRunInstance: instance,
-      expectation:
-        options.terminalReplyExpectation === "result-required" ||
-        runContext.acceptedUserReply?.expectation === "result-required"
-          ? "result-required"
-          : "required",
-    };
+    // The operation outlives this run, so delivery and failure handling still see the person.
+    // A person who joins an automatic run is owed a result: an authored NO_REPLY is no answer.
+    markReplyOperationUserReplyAccepted(
+      attempt.replyOperation,
+      options.terminalReplyExpectation === "result-required" ||
+        attempt.inputProvenance?.kind === "internal_system"
+        ? "result-required"
+        : "required",
+    );
   };
   const composeInjectionGuard = (assertCurrent?: () => void) => () => {
     assertCurrent?.();

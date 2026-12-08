@@ -3,6 +3,7 @@ import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-ta
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { AssistantMessage } from "../llm/types.js";
 import {
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
@@ -18,7 +19,6 @@ import {
   type TextProjection,
 } from "../shared/text/text-projection.js";
 import { resolveCurrentSourceMessagingToolPartial } from "./embedded-agent-helpers/messaging-dedupe.js";
-import { userFacingTextFilters } from "./embedded-agent-helpers/sanitize-user-facing-text.js";
 import { updateLiveEditDiffProgress } from "./embedded-agent-live-edit-diff.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import { recordPendingAssistantReplyDirectives } from "./embedded-agent-subscribe.handlers.messages.replies.js";
@@ -49,6 +49,7 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import { appendRawStream } from "./embedded-agent-subscribe.raw-stream.js";
 import {
+  createAssistantCommentaryProjection,
   createAssistantStreamBlockState,
   createAssistantVisibleStreamText,
   createThinkingTagStreamState,
@@ -112,17 +113,31 @@ export function handleMessageUpdate(
   if (resolveAssistantMessagePhase(msg) === "commentary" && !isResponsesTextEvent) {
     // Even hidden commentary closes the preceding visible-text scope.
     ctx.flushAssistantStream();
+    const index = resolveAssistantStreamContentIndex(assistantRecord?.contentIndex);
+    const pending = ctx.state.commentaryAppend;
+    ctx.state.commentaryAppend =
+      evtType === "text_delta" &&
+      assistantRecord?.partial === undefined &&
+      typeof assistantRecord?.delta === "string" &&
+      index !== undefined &&
+      (pending === undefined || pending?.index === index)
+        ? { index, delta: (pending?.delta ?? "") + assistantRecord.delta }
+        : null;
     if (evtType === "text_delta" && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
       return undefined;
     }
-    const commentaryText = extractAssistantCommentaryText(msg);
-    if (commentaryText) {
+    const append = ctx.state.commentaryAppend;
+    ctx.state.commentaryAppend = undefined;
+    emitAssistantCommentaryStreamData(ctx, msg, false, append ?? undefined, (text) => {
       ctx.state.nextCommentaryAt = Date.now() + 75;
-      recordRawStream("assistant_text_stream", "commentary_update", "", commentaryText);
-      emitAssistantCommentaryStreamData(ctx, msg);
-    }
+      recordRawStream("assistant_text_stream", "commentary_update", "", text);
+    });
     return undefined;
   }
+  if (!isResponsesTextEvent) {
+    ctx.state.commentaryStreams = undefined;
+  }
+  ctx.state.commentaryAppend = undefined;
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx);
 
@@ -139,7 +154,7 @@ export function handleMessageUpdate(
     recordRawStream("assistant_thinking_stream", evtType, thinkingDelta, thinkingContent);
     // Emit-always: emitReasoningStream always reaches the bus/archive; the
     // streamReasoning rendering hook and message_tool_only source suppression
-    // are gated downstream (dispatch wrapProgressCallback, #92738), so emission
+    // are gated downstream (dispatch wrapProgressCallback), so emission
     // here stays unconditional.
     ctx.emitReasoningStream(
       Array.isArray(msg.content) ? msg.content : [],
@@ -280,6 +295,7 @@ export function handleMessageUpdate(
     if (chunk) {
       ctx.state.deltaBuffer += chunk;
       ctx.state.deltaBufferIsCommentary = true;
+      ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
     }
     if (evtType === "text_delta" && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
       return undefined;
@@ -291,14 +307,35 @@ export function handleMessageUpdate(
           .map((block) => block.text)
           .join("");
     const previousCommentaryText = ctx.getPartialReplySourceText();
-    ctx.resetPartialReplyDirectives();
-    ctx.consumePartialReplyDirectives(commentaryText, { final: evtType === "text_end" });
+    const preparedDelta = ctx.consumePartialReplyDirectiveSnapshot(commentaryText, {
+      final: evtType === "text_end",
+      append: isResponsesCommentary ? ctx.state.commentaryDelta : undefined,
+    });
+    ctx.state.commentaryDelta = undefined;
     const preparedCommentarySource = ctx.getPartialReplySourceText();
-    const preparedCommentaryText = extractAssistantCommentaryText(
-      streamAssistant,
-      (_text, final) => (final ? preparedCommentarySource : ""),
-      (ctx.state.commentaryTextProjection ??= createTextProjection(userFacingTextFilters())),
-    );
+    let preparedCommentaryText: string;
+    if (
+      Array.isArray(streamAssistant.content) &&
+      streamAssistant.content.length === 1 &&
+      streamAssistant.content[0]?.type === "text" &&
+      parseAssistantTextSignature(streamAssistant.content[0])?.phase !== "final_answer" &&
+      streamAssistant.stopReason !== "error"
+    ) {
+      const previousProjection = ctx.state.commentaryTextProjection;
+      const projection = (ctx.state.commentaryTextProjection ??=
+        createAssistantCommentaryProjection());
+      if (preparedDelta !== null && previousProjection) {
+        projection.append(preparedDelta, preparedCommentarySource);
+      } else if (projection.source !== preparedCommentarySource) {
+        projection.replace(preparedCommentarySource);
+      }
+      preparedCommentaryText = projection.text;
+    } else {
+      ctx.state.commentaryTextProjection = undefined;
+      preparedCommentaryText = extractAssistantCommentaryText(streamAssistant, (_text, final) =>
+        final ? preparedCommentarySource : "",
+      );
+    }
     if (
       (preparedCommentaryText || previousCommentaryText) &&
       (chunk || !hadResponsesCommentaryText || evtType === "text_end")
@@ -316,6 +353,8 @@ export function handleMessageUpdate(
     }
     return undefined;
   }
+  ctx.state.commentaryTextProjection = undefined;
+  ctx.state.commentaryDelta = undefined;
   if (isPhasePendingResponsesTextItem) {
     return undefined;
   }
@@ -342,7 +381,7 @@ export function handleMessageUpdate(
 
   // Handle partial <think> tags: stream whatever reasoning is visible so far.
   // Emit-always: emitReasoningStream reaches the bus/archive; rendering +
-  // message_tool_only suppression are gated downstream (#92738).
+  // message_tool_only suppression are gated downstream.
   ctx.emitReasoningStream(
     extractThinkingFromTaggedStream(ctx.state.deltaBuffer, ctx.state.thinkingTagStream, chunk),
   );

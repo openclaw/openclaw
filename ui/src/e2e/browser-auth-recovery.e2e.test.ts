@@ -213,7 +213,9 @@ suite.define(() => {
           };
           expect(initialConnects).toBe(1);
           mediaGate.resolve();
-          await page.getByRole("button", { name: "Retry", exact: true }).first().waitFor();
+          await page
+            .getByRole("button", { name: "Retry Synthetic attachment", exact: true })
+            .waitFor();
           probeGate.resolve();
           const modal = page
             .locator("openclaw-modal-dialog")

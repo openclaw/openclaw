@@ -30,6 +30,7 @@ export function resolveVitestWorkerBuildInfo(
       value.version !== normalized.version ||
       value.commit !== normalized.commit ||
       typeof value.builtAt !== "string" ||
+      typeof value.modelCatalogUpdatedAt !== "string" ||
       typeof value.buildId !== "string" ||
       !value.buildId ||
       value.buildId !== normalized.buildId ||
@@ -39,12 +40,14 @@ export function resolveVitestWorkerBuildInfo(
       throw new Error("Invalid build metadata");
     }
     normalizeBuildTimestamp(value.builtAt);
+    normalizeBuildTimestamp(value.modelCatalogUpdatedAt);
     // Workers share the parent installation root. Minting a new identity here
     // makes its unchanged dist look like a replacement during maintenance.
     return {
       version: normalized.version,
       commit: normalized.commit,
       builtAt: value.builtAt,
+      modelCatalogUpdatedAt: value.modelCatalogUpdatedAt,
       buildId: value.buildId,
       capabilities,
     };

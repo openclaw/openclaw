@@ -7,6 +7,14 @@ import {
 } from "../config/io.health-state.js";
 import { createConfigIO } from "../config/io.js";
 import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
+import {
+  readDeferredPluginMigrations,
+  recordDeferredPluginMigrations,
+} from "../infra/deferred-plugin-migrations.js";
+import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
+import { writeArtifacts } from "../plugins/public-surface.test-support.js";
+import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
@@ -37,6 +45,106 @@ async function expectClobbered(configPath: string, original?: string) {
     await expectFiles({ [path.join(stateDir, files[0]!)]: original });
   }
 }
+
+it.for(["valid-truncation", "invalid-live-config"] as const)(
+  "recovers a cold deferred plugin backup after %s",
+  async (input, { configPath, home }) => {
+    await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
+      const pluginRoot = path.join(home, ".openclaw", "extensions", "codex");
+      writeArtifacts(pluginRoot, {
+        "package.json": {
+          name: "@openclaw/codex",
+          version: "2026.11.12",
+          type: "module",
+          openclaw: { extensions: ["./index.mjs"] },
+        },
+        "index.mjs": "export default { register() {} };",
+        "openclaw.plugin.json": {
+          id: "codex",
+          configSchema: { type: "object" },
+          doctorContract: { configRepair: true },
+        },
+        "doctor-contract-api.mjs": `
+          export function normalizeCompatibilityConfig({ cfg }) {
+            const config = structuredClone(cfg);
+            const settings = config.plugins.entries.codex.config;
+            if (settings.legacyFixture !== undefined) {
+              settings.currentFixture = settings.legacyFixture;
+              delete settings.legacyFixture;
+              return { config, changes: ["Moved legacy fixture input"] };
+            }
+            return { config: cfg, changes: [] };
+          }`,
+      });
+      const protectedInput = { legacyFixture: "keep until the owner migrates" };
+      const healthyConfig = {
+        gateway: {
+          mode: "local",
+          trustedProxies: Array.from({ length: 80 }, (_, index) => `192.0.2.${index}`),
+        },
+        plugins: {
+          load: { paths: [pluginRoot] },
+          entries: { codex: { enabled: true, config: protectedInput } },
+        },
+      };
+      const healthy = JSON.stringify(healthyConfig);
+      await fs.writeFile(configPath, healthy);
+      await fs.writeFile(`${configPath}.bak`, healthy);
+      await fs.writeFile(`${configPath}.last-good`, healthy);
+      const fingerprint = createConfigHealthFingerprint({
+        raw: healthy,
+        parsed: healthyConfig,
+        stat: await fs.stat(configPath),
+      });
+      patchConfigHealthEntryToStore(
+        { env: process.env, homedir: () => home, logger: { warn() {} } },
+        configPath,
+        { lastKnownGood: fingerprint, lastPromotedGood: fingerprint },
+      );
+      await seedInstalledPluginIndex({
+        codex: {
+          source: "npm",
+          spec: "@openclaw/codex@2026.11.12",
+          resolvedName: "@openclaw/codex",
+          resolvedVersion: "2026.11.12",
+          installPath: pluginRoot,
+        },
+      });
+      await recordDeferredPluginMigrations({
+        pending: [
+          {
+            pluginId: "codex",
+            reason: "Retained plugin-owned input awaits migration",
+            command: "openclaw doctor --fix",
+            requiresStateMigration: true,
+            configPaths: [["plugins", "entries", "codex", "config"]],
+          },
+        ],
+      });
+      const live = JSON.stringify({
+        gateway: { mode: "local", port: input === "valid-truncation" ? 19202 : "invalid" },
+      });
+      await fs.writeFile(configPath, live);
+      await using cache = createPluginCache();
+      const result = await withPluginCache(cache, () =>
+        withPluginGenerationSourceCustody(() => runDoctorConfigPreflight(repairOptions)),
+      ).catch(async (error: unknown) => {
+        await expectFiles({
+          [configPath]: live,
+          [`${configPath}.bak`]: healthy,
+          [`${configPath}.last-good`]: healthy,
+        });
+        await expectClobbered(configPath);
+        throw error;
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(result.snapshot.sourceConfig.plugins?.entries?.codex?.config).toEqual(protectedInput);
+      expect(readDeferredPluginMigrations()).toContainEqual(
+        expect.objectContaining({ pluginId: "codex", requiresStateMigration: true }),
+      );
+    });
+  },
+);
 
 it.for([
   "intact-backup",
@@ -104,7 +212,10 @@ it.for([
         ? [
             // Put the stamped backup and the final edit on opposite sides of the size threshold
             // with enough margin for both stable and prerelease writer metadata.
-            { port: 19203, trustedProxies: ["198.51.100.1", "198.51.100.2", "198.51.100.3"] },
+            {
+              port: 19203,
+              trustedProxies: Array.from({ length: 6 }, (_, index) => `198.51.100.${index + 1}`),
+            },
             { port: 19204, trustedProxies: undefined },
           ]
         : candidate === "repeated-edited-truncation"

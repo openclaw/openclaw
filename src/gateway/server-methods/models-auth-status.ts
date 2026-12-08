@@ -26,10 +26,11 @@ import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { providerUsageLabel, resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -71,6 +72,7 @@ const PROFILE_PLAN_LABELS = new Map([
   ["business", "Business"],
   ["enterprise", "Enterprise"],
   ["edu", "Edu"],
+  ["google-ai-ultra", "Google AI Ultra plan"],
 ]);
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
@@ -170,11 +172,6 @@ function buildExpiry(
     return undefined;
   }
   return { at: normalizedExpiresAt, remainingMs, label: formatRemainingShort(remainingMs) };
-}
-
-function providerDisplayName(provider: string): string {
-  const usageId = resolveUsageProviderId(provider);
-  return (usageId && providerUsageLabel(usageId)) || provider;
 }
 
 type ModelAuthStatusRollup = Pick<AuthProviderHealth, "status" | "expiresAt" | "remainingMs">;
@@ -488,6 +485,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       cfg = preparedSnapshot.config;
+      const nameSources = { config: cfg, owners: preparedSnapshot.metadataSnapshot.owners };
       const { agentId, agentDir } = preparedSnapshot;
       const store: RuntimeAuthProfileStore = preparedSnapshot.authStore;
       const {
@@ -565,7 +563,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providers.push({
           provider: prov.provider,
           authProvider: authProviderKey,
-          displayName: providerDisplayName(prov.provider),
+          displayName: resolveProviderDisplayName(prov.provider, nameSources),
           status:
             apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
@@ -593,6 +591,8 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             };
             if (includeProfileIdentity) {
               const credential = store.profiles[prof.profileId];
+              profile.refreshExpiresAt =
+                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
                 credential?.type === "oauth"
                   ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
@@ -680,7 +680,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         } else {
           providers.push({
             provider,
-            displayName: providerDisplayName(provider),
+            displayName: resolveProviderDisplayName(provider, nameSources),
             status: "ok",
             profiles: [],
             nativeAuth: mode.display,

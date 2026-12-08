@@ -224,11 +224,13 @@ export function setSessionMemberAccess(
         ),
       );
       if (params.access !== "send") {
-        revokeSessionParticipationQueueInTransaction(database, {
-          sessionKey,
-          sessionId,
-          profileId: identityId,
-        });
+        for (const profileId of new Set([identityId, params.revokedProfileId ?? identityId])) {
+          revokeSessionParticipationQueueInTransaction(database, {
+            sessionKey,
+            sessionId,
+            profileId,
+          });
+        }
       }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
@@ -259,6 +261,7 @@ export function removeSessionMember(
   expected?: Pick<SessionMember, "addedBy" | "addedAt">,
   expectedSessionId?: string,
   expectedEntry?: SessionSharingExpectedEntry,
+  revokedProfileId?: string,
 ): SessionMember | null {
   const normalizedIdentityId = identityId.trim();
   if (!normalizedIdentityId) {
@@ -300,11 +303,16 @@ export function removeSessionMember(
       // Removal revokes access, so advance recipient authority before observers
       // are notified of the membership change.
       advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
-      revokeSessionParticipationQueueInTransaction(database, {
-        sessionKey,
-        sessionId,
-        profileId: normalizedIdentityId,
-      });
+      for (const profileId of new Set([
+        normalizedIdentityId,
+        revokedProfileId ?? normalizedIdentityId,
+      ])) {
+        revokeSessionParticipationQueueInTransaction(database, {
+          sessionKey,
+          sessionId,
+          profileId,
+        });
+      }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
         actor.hot.members = actor.hot.members.filter(

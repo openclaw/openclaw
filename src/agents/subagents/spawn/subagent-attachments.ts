@@ -18,10 +18,7 @@ import {
 } from "../../../shared/inline-attachments.js";
 import { getSandboxBackendCapabilities } from "../../sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../sandbox/config.js";
-import {
-  hasPromptUnsafeControlCharacter,
-  wrapUntrustedPromptDataBlock,
-} from "../../sanitize-for-prompt.js";
+import { hasPromptUnsafeControlCharacter, wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { removeSubagentAttachmentTree } from "../subagent-attachment-cleanup.js";
 import {
   resolveSubagentSessionAttachmentRootDir,
@@ -138,7 +135,7 @@ function sanitizeMountPathHint(value?: string): string | undefined {
 function renderStagedAttachmentPathBlock(relDir: string, names: readonly string[]): string {
   // Filenames are attacker-influenced. Mark the list as untrusted data so
   // instruction-shaped names cannot become extra system-prompt instructions.
-  const rendered = wrapUntrustedPromptDataBlock({
+  const rendered = wrapPromptDataBlock({
     label: "Staged attachment file paths",
     text: names.map((name) => path.posix.join(relDir, name)).join("\n"),
   });

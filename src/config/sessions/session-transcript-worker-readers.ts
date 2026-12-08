@@ -330,6 +330,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-title-fields", ...input }),
     (value) => value.fields,
   ),
+  readSearchTitles: reader(
+    (input) => ({ kind: "session-search-titles", ...input }),
+    (value) => value.titles,
+  ),
   readWatermark: reader(
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
@@ -431,6 +435,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),

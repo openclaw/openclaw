@@ -381,7 +381,7 @@ describe("buildAttemptSystemPrompt", () => {
               "## Your Role",
               "Focus: assigned task only.",
               "## Output Format",
-              "No automations/persistent state.",
+              "Schedule only when tasked and allowed.",
               kind === "leaf"
                 ? "Leaf worker: cannot spawn. Assigned task only."
                 : "May delegate descendants for parallel/complex work. Decide local vs child ownership.",
@@ -904,6 +904,19 @@ describe("embedded session prompt delivery", () => {
       );
     },
   );
+
+  it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        requireExplicitMessageTarget: true,
+        messageToolFinalByDefault: false,
+      },
+    });
+    const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+    expect(guidance).toMatch(/final response/);
+    expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+  });
 
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {

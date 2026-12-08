@@ -13,6 +13,7 @@ import "./agent.worktree-preparation.test-utils.js";
 import "./agent.media-and-routing.test-utils.js";
 import "./agent.continuation-trace.test-utils.js";
 import "./agent.events-and-subagents.test-utils.js";
+import "./agent.model-run.test-utils.js";
 import "./agent.completion-routing.test-utils.js";
 import "./agent.sessions-and-models.test-utils.js";
 import "./agent.plugin-subagent-follow-up.test-utils.js";

@@ -2,7 +2,7 @@ import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
-import { readToolTurnHandoff } from "./agent-tools.abort.js";
+import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
 import {
   codeModeReplayIdForToolCall,
   isCodeModeSwarmAvailable,
@@ -60,12 +60,15 @@ import {
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
 import { resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import { resolveCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
+
+const handoffRows = new WeakMap<CodeModeRunOwner, { toolCallId: string }>();
 
 export async function runCodeModeExec(params: {
   toolCallId: string;
@@ -108,6 +111,7 @@ export async function runCodeModeExec(params: {
       swarmEnabled,
     }));
   const owner = createCodeModeRunOwner(params.ctx, config, params.awaitResults, true);
+  handoffRows.set(owner, { toolCallId: params.toolCallId });
   const { approvalWait } = owner;
   const signal = owner.bindCall(params.signal);
   const output = new CodeModeOutputState(config.maxOutputBytes, params.resultBudget);
@@ -231,6 +235,9 @@ function takeToolTurnHandoffResult(
   ) {
     return undefined;
   }
+  // An idle handoff can precede binding the wait's already-aborted call signal.
+  // Bind accepted evidence when its receipt is delivered, not only when it is minted.
+  handoff.toolCallId = params.toolCallId;
   return params.output.takeResult(
     { status: "completed" as const, telemetry: telemetry(params.runtime) },
     { value: captureCodeModeValue(handoff.receipt, params.config.maxOutputBytes) },
@@ -253,23 +260,30 @@ function dispatchCodeModeRequests(
     throw new Error("interrupted");
   }
   pending.push(
-    ...createPendingBridgeStates(newPendingRequests, {
-      inbox: params.owner.inbox,
-      results: params.owner.results,
-      sessionStore: params.owner.sessionStore,
-      runtime: params.runtime,
-      catalogProjection: params.catalogProjection,
-      namespaceRuntime: params.namespaceRuntime,
-      parentToolCallId: params.parentToolCallId,
-      codeModeRunId: params.codeModeReplayId,
-      remainingMs: params.budget.deadlineMs - performance.now(),
-      completionRequired: params.owner.completionRequired,
-      activeRunId: params.owner.runId,
-      ctx: params.ctx,
-      signal: params.signal,
-      onUpdate: params.onUpdate,
-      bridgeDispatch: params.bridgeDispatch,
-    }),
+    ...runWithToolTurnHandoffContext(
+      {
+        owner: params.owner,
+        toolCallId: () => handoffRows.get(params.owner)?.toolCallId ?? params.toolCallId,
+      },
+      () =>
+        createPendingBridgeStates(newPendingRequests, {
+          inbox: params.owner.inbox,
+          results: params.owner.results,
+          sessionStore: params.owner.sessionStore,
+          runtime: params.runtime,
+          catalogProjection: params.catalogProjection,
+          namespaceRuntime: params.namespaceRuntime,
+          parentToolCallId: params.parentToolCallId,
+          codeModeRunId: params.codeModeReplayId,
+          remainingMs: params.budget.deadlineMs - performance.now(),
+          completionRequired: params.owner.completionRequired,
+          activeRunId: params.owner.runId,
+          ctx: params.ctx,
+          signal: params.signal,
+          onUpdate: params.onUpdate,
+          bridgeDispatch: params.bridgeDispatch,
+        }),
+    ),
   );
 }
 
@@ -303,6 +317,7 @@ function createInlineHost(
         return;
       }
       logCodeModeFailure(codeModeDiagnosticError(error), {
+        stoppedByOwner: failurePhase === "host" && isErrorFromAgentRunStop(error, params.signal),
         sessionId: params.ctx.sessionId,
         sessionKey: params.ctx.sessionKey,
         runId: params.ctx.runId,
@@ -402,7 +417,7 @@ async function resumeCodeModeExecution(
 
 async function settleCodeModeResult(params: CodeModeSettlementContext) {
   let result = params.result;
-  let pending = params.pending ?? [];
+  const pending = params.pending ?? [];
   if (result.status === "waiting") {
     cancelPendingBridgeStatesById(pending, result.canceledRequestIds);
   }
@@ -528,7 +543,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
       // Deliver the settled frontier only. Unresolved sibling promises remain
       // attached to their original bridge ids across the restored snapshot.
       const delivery = takeSettledBridgeRequests(pending);
-      pending = pending.filter((entry) => !entry.settled);
+      pending.splice(0, pending.length, ...pending.filter((entry) => !entry.settled));
       // Resuming inherits the remaining guest budget; host watchdog grace adds no guest time.
       result = await resumeCodeModeExecution(
         params,
@@ -622,7 +637,17 @@ export async function runWait(params: {
 }) {
   removeExpiredRuns();
   const state = resolveCodeModeWaitRun(params.runId, params.ctx);
+  handoffRows.set(state.owner, { toolCallId: params.toolCallId });
   params.onRuntime?.(state.runtime);
+  const retainedHandoff = state.owner.takeHandoff(params.toolCallId);
+  if (retainedHandoff) {
+    await state.owner.close();
+    return state.output.takeResult(
+      { status: "completed" as const, telemetry: telemetry(state.runtime) },
+      { value: captureCodeModeValue(retainedHandoff.receipt, state.config.maxOutputBytes) },
+      state.runtime.hasNetworkContent(),
+    );
+  }
   resumingRunIds.add(state.runId);
   // One wait call shares a single monotonic deadline across draining the prior
   // pending calls, the resume worker, and the inline settle phase.
@@ -696,8 +721,9 @@ export async function runWait(params: {
       return storeSuspendedRun(state);
     }
 
-    const pending = state.pending.filter((entry) => !entry.settled);
     const delivery = takeSettledBridgeRequests(state.pending);
+    const pending = state.pending;
+    pending.splice(0, pending.length, ...pending.filter((entry) => !entry.settled));
     // The resumed guest inherits only the remaining shared execution budget;
     // the extra host margin is watchdog grace only.
     const result = await resumeCodeModeExecution(
@@ -723,6 +749,7 @@ export async function runWait(params: {
     const code = aborted ? ("aborted" as const) : codeModeFailureCode(error);
     const failurePhase = code === "invalid_input" ? "input" : "host";
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, signal),
       sessionId: state.ctx.sessionId,
       sessionKey: state.ctx.sessionKey,
       runId: state.ctx.runId,

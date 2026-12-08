@@ -263,7 +263,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
-      // Restart re-admits this source for the woken parent turn; unavailable ones get the baseline.
+      // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
       const requesterOperatorSource = captureQueuedOperatorRecoverySource(
         authority?.operatorAuthority,
       );
@@ -358,7 +358,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               },
               cfg,
             );
-          if (requesterOperatorSource && requesterOperatorSource.kind !== "unavailable") {
+          if (requesterOperatorSource) {
             entry.requesterOperatorSource = requesterOperatorSource;
           }
           const postimages = this.planSupersededKillReconciliations(rows, entry);
@@ -404,6 +404,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
+                  // In memory only: after a Gateway restart the completion runs on the agent default.
+                  getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
               }

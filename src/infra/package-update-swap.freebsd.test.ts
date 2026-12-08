@@ -21,14 +21,14 @@ import {
   createPackageSwapFixture,
   createRetainedPackageSwap,
 } from "./package-update-swap.test-support.js";
-import { pkgQueryResult } from "./update-freebsd-pkg-ownership.test-support.js";
+import { pkgOwnerQuery, pkgQueryResult } from "./update-freebsd-pkg-ownership.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 let base: string;
 let query: MockInstance<typeof exec.runCommandBuffered>;
 beforeEach(() => {
   base = dirs.make("package-ownership-");
-  query = vi.spyOn(exec, "runCommandBuffered").mockResolvedValue(pkgQueryResult());
+  query = vi.spyOn(exec, "runCommandBuffered").mockImplementation(pkgOwnerQuery());
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -87,17 +87,17 @@ describe("system package replacement ownership", () => {
         const historical = path.join(globalRoot, historicalName);
         const registered =
           ownership === "target"
-            ? path.join(checkout, "sentinel")
+            ? path.join(checkout, "package.json")
             : kind === "symlink"
               ? historical
-              : path.join(historical, "sentinel");
+              : path.join(historical, "package.json");
         // Ownership may change after capture and activation.
         query
           .mockClear()
-          .mockResolvedValue(
+          .mockImplementation(
             ownership === "unavailable"
-              ? pkgQueryResult("", { code: 1 })
-              : pkgQueryResult(`${registered}\n`),
+              ? async () => pkgQueryResult("", { code: 1, stderr: Buffer.from("database error\n") })
+              : pkgOwnerQuery([registered]),
           );
         const completion = await transaction.complete({ activationVerified: true }, () => {});
         if (ownership === "target" || ownership === "unavailable") {
@@ -127,7 +127,7 @@ describe("system package replacement ownership", () => {
   it("retains candidate and recovery copy when pkg claims a launcher before rollback", async () => {
     await withMockedPlatform("freebsd", async () => {
       const { transaction, packageRoot, launcher } = await createRetainedPackageSwap(base);
-      query.mockResolvedValue(pkgQueryResult(`${launcher}\n`));
+      query.mockImplementation(pkgOwnerQuery([launcher]));
       await expect(transaction.rollback(() => {})).resolves.toMatchObject({
         exitCode: 1,
         stderrTail: expect.stringContaining("retained for manual recovery"),
@@ -157,11 +157,11 @@ describe("system package replacement ownership", () => {
     let current = true;
     const beforeActivate = vi.fn(async () => {
       if (loss === "ownership") {
-        query.mockResolvedValue(pkgQueryResult(`${f.packageRoot}/package.json\n`));
+        query.mockImplementation(pkgOwnerQuery([path.join(f.packageRoot, "package.json")]));
       } else {
-        query.mockImplementation(async () => {
+        query.mockImplementation(async (argv) => {
           current = false;
-          return pkgQueryResult();
+          return pkgOwnerQuery()(argv);
         });
       }
     });
@@ -194,7 +194,8 @@ describe("system package replacement ownership", () => {
     });
     if (loss === "ownership") {
       expect(beforeActivate).toHaveBeenCalledOnce();
-      expect(query).toHaveBeenCalledTimes(2);
+      // The root and its launcher before the drain, then the root again after it.
+      expect(query).toHaveBeenCalledTimes(3);
     }
     expectNoCalls(onLiveMutation, onTransaction);
     await expectInstallation(f.packageRoot, f.launcher);
@@ -202,7 +203,7 @@ describe("system package replacement ownership", () => {
 
   it("refuses pkg ownership before package-manager staging or in-place installation", async () => {
     const { params, packageRoot } = await createPackageSwapFixture(base);
-    query.mockResolvedValue(pkgQueryResult(`${packageRoot}/package.json\n`));
+    query.mockImplementation(pkgOwnerQuery([path.join(packageRoot, "package.json")]));
     const runStep = vi.fn();
     await withMockedPlatform("freebsd", async () => {
       await expect(update(params.installTarget, runStep)).rejects.toMatchObject({

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { resolveGatewayStartupFailureExitCode } from "../cli/gateway-cli/startup-maintenance.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -155,6 +156,7 @@ function activateStartup(
   activateGatewayAgentDatabaseStartup({
     admission,
     context,
+    defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
     preparationReady: Promise.resolve(),
     waitForPostReadyWork: async () => {},
     getConfig: () => config,

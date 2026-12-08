@@ -216,6 +216,8 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
+      // Only `/login cancel` runs beside an active turn; a new sign-in waits for it.
+      activeRunSafe: (args) => /^cancel$/iu.test(args),
       nativeProviders: ["discord", "slack", "telegram"],
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
@@ -401,6 +403,12 @@ export function buildBuiltinChatCommands(
       modelIndependent: (args) => {
         const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
         return parsed !== null && (parsed.action !== "steer" || !parsed.args);
+      },
+      // Cancel stops the running turn; sessions and help only read. Every other action
+      // changes the session or waits on its ACP runtime, so it queues behind the turn.
+      activeRunSafe: (args) => {
+        const action = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help")?.action;
+        return action === "cancel" || action === "sessions" || action === "help";
       },
       args: [
         defineCommandArgument("action", "Action to run", {

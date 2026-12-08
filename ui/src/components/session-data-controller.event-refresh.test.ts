@@ -599,6 +599,56 @@ describe("filtered sidebar session event refresh", () => {
     },
   );
 
+  it("shares connection slots between child lists and other work as parents change", async () => {
+    const { controller, context, host, list } = await readyController("active", 1, true);
+    const first = "agent:main:first";
+    const collapsed = "agent:main:collapsed";
+    const last = "agent:main:last";
+    const parents = new Set([first, collapsed, last]);
+    vi.spyOn(host, "childSessionParents").mockImplementation(() => parents);
+    const otherWork = createDeferred();
+    const firstReply = createDeferred();
+    const requested: string[] = [];
+    const listRows = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.includeOwnerSessionCounts) {
+        requested.push("owner counts");
+      }
+      const parent = options?.spawnedBy;
+      if (!parent) {
+        return listRows(options);
+      }
+      requested.push(parent);
+      if (parent === first) {
+        await firstReply.promise;
+      }
+      return { ...sessionPage([]), totalCount: 0, nextOffset: null, hasMore: false };
+    });
+    const occupied = context.connectionBootstrap.run(otherWork, () => otherWork.promise);
+    try {
+      controller.refreshPresentation();
+      await vi.waitFor(() => expect(requested).toContain(first));
+      expect(requested).toEqual([first]);
+
+      parents.delete(collapsed);
+      controller.refreshPresentation();
+      const readCounts = () =>
+        context.sessions.list({ source: "sidebar", includeOwnerSessionCounts: true, limit: 1 });
+      const counts = context.connectionBootstrap.run(readCounts, readCounts);
+      otherWork.resolve();
+      await counts;
+      expect(requested).toEqual([first, "owner counts"]);
+
+      firstReply.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, "owner counts", last]));
+    } finally {
+      firstReply.resolve();
+      otherWork.resolve();
+      await occupied;
+      await controller.loadChildSessions(first);
+    }
+  });
+
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");
     const parents = vi

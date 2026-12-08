@@ -1,5 +1,9 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueAutomationSystemEvent,
@@ -96,6 +100,35 @@ it("does not record a refused keyed event as the session's last context", () => 
   expect(isSystemEventContextChanged(sessionKey, "cron:19")).toBe(false);
 });
 
+it("reports the sources in the full pool separately from the refused source", async () => {
+  const sessionKey = "agent:main:slack:channel:synthetic";
+  await withTestDir({ prefix: "system-event-sources-" }, async (dir) => {
+    const file = path.join(dir, "queue.log");
+    setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
+    try {
+      enqueueRequiredSystemEventEntry("Wake", { sessionKey, contextKey: "cron:qa-id" });
+      for (let i = 0; i < 18; i++) {
+        enqueueSystemEvent("Notice", { sessionKey, contextKey: `slack:reaction:qa-id:${i}` });
+      }
+      enqueueSystemEvent("Notice", { sessionKey, contextKey: "slack:message:qa-id" });
+      enqueueSystemEvent("Notice", { sessionKey, contextKey: "qa-id:custom" });
+      const accepted = enqueueSystemEvent("Notice", { sessionKey, contextKey: "slack:pin:qa-id" });
+      expect(accepted).toBe(false);
+      await flushLogger();
+      const warning = await readFile(file, "utf8");
+      expect(JSON.parse(warning)["1"]).toEqual({
+        sessionKey,
+        pool: "passive",
+        refusedSource: "slack:pin",
+        queuedSources: { "slack:reaction": 18, "slack:message": 1, unknown: 1 },
+      });
+      expect(warning).not.toContain("qa-id");
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+});
+
 it("bounds passive notices separately from the turn-owned occurrences that resume a session", () => {
   const sessionKey = "agent:main:capacity-pools";
   for (let index = 0; index < 20; index++) {
@@ -124,6 +157,30 @@ it("coalesces deferred duplicates only within the same selected scheduled slot",
   const original = peekSystemEventEntries(sessionKey);
   await consumeScheduled(sessionKey, owner.jobId, 100, original.slice(0, 1), original.slice(1));
   await consumeScheduled(sessionKey, owner.jobId, 200, original.slice(1), []);
+});
+
+it("budgets independent deferred turns separately while retaining queue and event bounds", async () => {
+  const sessionKey = "agent:main:independent-deferred-budget";
+  const owner = { ...scheduledOwner("receiver"), notBeforeRunAtMs: 100 };
+  const manual = { ...owner, separateTurn: true as const };
+  const enqueue = (text: string) => enqueueAutomationSystemEvent(text, { sessionKey }, manual);
+  expect(enqueue("a".repeat(1200))).toBe("queued");
+  expect(enqueue("b".repeat(1200))).toBe("queued");
+  expect(() => enqueue("x".repeat(2001))).toThrow("prompt limit of 2000");
+  expect(enqueueAutomationSystemEvent("c".repeat(1200), { sessionKey }, owner)).toBe("queued");
+  expect(() => enqueueAutomationSystemEvent("d".repeat(1200), { sessionKey }, owner)).toThrow(
+    "prompt limit of 2000",
+  );
+  const prepared = await prepareAutomationSystemEvents(sessionKey, owner.jobId, 100);
+  try {
+    expect(prepared.events.map(({ text }) => text)).toEqual(["c".repeat(1200)]);
+  } finally {
+    prepared.release();
+  }
+  for (let index = 3; index < 20; index++) {
+    expect(enqueue(`Independent ${index}`)).toBe("queued");
+  }
+  expect(() => enqueue("Overflow")).toThrow("queue is full");
 });
 
 it("coalesces an exact duplicate in a full scheduled batch without admitting more text", async () => {

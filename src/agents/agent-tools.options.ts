@@ -29,6 +29,7 @@ import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/suba
 import type { OpenClawCodingToolConstructionPlan } from "./tool-catalog.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.js";
 import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
+import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import type {
   ToolSearchCatalogRef,
   ToolSearchCatalogToolExecutor,
@@ -107,6 +108,8 @@ export type OpenClawCodingToolsOptions = {
   includeCoreTools?: boolean;
   /** Include Tool Search control tools when enabled for this run. */
   includeToolSearchControls?: boolean;
+  /** Prepared Tool Search settings for this run. */
+  toolSearchConfig?: ToolSearchConfig;
   /** Executes cataloged tools through the active agent run lifecycle. */
   toolSearchCatalogExecutor?: ToolSearchCatalogToolExecutor;
   /** Runtime-local Tool Search catalog ref shared with attempt compaction. */
@@ -138,6 +141,8 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  /** Embedded bundle projection binds generation cancellation to the complete surface. */
+  deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;

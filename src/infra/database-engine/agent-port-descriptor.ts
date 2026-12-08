@@ -29,11 +29,7 @@ import {
   AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "../../state/openclaw-agent-db-contract.js";
-import {
-  agentEngineSchema,
-  openAgentEngineStore,
-  withoutAgentPostgresArchiveUndo,
-} from "../../state/openclaw-agent-db-engine.js";
+import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { runWithAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
 import { AGENT_SCHEMA_COMPATIBILITY } from "../../state/openclaw-agent-db-schema-compatibility.js";
 import {
@@ -60,6 +56,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import {
   AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   RECIPIENT_AUTHORITY_TABLE,
@@ -73,7 +70,10 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -92,6 +92,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schem
 import { normalizeSchemaSql, normalizeSqlWhitespace, readSqlToken } from "../sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { readAgentPortMinReader, writeAgentSqliteMinReader } from "./agent-port-floor.js";
 import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
@@ -107,6 +108,14 @@ import {
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
 import { pgSearchName, postgresSearchSql } from "./postgres-search-schema.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
+
+function postgresTextSearchVersion(version: number) {
+  return version >= AGENT_SEARCH_CASE_SCHEMA_VERSION
+    ? 3
+    : version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION
+      ? 2
+      : 1;
+}
 
 function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   admitSqliteSchema(db);
@@ -194,7 +203,7 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
           shared,
           row!.metadata.version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
           row!.metadata.version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          postgresTextSearchVersion(row!.metadata.version),
         );
         shared.vector ||= Object.keys(schema.vector ?? {}).length > 0;
         return sql;
@@ -221,14 +230,35 @@ export async function loadAgentPortDescriptor(
     // Schema 43 adds pending-input endings and reserved provenance columns.
     // Schema 44 adds optional member access levels.
     // Schema 45 adds the private session-node archive undo marker.
-    // Schema 46 (continuation) adds the recipient-authority table, which older sources omit.
+    // Schema 46 replaces only the built-in transcript search function; 47 adds folded indexes.
+    // Schema 48 (continuation) adds recipient authority, absent in upstream v47 and earlier.
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 46 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45].includes(
-        sourceVersion,
-      )
+      OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION ||
+      ![
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        AGENT_SEARCH_CASE_SCHEMA_VERSION,
+      ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
         `Missing agent PostgreSQL backup descriptor for version ${sourceVersion}`,
@@ -325,6 +355,11 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
+    // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
+    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    readMinReader: readAgentPortMinReader,
+    writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({
@@ -349,10 +384,13 @@ export async function loadAgentPortDescriptor(
         {},
         1,
         1,
-        sourceVersion >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+        postgresTextSearchVersion(sourceVersion),
+        sourceVersion,
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],
+    postgresDerivedViews:
+      sourceVersion >= AGENT_SEARCH_CASE_SCHEMA_VERSION ? ["openclaw_search_case_map"] : [],
     expectedCatalog: catalog,
     projections: [
       {

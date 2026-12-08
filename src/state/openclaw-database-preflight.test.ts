@@ -25,6 +25,7 @@ import {
   rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import {
   assertOpenClawDatabasesReady,
   preflightOpenClawStateDatabasePath,
@@ -35,6 +36,7 @@ import {
   snapshotPreflightSourceManifest,
   snapshotSourceFamily,
 } from "./openclaw-database-preflight.test-support.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import {
   CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS,
   CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -83,7 +85,10 @@ it("keeps restart discovery off the caller thread and observes changed retained-
   const { statePath, ready, agent: openAgent } = createState();
   const agent = openAgent("retained");
   closeDatabases();
-  execSql(agent.path, `PRAGMA user_version = ${supportedVersions.agent + 1};`);
+  {
+    using database = openRawDatabase(agent.path);
+    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+  }
   {
     using database = openRawDatabase(statePath);
     database
@@ -157,9 +162,8 @@ it("refuses a configured legacy agent database without mutating its WAL or creat
   fixture.agent("main", agentPath);
   closeDatabases();
   using writer = openRawDatabase(agentPath);
-  writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15; UPDATE schema_meta SET schema_version = 15;",
-  );
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  stampAgentSchemaForTest(writer, "main", 15);
   const config = { session: { store: path.join(stateDir, "custom", "sessions.json") } };
   const before = snapshotPreflightSourceManifest(stateDir, agentPath);
   await expect(fixture.ready(config)).rejects.toBeInstanceOf(
@@ -636,9 +640,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec("PRAGMA journal_mode=DELETE; PRAGMA wal_autocheckpoint=0;");
-  writer
-    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
-    .run();
   rejectSnapshot(agentPath, "No space for a full agent database snapshot", true);
   const config = { agents: { entries: { worker: {} } } };
   const ready = (operation: "doctor" | "gateway-restart" | "gateway-startup") =>
@@ -663,7 +664,11 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   } finally {
     writer.exec("ROLLBACK;");
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};`);
+  const newerVersion = supportedVersions.agent + 1;
+  stampAgentSchemaForTest(writer, "worker", newerVersion);
+  writer
+    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
+    .run();
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       await inspect(verifyCurrentSchemaShape),
@@ -671,15 +676,19 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
     ).toMatchObject({
       incompatible: [
         {
-          ...versionRow("agent", agentPath, supportedVersions.agent + 1),
+          ...versionRow("agent", agentPath, newerVersion),
           writerAppVersion: "inspection-fixture",
         },
       ],
       indeterminate: [],
     });
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent};`);
-  writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
+  stampAgentSchemaForTest(
+    writer,
+    "foreign",
+    supportedVersions.agent,
+    agentReaderFloor(undefined, supportedVersions.agent),
+  );
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       (await inspect(verifyCurrentSchemaShape)).agentRefusals,

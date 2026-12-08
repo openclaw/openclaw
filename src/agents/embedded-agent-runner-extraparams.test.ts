@@ -172,7 +172,7 @@ describe("applyExtraParamsToAgent", () => {
       capturedOptions = options;
       return createAssistantMessageEventStream();
     };
-    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn, undefined);
+    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn);
 
     void streamFn(params.model, { messages: [] }, params.options);
 
@@ -383,7 +383,6 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload).toStrictEqual({
-      context_management: [{ type: "compaction", compact_threshold: 80000 }],
       parallel_tool_calls: true,
       store: true,
       text: { verbosity: "low" },
@@ -496,6 +495,57 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(payload).not.toHaveProperty("store");
   });
+
+  it.each([
+    {
+      name: "absent tools",
+      payload: {},
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "empty tools",
+      payload: { tools: [] },
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "tools with the default choice",
+      payload: { tools: [{ type: "function", function: { name: "read" } }], tool_choice: "auto" },
+      extraBody: { tool_choice: "required" },
+      expected: "required",
+    },
+    {
+      name: "tools supplied by extra_body",
+      payload: {},
+      extraBody: {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+      },
+      expected: "required",
+    },
+    {
+      name: "a caller choice without an extra_body choice",
+      payload: { tool_choice: "none" },
+      extraBody: { temperature: 0 },
+      expected: "none",
+    },
+  ])(
+    "scopes extra_body tool_choice to the final tools: $name",
+    ({ payload, extraBody, expected }) => {
+      const result = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", { extra_body: extraBody }),
+        model: createGoogleCompletionsModel(),
+        payload,
+      });
+
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("tool_choice");
+      } else {
+        expect(result.tool_choice).toBe(expected);
+      }
+    },
+  );
 
   it.each<[string, unknown]>([["messages", [{ role: "user", content: "configured message" }]]])(
     "warns when extra_body overrides framework-managed %s",
@@ -1136,4 +1186,3 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.context_management).toEqual([{ type: "compaction", compact_threshold: 12_345 }]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

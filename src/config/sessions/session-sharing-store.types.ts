@@ -74,6 +74,7 @@ export type SessionMemberAdd = {
 };
 export type SessionMemberSetAccess = {
   identityId: string;
+  revokedProfileId?: string;
   access: NonNullable<SessionMember["access"]>;
   expectedSessionId?: string;
   expectedEntry?: SessionSharingExpectedEntry;
@@ -174,6 +175,8 @@ export type SessionSharingWorkerOperations = {
       expected?: Pick<SessionMember, "addedBy" | "addedAt">;
       expectedSessionId?: string;
       expectedEntry?: SessionSharingExpectedEntry;
+      /** Person losing access through this row; a merged-away row's grant ends their queued input. */
+      revokedProfileId?: string;
     };
     output: { value: SessionMember | null } & MembershipPublication;
   };

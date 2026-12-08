@@ -97,7 +97,6 @@ export type SettledAgentTurn = {
   /** The runtime's claimed writer, independent of whether it compacted. */
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   continueWorkRequests?: ContinueWorkRequest[];
   compactionTraceparent?: string;
@@ -161,6 +160,8 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
   recoveryMemoryFlushAttempted?: boolean;
+  /** Queued delivery has no waiting-status outbox to release children after this turn. */
+  implicitChildSettlement?: "turn-end";
   /** The admitted queued delivery owner settles every terminal outcome. */
   completionSource?: "reply-dispatch";
   /** Continuation (karmaterminal): get-reply-run's wake marker; queued follow-ups carry none. */

@@ -29,6 +29,7 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
   example, with malformed or partial inputs)
 - optional `event.runId`
 - optional `event.toolCallId`
+- optional `event.attemptId` when a plugin subscribes to `exec_audit`. A blocked hook can receive this ID before the tool runs.
 - context fields such as `ctx.agentId`, `ctx.sessionKey`, `ctx.sessionId`,
   `ctx.runId`, `ctx.toolKind`, `ctx.toolInputKind`, and diagnostic `ctx.trace`
 - optional `ctx.abortSignal`, which aborts when the owning tool call is
@@ -306,6 +307,26 @@ rewrites, update the transforming hook to request separate approval. The first
 approval does not authorize the replacement arguments. This inline boundary
 does not change the narrower native-relay contracts described above.
 
+### Worker placement tools
+
+When a trusted policy or a `before_tool_call` hook matches a tool that runs
+on a worker, the worker asks the Gateway for an allow/block decision before
+starting that call. The Gateway runs the policy chain for the originating turn
+in deny-only mode: blocks, interactive approval requests, parameter rewrites,
+timeouts, cancellations, and lost connections all refuse execution (fail
+closed). A lost or replaced connection before tool start invalidates a pending
+admission so the worker cannot reuse that decision after reconnecting.
+
+Use an updated worker with `worker-tool-admission-v1` for these turns. The
+Gateway checks compatibility before running prompt hooks so a worker refresh
+does not repeat those hooks. An older worker can therefore need an update even
+if a later prompt restriction would have removed the matching tool.
+
+This check includes inner placement tool calls invoked from Code Mode. The
+outer Code Mode control tools and placement `after_tool_call` behavior remain
+unchanged. This check relies on the worker to request and honor the decision;
+keep worker hosts inside the trusted execution boundary.
+
 ### Tool call observation
 
 `after_tool_call` observes a tool call that has already run. It is the other
@@ -350,6 +371,35 @@ Do not use this hook to enforce policy. As the
 [hook reference](/plugins/hooks/reference) puts it, use a gate that blocks the operation on error
 rather than assuming an observation or delivery hook will reject the operation
 on failure.
+
+### Tool attempts and automatic reviews
+
+To receive tool observations, include `exec_audit` in your agent event
+subscription’s `streams`. These events use a separate per-run sequence.
+
+With `payload: "metadata"`, `exec_audit` keeps the original `toolCallId` up to
+the worker limit of 256 Unicode code points when the event has no own `data.pluginId`
+field. Longer call IDs are omitted. The hook keeps the original ID. All other
+strings in `data`, including call IDs on plugin-tagged events, keep the general
+limit of 256 UTF-16 code units. Newly generated attempt and review IDs fit that limit.
+
+- `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
+  same tool call gets a new attempt ID. A veto before tool execution produces
+  no start event. Completion reports `succeeded`, `failed`, `cancelled`,
+  `blocked` (including automatic review denials), or `unknown` (including
+  timeouts, indeterminate outcomes, pending approvals, and backgrounded commands).
+- `review` identifies the rule that started an automatic command review
+  (`reviewTrigger`), the review (`reviewId`), and the decision (`allow-once`,
+  `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
+  Match `reviewId` to the saved tool result to read the rationale, if available.
+  When observation is enabled as a review starts, repeated calls get distinct
+  review IDs. Older workers reuse `guardian:<toolCallId>`, so metadata omits
+  their `reviewId` when the call ID exceeds 247 UTF-16 code units. The event
+  excludes the command, arguments, and rationale in both payload modes.
+
+The Gateway requests worker attempts only from workers that support this
+feature. A busy or disconnected worker can drop observations. Retries inside
+the tool or its network client are outside this scope.
 
 ### Exec environment hook
 

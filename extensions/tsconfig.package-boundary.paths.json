@@ -1016,11 +1016,8 @@
       "openclaw/plugin-sdk/agent-control-runtime": [
         "../packages/plugin-sdk/dist/src/plugin-sdk/agent-control-runtime.d.ts"
       ],
-      "openclaw/plugin-sdk/continuation-test-runtime": [
-        "../packages/plugin-sdk/dist/src/plugin-sdk/continuation-test-runtime.d.ts"
-      ],
-      "openclaw/plugin-sdk/continuation-tracer-runtime": [
-        "../packages/plugin-sdk/dist/src/plugin-sdk/continuation-tracer-runtime.d.ts"
+      "openclaw/plugin-sdk/status-page": [
+        "../packages/plugin-sdk/dist/src/plugin-sdk/status-page.d.ts"
       ]
     }
   }

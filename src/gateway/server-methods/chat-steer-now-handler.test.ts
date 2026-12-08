@@ -1,7 +1,10 @@
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import {
   captureAgent,
+  finishMessageStream,
+  makeAssistantMessage,
   makeCall,
   makeTool,
   user,
@@ -43,7 +46,13 @@ import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
-async function fixture(interruptible: boolean, signal: AbortSignal, fallback: boolean) {
+async function fixture(
+  interruptible: boolean,
+  signal: AbortSignal,
+  fallback: boolean,
+  // Hold a model request instead of a tool, so no tool is running while the steer waits.
+  modelRequest = false,
+) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
   const client = roleClient("write", "steer-owner");
@@ -67,21 +76,34 @@ async function fixture(interruptible: boolean, signal: AbortSignal, fallback: bo
   const released = createDeferred();
   const cleanup = createDeferred();
   const { agent, requests } = captureAgent(
-    [
-      {
-        ...makeTool("held_tool"),
-        interruptible: interruptible ? true : undefined,
-        execute: async (_id, _args, toolSignal) => {
-          const current = expectDefined(toolSignal, "tool cancellation");
-          current.addEventListener("abort", () => released.resolve(), { once: true });
-          entered.resolve(current);
-          await withinTest(released.promise, signal);
-          await withinTest(cleanup.promise, signal);
-          return { content: [{ type: "text", text: "settled" }], details: {} };
-        },
-      },
-    ],
-    {},
+    modelRequest
+      ? []
+      : [
+          {
+            ...makeTool("held_tool"),
+            interruptible: interruptible ? true : undefined,
+            execute: async (_id, _args, toolSignal) => {
+              const current = expectDefined(toolSignal, "tool cancellation");
+              current.addEventListener("abort", () => released.resolve(), { once: true });
+              entered.resolve(current);
+              await withinTest(released.promise, signal);
+              await withinTest(cleanup.promise, signal);
+              return { content: [{ type: "text", text: "settled" }], details: {} };
+            },
+          },
+        ],
+    modelRequest
+      ? {
+          streamFn: () => {
+            const stream = createAssistantMessageEventStream();
+            entered.resolve(new AbortController().signal);
+            void released.promise.then(() =>
+              finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "done" }])),
+            );
+            return stream;
+          },
+        }
+      : {},
     [[makeCall("held_tool")], [{ type: "text", text: "done" }]],
   );
   const run = agent.prompt("Start synthetic work.");
@@ -298,7 +320,7 @@ it.for([false, true])(
             isError: true,
             content: [
               { type: "text", text: "settled" },
-              { type: "text", text: "Interrupted by the user to send a pending message." },
+              { type: "text", text: "Interrupted by a new message." },
             ],
             details: { status: "interrupted", reason: "user_steer", partialResult: {} },
           }),
@@ -326,6 +348,24 @@ it.for([false, true])(
   },
 );
 
+it("shows a steer accepted during a model request until the next model turn takes it", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(false, signal, false, true);
+    expect((await f.page()).items[0]?.steerNow).toEqual({ status: "blocked", tools: [] });
+    f.released.resolve();
+    await f.finishRun();
+    expect(await f.attempt.outcome).toMatchObject({ status: "accepted" });
+    expect(f.requests.at(-1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "user", content: "Use the correction." }),
+      ]),
+    );
+    expect((await f.page()).items[0]?.steerNow).toBeUndefined();
+  });
+});
+
 it("rechecks the requesting writer after preparing a fallback retry", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(true, signal, true);
@@ -346,7 +386,7 @@ it("rechecks the requesting writer after preparing a fallback retry", async ({ s
     current = false;
     release.resolve();
     await rejected;
-    expect(f.toolSignal.aborted).toBe(false);
+    // The admitted steer ended the wait itself; the stale writer's Send now added nothing.
     expect(f.interruption).not.toHaveBeenCalled();
     expect((await f.page()).items[0]).toMatchObject({ state: "queued", queued: true });
   });
@@ -366,10 +406,9 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
     }
     const readOnly = { ...f.client, connect: { ...f.client.connect, scopes: ["operator.read"] } };
     expect(await f.send(readOnly)).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
-    expect(await f.send(f.client, { sessionId: "replaced" })).toMatchObject([
-      false,
-      undefined,
-      { code: "INVALID_REQUEST" },
+    expect(await f.send(f.client, { sessionId: "replaced" })).toEqual([
+      true,
+      { status: "blocked", tools: ["held_tool"] },
     ]);
     expect((await f.send(f.client, { sessionKey: "agent:main:foreign" }))[0]).toBe(false);
     expect(f.interruption).not.toHaveBeenCalled();

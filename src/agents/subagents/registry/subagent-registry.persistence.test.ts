@@ -230,7 +230,10 @@ describe("subagent registry persistence", () => {
 
   it("reloads waitable swarm collector completions after a gateway restart until retention expires", async () => {
     setRuntimeConfigSnapshot({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 1 } },
+        entries: { main: {}, worker: {} },
+      },
     });
     const completedAt = Date.now();
     const run = makeRun("run-swarm-restart", {

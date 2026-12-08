@@ -1,7 +1,6 @@
 // Gateway chat runtime projects agent events into chat/session subscriber
 // streams, lifecycle persistence, and live UI updates.
 import { performance } from "node:perf_hooks";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
@@ -17,7 +16,6 @@ import {
 } from "../agents/agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
-import { isTimeoutError, resolveFailoverReasonFromError } from "../agents/failover-error.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
@@ -29,7 +27,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
-import { formatProviderCyberPolicyText } from "../shared/assistant-error-format.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -38,12 +36,14 @@ import {
   extractChatToolResultCanvasPreview,
 } from "./chat-display-projection.canvas.js";
 import { shouldSuppressAssistantEventForLiveChat } from "./live-chat-projector.js";
+import { captureNotificationRunFacts, markMediaReply } from "./notification-run-facts.js";
 import type {
   GatewayBroadcastFn,
   GatewayBroadcastOpts,
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
+import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -63,6 +63,7 @@ import {
   projectChatTerminalMessage,
   scheduleLiveTextFlush,
 } from "./server-chat-live-text.js";
+import { createNodeToolPayloadSender } from "./server-chat-node-tool-payload.js";
 import { isChatAbortMarkerCurrent } from "./server-chat-state.js";
 import type {
   ChatRunEntry,
@@ -106,48 +107,6 @@ export type NodeSendToSession = (
   opts?: GatewayBroadcastOpts,
 ) => void;
 
-// Derived from ChatErrorEventSchema.errorKind (gateway-protocol); keep set in sync.
-type ChatErrorKind = NonNullable<Extract<ChatEvent, { state: "error" }>["errorKind"]>;
-
-const CHAT_ERROR_KINDS = new Set<ChatErrorKind>([
-  "refusal",
-  "timeout",
-  "rate_limit",
-  "context_length",
-  "unknown",
-]);
-
-function readChatErrorKind(value: unknown): ChatErrorKind | undefined {
-  return typeof value === "string" && CHAT_ERROR_KINDS.has(value as ChatErrorKind)
-    ? (value as ChatErrorKind)
-    : undefined;
-}
-
-// Refusal is a stop-reason fact; other badges use the canonical failover classification.
-export function resolveChatErrorKindFromError(error: unknown): ChatErrorKind | undefined {
-  if (error === undefined) {
-    return undefined;
-  }
-  const message = formatErrorMessage(error).toLowerCase();
-  if (
-    message.includes("refusal") ||
-    message.includes("content_filter") ||
-    message.includes("sensitive")
-  ) {
-    return "refusal";
-  }
-  const reason = resolveFailoverReasonFromError(error);
-  if (reason === "rate_limit" || reason === "overloaded") {
-    return "rate_limit";
-  }
-  if (reason === "context_overflow") {
-    return "context_length";
-  }
-  // FailoverReason "timeout" is the retryable-transient bucket and deliberately
-  // swallows generic 5xx; only genuinely timeout-shaped errors get the badge.
-  return isTimeoutError(error) ? "timeout" : undefined;
-}
-
 export type AgentEventHandlerOptions = {
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
@@ -168,7 +127,11 @@ export type AgentEventHandlerOptions = {
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   persistGatewaySessionLifecycleEventForEvent?: typeof persistGatewaySessionLifecycleEvent;
   lifecycleErrorRetryGraceMs?: number;
-  delegateChatError?: (runId: string) => boolean;
+  delegateChatError?: (
+    runId: string,
+    event: AgentEventRuntimePayload,
+    linked: boolean,
+  ) => boolean | Promise<string | null | undefined>;
   clearTrackedActiveRun?: (params: {
     runId: string;
     clientRunId: string;
@@ -271,6 +234,7 @@ export function createAgentEventHandler({
   type TerminalLifecycleOptions = {
     publishLifecycle?: boolean;
     skipChatErrorFinal?: boolean;
+    failureNotice?: Promise<string | null | undefined>;
   };
   type PendingTerminalLifecycleError = {
     timer: NodeJS.Timeout;
@@ -359,6 +323,8 @@ export function createAgentEventHandler({
     }
 
     const currentRunContext = getAgentRunContext(evt.runId);
+    // Captured now: the context clears before a held terminal publishes, under the client id.
+    const notificationRun = captureNotificationRunFacts(evt.runId);
     const activeLifecycleGeneration = resolveActiveLifecycleGenerationForRun(evt.runId);
     const currentLifecycleGeneration =
       activeLifecycleGeneration ?? currentRunContext?.lifecycleGeneration;
@@ -441,6 +407,7 @@ export function createAgentEventHandler({
             agentId: terminalAgentId,
             controlUiVisible: isControlUiVisible,
             firstAssistantTimingEntry: finished,
+            ...(notificationRun ? { notificationRun } : {}),
           };
           const terminalError = terminalOutcome.error ?? evt.data?.error;
           const terminalStopReason = terminalOutcome.stopReason;
@@ -517,17 +484,27 @@ export function createAgentEventHandler({
               if (payload.message) {
                 emitFirstAssistantChatSendTiming(terminalDelivery.firstAssistantTimingEntry);
               }
-              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              sendLivePayload("chat", terminalSessionKey, payload, {
+                ...terminalDelivery,
+                notificationRun: markMediaReply(
+                  notificationRun,
+                  !payload.message &&
+                    terminalState === "done" &&
+                    Boolean(run?.managedMediaUrls?.size),
+                ),
+              });
               return;
             }
-            const cyberPolicy = formatProviderCyberPolicyText(
-              asOptionalRecord(terminalErrorObservation)?.providerErrorCode,
-            );
-            const errorDetail = cyberPolicy
-              ? undefined
-              : projectChatErrorDetail(terminalErrorObservation);
+            const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
+            const errorDetail =
+              publicNotice?.source === "policy"
+                ? undefined
+                : projectChatErrorDetail(terminalErrorObservation);
+            if (publicNotice?.source === "host" && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const errorMessage =
-              cyberPolicy ?? (terminalError ? formatForLog(terminalError) : undefined);
+              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -546,7 +523,21 @@ export function createAgentEventHandler({
               ...(errorDetail ? { errorDetail } : {}),
               ...(terminalStopReason && { stopReason: terminalStopReason }),
             };
-            sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+            const failureNotice = opts?.failureNotice;
+            if (!failureNotice) {
+              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+              return;
+            }
+            void failureNotice.then((notice) => {
+              if (notice === null) {
+                return;
+              }
+              if (notice !== undefined) {
+                payload.errorMessage = notice;
+                delete payload.errorDetail?.providerErrorMessagePreview;
+              }
+              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+            });
           };
           const publish = () => {
             if (
@@ -799,6 +790,7 @@ export function createAgentEventHandler({
           ? GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT
           : undefined,
       sessionKeys: deliverySessionKeys,
+      ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText:
         liveText &&
         event === "chat" &&
@@ -880,37 +872,13 @@ export function createAgentEventHandler({
     }
   };
 
-  const sendNodeToolPayload = (
-    event: AgentEventRuntimePayload,
-    sessionKey: string,
-    agentId: string | undefined,
-    payload: AgentEventPayload,
-  ) => {
-    const deliveryKeys = resolveSessionDeliveryKeys(sessionKey, agentId).filter(
-      nodeHasSessionSubscribers,
-    );
-    const firstDeliveryKey = deliveryKeys[0];
-    if (!firstDeliveryKey) {
-      return;
-    }
-    const verbose = resolveToolVerboseLevel(event, sessionKey, agentId);
-    if (verbose === "off") {
-      return;
-    }
-    let channelPayload = payload;
-    if (verbose !== "full") {
-      const data = { ...event.data };
-      delete data.result;
-      delete data.partialResult;
-      channelPayload = { ...payload, data };
-    }
-    const nodePayload = {
-      ...channelPayload,
-      ...sessionLifecyclePublisher.buildSnapshot(sessionKey, undefined, agentId),
-    };
-    // Registration is demand only; each send still validates its pairing generation.
-    nodeSendToSession(firstDeliveryKey, "agent", nodePayload, { sessionKeys: deliveryKeys });
-  };
+  const sendNodeToolPayload = createNodeToolPayloadSender({
+    resolveSessionDeliveryKeys,
+    nodeHasSessionSubscribers,
+    resolveToolVerboseLevel,
+    buildSessionEventSnapshot: sessionLifecyclePublisher.buildSnapshot,
+    nodeSendToSession,
+  });
 
   const handleEvent = (event: AgentEventPayload) => {
     const evt = event as AgentEventRuntimePayload;
@@ -920,9 +888,6 @@ export function createAgentEventHandler({
       evt.contextClaimId,
       evt.lifecycleGeneration,
     );
-    if (!isCurrent()) {
-      return;
-    }
     const lifecyclePhase =
       evt.stream === "lifecycle" && typeof evt.data?.phase === "string" ? evt.data.phase : null;
 
@@ -1102,6 +1067,9 @@ export function createAgentEventHandler({
     }
     if (isToolEvent) {
       const toolPhase = typeof evt.data?.phase === "string" ? evt.data.phase : "";
+      if (toolPhase === "widget_preview" && (isAborted || !isControlUiVisible)) {
+        return;
+      }
       if (toolPhase === "start") {
         updateRunToolErrorSummary?.({ runId: evt.runId, clientRunId, summary: undefined });
       } else if (toolPhase === "result") {
@@ -1208,7 +1176,12 @@ export function createAgentEventHandler({
     }
 
     if (lifecyclePhase === "error") {
-      const skipChatErrorFinal = !chatLink && delegateChatError(evt.runId);
+      const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
+      const options = {
+        publishLifecycle,
+        skipChatErrorFinal: !chatLink && delegate === true,
+        failureNotice: typeof delegate === "boolean" ? undefined : delegate,
+      };
       const definitiveTerminal = isDefinitiveRunLifecycle({
         phase: lifecyclePhase,
         data: evt.data,
@@ -1218,17 +1191,14 @@ export function createAgentEventHandler({
       if (isAborted || definitiveTerminal || lifecycleErrorRetryGraceMs <= 0) {
         // finalizeLifecycleEvent clears the buffer itself, after terminal publication
         // has flushed the throttled tail and resolved the terminal message.
-        finalizeLifecycleEvent(evt, { skipChatErrorFinal, publishLifecycle });
+        finalizeLifecycleEvent(evt, options);
       } else {
         if (evt.data.completionSource !== "reply-dispatch") {
           // Runtime retries isolate failed text; reply-dispatch retains its
           // post-hook payloads and abort state until its own completion settles.
           chatRunState.clearRun(clientRunId);
         }
-        scheduleTerminalLifecycleError(evt, {
-          skipChatErrorFinal,
-          publishLifecycle,
-        });
+        scheduleTerminalLifecycleError(evt, options);
       }
       return;
     }
@@ -1277,4 +1247,3 @@ export function createAgentEventHandler({
     retireTranscript: transcriptPublication.retireTranscript,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

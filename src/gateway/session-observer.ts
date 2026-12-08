@@ -626,6 +626,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state = lifecycle.admit(event, sessionKey, agentId, session);
       state.reader = reader;
       state.sessionPrimary = admissionRoute.sessionPrimary;
+      state.sessionSelection = admissionRoute.sessionSelection;
       utilityModelRef = admissionRoute.utilityModelRef;
     } else if (state && watchesModel && !state.terminalHealth) {
       utilityModelRef = lifecycle.claimModel(state);

@@ -1,4 +1,5 @@
 import SwiftUI
+import TipKit
 
 /// The same detail sheet serves both the sidebar and Chat Info.
 struct AutomationsScreen: View {
@@ -19,11 +20,21 @@ struct AutomationsScreen: View {
                     AutomationList(gateway: client, agentID: self.app.chatAgentId, sessionKey: self.app.mainSessionKey)
                 }
             } else if self.resolved {
-                ContentUnavailableView {
-                    Label { Text("Connect to view automations").font(OpenClawType.headline) } icon: {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
-                } actions: { Button { self.retry += 1 } label: { Text("Retry").font(OpenClawType.body) } }
+                if GatewayStatusBuilder.buildChat(appModel: self.app) == .connected {
+                    OpenClawUnavailableView(
+                        systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                        title: String(localized: "Couldn’t load automations"),
+                        primary: .init(
+                            title: String(localized: "Try Again"),
+                            accessibilityIdentifier: "Automations.TryAgain",
+                            perform: { self.retry += 1 }))
+                } else {
+                    GatewayUnavailableView(
+                        systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                        purpose: String(localized: "Automations run your agent’s tasks on a schedule."),
+                        offlineNote: String(localized: "Automations run on your computer, not this iPhone."),
+                        reload: { self.retry += 1 })
+                }
             } else {
                 ProgressView()
             }
@@ -31,7 +42,7 @@ struct AutomationsScreen: View {
         .navigationTitle("Automations")
         .toolbar {
             if let header {
-                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading, glass: .regular.interactive())
+                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading)
             }
         }
         .task(id: self.retry) {
@@ -42,6 +53,52 @@ struct AutomationsScreen: View {
         }
         // Automations keeps the brand red for destructive actions and failures only.
         .tint(Color.primary)
+    }
+}
+
+/// Shown once above a list that already has automations; creating one also retires it.
+struct AutomationSchedulingTip: Tip {
+    var title: Text {
+        Text("Put a task on a schedule").font(OpenClawType.headline)
+    }
+
+    var message: Text? {
+        Text("Choose what your agent should do and when.").font(OpenClawType.body)
+    }
+
+    var image: Image? {
+        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
+    }
+}
+
+/// The system tip layout, with the row's quiet icon and a close button that keeps a 44 pt target.
+private struct AutomationTipStyle: TipViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            configuration.image?
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                configuration.title
+                configuration.message?.foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { configuration.tip.invalidate(reason: .tipClosed) } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(.quaternary, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Close"))
+            .padding(.top, -10)
+            .padding(.trailing, -10)
+        }
+        .padding(16)
     }
 }
 
@@ -62,46 +119,37 @@ private struct AutomationList: View {
     @AppStorage("automations.didIntroduceScheduling") private var introduced = false
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if !self.introduced, self.gateway.canManage, !self.jobs.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage).font(.title2)
-                            .foregroundStyle(Color.secondary)
-                            .accessibilityHidden(true)
-                        Text("Put a task on a schedule").font(OpenClawType.headline)
-                        Text("Choose what your agent should do and when.")
-                            .font(OpenClawType.body).foregroundStyle(.secondary)
-                        Button { self.introduced = true } label: { Text("Got it").font(OpenClawType.subheadMedium) }
-                            .buttonStyle(.borderless)
-                    }.padding(.vertical, 5)
+                    // The system tip view owns the layout and the close button; closing it is remembered.
+                    TipView(AutomationSchedulingTip())
+                        .tipViewStyle(AutomationTipStyle())
+                        .tipBackground(OpenClawBrand.pageRow)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("automation-scheduling-tip")
+                        .task {
+                            for await status in AutomationSchedulingTip().statusUpdates {
+                                if case .invalidated = status { self.introduced = true }
+                            }
+                        }
                 }
             }
-            if let errorText {
-                Section { Text(verbatim: errorText).font(OpenClawType.body)
-                    Button { Task { await self.load() } } label: { Text("Retry").font(OpenClawType.body) }
+            if let errorText, !self.jobs.isEmpty {
+                // Rows already on screen stay; the failure sits above them with its retry.
+                Section {
+                    Text(verbatim: errorText).font(OpenClawType.body)
+                    Button { Task { await self.load() } } label: { Text("Try Again").font(OpenClawType.body) }
                 }
+            } else if self.errorText != nil {
+                // Nothing to list: the page's overlay says what failed.
+                EmptyView()
             } else if self.revision == nil {
                 ProgressView()
             } else if self.jobs.isEmpty, self.gateway.canManage {
                 AutomationExamplesSection(examples: AutomationExample.available(with: self.tools)) {
                     self.example = $0
-                }
-            } else if self.jobs.isEmpty {
-                ContentUnavailableView {
-                    Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
-                } description: {
-                    if self.gateway.canManage {
-                        Text("Choose what your agent should do and when.").font(OpenClawType.body)
-                    }
-                } actions: {
-                    if self.gateway.canManage {
-                        Button { self.showingEditor = true } label: {
-                            Text("New automation").font(OpenClawType.headline)
-                        }
-                    }
                 }
             }
             ForEach(self.jobs) { job in
@@ -114,6 +162,24 @@ private struct AutomationList: View {
             }
         }
         .contentMargins(.horizontal, OpenClawProMetric.pagePadding, for: .scrollContent)
+        // Like the system's lists, a page with nothing to list says why in its middle.
+        .overlay {
+            if let errorText, self.jobs.isEmpty {
+                OpenClawUnavailableView(
+                    systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                    title: String(localized: "Couldn’t load automations"),
+                    message: errorText,
+                    primary: .init(
+                        title: String(localized: "Try Again"),
+                        accessibilityIdentifier: "Automations.TryAgain",
+                        perform: { Task { await self.load() } }))
+            } else if self.errorText == nil, self.revision != nil, self.jobs.isEmpty, !self.gateway.canManage {
+                // Only someone who can't manage automations lands here; the others get the examples.
+                OpenClawUnavailableView(
+                    systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                    title: String(localized: "No automations yet"))
+            }
+        }
         .navigationTitle("Automations").refreshable { await self.load() }.task { await self.load() }
         .safeAreaBar(edge: .bottom) {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {

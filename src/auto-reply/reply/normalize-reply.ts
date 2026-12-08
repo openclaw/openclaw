@@ -18,6 +18,10 @@ import type {
   NormalizeReplySkipReason,
 } from "./normalize-reply-skip-reason.js";
 import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
+import {
   resolveResponsePrefixTemplate,
   type ResponsePrefixContext,
 } from "./response-prefix-template.js";
@@ -45,6 +49,8 @@ function resolveNormalizeReplyTransformOwner(
 }
 
 type NormalizeReplyOptions = {
+  /** Destination-owned names, command permissions and resolved setting presentation. */
+  providerNotice?: ProviderNoticeOptions;
   responsePrefix?: string;
   applyChannelTransforms?: boolean;
   preserveLeadingSourceBoundary?: boolean;
@@ -59,9 +65,10 @@ type NormalizeReplyOptions = {
 };
 
 export function normalizeReplyPayloadOutcome(
-  payload: ReplyPayload,
+  input: ReplyPayload,
   opts: NormalizeReplyOptions = {},
 ): NormalizeReplyOutcome {
+  const payload = prepareProviderFailurePayload(input, opts.providerNotice);
   if (opts.prepared) {
     // A prepared continuation can change dispatch lanes without repeating its
     // prefix or channel transform; only the block's leading boundary changes.
@@ -86,13 +93,13 @@ export function normalizeReplyPayloadOutcome(
       ...payload,
       text,
     });
-  const trimmed = normalizeOptionalString(payload.text) ?? "";
+  let text = payload.text;
+  const trimmed = normalizeOptionalString(text) ?? "";
   const hasSpeechContent = hasReplyPayloadSpeechContent(payload);
   if (!hasContent(trimmed) && !hasSpeechContent) {
     return suppress("empty");
   }
 
-  let text = payload.text;
   if (text && hasCotFramePrefix(text)) {
     if (!hasContent("")) {
       return suppress("silent");
@@ -110,7 +117,7 @@ export function normalizeReplyPayloadOutcome(
     text = "";
   }
 
-  if (text?.includes(HEARTBEAT_TOKEN)) {
+  if (!payload.failure && text?.includes(HEARTBEAT_TOKEN)) {
     const stripped = stripHeartbeatToken(text, { mode: "message" });
     if (stripped.didStrip) {
       opts.onHeartbeatStrip?.();
@@ -125,7 +132,7 @@ export function normalizeReplyPayloadOutcome(
     return suppress("silent");
   }
 
-  if (text) {
+  if (text && !payload.failure) {
     text = payload.isError
       ? renderUserFacingText(text, {
           errorContext: true,
@@ -166,6 +173,7 @@ export function normalizeReplyPayloadOutcome(
 
   if (
     effectivePrefix &&
+    !payload.failure &&
     text &&
     text.trim() !== HEARTBEAT_TOKEN &&
     !text.startsWith(effectivePrefix)

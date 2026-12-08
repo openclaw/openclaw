@@ -19,6 +19,7 @@ import {
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
 import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import { STATE_CONTENTION_SUMMARY } from "./session-run-error-presentation.js";
 
@@ -55,32 +56,37 @@ export async function recordGatewaySessionRunFailure(
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const content =
+    params.errorKind === "state_contention"
+      ? STATE_CONTENTION_SUMMARY
+      : (params.notice ??
+        renderAssistantRequestFailureCopy({ storageFailure }) ??
+        cyberPolicyNotice ??
+        // A host-created update error's message is the instruction the user needs.
+        (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        renderCodexAppServerFailureCopy(sanitized) ??
+        (isProviderRefusalNoticeText(sanitized)
+          ? `Your request couldn't be completed: ${sanitized}`
+          : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        renderRecordedAssistantFailureCopy(
+          { errorMessage: sanitized },
+          { includeRawFormatDetails: false },
+        ) ??
+        "Your request couldn't be completed.");
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
-    content:
-      params.errorKind === "state_contention"
-        ? STATE_CONTENTION_SUMMARY
-        : (params.notice ??
-          renderAssistantRequestFailureCopy({ storageFailure }) ??
-          cyberPolicyNotice ??
-          // A host-created update error's message is the instruction the user needs.
-          (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
-          renderCodexAppServerFailureCopy(sanitized) ??
-          (isProviderRefusalNoticeText(sanitized)
-            ? `Your request couldn't be completed: ${sanitized}`
-            : undefined) ??
-          (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
-          renderRecordedAssistantFailureCopy(
-            { errorMessage: sanitized },
-            { includeRawFormatDetails: false },
-          ) ??
-          "Your request couldn't be completed."),
+    content,
     display: params.suppressErrorNotice !== true,
     excludeFromContext: true,
     details: {
       runId,
       error,
-      ...(params.summaryAsTitle || (cyberPolicyNotice && !params.notice && !params.errorKind)
+      // A missing answer is not a failure: its own sentence is the card's title, as on channels.
+      ...(params.summaryAsTitle ||
+      isHostMissingReplyNoticeText(content) ||
+      (cyberPolicyNotice && !params.notice && !params.errorKind)
         ? { summaryAsTitle: true }
         : {}),
       ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),

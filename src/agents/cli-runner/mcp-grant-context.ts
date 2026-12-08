@@ -14,7 +14,10 @@ import {
   captureCronRequesterGrantIssuer,
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
-import { buildHarnessHostRequester } from "../harness/host-requester.js";
+import {
+  buildHarnessHostRequester,
+  readCurrentUserInputProvenance,
+} from "../harness/host-requester.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
@@ -177,6 +180,9 @@ export function buildCliMcpGrantContext(params: {
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
+  const factoryInputProvenance =
+    params.run.inputProvenance ??
+    readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
   // Trusted message-only completions stay restricted even when source routing
   // is missing; the message tool must fail closed instead of widening authority.
   const sourceReplyOnly =
@@ -199,11 +205,12 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.trustedInternalHandoff
       ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
       : {}),
-    // Loopback requester policy reads only external-user provenance and verified handoffs,
-    // so internal-system facts (an exec wake's starting run) reach plugin tools unchanged.
+    // A direct input recorded by the host is a factory fact, never a requester-policy input.
     ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
-      : {}),
+      : factoryInputProvenance
+        ? { recordedInputProvenance: factoryInputProvenance }
+        : {}),
     runtimePolicySessionKey,
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
@@ -221,8 +228,11 @@ export function buildCliMcpGrantContext(params: {
     ...(normalizeOptionalString(params.run.cwd) ? { cwd: params.run.cwd?.trim() } : {}),
     ...(params.run.toolOverrides?.webSearch === false ? { webSearchDisabled: true as const } : {}),
     ...(params.run.toolBindings ? { toolBindings: structuredClone(params.run.toolBindings) } : {}),
-    // Compaction lists the session's tools only so its request prefix matches the turns'.
-    ...(params.run.controlOperation ? { toolCallsRefused: true as const } : {}),
+    // Control operations list the session's tools so their request prefix matches the turns';
+    // only the run's own tools execute (none for compaction).
+    ...(params.run.toolExecutionAllow || params.run.controlOperation
+      ? { toolExecutionAllow: [...(params.run.toolExecutionAllow ?? [])] }
+      : {}),
     // Same enforcement point for the fallback delegation gate, so an
     // unrestricted run keeps its exact prior grant shape.
     ...(delegationCapability ? { delegationCapability } : {}),

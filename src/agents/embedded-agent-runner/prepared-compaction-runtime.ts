@@ -11,6 +11,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../auth-profiles/store-runtime.js";
 import { listActiveProcessSessionReferences } from "../bash-process-references.js";
@@ -27,6 +28,7 @@ import {
 } from "../bootstrap-files.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveOpenClawReferencePaths } from "../docs-path.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
@@ -43,7 +45,7 @@ import {
 } from "../session-permission-exec-mode.js";
 import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
@@ -405,14 +407,18 @@ export async function buildPreparedCompactionRuntime(
       tools: projectedEffectiveTools,
     });
     const effectiveTools = [...toolSchemaProjection.tools];
-    const allowedToolNames = collectAllowedToolNames({ tools: effectiveTools });
+    const allowedToolNames = collectAllowedToolNames({
+      tools: effectiveTools.filter(isAgentToolExecutionAvailable),
+    });
     const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
     // Compaction execution retains its existing tool objects. Only the model-visible endpoint
     // prompt is narrowed to the caller's policy so private capability guidance cannot leak.
     const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
       toolMeta: (tool) => getPluginToolMeta(tool),
     });
-    const promptAllowedToolNames = collectAllowedToolNames({ tools: promptTools });
+    const promptAllowedToolNames = collectAllowedToolNames({
+      tools: promptTools.filter(isAgentToolExecutionAvailable),
+    });
     runtimePlan.tools.logDiagnostics(effectiveTools, runtimePlanModelContext);
     const machineName = await getMachineDisplayName();
     const {
@@ -437,7 +443,16 @@ export async function buildPreparedCompactionRuntime(
       arch: os.arch(),
       node: process.version,
       model: `${provider}/${modelId}`,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.sessionEntry,
+          execOverrides,
+        }).host,
+        sandboxed: sandbox?.enabled,
+      }),
       channel: runtimeChannel,
       chatType: params.chatType,
       capabilities: runtimeCapabilities,
@@ -586,6 +601,8 @@ export async function buildPreparedCompactionRuntime(
       runtimePlanModelContext,
       effectiveTools,
       allowedToolNames,
+      // No tool catalog here: every tool is direct, so the prompt-policy set is the callable set.
+      capabilityToolNames: promptAllowedToolNames,
       buildSystemPromptText,
       resolvedMessageProvider,
     };

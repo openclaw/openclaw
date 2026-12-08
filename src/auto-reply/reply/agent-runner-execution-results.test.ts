@@ -1,7 +1,20 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, vi } from "vitest";
+import { prepareAttempt } from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import {
+  emptyAssistant,
+  expectComplete,
+  makeTerminalInput,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import type { GetReplyOptions } from "../types.js";
 import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
@@ -23,6 +36,7 @@ import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { createMockReplyOperation } from "./test-helpers.js";
 const { state, runTurn } = await setupExecutionSuite();
 
 function primaryRun() {
@@ -78,17 +92,65 @@ it.each([
   }
 });
 
-it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
-  "preserves one %s notice through queued delivery",
-  async (kind) => {
-    const followupRun = createFollowupRun();
-    followupRun.originatingChannel = "whatsapp";
-    followupRun.originatingTo = "user";
-    if (kind !== "blocked-tool") {
-      followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
-    }
-    followupRun.run.terminalReplyExpectation = "required";
-    const notice =
+it.each([
+  "missing-answer",
+  "provider-refusal",
+  "blocked-tool",
+  "reasoning-only",
+  "reasoning-disabled",
+  "reasoning-disabled-after-tools",
+])("preserves one %s notice through queued delivery", async (kind) => {
+  const followupRun = createFollowupRun();
+  followupRun.originatingChannel = "whatsapp";
+  followupRun.originatingTo = "user";
+  if (kind !== "blocked-tool") {
+    followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
+  }
+  followupRun.run.terminalReplyExpectation = "required";
+  let notice: ReplyPayload;
+  if (kind.startsWith("reasoning-")) {
+    const disabled = kind !== "reasoning-only";
+    const afterTools = kind === "reasoning-disabled-after-tools";
+    const terminalInput = makeTerminalInput({
+      assistant: emptyAssistant({
+        provider: "local",
+        model: "proof-model",
+        content: [],
+        stopReason: disabled ? "error" : "stop",
+        ...(disabled ? { errorCode: "reasoning_disabled" } : {}),
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      }),
+      attemptOverrides: {
+        replayMetadata: { hadPotentialSideEffects: afterTools, replaySafe: !afterTools },
+        ...(afterTools ? { toolMetas: [{ toolName: "write" }] } : {}),
+      },
+      retryState: { emptyResponseAttempts: 1 },
+      runParams: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        terminalReplyExpectation: "required",
+      },
+    });
+    terminalInput.prepared = await prepareAttempt({
+      attempt: terminalInput.attempt,
+      currentAttemptCompletedAssistant: terminalInput.attemptAssistant,
+      runParams: terminalInput.runParams,
+      terminalState: terminalInput.terminalState,
+    });
+    const terminal = await resolveEmbeddedRunTerminal(terminalInput);
+    expectComplete(terminal);
+    notice = expectDefined(terminal.result.payloads?.[0], "reasoning failure notice");
+    const text = disabled
+      ? "local/proof-model returned only reasoning while configured reasoning: false. Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model."
+      : "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server.";
+    expect(notice.text).toBe(
+      text +
+        (afterTools
+          ? " Note: some tool actions may have already been executed — please verify before retrying."
+          : ""),
+    );
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(terminal.result);
+  } else {
+    notice =
       kind === "missing-answer"
         ? setReplyPayloadMetadata(
             {
@@ -108,69 +170,112 @@ it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
       payloads: [notice],
       meta: { error: { kind: "incomplete_turn", message: notice.text } },
     });
-    const params = createMinimalRunAgentTurnParams({ followupRun });
-    const execute = await getRawExecuteAgentTurnForTest();
-    const execution = await execute(params);
-    assert(execution.outcome.kind === "settled");
-    expect(execution.outcome.status).toBe("failed");
-    expect(execution.outcome.result.payloads).toEqual(kind === "blocked-tool" ? [notice] : []);
-    if (kind !== "blocked-tool") {
-      expect(execution.outcome.terminalFailurePayload).toBe(notice);
-    }
+  }
+  const params = createMinimalRunAgentTurnParams({ followupRun });
+  const execute = await getRawExecuteAgentTurnForTest();
+  const execution = await execute(params);
+  assert(execution.outcome.kind === "settled");
+  expect(execution.outcome.status).toBe("failed");
+  expect(execution.outcome.result.payloads).toEqual(kind === "blocked-tool" ? [notice] : []);
+  if (kind !== "blocked-tool") {
+    expect(execution.outcome.terminalFailurePayload).toBe(notice);
+  }
 
-    const getActiveSessionEntry = () => undefined;
-    const accounting = await accountAgentTurn({
-      activeSessionEntry: undefined,
-      activeSessionStore: undefined,
-      blockReplyPipeline: null,
+  const getActiveSessionEntry = () => undefined;
+  const accounting = await accountAgentTurn({
+    activeSessionEntry: undefined,
+    activeSessionStore: undefined,
+    blockReplyPipeline: null,
+    cfg: followupRun.run.config,
+    continuation: createReplyContinuationController({
       cfg: followupRun.run.config,
-      continuation: createReplyContinuationController({
-        cfg: followupRun.run.config,
-        sessionKey: undefined,
-        storePath: undefined,
-        isContinuationWake: false,
-        activeSessionStore: undefined,
-        getActiveSessionEntry,
-        setActiveSessionEntry: () => {},
-      }),
-      defaultModel: followupRun.run.model,
-      followupRun,
-      getActiveSessionEntry,
-      noOpRearmWakeClass: undefined,
-      pendingToolTasks: params.pendingToolTasks,
-      preflightCompactionApplied: false,
-      replySessionKey: undefined,
-      resolvedVerboseLevel: "off",
-      execution: execution.outcome,
-      runId: execution.runId,
-      runStartedAt: 0,
-      sessionCtx: params.sessionCtx,
       sessionKey: undefined,
       storePath: undefined,
-      shouldInjectGroupIntro: false,
+      isContinuationWake: false,
+      activeSessionStore: undefined,
+      getActiveSessionEntry,
+      setActiveSessionEntry: () => {},
+    }),
+    defaultModel: followupRun.run.model,
+    followupRun,
+    getActiveSessionEntry,
+    noOpRearmWakeClass: undefined,
+    pendingToolTasks: params.pendingToolTasks,
+    preflightCompactionApplied: false,
+    replySessionKey: undefined,
+    resolvedVerboseLevel: "off",
+    execution: execution.outcome,
+    runId: execution.runId,
+    runStartedAt: 0,
+    sessionCtx: params.sessionCtx,
+    sessionKey: undefined,
+    storePath: undefined,
+    shouldInjectGroupIntro: false,
+  });
+  const turn = createTurn({ runId: execution.runId, queued: followupRun });
+  const decision = await resolveFollowupDeliveryDecision({ turn, execution, accounting });
+  assert(decision.kind === "deliver");
+  expect(decision.payloads).toHaveLength(1);
+  expect(decision.payloads[0]).toMatchObject(notice);
+  if (kind === "missing-answer" || kind.startsWith("reasoning-")) {
+    expect(
+      getReplyPayloadMetadata(expectDefined(decision.payloads[0], "missing-answer notice")),
+    ).toMatchObject({
+      assistantTranscriptOwned: true,
+      deliverDespiteSourceReplySuppression: true,
     });
-    const turn = createTurn({ runId: execution.runId, queued: followupRun });
-    const decision = await resolveFollowupDeliveryDecision({ turn, execution, accounting });
-    assert(decision.kind === "deliver");
-    expect(decision.payloads).toHaveLength(1);
-    expect(decision.payloads[0]).toMatchObject(notice);
-    if (kind === "missing-answer") {
-      expect(
-        getReplyPayloadMetadata(expectDefined(decision.payloads[0], "missing-answer notice")),
-      ).toMatchObject({
-        assistantTranscriptOwned: true,
-        deliverDespiteSourceReplySuppression: true,
-      });
-    }
-    const deliver = vi.fn(async () => {});
-    const dispatcher = createReplyDispatcher({ deliver });
-    dispatcher.sendFinalReply(expectDefined(decision.payloads[0], "terminal notice"));
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
-    expect(deliver).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ text: notice.text, isError: true }),
-      { kind: "final" },
+  }
+  const deliver = vi.fn(async () => {});
+  const dispatcher = createReplyDispatcher({ deliver });
+  dispatcher.sendFinalReply(expectDefined(decision.payloads[0], "terminal notice"));
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: notice.text, isError: true }),
+    { kind: "final" },
+  );
+});
+
+// A person who steered into an automatic run gets the card; an internal run admitted
+// result-required on its own keeps the background policy (no card).
+it.each([
+  { queued: "optional", steered: true, card: true },
+  { queued: "result-required", steered: true, card: true },
+  { queued: "result-required", steered: false, card: false },
+] as const)(
+  "shows the missing-answer card only after a person joins an automatic run (queued=$queued, steered=$steered)",
+  async ({ queued, steered, card }) => {
+    const { replyOperation } = createMockReplyOperation();
+    const followupRun = createFollowupRun({
+      inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+      terminalReplyExpectation: queued,
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      if (steered) {
+        markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+      }
+      return {
+        payloads: [],
+        meta: {
+          terminalReplyExpectation: "result-required",
+          error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
+        },
+      };
+    });
+    const execute = await getRawExecuteAgentTurnForTest();
+    const execution = await execute(
+      createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
     );
+    assert(execution.outcome.kind === "settled");
+    if (card) {
+      expect(execution.outcome.terminalFailurePayload).toMatchObject({
+        text: MISSING_REPLY_NOTICE_TEXT,
+        isError: true,
+        isStatusNotice: true,
+      });
+    } else {
+      expect(execution.outcome.terminalFailurePayload?.text).not.toBe(MISSING_REPLY_NOTICE_TEXT);
+    }
   },
 );
 

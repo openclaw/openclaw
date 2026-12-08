@@ -12,7 +12,9 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { createWorkerReconcileTrace } from "./environment-operation.js";
+import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
+import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { createWorkerProviderIntent } from "./provider-intent.js";
 import { createWorkerLeaseInspection, ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
@@ -104,6 +106,8 @@ export function createWorkerProviderLifecycle(
     ...options,
     commitReady,
     failBootstrap,
+    inspectLease: (record, provider, leaseId, signal) =>
+      dedicatedLeases.inspect(record, provider, lifecycleLease(record, leaseId), signal),
   });
 
   const runtimeRefresher = createWorkerRuntimeRefresher({
@@ -453,7 +457,7 @@ export function createWorkerProviderLifecycle(
         projectOperation?.getPreparedWorkspace(),
         beforeProvision,
       );
-      dedicatedLeases.note(ready, lease.sharedHost === false);
+      dedicatedLeases.note(ready, lease.sharedHost === false, provider);
       return ready.retention ? await retained.admitProvision(ready, workSignal) : ready;
     }
     const bootstrapping = await move(record, "bootstrapping", patch);
@@ -498,6 +502,22 @@ export function createWorkerProviderLifecycle(
       : options.ownerSignal;
     workSignal.throwIfAborted();
     let record = initialRecord;
+    if (
+      record.state === "idle" &&
+      record.preparation?.purpose === "reserve" &&
+      record.preparation.consumedAtMs === null
+    ) {
+      // Only the refresh owner can return this reserve to ready. Once its queue
+      // has settled (or the Gateway restarted), uncertainty retires the lease.
+      record =
+        (await store.requestPreparedDestroy({
+          environmentId: record.environmentId,
+          ownerEpoch: record.ownerEpoch,
+          preparationKey: record.preparation.key,
+          reason: "invalidated",
+          assertCurrent: () => requireCurrentOwner(record),
+        })) ?? record;
+    }
     if (record.state === "requested" && record.destroyRequestedAtMs !== null) {
       return void (await finishDestroy(record));
     }
@@ -577,7 +597,13 @@ export function createWorkerProviderLifecycle(
       // holding state out of the unknown/orphan path until pairing itself is removed.
       return;
     }
-    record = await dedicatedLeases.reconcileSharedHost(record, leaseId, inspection, stopOwner);
+    record = await dedicatedLeases.reconcileSharedHost(
+      record,
+      provider,
+      leaseId,
+      inspection,
+      stopOwner,
+    );
     if (record.destroyRequestedAtMs !== null) {
       await finishDestroy(record, provider).catch(() => undefined);
       return;
@@ -704,16 +730,46 @@ export function createWorkerProviderLifecycle(
     }
   };
 
-  const { createWithProfile, prepareIntent, prepareRetention, assertPreparedIntentCurrent } =
-    createWorkerProviderIntent({
-      ...options,
-      providerFor,
-      resumeProvision,
-    });
+  const {
+    createWithProfile,
+    prepareIntent,
+    prepareRetention,
+    assertPreparedIntentCurrent,
+    getPreparedRepositorySource,
+  } = createWorkerProviderIntent({
+    ...options,
+    providerFor,
+    resumeProvision,
+  });
 
   return {
+    noteLeaseAttachment: dedicatedLeases.attach,
     inspectTurnLease: leaseInspection.inspectTurnLease,
-    readStartStatus: (record: WorkerEnvironmentRecord) => {
+    refreshPreparedEnvironment: createPreparedWorkerRefresh({
+      ...options,
+      signal: options.ownerSignal,
+      yieldInspection: (environmentId, providerId) =>
+        dedicatedLeases.yieldPreparedInspection(environmentId, providerFor(providerId)),
+      confirmLease: async (record, signal) => {
+        // Provisioning or maintenance already took custody of this exact node lease.
+        // Restored reserves have no process-local observation and must inspect first.
+        const provider = providerFor(record.providerId);
+        if (dedicatedLeases.signal(record.environmentId, provider)) {
+          return;
+        }
+        const inspection = await dedicatedLeases.inspect(
+          record,
+          provider,
+          lifecycleLease(record, record.leaseId!),
+          signal,
+        );
+        if (inspection?.status !== "active" || inspection.sharedHost) {
+          throw new Error("Prepared worker lease is not confirmed active and dedicated");
+        }
+        dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
+      },
+    }),
+    readStartStatus: (record: WorkerEnvironmentPlacementFacts) => {
       const entry = startStatuses.get(record.environmentId);
       return record.state === "provisioning" && entry?.ownerEpoch === record.ownerEpoch
         ? entry.status
@@ -725,6 +781,7 @@ export function createWorkerProviderLifecycle(
     prepareIntent,
     prepareRetention,
     assertPreparedIntentCurrent,
+    getPreparedRepositorySource,
     resumePrepared: createPreparedWorkerRecovery({
       ...options,
       expirePrepared,

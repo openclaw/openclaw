@@ -29,7 +29,13 @@ struct SessionListSection: Identifiable, Equatable {
     }
 
     let id: ID
-    let sessions: [OpenClawChatSessionEntry]
+    /// Top-level sessions in order, each carrying its children.
+    let nodes: [ChatSessionSidebarModel.Node]
+
+    /// Every session the section lists, children included.
+    var sessions: [OpenClawChatSessionEntry] {
+        self.nodes.flatMap(SessionFamilyRows.members)
+    }
 }
 
 /// The one mark a session row has room for at its end (Victor, F45: "Ou é spinner ou é unread. Both não
@@ -112,6 +118,9 @@ enum SessionListGrouping {
         }
     }
 
+    /// Families are built from every listed session first, then each top-level session takes a section and
+    /// brings its children: a child without its own pin or group stays under its parent. A family that needs
+    /// the user, or has work running anywhere in it, moves as one.
     /// `held` keeps each listed key in the group it showed while a finger is on the list; new keys
     /// and fresh titles still apply at once, only the moves wait for the lift.
     static func sections(
@@ -119,13 +128,15 @@ enum SessionListGrouping {
         knownCategories: [String],
         needsApproval: (OpenClawChatSessionEntry) -> Bool,
         held: [String: SessionListSection.ID]? = nil,
-        personalPins: IOSSidebarPins? = nil) -> [SessionListSection]
+        personalPins: IOSSidebarPins? = nil,
+        homeKeys: Set<String> = []) -> [SessionListSection]
     {
-        var buckets: [SessionListSection.ID: [OpenClawChatSessionEntry]] = [:]
+        var buckets: [SessionListSection.ID: [ChatSessionSidebarModel.Node]] = [:]
         let projected = personalPins.map { sessions.map($0.project) } ?? sessions
-        for session in projected {
-            let id = held?[session.key] ?? self.placement(session, needsApproval: needsApproval(session))
-            buckets[id, default: []].append(session)
+        let roots = ChatSessionSidebarModel.familyTree(from: projected, homeKeys: homeKeys)
+        for root in roots {
+            let id = held?[root.id] ?? self.placement(family: root, needsApproval: needsApproval)
+            buckets[id, default: []].append(root)
         }
         let categories = OpenClawChatSessionGroupCatalog.names(
             catalog: nil,
@@ -134,16 +145,39 @@ enum SessionListGrouping {
         let order: [SessionListSection.ID] = [.group(.needsYou), .group(.working), .group(.pinned)]
             + categories.map { .category($0) } + [.group(.recent)]
         return order.compactMap { id in
-            let rows = buckets[id] ?? []
+            let nodes = buckets[id] ?? []
             // Stored groups stay as move targets after their last member leaves; the fixed groups show only with rows.
-            if case .group = id, rows.isEmpty { return nil }
+            if case .group = id, nodes.isEmpty { return nil }
             if id == .group(.pinned), let positions = personalPins?.positions {
-                return SessionListSection(id: id, sessions: rows.sorted {
-                    (positions[$0.key] ?? .max) < (positions[$1.key] ?? .max)
+                return SessionListSection(id: id, nodes: nodes.sorted {
+                    (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
                 })
             }
-            return SessionListSection(id: id, sessions: rows.sorted(by: self.activityComesBefore))
+            return SessionListSection(id: id, nodes: nodes.sorted(by: self.familyActivityComesBefore))
         }
+    }
+
+    /// Where a whole family sits: its own state first, then the top-level session's pin or group.
+    static func placement(
+        family: ChatSessionSidebarModel.Node,
+        needsApproval: (OpenClawChatSessionEntry) -> Bool) -> SessionListSection.ID
+    {
+        let members = SessionFamilyRows.members(family)
+        if members.contains(where: { needsApproval($0) || self.isUnseenFailure($0) }) { return .group(.needsYou) }
+        if members.contains(where: self.isWorking) { return .group(.working) }
+        return self.placement(family.session, needsApproval: false)
+    }
+
+    /// Families read by their latest activity, the parent's or any child's.
+    static func familyActivityComesBefore(
+        _ lhs: ChatSessionSidebarModel.Node,
+        _ rhs: ChatSessionSidebarModel.Node) -> Bool
+    {
+        func latest(_ node: ChatSessionSidebarModel.Node) -> Double {
+            SessionFamilyRows.members(node).map { $0.lastActivityAt ?? $0.updatedAt ?? 0 }.max() ?? 0
+        }
+        let left = latest(lhs), right = latest(rhs)
+        return left == right ? lhs.id < rhs.id : left > right
     }
 
     static func placement(_ session: OpenClawChatSessionEntry, needsApproval: Bool) -> SessionListSection.ID {
@@ -154,11 +188,5 @@ enum SessionListGrouping {
             return .category(category)
         }
         return .group(group)
-    }
-
-    static func activityComesBefore(_ lhs: OpenClawChatSessionEntry, _ rhs: OpenClawChatSessionEntry) -> Bool {
-        let left = lhs.lastActivityAt ?? lhs.updatedAt ?? 0
-        let right = rhs.lastActivityAt ?? rhs.updatedAt ?? 0
-        return left == right ? lhs.key < rhs.key : left > right
     }
 }

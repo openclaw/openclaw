@@ -152,6 +152,7 @@ class ConnectionManager internal constructor(
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
           add("health-summary")
+          add("question-form-message")
           add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),
@@ -162,6 +163,11 @@ class ConnectionManager internal constructor(
 
   fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
     val stored = prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    return resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    val tls = resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    return if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+      GatewayTlsParams(expectedFingerprint = stored, requireSystemTrust = true)
+    } else {
+      tls
+    }
   }
 }

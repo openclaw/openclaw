@@ -6,8 +6,6 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
-import { emitContinuationCompactionReleasedSpan } from "../../infra/continuation-tracer.js";
-import { defaultRuntime } from "../../runtime.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -27,13 +25,12 @@ import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation } from "./goal-continuation.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
 } from "./pending-final-delivery.js";
-import { dispatchPostCompactionDelegates } from "./post-compaction-delegate-dispatch.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
@@ -143,7 +140,6 @@ export async function finalizeReplyAgentRun(
 
       if (autoCompactionCount > 0) {
         const previousSessionId = accounting.expectedSession.sessionId;
-        const count = accounting.compactionCount;
         const refreshedSessionEntry =
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
@@ -156,41 +152,8 @@ export async function finalizeReplyAgentRun(
           });
         }
 
-        // Inject post-compaction workspace context for the next agent turn,
-        // and dispatch any staged continuation post-compaction delegates.
-        // The dispatch helper internally awaits readPostCompactionContext
-        // against followupRun.run.workspaceDir and enqueues the resulting system
-        // event, so we don't call it again here. That await also carries upstream's
-        // sequencing fix (context injection is no longer fire-and-forget).
-        if (sessionKey) {
-          const { queuedDelegates } = await dispatchPostCompactionDelegates({
-            cfg,
-            compactionCount: count,
-            continuationSignalKind: effectiveContinuationSignal?.kind,
-            followupRun,
-            postCompactionDelegatesToPreserve: continuation.postCompactionDelegatesToPreserve,
-            releaseTraceparent: execution.compactionTraceparent,
-            sessionEntry: activeSessionEntry,
-            sessionKey,
-            sessionStore: activeSessionStore,
-            storePath,
-          });
-          emitContinuationCompactionReleasedSpan({
-            releasedCount: queuedDelegates,
-            compactionId: count,
-            traceparent: execution.compactionTraceparent,
-            log: (message) => defaultRuntime.log(message),
-          });
-        }
-
-        if (verboseEnabled) {
-          const suffix = count !== undefined ? ` (count ${count})` : "";
-          prefixNotices.push(
-            setReplyPayloadMetadata(
-              { text: `🧹 Auto-compaction complete${suffix}.` },
-              { hostNotice: true },
-            ),
-          );
+        if (accounting.compactionNotice) {
+          prefixNotices.push(accounting.compactionNotice);
         }
       }
       // Skip verbose/usage augmentation for silent continuations — a bare
@@ -295,6 +258,7 @@ export async function finalizeReplyAgentRun(
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
+                replyOperation: current.replyOperation,
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,
@@ -471,8 +435,6 @@ export async function finalizeReplyAgentRun(
         lifecycleRevision: activeSessionEntry.lifecycleRevision,
         lifecycleGeneration: replyOperation.lifecycleGeneration,
         startedAt: replyOperation.startedAtMs,
-        agentHarnessId: meta.agentMeta.agentHarnessId,
-        compactionRequestBudget: current.execution.compactionRequestBudget,
       });
       if (maintenanceRequest) {
         scheduleSessionMaintenance(
@@ -486,13 +448,9 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
-  if (
-    context.sessionKey &&
-    context.storePath &&
-    context.execution.status === "ok" &&
-    completedAccounting.activeSessionEntry?.goal?.status === "active"
-  ) {
-    await enqueueGoalContinuation({
+  if (context.sessionKey && context.storePath && context.execution.status === "ok") {
+    await enqueueTurnSuccessor({
+      goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
       initialGoalId,

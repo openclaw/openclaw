@@ -492,9 +492,8 @@ export async function runPackageInstallUpdate(
     installCwd: params.invocationCwd,
     packageName,
     packageRoot: pkgRoot,
-    // Artifact equality cannot skip a method switch or retained-runtime staging.
     get requirePackageReplacement() {
-      return params.requirePackageReplacement === true || params.installKind === "git";
+      return params.requirePackageReplacement === true;
     },
     runCommand: runCommandWithTimeout,
     timeoutMs: params.timeoutMs,

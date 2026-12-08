@@ -31,6 +31,7 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import { markUserTurnInputDispatched } from "../../sessions/user-turn-transcript-input-run.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import type { prepareWorkerTurnMedia } from "./worker-turn-media.js";
+import type { prepareWorkerTurnPrompt } from "./worker-turn-prompt.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
 
 export async function persistWorkerTurnUserMessage(params: {
@@ -39,6 +40,7 @@ export async function persistWorkerTurnUserMessage(params: {
     "prompt" | "transcriptPrompt" | "media" | "onUserMessagePersisted"
   >;
   manager: SessionManager;
+  timestamp: number;
   transcriptTarget: BoundAgentRunSessionTarget;
   media: Pick<Awaited<ReturnType<typeof prepareWorkerTurnMedia>>, "images" | "imageFactIndexes">;
   assertRunCurrent?: () => void;
@@ -48,6 +50,7 @@ export async function persistWorkerTurnUserMessage(params: {
 }): Promise<string | null> {
   const { turn, manager, transcriptTarget, media } = params;
   const canonical = buildPersistedUserTurnMessage({
+    timestamp: params.timestamp,
     text: turn.transcriptPrompt ?? turn.prompt,
     media: turn.media,
     mediaImageLayout: {
@@ -122,7 +125,14 @@ async function persistWorkerTurnRecordedInput(
 }
 
 export async function persistWorkerTurnInput(
-  params: Parameters<typeof persistWorkerTurnUserMessage>[0] & {
+  params: Omit<
+    Parameters<typeof persistWorkerTurnUserMessage>[0],
+    "timestamp" | "modelPromptProjection"
+  > & {
+    promptContext: Pick<
+      Awaited<ReturnType<typeof prepareWorkerTurnPrompt>>,
+      "userTurnTimestamp" | "modelPromptProjection"
+    >;
     turn: SessionPlacementTurnParams;
     cwd: string;
     assertCurrent: () => void;
@@ -132,7 +142,7 @@ export async function persistWorkerTurnInput(
 ) {
   await persistWorkerTurnRecordedInput(params);
   const recorder = params.turn.userTurnTranscriptRecorder;
-  const projection = params.modelPromptProjection;
+  const { modelPromptProjection: projection, userTurnTimestamp } = params.promptContext;
   const capture = recorder?.captureModelPromptProjection;
   if (capture && projection !== undefined) {
     await withSessionTranscriptWriteAssertion(params.transcriptTarget, params.assertCurrent, () =>
@@ -143,7 +153,11 @@ export async function persistWorkerTurnInput(
     return recorder.getAdmissionReceipt()?.entryId ?? params.baseLeafId;
   }
   return !recorder && !params.userMessageAlreadyPersisted
-    ? await persistWorkerTurnUserMessage(params)
+    ? await persistWorkerTurnUserMessage({
+        ...params,
+        timestamp: userTurnTimestamp,
+        modelPromptProjection: projection,
+      })
     : params.baseLeafId;
 }
 

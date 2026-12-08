@@ -400,8 +400,7 @@ export const WakeParamsSchema = Type.Object(
     sessionKey: Type.Optional(NonEmptyString),
     /**
      * Optional agent id paired with `sessionKey`. Routes multi-agent setups
-     * to the agent that owns the targeted session — closes the related half
-     * of #46886 ("always routes to default agent").
+     * to the agent that owns the targeted session rather than the default agent.
      */
     agentId: Type.Optional(NonEmptyString),
   },

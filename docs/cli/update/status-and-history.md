@@ -17,6 +17,12 @@ While an update is active, the table shows its phase instead of advertising anot
 update, and the final line points to `openclaw update status`. JSON still includes
 registry/Git `availability` separately from `activeRun`.
 
+When offline SQLite maintenance prevents status from reading update history, JSON
+reports `runStatusPending: "offline-maintenance"`. The diagnostic includes the holder
+PID when available. A missing `activeRun` then means progress is unknown, not that
+the update finished. Status still identifies the selected resident release. Leave
+maintenance running and retry after it finishes to see available update commands.
+
 A failed or interrupted attempt becomes history only when its saved observation
 of a running Gateway differs in version or build ID from the live serving
 Gateway. Text status then shows a past-failure note without recovery advice.
@@ -246,8 +252,9 @@ and the bounded run report show the cause after the campaign clears. This requir
 the updated Gateway; older runs cannot recover a cause that was never recorded.
 
 For release updates, `openclaw update --json` returns the observed run record
-directly. If no status was observed after Gateway
-acknowledgement, they return `{ "status": "unknown", "runId": "..." }`. A status
+directly. If local preparation refuses an explicit `--tag`, the command reports the recorded
+failure, including its `runId` and `reason`. If no status was observed after Gateway
+acknowledgement, the command returns `{ "status": "unknown", "runId": "..." }`. A status
 lookup error retains the ID in the CLI error response. A capability-consent retry
 reports its own acknowledged ID. An ID alone does not confirm completion.
 The in-place updater reports `runId` and adds the record under `run` when history
@@ -425,7 +432,7 @@ openclaw gateway call update.runs.list --params '{"limit":10}'
 openclaw gateway call update.runs.get --params '{"runId":"<run-id>"}'
 ```
 
-`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. `update.status` retains its existing
+`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. Pass `"debugReport": true` to also receive `debugReport`: a Markdown report of at most 8 KB with the run ID, trigger, versions, target, admission checks, OS and Node version, a step timing table, failure facts and the last 2 KB of stderr from each failed step. The Gateway removes tokens, URL credentials, private hosts, IP addresses and chat identifiers, and replaces home and state paths with `~` and `$OPENCLAW_STATE_DIR`. `update.status` retains its existing
 fields and adds optional `activeRun` and `lastRun` records. While a run is active,
 the Gateway broadcasts `update.run.changed` with `runId`, `phase`, `status`, and
 `updatedAtMs`. Reconnect and read the row to recover changes missed during restart.

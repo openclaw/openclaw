@@ -238,7 +238,7 @@ async function requestXaiOAuthRefresh(
       const oauthError = asOptionalRecord(body.json)?.error;
       const code =
         readStringValue(oauthError) ?? readStringValue(asOptionalRecord(oauthError)?.code);
-      // Jason's 2026-10-21 product decision for xAI (PR #178646): a 429/5xx keeps the
+      // Jason's 2026-10-21 product decision for xAI: a 429/5xx keeps the
       // stored sign-in for a later refresh unless its OAuth error is final. The shared
       // helper already keeps refresh-specific terminal reasons rejected. xAI does not
       // document grant reuse, so lost or unreadable responses stay fenced.

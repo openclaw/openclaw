@@ -1,15 +1,20 @@
 // WhatsApp monitor inbox policy behavior.
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
+import { prepareWhatsAppInboundContext } from "./auto-reply/monitor/inbound-dispatch.js";
 import type { WebInboundMessage } from "./inbound/types.js";
 import {
   buildNotifyMessageUpsert,
   installWebMonitorInboxUnitTestHooks,
   mockLoadConfig,
+  settleInboundWork,
   startInboxMonitor,
   waitForInboundWorkDrained,
   waitForMessageCalls,
   waitForPairingPromptSent,
 } from "./monitor-inbox.test-harness.js";
+import { getWhatsAppRuntime } from "./runtime.js";
 
 const DEFAULT_MESSAGES_CFG = { messagePrefix: undefined, responsePrefix: undefined } as const;
 const TIMESTAMP_OFF_MESSAGES_CFG = { ...DEFAULT_MESSAGES_CFG, timestampPrefix: false } as const;
@@ -111,6 +116,90 @@ describe("web monitor inbox", () => {
 
     await listener.close();
   });
+
+  it.each([false, true])(
+    "uses current DM access when a queued row starts a turn (revoked=%s)",
+    async (revoked) => {
+      const allowedConfig: OpenClawConfig = {
+        channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } },
+      };
+      const revokedConfig: OpenClawConfig = {
+        channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+111"] } },
+      };
+      let currentConfig = allowedConfig;
+      mockLoadConfig.mockReturnValue(allowedConfig);
+      const firstTurn = createDeferred<void>();
+      const queuedRowPrepared = createDeferred<void>();
+      const work = { pending: 0, held: -1 };
+      const dispatched: string[] = [];
+      const onMessage = vi.fn(async (msg: WebInboundMessage) => {
+        const { inbound } = await prepareWhatsAppInboundContext({
+          msg,
+          combinedBody: msg.payload.body,
+          sender: { id: "+999", e164: "+999" },
+          route: {
+            agentId: "main",
+            channel: "whatsapp",
+            accountId: "default",
+            sessionKey: "agent:main:whatsapp:direct:fixture",
+            mainSessionKey: "agent:main:main",
+            lastRoutePolicy: "session",
+            matchedBy: "default",
+          },
+          buildContext: getWhatsAppRuntime().channel.inbound.buildContext,
+        });
+        if (inbound.channelIngress?.ingress.admission === "dispatch" && msg.event.id) {
+          dispatched.push(msg.event.id);
+        }
+        if (msg.event.id === "lane-head") {
+          await firstTurn.promise;
+        }
+      });
+      const { listener, sock } = await startInboxMonitor(onMessage, {
+        cfg: allowedConfig,
+        loadConfig: () => currentConfig,
+        onPendingWorkChanged: (count) => {
+          work.pending = count;
+          if (count === work.held) {
+            queuedRowPrepared.resolve();
+          }
+        },
+      });
+      try {
+        emitMessage(sock, {
+          id: "lane-head",
+          remoteJid: "999@s.whatsapp.net",
+          conversation: "first",
+        });
+        await waitForMessageCalls(onMessage, 1);
+        await settleInboundWork();
+        work.held = work.pending;
+        emitMessage(sock, {
+          id: "lane-queued",
+          remoteJid: "999@s.whatsapp.net",
+          conversation: "queued while allowed",
+        });
+        expect(work.pending).toBe(work.held + 1);
+        await queuedRowPrepared.promise;
+        expect(onMessage).toHaveBeenCalledTimes(1);
+        if (revoked) {
+          currentConfig = revokedConfig;
+          mockLoadConfig.mockReturnValue(revokedConfig);
+          emitMessage(sock, {
+            id: "after-revocation",
+            remoteJid: "999@s.whatsapp.net",
+            conversation: "new request",
+          });
+        }
+        firstTurn.resolve();
+        await waitForInboundWorkDrained();
+        expect(dispatched).toEqual(revoked ? ["lane-head"] : ["lane-head", "lane-queued"]);
+      } finally {
+        firstTurn.resolve();
+        await listener.close();
+      }
+    },
+  );
 
   it("delivery coordinator skips read receipts in self-chat mode", async () => {
     const config = {
