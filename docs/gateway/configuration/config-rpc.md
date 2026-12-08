@@ -67,8 +67,8 @@ nothing moved, and older Gateways never send it. It is advisory and never
 blocks the write. Every config write logs the same lines when it commits,
 including writes from other methods such as `agents.update`, whose responses
 do not carry the field. Changes to saved credentials alone are not compared
-by config writes; `models.authSetApiKey` compares them itself and returns the
-same lines in its own `billingRouteWarnings` field.
+by config writes; `models.authSetApiKey` compares the moves that storing its
+key causes and returns those lines in its own `billingRouteWarnings` field.
 
 `config.patch` also accepts `response: "summary"` for callers that only need a
 commit acknowledgment. It omits the full config from the response. A summary
