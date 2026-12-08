@@ -32,7 +32,7 @@ export type ChatDetailsSubagentsProps = {
   onOpenSubagent: (key: string) => void;
   /** Must request the collection explicitly, clearing any previously selected child. */
   onOpenSubagents: () => void;
-  onStopSubagent?: (key: string) => void;
+  onStopSubagent?: (key: string) => Promise<boolean>;
 };
 
 const STATUS_KEYS = {
@@ -126,7 +126,11 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
           disabled={stopping()}
           onClick={() => {
             setStopping(true);
-            props.onStopSubagent?.(props.row.key);
+            void props.onStopSubagent?.(props.row.key).then((stopped) => {
+              if (!stopped) {
+                setStopping(false);
+              }
+            });
           }}
         >
           <Icon name="stop" />

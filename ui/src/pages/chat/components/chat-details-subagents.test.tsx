@@ -84,6 +84,27 @@ it.each([
   },
 );
 
+it("enables Stop again when the Gateway does not take it", async () => {
+  const stop = vi.fn(async () => false);
+  const view = mountSolid(() => (
+    <ChatDetailsSubagents
+      rows={[{ key: "child", label: "Review", status: "running" }]}
+      mobile={false}
+      collapsed={false}
+      workingLabel="Working"
+      onOpenSubagent={vi.fn()}
+      onOpenSubagents={vi.fn()}
+      onStopSubagent={stop}
+    />
+  ));
+  const button = view.getByRole("button", { name: /Stop/ }) as HTMLButtonElement;
+  button.click();
+  flush();
+  expect(button.disabled).toBe(true);
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(stop).toHaveBeenCalledWith("child");
+});
+
 it("omits empty content and removes collapsed activity when the last waiting child settles", () => {
   const { view, setRows, setCollapsed } = mountSubagents([]);
   expect(view.container.childElementCount).toBe(0);

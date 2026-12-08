@@ -11,12 +11,15 @@ import {
   mountChatPaneHeader,
 } from "./chat-pane-header.test-support.ts";
 
-it("omits unresolved and self-referential parents", () => {
+it("omits unresolved, self-referential and moved-chat parents", () => {
   const child = row({ key: "agent:main:child", parentSessionKey: "agent:main:missing" });
   expect(resolveChatPaneParentSession(child, [child])).toBeNull();
   expect(
     resolveChatPaneParentSession({ ...child, parentSessionKey: child.key }, [child]),
   ).toBeNull();
+  const original = row({ key: "agent:main:original", spawnedBy: child.key });
+  const moved = { ...child, parentSessionKey: original.key, movedTurn: true as const };
+  expect(resolveChatPaneParentSession(moved, [moved, original])).toBeNull();
 });
 
 const repo = "/src/openclaw";

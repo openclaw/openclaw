@@ -268,17 +268,22 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       onOpenSubagent: ownsSubagentsPanel ? (key) => this.showSubagents(key) : undefined,
       onOpenSubagents: ownsSubagentsPanel ? (focus) => this.showSubagents(null, focus) : undefined,
       onStopSubagent: ownsSubagentsPanel
-        ? (key) => {
+        ? async (key) => {
             const row = chatProps.subagentSessions?.find((candidate) => candidate.key === key);
             const runId = row?.activeRunIds?.length === 1 ? row.activeRunIds[0] : undefined;
-            if (state.client && row && runId) {
-              void requestChatAbort(state.client, {
-                sessionKey: row.key,
-                agentId: row.agentId,
-                runId,
-                sessionAbortable: true,
-              });
+            if (!state.client || !row || !runId) {
+              return false;
             }
+            const result = await requestChatAbort(state.client, {
+              sessionKey: row.key,
+              agentId: row.agentId,
+              runId,
+              sessionAbortable: true,
+            });
+            if (!result.ok) {
+              this.publishHeaderError(result.error);
+            }
+            return result.ok;
           }
         : undefined,
       onOpenProcesses: ownsSubagentsPanel

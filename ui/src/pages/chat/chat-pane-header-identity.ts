@@ -52,7 +52,7 @@ export function resolveChatPaneParentSession(
   session: GatewaySessionRow | undefined,
   sessions: readonly GatewaySessionRow[],
 ) {
-  const parentKey = resolveUiSessionNavigationParentKey(session);
+  const parentKey = session?.movedTurn ? undefined : resolveUiSessionNavigationParentKey(session);
   if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
     return null;
   }
