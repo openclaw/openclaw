@@ -181,8 +181,7 @@ const enModelSetup = {
       cancelFailed: "Couldn’t confirm cancellation. Try again. {error}",
       sessionExpired:
         "This setup may have finished. Close this dialog and choose Check again to review it.",
-      gatewayNotResponding:
-        "Couldn’t finish setup. Check that the Gateway is running, then try again.",
+      gatewayNotResponding: "OpenClaw couldn’t confirm within 30 seconds whether setup started.",
       gatewayReconnecting: "Disconnected. Waiting to reconnect…",
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },

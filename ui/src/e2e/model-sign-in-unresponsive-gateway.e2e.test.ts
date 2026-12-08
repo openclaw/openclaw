@@ -44,7 +44,7 @@ suite.define(() => {
       const { closed, dialog } = await startSignIn(page, context, "openclaw.setup.auth.start");
       await page.clock.runFor(30_000);
       await closed;
-      const error = "Couldn’t finish setup. Check that the Gateway is running, then try again.";
+      const error = "OpenClaw couldn’t confirm within 30 seconds whether setup started.";
       await dialog.getByRole("alert").getByText(error, { exact: true }).waitFor();
       expect(await dialog.locator("details").count()).toBe(0);
     });

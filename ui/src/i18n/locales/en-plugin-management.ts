@@ -13,8 +13,8 @@ const enPluginManagement = {
       "This plugin action is currently unavailable. Try again from the current view.",
     activationTimedOut:
       "The plugin’s interface took too long to load. Check the plugin and select Retry.",
-    settingsTimedOut: "Settings presentation timed out.",
-    settingsLoadFailed: "Settings presentation could not load.",
+    settingsTimedOut: "This part of the plugin took too long to load.",
+    settingsLoadFailed: "Couldn’t show this part of the plugin.",
     sessionRecentMessages: "Recent messages",
     sessionHistoryUnavailable: "Couldn’t load session history. Try again.",
     sessionHistoryEmpty: "No recent messages yet.",
@@ -409,7 +409,8 @@ const enPluginManagement = {
       configureCredential: "Configure {name}",
       connect: "Sign in",
       requestFailed: "Sign-in did not finish. Try signing in again.",
-      sessionExpired: "This sign-in session expired. Try signing in again.",
+      sessionExpired:
+        "This sign-in session is no longer available. Check the plugin’s connection status before signing in again.",
     },
     schemaUnavailable:
       "OpenClaw can’t show advanced plugin settings because it doesn’t know which fields to display.",
