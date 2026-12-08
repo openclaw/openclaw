@@ -731,7 +731,9 @@ it("a committed reset mark survives a crash before its child resume and returns 
       text: expect.stringContaining(gracefulStopStatus(delegate.runId)),
     },
   ]);
-  expect(messages[0]?.text).not.toContain(SWEEPER_RESTART_INTERRUPTED_ERROR);
+  expect(messages[0]).toMatchObject({
+    text: expect.not.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
+  });
   expect(loadSubagentRegistryFromSqlite().get(delegate.runId)?.delivery?.status).toBe("delivered");
   expect(buildGatewayRestartResumeText()).not.toContain(delegate.runId);
 });
