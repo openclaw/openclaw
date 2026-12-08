@@ -3,36 +3,37 @@ import {
   errorShape,
   validateAgentWaitParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import { SUBAGENT_ENDED_REASON_GATEWAY_RESTART } from "../../agents/subagents/registry/subagent-lifecycle-events.js";
+import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { prepareExactAgentTurnWait } from "../agent-turn/agent-wait.js";
 import type { AgentJobSession } from "../agent-turn/types.js";
-import { isGatewayAdmin, withSessionSharingTarget } from "../session-sharing-policy.js";
+import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
+import {
+  isGatewayAdmin,
+  withSessionSharingTarget,
+  type SessionSharingTarget,
+} from "../session-sharing-policy.js";
 import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
 import { createLazyCoreHandlers } from "./lazy-core-handlers.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
-  params,
-  respond,
-  context,
-  client,
-}) => {
-  if (!assertValidParams(params, validateAgentWaitParams, "agent.wait", respond)) {
-    return;
-  }
-  const gatewayClient = client ?? null;
-  const prepared = prepareExactAgentTurnWait(context, params);
+export function createAgentWaitReadAccess(
+  context: GatewayRequestContext,
+  gatewayClient: GatewayClient | null,
+  pluginOwnerId?: string,
+) {
   let profiles: ReturnType<typeof prepareSessionSharingProfiles> | undefined;
-  // The caller can read the run's session as it was when the run ended: the same session row
-  // (not a replacement at the same key) and the session read check that history uses.
   const readsRunSession = async (
     run: Readonly<AgentJobSession> | undefined,
-    publish?: () => void,
+    publish?: (target: SessionSharingTarget) => void,
   ) => {
     if (!run?.sessionKey) {
       return false;
@@ -52,11 +53,18 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
           !target ||
           run.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||
           (run.sessionId !== undefined && target.entry.sessionId !== run.sessionId) ||
+          (pluginOwnerId &&
+            resolvePluginSessionOwnershipError({
+              action: "recover",
+              key: run.sessionKey,
+              entry: target.entry,
+              pluginOwnerId,
+            })) ||
           !currentSharing.canReadTarget(target)
         ) {
           return false;
         }
-        publish?.();
+        publish?.(target);
         return true;
       },
     );
@@ -82,6 +90,79 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
     }
     return readsRunSession(run, options.publish);
   };
+  const readRestartError = async (runId: string, lifecycleGeneration: string) => {
+    const { subagentRuns } =
+      await import("../../agents/subagents/registry/subagent-registry-memory.js");
+    const child = subagentRuns.get(runId.trim());
+    if (
+      !pluginOwnerId ||
+      !child ||
+      child.label !== `plugin:${pluginOwnerId}` ||
+      child.endedReason !== SUBAGENT_ENDED_REASON_GATEWAY_RESTART
+    ) {
+      return undefined;
+    }
+    const { status, startedAt, endedAt, outcome } = child.execution;
+    const owner = resolveSubagentChildAuthority(child);
+    if (
+      status !== "terminal" ||
+      outcome?.status !== "error" ||
+      endedAt === undefined ||
+      !Number.isFinite(endedAt) ||
+      owner.status !== "verified"
+    ) {
+      return undefined;
+    }
+    const session = {
+      lifecycleGeneration,
+      sessionKey: child.childSessionKey,
+      sessionId: owner.sessionIdentity.sessionId,
+      agentId: owner.childAgentId,
+    };
+    let storePath: string | undefined;
+    await readsRunSession(session, (target) => {
+      if (target.entry.lifecycleRevision === owner.sessionIdentity.lifecycleRevision) {
+        storePath = target.storePath;
+      }
+    });
+    if (!storePath) {
+      return undefined;
+    }
+    const { hasRegisteredRunInput } =
+      await import("../../config/sessions/session-pending-input-source.js");
+    const launched = await hasRegisteredRunInput(
+      { ...session, storePath },
+      buildRunUserTurnIdempotencyKey(runId),
+      {
+        runId: child.runId,
+        createdAt: child.createdAt,
+        endedAt,
+      },
+    );
+    if (
+      launched &&
+      isSameSubagentRunOwner(subagentRuns.get(child.runId), child) &&
+      lifecycleGeneration === getAgentRunLifecycleGeneration()
+    ) {
+      return { status: outcome.status, error: outcome.error, startedAt, endedAt, session };
+    }
+    return undefined;
+  };
+  return { readsRunSession, canReadRun, readRestartError };
+}
+
+export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
+  params,
+  respond,
+  context,
+  client,
+}) => {
+  if (!assertValidParams(params, validateAgentWaitParams, "agent.wait", respond)) {
+    return;
+  }
+  const gatewayClient = client ?? null;
+  const prepared = prepareExactAgentTurnWait(context, params);
+  const { readsRunSession, canReadRun } = createAgentWaitReadAccess(context, gatewayClient);
   const observation = await prepared.wait((session) => canReadRun(session, { restored: true }));
   const full = observation.result;
   // A completed run's `payloads` are session content. Callers admitted above by run id keep the

@@ -16,7 +16,7 @@ import {
   projectAgentJobObservation,
   waitForAgentJob,
 } from "./agent-job.js";
-import type { AgentJobSession } from "./types.js";
+import type { AgentJobObservation, AgentJobSession } from "./types.js";
 
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
   Partial<Pick<GatewayRequestContext, "resolveGatewayContext" | "sessionRowProjectionOwner">>;
@@ -63,7 +63,13 @@ export function prepareAgentWaitForTurn(
     queuedBeforeWait?.session ??
     getAgentJobSession(runId, source === "chat" ? "chat" : undefined) ??
     captureAgentJobSession(runContext);
-  const wait = async (canReadRestoredSession?: (session: AgentJobSession) => Promise<boolean>) => {
+  const wait = async (
+    canReadRestoredSession?: (session: AgentJobSession) => Promise<boolean>,
+    readRestartError?: (
+      runId: string,
+      lifecycleGeneration: string,
+    ) => Promise<AgentJobObservation | undefined>,
+  ) => {
     if (queuedBeforeWait) {
       return queuedBeforeWait;
     }
@@ -81,21 +87,17 @@ export function prepareAgentWaitForTurn(
         !context.dedupe.has(pendingChatSendDedupeKey(runId)) &&
         !context.dedupe.has(`chat:${runId}`) &&
         !context.dedupe.has(`agent:${runId}`),
-      readRestoredCompletion: () =>
-        getSessionRowProjection(context)
-          ?.readRestoredCompletion(runId)
-          ?.then(async (entry) => {
-            const session = entry && captureAgentJobSession({ ...entry, lifecycleGeneration });
-            if (!session || !(await canReadRestoredSession?.(session))) {
-              return undefined;
-            }
-            return {
-              status: "ok" as const,
-              startedAt: entry.startedAt,
-              endedAt: entry.endedAt,
-              session,
-            };
-          }),
+      readRestoredCompletion: async () => {
+        const entry = await getSessionRowProjection(context)?.readRestoredCompletion(runId);
+        if (!entry) {
+          return readRestartError?.(runId, lifecycleGeneration);
+        }
+        const session = captureAgentJobSession({ ...entry, lifecycleGeneration });
+        if (!session || !(await canReadRestoredSession?.(session))) {
+          return undefined;
+        }
+        return { status: "ok", startedAt: entry.startedAt, endedAt: entry.endedAt, session };
+      },
       stopWaiting: () => {
         queuedDuringWait = queuedResult();
         return queuedDuringWait !== undefined;
