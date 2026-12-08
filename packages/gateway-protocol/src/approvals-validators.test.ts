@@ -84,7 +84,7 @@ describe("unified approval protocol", () => {
     const rocket = String.fromCodePoint(0x1f680);
     presentation.accepts(
       execView,
-      exec({ envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] }),
+      exec({ envKeys: ["LANG", "TZ"] }),
       pluginView,
       systemView,
       { ...external({ decisions: ["allow-once", "allow-always"] }), allowedDecisions: ["deny"] },

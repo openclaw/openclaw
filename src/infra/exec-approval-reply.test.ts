@@ -48,12 +48,12 @@ function approvalButtons(approvalId: string, decisions: string[]) {
 
 describe("exec approval reply helpers", () => {
   it("shows environment override names in plain and typed approval replies", () => {
-    const options = pendingOptions({ envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] });
+    const options = pendingOptions({ envKeys: ["LANG", "TZ"] });
     for (const build of [
       buildExecApprovalPendingReplyPayload,
       buildTypedExecApprovalPendingReplyPayload,
     ]) {
-      expect(build(options).text).toContain("Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS");
+      expect(build(options).text).toContain("Env overrides: LANG, TZ");
       expect(build(pendingOptions({})).text).not.toContain("Env overrides:");
       expect(build(pendingOptions({ envKeys: [] })).text).not.toContain("Env overrides:");
     }

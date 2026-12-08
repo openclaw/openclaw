@@ -36,14 +36,14 @@ describe("prepareExecApprovalPresentation", () => {
       "exec",
       {
         command: "printf safe",
-        envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"],
-        env: { GIT_SSH_COMMAND: "private-ssh-value", NODE_OPTIONS: "private-node-value" },
+        envKeys: ["LANG", "TZ"],
+        env: { LANG: "private-language-value", TZ: "private-timezone-value" },
         systemRunBinding: { envHash: "private-env-hash" },
       },
       allowedDecisions,
     );
 
-    expect(presentation).toMatchObject({ envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] });
+    expect(presentation).toMatchObject({ envKeys: ["LANG", "TZ"] });
     expect(presentation).not.toHaveProperty("env");
     expect(presentation).not.toHaveProperty("systemRunBinding");
     expect(JSON.stringify(presentation)).not.toContain("private-");
