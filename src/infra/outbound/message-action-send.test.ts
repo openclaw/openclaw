@@ -213,6 +213,9 @@ describe("runMessageAction plugin dispatch", () => {
 
       expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(1, {
         kind: "root",
+        channel: "gatewaychat",
+        accountId: "",
+        conversationSessionKey: sourceRoute.baseSessionKey,
         messageId: "root-1",
         parentSessionKey: rootRoute.sessionKey,
         parentSessionId: "outbound-root-session",
@@ -220,6 +223,9 @@ describe("runMessageAction plugin dispatch", () => {
       });
       expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(2, {
         kind: "reply",
+        channel: "gatewaychat",
+        accountId: "",
+        conversationSessionKey: rootRoute.baseSessionKey,
         threadId: "root-1",
       });
       expect(recordSessionOpeningDelivery).toHaveBeenCalledTimes(2);

@@ -526,6 +526,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         });
         record({
           kind: "root",
+          channel,
+          accountId: accountId ?? "",
+          conversationSessionKey: rootRoute.baseSessionKey,
           messageId,
           parentSessionKey: rootRoute.sessionKey,
           parentSessionId: rootEntry.sessionId,
@@ -533,8 +536,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         });
         return;
       }
-      if (resolvedThreadId) {
-        record({ kind: "reply", threadId: resolvedThreadId });
+      if (resolvedThreadId && outboundRoute) {
+        record({
+          kind: "reply",
+          channel,
+          accountId: accountId ?? "",
+          conversationSessionKey: outboundRoute.baseSessionKey,
+          threadId: resolvedThreadId,
+        });
       }
     } catch (error) {
       // The platform send is already accepted. Keep it and let sessions_create

@@ -119,14 +119,29 @@ describe("sessions_create", () => {
           runId,
           sessionKey: channelKey,
         })?.recordSessionOpeningDelivery;
-        record?.({ kind: "root", messageId, parentSessionKey, parentSessionId, title });
+        record?.({
+          kind: "root",
+          channel: "slack",
+          accountId: "default",
+          conversationSessionKey: channelKey,
+          messageId,
+          parentSessionKey,
+          parentSessionId,
+          title,
+        });
         await expect(
           createFromChannel(
             { label: title, parentMessageId: messageId, message: "continue work" },
             toolOptions,
           ),
         ).rejects.toThrow("Send the first reply");
-        record?.({ kind: "reply", threadId: messageId });
+        record?.({
+          kind: "reply",
+          channel: "slack",
+          accountId: "default",
+          conversationSessionKey: channelKey,
+          threadId: messageId,
+        });
 
         await createFromChannel(
           { label: title, parentMessageId: messageId, message: "continue work" },
@@ -184,12 +199,21 @@ describe("sessions_create", () => {
       })?.recordSessionOpeningDelivery;
       record?.({
         kind: "root",
+        channel: "slack",
+        accountId: "default",
+        conversationSessionKey: channelKey,
         messageId,
         parentSessionKey: `${channelKey}:thread:${messageId}`,
         parentSessionId: "title-root-session",
         title: "exact title",
       });
-      record?.({ kind: "reply", threadId: messageId });
+      record?.({
+        kind: "reply",
+        channel: "slack",
+        accountId: "default",
+        conversationSessionKey: channelKey,
+        threadId: messageId,
+      });
       await expect(
         createFromChannel(
           { label: "changed title", parentMessageId: messageId },
