@@ -120,6 +120,8 @@ export async function resolveAgentRunSessionTarget(
         : await readSessionEntrySummariesInWorker({
             agentId: activeMarker.agentId,
             storePath: activeMarker.storePath,
+            sessionId: activeMarker.sessionId,
+            fields: [],
           })
       : [];
   const markerMatches = activeMarker

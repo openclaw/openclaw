@@ -113,6 +113,9 @@ export async function resolveContextEngineCompactionSuccessor(params: {
       ? await readSessionEntrySummariesInWorker({
           agentId: marker.agentId,
           storePath: marker.storePath,
+          sessionId: marker.sessionId,
+          sessionKeys: current.sessionKey ? [current.sessionKey] : [],
+          fields: [],
         })
       : [];
     const markerSessionKey = marker

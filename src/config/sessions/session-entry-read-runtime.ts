@@ -48,6 +48,7 @@ import {
   prepareSessionEntryReadSource,
 } from "./session-entry-read-source.js";
 import type {
+  SessionEntryListWorkerInput,
   SessionEntryListWorkerResult,
   SessionEntryReadWorkerResult,
   SessionExactEntriesWorkerResult,
@@ -224,6 +225,49 @@ export async function readSessionUpdatedAtInWorker(input: SessionAccessScope) {
 
 export { readSessionEntryInWorker } from "./session-entry-read-writable.js";
 
+export async function* readSessionEntryPages(
+  { reader, continuation, assertCurrent }: SessionStoreWorkerReader,
+  scope: SessionEntryListWorkerInput["scope"],
+  { ifRevision, signal }: { ifRevision?: string; signal?: AbortSignal } = {},
+) {
+  let afterSessionKey = scope.afterSessionKey;
+  do {
+    signal?.throwIfAborted();
+    assertCurrent();
+    const page = await reader.readEntries(
+      { ...scope, afterSessionKey },
+      continuation,
+      undefined,
+      afterSessionKey === undefined ? ifRevision : undefined,
+      signal,
+    );
+    assertCurrent();
+    yield page;
+    afterSessionKey = page.nextSessionKey;
+  } while (afterSessionKey !== undefined);
+}
+
+export async function readSessionEntryListing(
+  source: SessionStoreWorkerReader,
+  scope: SessionEntryListWorkerInput["scope"],
+  ifRevision?: string,
+): Promise<SessionEntryListWorkerResult> {
+  let result: SessionEntryListWorkerResult | undefined;
+  for await (const page of readSessionEntryPages(source, scope, { ifRevision })) {
+    if (result === undefined) {
+      result = page;
+      continue;
+    }
+    if (page.revision !== result.revision) {
+      result.revision = undefined;
+    }
+    for (const entry of page.entries) {
+      result.entries.push(entry);
+    }
+  }
+  return result ?? { kind: "session-entry-list", entries: [] };
+}
+
 /** Retain one metadata inventory; the worker checks its native revision before reusing it. */
 export function createSessionEntryListReader(
   input: Pick<SessionStoreWorkerReadScope, "agentId" | "storePath" | "env">,
@@ -249,8 +293,10 @@ export function createSessionEntryListReader(
   return () =>
     (pending ??= withSessionStoreReaderInWorker(
       scope,
-      async ({ reader, database, continuation, assertCurrent }) => {
-        const result = await reader.readEntries(
+      async (owner) => {
+        const { database } = owner;
+        const result = await readSessionEntryListing(
+          owner,
           {
             agentId: database.agentId,
             storePath: database.path,
@@ -259,11 +305,8 @@ export function createSessionEntryListReader(
             includeParticipants: false,
             hydrateSkillPromptRefs: false,
           },
-          continuation,
-          undefined,
           snapshot.revision,
         );
-        assertCurrent();
         if (!result.unchanged) {
           snapshot = result;
         }
@@ -294,61 +337,56 @@ export async function readSessionEntrySummariesInWorker(
   },
 ) {
   const { restartRecovery } = input;
-  // Capture the borrowed keys before selecting a store or awaiting worker admission.
   const keySelection = input.keySelection && structuredClone(input.keySelection);
+  const sessionKeys = input.sessionKeys?.slice();
+  const fields = input.fields?.slice();
+  const cleanup = input.cleanup && { ...input.cleanup, slotKeys: input.cleanup.slotKeys.slice() };
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
-    return memory
-      .entries("list", keySelection)
-      .filter((summary) =>
-        restartRecovery
-          ? restartRecovery.select(summary)
-          : matchesPluginHostCleanupSession(
-              summary.sessionKey,
-              summary.entry,
-              input.cleanupSession,
-            ),
+    return memory.entries("list", keySelection).filter(({ sessionKey, entry }) => {
+      if (restartRecovery) {
+        return restartRecovery.select({ sessionKey, entry });
+      }
+      return (
+        matchesPluginHostCleanupSession(sessionKey, entry, cleanup?.sessionKey) &&
+        (input.spawnedBy === undefined || entry.spawnedBy === input.spawnedBy) &&
+        ((input.sessionId === undefined && !sessionKeys) ||
+          entry.sessionId === input.sessionId ||
+          sessionKeys?.includes(sessionKey))
       );
+    });
   }
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
   return withSessionStoreReaderInWorker(
     { ...input, env: scope.env, storePath: scope.storePath ?? input.storePath },
-    async ({ reader, database, continuation, assertCurrent }) => {
-      assertCurrent();
+    async (source) => {
+      const { database } = source;
       const listScope = {
         agentId: database.agentId,
         storePath: database.path,
         env: database.env,
         projection: "list" as const,
-        cleanupSession: input.cleanupSession,
+        cleanup,
+        fields,
         keySelection,
+        sessionKeys,
+        sessionId: input.sessionId,
+        spawnedBy: input.spawnedBy,
+        includeParticipants: input.includeParticipants,
         hydrateSkillPromptRefs: false,
         readConsistency: input.readConsistency,
+        restartRecovery: restartRecovery && (true as const),
       };
-      if (!restartRecovery) {
-        const { entries } = await reader.readEntries(listScope, continuation);
-        assertCurrent();
-        return entries;
-      }
       const entries: SessionEntrySummary[] = [];
-      let after: string | undefined = "";
-      do {
-        restartRecovery.signal.throwIfAborted();
-        const page = await reader.readEntries(
-          { ...listScope, restartRecoveryAfter: after },
-          continuation,
-          undefined,
-          undefined,
-          restartRecovery.signal,
-        );
-        assertCurrent();
+      for await (const page of readSessionEntryPages(source, listScope, {
+        signal: restartRecovery?.signal,
+      })) {
         for (const summary of page.entries) {
-          if (restartRecovery.select(summary)) {
+          if (!restartRecovery || restartRecovery.select(summary)) {
             entries.push(summary);
           }
         }
-        after = page.nextRestartRecoveryKey;
-      } while (after !== undefined);
+      }
       return entries;
     },
     { backing: true, dataOnly: true },

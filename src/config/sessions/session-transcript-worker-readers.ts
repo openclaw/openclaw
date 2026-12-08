@@ -509,8 +509,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       signal,
       undefined,
       {
-        diagnosticOperation:
-          scope.restartRecoveryAfter === undefined ? "session-entry-list" : "restart-recovery",
+        diagnosticOperation: scope.restartRecovery ? "restart-recovery" : "session-entry-list",
       },
     );
   },

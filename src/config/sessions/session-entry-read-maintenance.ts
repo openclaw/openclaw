@@ -1,7 +1,10 @@
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { assertAgentDatabaseAdmitted } from "../../state/agent-database-admission.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
-import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
+import {
+  readSessionEntryPages,
+  withSessionStoreReaderInWorker,
+} from "./session-entry-read-runtime.js";
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 
@@ -13,25 +16,26 @@ export function withSessionRegistryEntriesInWorker(
   assertAgentDatabaseAdmitted(input.agentId, { env: input.env });
   return withSessionStoreReaderInWorker(
     input,
-    async ({ reader, database, assertCurrent: assertReaderCurrent }) => {
+    async (source) => {
+      const { database, assertCurrent: assertReaderCurrent } = source;
       const assertCurrent = () => {
         assertAgentDatabaseAdmitted(input.agentId, { env: database.env });
         assertAgentDatabaseAdmitted(database.agentId, { env: database.env });
         assertReaderCurrent();
       };
-      let afterSessionKey: string | undefined;
-      do {
-        assertCurrent();
-        const { entries, nextCronRunSessionKey } = await reader.readEntries({
+      for await (const { entries } of readSessionEntryPages(
+        { ...source, assertCurrent },
+        {
           agentId: database.agentId,
           storePath: database.path,
           env: database.env,
-          cronRetention: { afterSessionKey, limit: 32 },
-        });
-        assertCurrent();
-        await consume(entries, assertCurrent);
-        afterSessionKey = nextCronRunSessionKey ?? undefined;
-      } while (afterSessionKey !== undefined);
+          cronRetention: { limit: 32 },
+        },
+      )) {
+        if (entries.length > 0) {
+          await consume(entries, assertCurrent);
+        }
+      }
     },
     { lane: sessionStoreLane },
   );
@@ -48,13 +52,26 @@ export async function readExpiredCronRunEntriesInWorker(
   assertAgentDatabaseAdmitted(expiredCronRuns.agentId, { env: input.env });
   return withSessionStoreReaderInWorker(
     input,
-    async ({ reader, database }) => {
-      const { entries, nextCronRunUpdatedAt } = await reader.readEntries({
+    async (source) => {
+      const { database } = source;
+      const entries: SessionEntrySummary[] = [];
+      let nextCronRunUpdatedAt: number | null = null;
+      for await (const page of readSessionEntryPages(source, {
         agentId: database.agentId,
         storePath: database.path,
         env: database.env,
         expiredCronRuns,
-      });
+      })) {
+        for (const entry of page.entries) {
+          entries.push(entry);
+        }
+        if (page.nextCronRunUpdatedAt != null) {
+          nextCronRunUpdatedAt = Math.min(
+            nextCronRunUpdatedAt ?? page.nextCronRunUpdatedAt,
+            page.nextCronRunUpdatedAt,
+          );
+        }
+      }
       return { entries, nextCronRunUpdatedAt };
     },
     { lane: sessionStoreLane, dataOnly: true },
