@@ -284,7 +284,10 @@ describe("streamWithIdleTimeout", () => {
     const source = createAssistantMessageEventStream();
     const onIdleTimeout = vi.fn();
     const baseFn: StreamFn = () => created.promise;
-    const opening = openStream(baseFn, onIdleTimeout, { scope: "creation-only" });
+    const opening = openStream(baseFn, onIdleTimeout, {
+      scope: "creation-only",
+      getModelCallId: () => "run:test:model:1",
+    });
     await vi.advanceTimersByTimeAsync(40);
     created.resolve(source);
     const stream = await opening;
@@ -295,8 +298,12 @@ describe("streamWithIdleTimeout", () => {
       await vi.advanceTimersByTimeAsync(9);
       expect(onIdleTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
-      expect(onIdleTimeout).toHaveBeenCalledOnce();
-      expect(await next).toBe(onIdleTimeout.mock.calls[0]?.[0]);
+      const error = await next;
+      expect(onIdleTimeout).toHaveBeenCalledExactlyOnceWith(error, {
+        timeoutKind: "stream_creation",
+        timeoutMs: 50,
+        timeoutCallId: "run:test:model:1",
+      });
     } finally {
       source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
       await next;
@@ -360,7 +367,11 @@ describe("streamWithIdleTimeout", () => {
       },
       120_000,
       onTimeout,
-      { runId: TEST_RUN, watchdogAttempt: { beginRequest } },
+      {
+        runId: TEST_RUN,
+        watchdogAttempt: { beginRequest },
+        getModelCallId: () => "run:test:model:2",
+      },
     )({} as Parameters<StreamFn>[0], { messages: [] });
     const iterator = stream[Symbol.asyncIterator]();
     const next = iterator.next().catch((error: unknown) => error);
@@ -375,6 +386,11 @@ describe("streamWithIdleTimeout", () => {
           name: "LlmNoProgressError",
           message: "LLM idle timeout (240s): no model progress",
         }),
+        {
+          timeoutKind: "stream_no_progress",
+          timeoutMs: 240_000,
+          timeoutCallId: "run:test:model:2",
+        },
       );
       expect(watchdogDeadline).toBe(startedAt + 240_000 + SESSION_WATCHDOG_WARNING_MS);
       expect(requestSignal?.aborted).toBe(true);

@@ -327,7 +327,14 @@ export type NativeAwareEmbeddedRunAttemptParams =
       thinkLevel?: ThinkLevel;
     });
 
+export type ModelWatchdogTimeout = {
+  timeoutKind: "first_sse_event" | "stream_creation" | "stream_idle" | "stream_no_progress";
+  timeoutMs: number;
+  timeoutCallId: string;
+};
+
 export type EmbeddedRunAttemptResult = {
+  initiatingTimeout?: ModelWatchdogTimeout;
   /** Captured by the current attempt's agent_end owner; never carried across retries. */
   agentTerminal?: AgentTerminalSnapshot;
   /** Exact historical input acknowledged without another model turn. */

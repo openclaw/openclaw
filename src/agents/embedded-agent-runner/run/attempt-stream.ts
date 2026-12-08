@@ -1,5 +1,6 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -56,12 +57,13 @@ import {
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import type { ModelWatchdogTimeout } from "./types.js";
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
   callbacks: {
     onRejectedProviderReplayRepaired: () => void;
-    onIdleTimeout: (error: Error) => void;
+    onIdleTimeout: (error: Error, timeout?: ModelWatchdogTimeout) => void;
     diagnosticOwner: DiagnosticEmbeddedRunOwner;
   },
 ) {
@@ -311,14 +313,16 @@ export function installEmbeddedAttemptStreamGuards(
   };
   const idleTimeoutMs = resolveLlmIdleTimeoutMs({ ...timeoutOptions, trigger: attempt.trigger });
   const firstEventTimeoutMs = resolveLlmFirstEventTimeoutMs(timeoutOptions);
+  let activeModelCallId: string | undefined;
   if (idleTimeoutMs > 0 || firstEventTimeoutMs > 0) {
     // Local providers opt out of gap policing, but stream creation still needs
     // a deadline when response headers never arrive.
     installStreamWrapper(
       streamWithIdleTimeout,
       idleTimeoutMs > 0 ? idleTimeoutMs : firstEventTimeoutMs,
-      (error) => callbacks.onIdleTimeout(error),
+      callbacks.onIdleTimeout,
       {
+        getModelCallId: () => activeModelCallId,
         runId: attempt.runId,
         watchdogAttempt: callbacks.diagnosticOwner.watchdogAttempt,
         scope: idleTimeoutMs > 0 ? "creation-and-gaps" : "creation-only",
@@ -329,17 +333,30 @@ export function installEmbeddedAttemptStreamGuards(
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
       const optionsWithFirstEvent = options as FirstStreamEventInternalOptions | undefined;
+      const callId = activeModelCallId;
+      const timeoutMs = optionsWithFirstEvent?.firstEventTimeoutMs ?? firstEventTimeoutMs;
       return baseStreamFn(model, context, {
         ...options,
-        firstEventTimeoutMs: optionsWithFirstEvent?.firstEventTimeoutMs ?? firstEventTimeoutMs,
-        onFirstEventTimeout: optionsWithFirstEvent?.onFirstEventTimeout ?? callbacks.onIdleTimeout,
+        firstEventTimeoutMs: timeoutMs,
+        onFirstEventTimeout:
+          optionsWithFirstEvent?.onFirstEventTimeout ??
+          ((error: Error) =>
+            callbacks.onIdleTimeout(
+              error,
+              callId === undefined
+                ? undefined
+                : {
+                    timeoutKind: "first_sse_event",
+                    timeoutMs: clampTimerTimeoutMs(timeoutMs),
+                    timeoutCallId: callId,
+                  },
+            )),
       } as typeof options);
     };
   }
   const modelCallSequence = (attempt.modelCallSequence ??= { value: 0 });
   const firstModelCallNumber = modelCallSequence.value + 1;
   let modelResponseTerminal = false;
-  let activeModelCallId: string | undefined;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,

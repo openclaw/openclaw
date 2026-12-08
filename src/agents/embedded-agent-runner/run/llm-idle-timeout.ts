@@ -35,6 +35,7 @@ import type { MutableAssistantMessageEventStream } from "../../stream-compat.js"
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { abortable, createAbortableError } from "./abortable.js";
 import { EMBEDDED_ABORT_SETTLE_TIMEOUT_MS } from "./attempt-subscription-cleanup.js";
+import type { ModelWatchdogTimeout } from "./types.js";
 
 const DEFAULT_LLM_IDLE_TIMEOUT_MS = 120_000;
 const SELF_HOSTED_LLM_IDLE_TIMEOUT_MS = 300_000;
@@ -176,9 +177,10 @@ export function resolveLlmFirstEventTimeoutMs(params?: LlmTimeoutParams): number
 export function streamWithIdleTimeout(
   baseFn: StreamFn,
   timeoutMs: number,
-  onIdleTimeout?: (error: Error) => void,
+  onIdleTimeout?: (error: Error, timeout?: ModelWatchdogTimeout) => void,
   opts?: {
     runId?: string;
+    getModelCallId?: () => string | undefined;
     scope?: "creation-and-gaps" | "creation-only";
     watchdogAttempt?: Pick<SessionControllerWatchdogAttempt, "beginRequest">;
   },
@@ -186,6 +188,7 @@ export function streamWithIdleTimeout(
   const guardIterationGaps = opts?.scope !== "creation-only";
   const runId = opts?.runId;
   return (model, context, options) => {
+    const callId = opts?.getModelCallId?.();
     let progressTimeoutMs = clampTimeoutMs(timeoutMs * 2);
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
@@ -208,6 +211,7 @@ export function streamWithIdleTimeout(
       return setTimeout(() => {
         // The request fails first; retain time for attempt cleanup and retry admission.
         endWatchdogRequest?.(Date.now() + SESSION_WATCHDOG_WARNING_MS);
+        const isStreamCreation = requestDeadline?.reject === reject && !requestDeadline.accepted;
         if (requestDeadline?.reject === reject) {
           requestTimedOut = true;
         }
@@ -217,7 +221,19 @@ export function streamWithIdleTimeout(
           { name },
         );
         streamAbortController.abort(error);
-        onIdleTimeout?.(error);
+        if (callId === undefined) {
+          onIdleTimeout?.(error);
+        } else {
+          onIdleTimeout?.(error, {
+            timeoutKind: isStreamCreation
+              ? "stream_creation"
+              : name === "LlmNoProgressError"
+                ? "stream_no_progress"
+                : "stream_idle",
+            timeoutMs: isStreamCreation || name === "LlmNoProgressError" ? budget : delay,
+            timeoutCallId: callId,
+          });
+        }
         reject(error);
       }, delay).unref();
     };
