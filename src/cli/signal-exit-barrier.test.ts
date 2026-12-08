@@ -36,7 +36,9 @@ function ownExit(owner: Parameters<typeof registerSignalExitOwner>[0]) {
 
 it("retains an exclusive process exit owner without native disposal", async () => {
   vi.stubGlobal("DisposableStack", undefined);
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   const exit = exitProbe();
   const owner = vi.fn();
   const other = vi.fn();
