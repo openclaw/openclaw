@@ -1082,7 +1082,10 @@ read a bounded tail and store its result, including an empty result. Unavailable
 or cold projections remain incomplete and are not marked as successfully backfilled.
 Usage-cost refresh holds the exclusive refresh lease while reading a stale rollup
 body and its monthly partitions by key, without revalidating their metadata.
-Discovery still reads only metadata, and body reads retain their payload bounds.
+Discovery checks the size of rollup headers in key order before fetching each
+bounded page. It keeps the facts needed to schedule refreshes and decodes a
+selected rollup again only when its transcript needs work. A targeted archive
+refresh searches prior rollups by that archive's identity prefix.
 Full refresh prunes stale row snapshots in batches of up to 1,024 rows or 1 MiB
 of JSON and key data, with oversized rows sent alone. Each batch waits outside
 the existing writer FIFO until it drains, then commits through its ordinary
