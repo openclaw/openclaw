@@ -311,7 +311,7 @@ export function isDeliverySuspended(
  * (subagent-registry-restart-custody.ts). A session at its recorded requester key is not its
  * requester: no runtime fact, pending-descendant count, reset retention or maintenance protection
  * includes it, and the sweeper never settles it into that session's history. Explicit inspection
- * (`/subagents`, the subagents tool) still shows the retained record.
+ * (`/subagents`, the subagents tool) shows it until the fork's seven-day retention expires.
  */
 export function isDeliverySuspendedUnbound(
   entry: Pick<SubagentRunReadRecord, "delivery" | "continuationLineageMissing">,

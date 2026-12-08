@@ -15,6 +15,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
+import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { createSubagentRunManager } from "./subagent-registry-run-manager.js";
 import {
   isAcceptedSpawnCustodyRow,
@@ -42,6 +43,9 @@ import type {
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 export { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
+
+/** Fork-owned expiry for a suspended continuation outcome with no requester binding. */
+export const CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRuntime>;
 type SubagentRunManager = ReturnType<typeof createSubagentRunManager>;
@@ -252,9 +256,37 @@ export function createSubagentRegistrySweeper(params: {
           continue;
         }
         if (isDeliverySuspendedUnbound(entry)) {
-          // Continuation: restart custody left this outcome with no requester binding, so no
-          // session at its recorded requester key is its requester and its status is never
-          // settled into that history. The row stays retained and inspectable.
+          // No session at this key owns the outcome. Keep it inspectable for seven days, then
+          // discard the row without a history append, delivery attempt, or requester notice.
+          if (
+            typeof entry.delivery?.suspendedAt === "number" &&
+            now - entry.delivery.suspendedAt >= CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS
+          ) {
+            const discarded = await mutateSubagentRuns(
+              [runId],
+              (rows) => {
+                const current = rows.get(runId);
+                if (
+                  !current ||
+                  !isSameSubagentRunOwner(current, entry) ||
+                  !isDeliverySuspendedUnbound(current) ||
+                  typeof current.delivery?.suspendedAt !== "number" ||
+                  now - current.delivery.suspendedAt < CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS
+                ) {
+                  return { value: false };
+                }
+                return {
+                  value: true,
+                  postimages: new Map([[runId, null]]),
+                  removalReason: "retention" as const,
+                };
+              },
+              { runs, deleteOnly: true, assertCurrent: readScope.assertCurrent },
+            );
+            if (discarded) {
+              params.clearPendingLifecycleError(runId);
+            }
+          }
           continue;
         }
         if (isDeliverySuspended(entry)) {

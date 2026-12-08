@@ -26,11 +26,10 @@
 //    through its return mode. Without that binding it is recorded unresolved and its outcome
 //    suspended-unbound (🌊's T1), not closed: no notice and no delivery attempt or retry. It is
 //    owed to no session, so a later session at the recorded requester key gets no runtime fact,
-//    pending descendant, reset retention or maintenance protection from it. PENDING T-B1: upstream
-//    #204178 removed suspended-delivery retention and its expiry discard, so until that ruling the
-//    sweeper holds the outcome indefinitely: never settled into the history of a session at the
-//    recorded key, no notice, the row retained. Only an existing terminal policy, its requester's
-//    election to stop it, closes it as intentional non-delivery.
+//    pending descendant, reset retention or maintenance protection from it. The fork's seven-day
+//    retention keeps it inspectable, then the sweeper discards it quietly and idempotently.
+//    Only an existing terminal policy, its requester's election to stop it, closes it as
+//    intentional non-delivery.
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { childOutcomeText, gracefulStopStatus, parent, recordRequesterMessages, resolveGateway, restartInterruptedStatus, useRestartCustodyWorld } from "./subagent-registry.restart-custody.test-support.js";
@@ -50,16 +49,20 @@ import {
   rotateAgentEventLifecycleGeneration,
 } from "../../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { formatContinuationChildRunId } from "../../../shared/continuation-run-key.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
 import { deriveContinuationDelegateChildSessionKey } from "../../subagent-continuation-ids.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import { markContinuationRunsRetainedByReset } from "./subagent-continuation-reset-retention.js";
+import { runSubagentStateWorkerOperation } from "./subagent-control.test-support.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import "./subagent-registry-maintenance.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
+import { CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS } from "./subagent-registry-sweeper.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 import {
   activateSubagentRegistry,
@@ -803,9 +806,6 @@ it("7: after a crash, a delegate whose child session entry is missing gets one l
   expect(durable?.delivery).toMatchObject({ status: "delivered" });
 });
 
-/** Upstream's suspended-delivery retention before #204178 removed it (7 days). */
-const FORMER_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
-
 const UNBOUND = [
   // The requester's session is gone too: the row names a requester nothing can admit.
   { reason: "requester-session-missing", requester: {}, writesParent: false },
@@ -818,7 +818,7 @@ const UNBOUND = [
 ] as const;
 
 it.each(UNBOUND)(
-  "7: with no requester binding left ($reason), a missing child session entry is recorded unresolved and its outcome suspended, not closed: no notice, no root resume, no retry; the sweeper holds it, retained, with no history entry and no notice (pending T-B1)",
+  "7: with no requester binding left ($reason), a missing child session entry stays suspended until seven-day expiry, then discards without notice or history",
   async ({ reason, requester, writesParent }) => {
     if (writesParent) {
       await writeParentSession();
@@ -864,19 +864,15 @@ it.each(UNBOUND)(
       },
     );
 
-    // Not pending forever: a second restart and its sweeps neither decide again nor send.
-    // PENDING T-B1 (upstream #204178 removed suspended-delivery retention and its expiry discard):
-    // these assertions pin only the interim's hard properties. Past the former 7-day retention the
-    // activation-started sweeper still holds the row unchanged, appends no status entry to a
-    // session at the recorded requester key, and sends no notice. Replace this block with the
-    // ruling's terminal policy once T-B1 is decided.
+    // A second restart keeps the row before expiry; at the retention edge its sweeper discards
+    // the unbound outcome without sending or appending anything at the dead requester key.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     try {
       await restartGateway();
       await resumeRoots();
       expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
       vi.spyOn(Date, "now").mockReturnValue(
-        durable!.delivery!.suspendedAt! + FORMER_SUSPENDED_RETENTION_MS,
+        durable!.delivery!.suspendedAt! + CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS,
       );
       await vi.advanceTimersByTimeAsync(60_000);
       await fixture.settle();
@@ -884,7 +880,9 @@ it.each(UNBOUND)(
       vi.useRealTimers();
     }
 
-    expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
+    expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toBeUndefined();
+    await testing.sweepOnceForTests();
+    expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toBeUndefined();
     expect(messages).toEqual([]);
     expect(fixture.announce).not.toHaveBeenCalled();
     // No notice or status entry either, even where a session exists at the recorded requester key.
@@ -958,15 +956,32 @@ it("7: a later session at an unbound outcome's requester key is not its requeste
     preservation.dispose();
   }
 
-  // PENDING T-B1 (upstream #204178 removed suspended-delivery retention and its expiry discard):
-  // pins only the interim. Past the former retention a sweep holds the row unchanged and settles
-  // nothing into the later session's history. Replace with the ruling's terminal policy.
+  // Retention discards the unbound row without settling it into the later session's history.
   vi.spyOn(Date, "now").mockReturnValue(
-    durable!.delivery!.suspendedAt! + FORMER_SUSPENDED_RETENTION_MS,
+    durable!.delivery!.suspendedAt! + CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS + 1,
   );
+  const worker = sqliteWorkerOwnerProbe.command(
+    stateWorker,
+    (command, options, scope) => {
+      if (
+        command.type === "subagents.persistChanges" &&
+        command.input.deleteRunIds.includes(delegate.runId)
+      ) {
+        throw new Error("injected expiry deletion refusal");
+      }
+      return scope.execute(command, options);
+    },
+    { original: runSubagentStateWorkerOperation },
+  );
+  try {
+    await expect(testing.sweepOnceForTests()).rejects.toThrow("injected expiry deletion refusal");
+    expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
+  } finally {
+    worker.mockRestore();
+  }
   await testing.sweepOnceForTests();
   await fixture.settle();
-  expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
+  expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toBeUndefined();
   expect(await customMessages("sess-later")).toEqual([]);
   expect(await transcriptMentions("sess-later", delegate.runId)).toBe(false);
   expect(messages).toEqual([]);

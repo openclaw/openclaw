@@ -18,8 +18,8 @@
 // binding survived and its outcome is suspended-unbound (🌊's T1), unresolved rather than closed:
 // no notice goes out and no delivery is attempted or retried. It is owed to no session, so a later
 // session at the recorded requester key is never treated as its requester
-// (isDeliverySuspendedUnbound). Activation starts the sweeper, which discards it with a warning
-// and no notice when suspended-delivery retention ends. Only a delegate its requester had asked
+// (isDeliverySuspendedUnbound). Activation starts the sweeper, which discards it quietly after
+// the fork's seven-day retention. Only a delegate its requester had asked
 // to stop closes as intentional non-delivery (above).
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
