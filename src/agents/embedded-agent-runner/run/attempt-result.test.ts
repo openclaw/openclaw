@@ -284,9 +284,14 @@ describe("attempt result projection", () => {
       true,
     ],
     [
-      "prose before the call",
-      'Now the parser:\n<tool_call>\n{"name": "read", "arguments": {"path": "a.go"}}\n</tool_call>',
-      true,
+      "an explanatory example",
+      'Here is an example:\n<tool_call>{"name": "read", "arguments": {"path": "a.go"}}</tool_call>',
+      false,
+    ],
+    [
+      "a wrapped tool definition",
+      '<tool_call>{"name": "read", "parameters": {"type": "object"}}</tool_call>',
+      false,
     ],
     [
       "several calls",

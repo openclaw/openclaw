@@ -323,15 +323,13 @@ export function completeEmbeddedAttemptResult(
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
           : undefined);
-      const taggedStart = sourceText.lastIndexOf("<tool_call>");
+      const tagged = sourceText.trim();
       const taggedCall =
-        taggedStart < 0 || isInsideCode(taggedStart, findCodeRegions(sourceText))
-          ? null
-          : /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"(?:(?![\s\S]*<\/tool_call>)[\s\S]*|[\s\S]*<\/tool_call>\s*)$/.exec(
-              sourceText.slice(taggedStart),
-            );
+        (tagged.endsWith("</tool_call>") ||
+          !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
+        /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
       const allowed = resolveToolCallName(
-        name ?? taggedCall?.[1] ?? "",
+        name ?? (taggedCall ? taggedCall[1]! : ""),
         allowedToolNames,
         undefined,
         true,
