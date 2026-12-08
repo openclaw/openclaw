@@ -308,13 +308,16 @@ struct ChatMarkdownTableView: View {
     private func cell(_ text: String, isHeader: Bool, column: Int) -> some View {
         // Cells read at the size of the reply's body text; a fixed footnote size stayed
         // smaller than the surrounding prose at every Dynamic Type setting.
-        ChatMarkdownInlineChips.text(
+        let typography = (
+            font: self.typography.tableCellFont(isHeader: isHeader),
+            inlineFonts: self.typography.inlineFonts())
+        return ChatMarkdownInlineChips.text(
             ChatMarkdownInlineChips.inlineMarkdown(text),
             fileLabels: self.fileLabels,
-            font: self.typography.tableCellFont(isHeader: isHeader),
+            font: typography.font,
             environment: self.environment,
-            inlineFonts: self.typography.inlineFonts())
-            .font(self.typography.tableCellFont(isHeader: isHeader))
+            inlineFonts: typography.inlineFonts)
+            .font(typography.font)
             .foregroundStyle(OpenClawChatTheme.assistantText)
             #if os(iOS)
             .lineSpacing(2 * self.typography.bodyScale)
