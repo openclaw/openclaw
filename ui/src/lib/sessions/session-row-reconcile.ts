@@ -347,7 +347,7 @@ export function hasSessionChangedAncestorCoverage(
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
-      (parents.has(rowComparisonKey(parent)) ||
+      ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
         (comparisonKey &&
           parent.childSessions?.some(
             (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
