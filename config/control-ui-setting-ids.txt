@@ -202,6 +202,7 @@ profile.discord
 profile.displayName
 profile.gitCoauthor
 profile.github.agents.*
+profile.github.allowConversationalPublishing
 profile.github.mine
 profile.github.shared
 profile.modelAccounts.*

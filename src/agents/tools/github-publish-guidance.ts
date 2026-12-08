@@ -20,7 +20,7 @@ export function describeGitHubPublishTool(options: {
   ];
   if (options.publicationAvailable) {
     lines.push(
-      `- publish (default): PR from accepted work. Write meaningful title/body; draft: true for draft. Choose publisher when requested${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
+      `- publish (default): PR from accepted work; draft: true for draft. Write title/body; set publisher when asked${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
       "- edit: omit title/body to read; send its headCommit as expectedHeadCommit with a change.",
       "- ready, request_review: mark a draft ready; post the fixed re-review request when asked.",
     );
