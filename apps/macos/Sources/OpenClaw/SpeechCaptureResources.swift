@@ -24,7 +24,6 @@ final class SpeechCaptureResources {
     private let mode: Mode
     private var recognizerCache = SpeechRecognizerCache()
     private var engine: AVAudioEngine?
-    private var engineInputUID: String?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var tapInstalled = false
@@ -76,23 +75,16 @@ final class SpeechCaptureResources {
         // Without a usable default, accessing inputNode can SIGABRT even when another UID is alive.
         guard selection.resolvedUID != nil, AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
             self.engine = nil
-            self.engineInputUID = nil
             throw NSError(domain: self.mode.rawValue, code: self.mode == .dictation ? 2 : 1, userInfo: [
                 NSLocalizedDescriptionKey: "No usable audio input device available",
             ])
-        }
-        if let engine = self.engine, Self.needsNewEngine(boundInputUID: self.engineInputUID, for: selection) {
-            self.removeTap()
-            engine.stop()
-            engine.reset()
-            self.engine = nil
         }
         let engine = self.engine ?? AVAudioEngine()
         self.engine = engine
         let input = engine.inputNode
         // Bind before reading the format so the tap matches the selected device.
-        self.engineInputUID = AudioInputDeviceObserver.bindSelectedInputIfNeeded(
-            selection, to: input, logger: Self.logger, context: self.mode.rawValue).resolvedUID
+        _ = AudioInputDeviceObserver.bindSelectedInputIfNeeded(
+            selection, to: input, logger: Self.logger, context: self.mode.rawValue)
         let format = input.outputFormat(forBus: 0)
         if self.mode == .voiceWake, !(format.channelCount > 0 && format.sampleRate > 0) {
             throw NSError(domain: self.mode.rawValue, code: 1, userInfo: [
@@ -143,7 +135,6 @@ final class SpeechCaptureResources {
             self.removeTap()
             self.engine?.stop()
             self.engine = nil
-            self.engineInputUID = nil
             return
         }
         self.finishAudio()
@@ -155,12 +146,6 @@ final class SpeechCaptureResources {
             self.engine?.reset()
         }
         self.engine = nil
-        self.engineInputUID = nil
-    }
-
-    /// A reused engine keeps the device its input node was built for, so a different input needs a new engine.
-    static func needsNewEngine(boundInputUID: String?, for selection: AudioInputDeviceResolution) -> Bool {
-        boundInputUID != selection.resolvedUID
     }
 
     private func removeTap() {
