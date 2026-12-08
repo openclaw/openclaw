@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
+import {
+  assertManagedHandoffTestConsumer,
+  createManagedHandoffTestBinding,
+} from "../../test/helpers/managed-handoff-isolation.js";
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import { useExecutorFixture } from "../cli/update-cli/update-command-executor.test-support.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
@@ -97,8 +100,8 @@ it.each([false, true])(
           runUtf8CommandWithTimeout(
             [
               process.execPath,
-              // Only Node needs a loader for the source-form handoff preload.
-              ...(process.versions.bun ? [] : ["--import", import.meta.resolve("tsx")]),
+              // Native type stripping loads the binding without tsx's esbuild
+              // child, so process-tree cleanup measures the compiled worker.
               binding.nodeOption,
               ...resolveRuntimeWorkerArgv(worker),
               "--commit-plugin-cohort",
@@ -126,6 +129,9 @@ it.each([false, true])(
             const blocked = await invoke();
             expect(blocked.code).not.toBe(0);
             expect(blocked.cleanup).toBe("normal");
+            expect(blocked.termination).toBe("exit");
+            expect(blocked.stderr).toContain("Another update executor owns this installation");
+            assertManagedHandoffTestConsumer(binding, blocked.pid, runtimeRoot);
             expect(loadPluginCohortRecovery(runId, { env: state.env })).toBeDefined();
           });
         }
@@ -140,6 +146,7 @@ it.each([false, true])(
           );
         } else {
           expect(result.code, result.stderr).toBe(0);
+          assertManagedHandoffTestConsumer(binding, result.pid, runtimeRoot);
           expect(JSON.parse(result.stdout)).toEqual({
             runId,
             transactionId: cohort.transactionId,
