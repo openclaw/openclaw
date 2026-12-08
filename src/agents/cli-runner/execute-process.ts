@@ -47,6 +47,7 @@ import {
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
@@ -242,6 +243,9 @@ export async function executeCliProcess(params: {
         },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
               ...reply,

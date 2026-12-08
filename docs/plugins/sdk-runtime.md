@@ -228,7 +228,12 @@ a reply of the session's own CLI session and the backend can branch a session
 (`claude-cli` can), the fork resumes that native session as a branch at that
 reply (`--resume <id> --fork-session --resume-session-at <reply>`) with the
 session's own tool list, so it reads the session's prompt cache like a normal
-turn. The session's native session is never written. As on the built-in
+turn. A fork running locally on the same model reuses the system prompt sent for that reply,
+including system instructions added by prompt hooks, and keeps its context-window
+selection. Forking skips those hooks.
+When a plugin selects a different model, the Gateway prepares the prompt for
+that model. It also rebuilds the prompt after a Gateway restart or when the
+reply’s prompt has left the cache. The session's native session is never written. As on the built-in
 runtime, every session tool stays listed and only the fork's own tools run; a
 call to any other tool, including the CLI's native tools, returns a normal
 result such as `exec is not available in this background run.` Otherwise the

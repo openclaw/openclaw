@@ -58,7 +58,16 @@ beforeEach(() => {
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {
             sent.push(input);
-            yield { type: "result", subtype: "success", result: "ok", session_id: nativeSessionId };
+            const sessionId = input.args.includes("--fork-session")
+              ? "fork-successor"
+              : nativeSessionId;
+            yield {
+              type: "assistant",
+              uuid: `reply-${sent.length}`,
+              session_id: sessionId,
+              message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+            };
+            yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
           },
         }),
       },
@@ -86,6 +95,7 @@ beforeEach(() => {
     loadManifestModelCatalog: () => [],
   });
   fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
+  vi.stubEnv("HOME", fixture.session.dir);
 });
 
 afterEach(async () => {
@@ -96,6 +106,70 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+async function run(config: OpenClawConfig, overrides: Parameters<typeof fixture.prepare>[0]) {
+  const context = await fixture.prepare({
+    config,
+    sessionKey: fixture.session.sessionTarget.sessionKey,
+    provider: "claude-cli",
+    model: "opus",
+    cliSessionId: nativeSessionId,
+    cliSessionBinding: { sessionId: nativeSessionId },
+    ...overrides,
+  });
+  try {
+    await executePreparedCliRun(context, nativeSessionId);
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+}
+
+it("reuses the selected reply's prompt and context window only on its model", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  await run(config, {
+    model: "opus",
+    nativeModelId: "claude-opus-5-5",
+    extraSystemPrompt: "First instructions",
+    contextWindow: "1m",
+  });
+  await run(config, {
+    model: "opus",
+    nativeModelId: "claude-opus-5-5",
+    extraSystemPrompt: "Later instructions",
+    contextWindow: "200k",
+  });
+  const fork = {
+    controlOperation: "fork",
+    forkCliSessionOnResume: true,
+    cliSessionResumeAt: "reply-1",
+  } as const;
+  await run(config, { ...fork, model: "opus-5-5" });
+  await run(config, { ...fork, model: "haiku" });
+  const [first, , sameModel, override] = sent;
+  expect(first?.systemPrompt).toContain("First instructions");
+  expect(sameModel).toMatchObject({
+    systemPrompt: first?.systemPrompt,
+    modelId: "claude-opus-5-5[1m]",
+  });
+  expect(override?.modelId).toBe("haiku");
+  expect(override?.systemPrompt).toContain("claude-cli/haiku");
+
+  const node = await fixture.prepare({
+    ...fork,
+    config,
+    provider: "claude-cli",
+    model: "opus-5-5",
+    cliSessionId: nativeSessionId,
+    sessionEntry: { sessionId: "session-test", updatedAt: 1, execHost: "node", execNode: "node-a" },
+  });
+  try {
+    expect(node.systemPrompt).toBe("");
+    expect(node.params.contextWindow).toBeUndefined();
+  } finally {
+    await node.preparedBackend.cleanup?.();
+  }
+});
+
 it.each([
   ["default tools", false],
   ["workspace-only tools with a managed native tool", true],
@@ -103,7 +177,6 @@ it.each([
   "manual compaction resends the turn's cached prefix without tool authority (%s)",
   async (_name, workspaceOnly) => {
     const { dir, sessionTarget } = fixture.session;
-    vi.stubEnv("HOME", dir);
     const managedNativeTools = { default: ["Agent"] };
     const config: OpenClawConfig = {
       agents: { defaults: { workspace: dir } },
@@ -114,24 +187,8 @@ it.each([
       tools: { allow: ["read"], ...(workspaceOnly ? { fs: { workspaceOnly: true } } : {}) },
     };
     setRuntimeConfigSnapshot(config);
-    const run = async (overrides: Parameters<typeof fixture.prepare>[0]) => {
-      const context = await fixture.prepare({
-        config,
-        sessionKey: sessionTarget.sessionKey,
-        provider: "claude-cli",
-        model: "opus",
-        cliSessionId: nativeSessionId,
-        cliSessionBinding: { sessionId: nativeSessionId },
-        ...overrides,
-      });
-      try {
-        await executePreparedCliRun(context, nativeSessionId);
-      } finally {
-        await context.preparedBackend.cleanup?.();
-      }
-    };
     // Only the reply pipeline knows inbound metadata; compaction must still send it.
-    await run({ prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
+    await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
     // Compaction runs as its own resumed process; read what that process receives.
     let compaction: { argv: string[]; systemPrompt: string } | undefined;
     supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
@@ -150,7 +207,7 @@ it.each([
         stdout: stdout.map((record) => JSON.stringify(record)).join("\n"),
       });
     });
-    await run({ prompt: "/compact", controlOperation: "compact" });
+    await run(config, { prompt: "/compact", controlOperation: "compact" });
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
