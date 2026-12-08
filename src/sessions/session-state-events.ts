@@ -443,7 +443,10 @@ async function registerWatch(
           },
         });
         assertCurrent();
-        return registered;
+        if (registered.pendingNotice) {
+          enqueueSessionStateNotice({ ...registered.pendingNotice, suppressWake: true });
+        }
+        return registered.registered;
       },
       assertCurrent,
       options.sessionEntriesCurrent,

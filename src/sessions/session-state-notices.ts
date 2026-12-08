@@ -19,8 +19,16 @@ import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-k
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isSessionStateWatchAddress } from "./session-state-events.watch-address.js";
-import { acknowledgeSessionStateNoticesInWorker } from "./session-state-notice-acknowledgment.js";
-import { sessionStateNoticeText } from "./session-state-notice-text.js";
+import {
+  acknowledgeSessionStateNoticesInWorker,
+  consumeAmbientSessionStateNoticesInWorker,
+} from "./session-state-notice-acknowledgment.js";
+import {
+  AMBIENT_SESSION_STATE_CONTEXT_KEY,
+  AMBIENT_SESSION_STATE_BATCH_LIMIT,
+  decodeSessionStateNoticeText,
+  sessionStateNoticeText,
+} from "./session-state-notice-text.js";
 
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
@@ -147,29 +155,110 @@ export function decodeSessionStateNoticeContextKey(contextKey: string): string |
   }
 }
 
+type AmbientSessionStateNotice = { targetSessionKey: string; lastSeenSequence: number };
+
+function readAmbientSessionStateNotices(text: string): AmbientSessionStateNotice[] {
+  return text
+    .split("\n")
+    .slice(0, AMBIENT_SESSION_STATE_BATCH_LIMIT)
+    .flatMap((line) => decodeSessionStateNoticeText(line) ?? []);
+}
+
+export async function consumeAmbientSessionStateNotices(
+  watcherSessionKey: string,
+  event: SystemEvent,
+): Promise<string | undefined> {
+  const batchNotices = readAmbientSessionStateNotices(event.text).filter((notice) =>
+    isSessionStateWatchAddress({ watcherSessionKey, ...notice }),
+  );
+  try {
+    const followups = await consumeAmbientSessionStateNoticesInWorker(
+      watcherSessionKey,
+      event.sessionStorePath ?? null,
+      batchNotices.map(({ targetSessionKey }) => ({
+        targetSessionKey,
+        watcherStorePath: event.sessionStorePath ?? null,
+      })),
+    );
+    for (const notice of followups) {
+      enqueueSessionStateNotice(notice);
+    }
+  } catch (error) {
+    log.warn(`Ambient session state notices were not acknowledged: ${String(error)}`);
+  }
+  return (
+    batchNotices
+      .map((notice) => sessionStateNoticeText(notice.targetSessionKey, notice.lastSeenSequence))
+      .join("\n") || undefined
+  );
+}
+
 export function enqueueSessionStateNotice(params: {
   watcherSessionKey: string;
   watcherStorePath?: string | null;
   targetSessionKey: string;
   lastSeenSequence: number;
   queueOnly?: boolean;
+  suppressWake?: boolean;
 }): void {
   const agentId = parseAgentSessionKey(params.watcherSessionKey)?.agentId;
   if (!agentId || !isSessionStateWatchAddress(params)) {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
+  // Keep accepted targets in the batch even if their watches are promoted.
+  // The durable cursors retain additional groups until an ordinary turn makes room.
+  const pendingEvents = peekSystemEventEntries(params.watcherSessionKey);
+  const targetContextKey = `${SESSION_STATE_CONTEXT_PREFIX}${Buffer.from(params.targetSessionKey, "utf8").toString("hex")}`;
+  if (params.queueOnly && pendingEvents.some((event) => event.contextKey === targetContextKey)) {
+    return;
+  }
+  const batch = pendingEvents.find(
+    (event) =>
+      event.contextKey === AMBIENT_SESSION_STATE_CONTEXT_KEY &&
+      event.sessionStorePath === storePath,
+  );
+  const pending = batch ? readAmbientSessionStateNotices(batch.text) : [];
+  const index = pending.findIndex((notice) => notice.targetSessionKey === params.targetSessionKey);
+  if (index >= 0 && pending[index]?.lastSeenSequence === params.lastSeenSequence) {
+    return;
+  }
+  if (params.queueOnly) {
+    const notice = {
+      targetSessionKey: params.targetSessionKey,
+      lastSeenSequence: params.lastSeenSequence,
+    };
+    if (index >= 0) {
+      pending[index] = notice;
+    } else if (pending.length < AMBIENT_SESSION_STATE_BATCH_LIMIT) {
+      pending.push(notice);
+    } else {
+      return;
+    }
+    enqueueSystemEventEntry(
+      pending
+        .map((item) => sessionStateNoticeText(item.targetSessionKey, item.lastSeenSequence))
+        .join("\n"),
+      {
+        sessionKey: params.watcherSessionKey,
+        sessionStorePath: storePath,
+        contextKey: AMBIENT_SESSION_STATE_CONTEXT_KEY,
+        replace: true,
+      },
+    );
+    return;
+  }
   const occurrence = enqueueSystemEventEntry(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
       sessionKey: params.watcherSessionKey,
       sessionStorePath: storePath,
-      contextKey: `${SESSION_STATE_CONTEXT_PREFIX}${Buffer.from(params.targetSessionKey, "utf8").toString("hex")}`,
-      ...(params.queueOnly ? { replace: true } : {}),
+      contextKey: targetContextKey,
+      ...(params.suppressWake ? { replace: true } : {}),
     },
   );
-  // Ambient group and nested-session notices remain context for the next ordinary turn.
-  if (!occurrence || params.queueOnly || isSubagentSessionKey(params.watcherSessionKey)) {
+  // Replayed and nested-session notices remain context for the next ordinary turn.
+  if (!occurrence || params.suppressWake || isSubagentSessionKey(params.watcherSessionKey)) {
     return;
   }
   const assertCurrent = () => {

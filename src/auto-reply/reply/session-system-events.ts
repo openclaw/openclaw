@@ -22,7 +22,11 @@ import {
 } from "../../infra/system-events.js";
 import { SESSION_CREATED_NOTICE_CONTEXT_PREFIX } from "../../sessions/session-state-event-kinds.js";
 import { acknowledgeSessionStateNotices } from "../../sessions/session-state-events.js";
-import { decodeSessionStateNoticeContextKey } from "../../sessions/session-state-notices.js";
+import { AMBIENT_SESSION_STATE_CONTEXT_KEY } from "../../sessions/session-state-notice-text.js";
+import {
+  consumeAmbientSessionStateNotices,
+  decodeSessionStateNoticeContextKey,
+} from "../../sessions/session-state-notices.js";
 
 function compactSystemEvent(event: SystemEvent): string | null {
   const trimmed = event.text.trim();
@@ -113,11 +117,15 @@ export async function drainFormattedSystemEvents(params: {
     await acknowledgeSessionStateNotices(params.sessionKey, sessionStateNotices);
   }
   for (const event of queued) {
+    const text =
+      event.contextKey === AMBIENT_SESSION_STATE_CONTEXT_KEY
+        ? await consumeAmbientSessionStateNotices(params.sessionKey, event)
+        : event.text;
     // A same-store resolver handoff does not retire already-consumed events.
     if (!isSystemEventStoreCurrent(params.sessionKey, event.sessionStorePath, params.agentId)) {
       continue;
     }
-    const compacted = compactSystemEvent(event);
+    const compacted = text ? compactSystemEvent({ ...event, text }) : null;
     if (!compacted) {
       continue;
     }

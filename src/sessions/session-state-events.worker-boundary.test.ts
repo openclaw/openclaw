@@ -644,8 +644,13 @@ it("reads session state and commits watch registration and acknowledgment withou
       group,
     );
     expect(peekSystemEventEntries(watcher)).toHaveLength(1);
-    expect(peekSystemEventEntries(watcher)[0]?.text).toContain(
+    expect(await measure("later ambient watermark", () => drain(watcher))).toContain(
       `changesSince ${groupFrozen.sequence}`,
+    );
+    expectCursor(
+      [groupInterleaved.sequence, groupInterleaved.sequence, groupInterleaved.sequence],
+      watcher,
+      group,
     );
   } finally {
     sql.restore();
@@ -750,4 +755,60 @@ it("refuses a replaced owner before invoking its cold store discovery at commit"
   } finally {
     admission.mockRestore();
   }
+});
+
+it("delivers an ambient backlog in bounded ordinary turns without losing promoted or later changes", async () => {
+  await seedWatcher(watcher);
+  const storePath = resolvePhysicalSessionStorePath({ sessionKey: watcher, env: database.env });
+  publishSystemEventStoreResolver(() => storePath);
+  const groups = Array.from({ length: 23 }, (_, index) => `agent:main:slack:group:batch-${index}`);
+  const firstGroup = expectDefined(groups[0], "first group");
+  const promotedGroup = expectDefined(groups[21], "promoted group");
+  enqueueSystemEvent("Earlier ordinary notice", { sessionKey: watcher });
+  for (const sessionKey of groups) {
+    expect(await groupWatch(sessionKey)).toBe(true);
+    await record({ sessionKey, watcherSessionKeys: [] });
+  }
+  for (const targetSessionKey of groups.slice(0, 20)) {
+    expect(
+      await registerSessionStateWatch({ watcherSessionKey: watcher, targetSessionKey }, database),
+    ).toBe(true);
+  }
+  for (let index = 0; index < 18; index++) {
+    enqueueSystemEvent(`Other ordinary notice ${index}`, { sessionKey: watcher });
+  }
+  expect(
+    await registerSessionStateWatch(
+      { watcherSessionKey: watcher, targetSessionKey: promotedGroup },
+      database,
+    ),
+  ).toBe(true);
+  const first = expectDefined(await drain(watcher), "first batch");
+  expect(first).toContain("Earlier ordinary notice");
+  expect(first.indexOf("Earlier ordinary notice")).toBeLessThan(first.indexOf(firstGroup));
+  for (const sessionKey of groups.slice(0, 20)) {
+    expect(first).toContain(`Session "${sessionKey}" changed`);
+    const cursor = expectDefined(readCursor(database, watcher, sessionKey), "group cursor");
+    expect(cursor.last_seen_sequence).toBe(cursor.material_sequence);
+  }
+  for (const sessionKey of groups.slice(20)) {
+    expect(first).not.toContain(`Session "${sessionKey}" changed`);
+    expect(readCursor(database, watcher, sessionKey)?.last_seen_sequence).toBe(0);
+  }
+  expect(
+    await registerSessionStateWatch(
+      { watcherSessionKey: watcher, targetSessionKey: promotedGroup },
+      database,
+    ),
+  ).toBe(true);
+  const second = await drain(watcher);
+  for (const sessionKey of groups.slice(20)) {
+    expect(second).toContain(`Session "${sessionKey}" changed`);
+    const cursor = expectDefined(readCursor(database, watcher, sessionKey), "group cursor");
+    expect(cursor.last_seen_sequence).toBe(cursor.material_sequence);
+  }
+  expect(peekSystemEventEntries(watcher)).toEqual([]);
+  await record({ sessionKey: firstGroup, watcherSessionKeys: [] });
+  expect(await drain(watcher)).toContain(`Session "${firstGroup}" changed`);
+  expect(peekSystemEventEntries(watcher)).toEqual([]);
 });

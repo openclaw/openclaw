@@ -59,7 +59,7 @@ export async function sweepSessionStateWatchNotices(
           });
           // Restore advisory context without replaying model turns during startup.
           for (const notice of notices) {
-            enqueueSessionStateNotice({ ...notice, queueOnly: true });
+            enqueueSessionStateNotice({ ...notice, suppressWake: true });
           }
         },
         () => context.admission.assertCurrent(),

@@ -64,3 +64,31 @@ export async function acknowledgeSessionStateNoticesInWorker(
     log.warn(`failed to acknowledge session state notices: ${String(error)}`);
   }
 }
+
+export async function consumeAmbientSessionStateNoticesInWorker(
+  watcherSessionKey: string,
+  watcherStorePath: string | null,
+  cursors: readonly SessionStateWatchAddress[],
+  options: SessionWatchOptions = {},
+) {
+  const context = captureOpenClawStateWorkerContext(options);
+  const isStoreCurrent = captureSystemEventStoreCurrentCheck(watcherSessionKey);
+  const assertCurrent = () => {
+    options.assertCurrent?.();
+    if (!isStoreCurrent(watcherStorePath)) {
+      throw new Error("Ambient session notice lost its system-event store");
+    }
+  };
+  return runSessionWatchOperation(
+    context,
+    async (scope) => {
+      const result = await scope.execute({
+        type: "sessionState.consumeAmbient",
+        input: { watcherSessionKey, watcherStorePath, cursors, now: options.now ?? Date.now() },
+      });
+      assertCurrent();
+      return result;
+    },
+    assertCurrent,
+  );
+}
