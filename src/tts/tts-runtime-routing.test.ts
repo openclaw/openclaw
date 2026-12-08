@@ -130,6 +130,36 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
+  it("produces fallback audio after the explicit provider model fails", async () => {
+    const requestedModels: unknown[] = [];
+    const audioBuffer = Buffer.from("fallback audio");
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        models: ["primary", "pinned", "fallback"],
+        synthesize: async ({ providerConfig }) => {
+          requestedModels.push(providerConfig.modelId);
+          if (providerConfig.modelId !== "fallback") {
+            throw new Error("Speech model unavailable");
+          }
+          return { audioBuffer, fileExtension: ".mp3", outputFormat: "mp3", voiceCompatible: false };
+        },
+      }),
+    ]);
+    const cfg = mockConfig({ modelId: "pinned" });
+    cfg.agents = {
+      defaults: {
+        voiceModel: { primary: "mock/primary", fallbacks: ["mock/fallback"] },
+      },
+    };
+
+    const result = await synthesizeSpeech({ text: "Use my fallback voice model.", cfg });
+
+    expect(result.success).toBe(true);
+    expect(result.audioBuffer).toEqual(audioBuffer);
+    expect(requestedModels).toEqual(["pinned", "fallback"]);
+    expect(cfg.tts?.providers?.mock?.modelId).toBe("pinned");
+  });
+
   it("offers [[tts]] directive guidance only when model overrides are enabled", () => {
     const hint = (enabled: boolean) =>
       buildTtsSystemPromptHint(
