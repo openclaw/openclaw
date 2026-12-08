@@ -1,6 +1,10 @@
 /** Worker-thread entrypoint for complete model-catalog discovery. */
+import fs from "node:fs/promises";
+import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copyConfigResolutionFacts,
   restoreConfigResolutionFacts,
@@ -411,12 +415,20 @@ async function runCatalogRequest(
       );
       runtimePluginIds.push(...oauthOwners);
     }
-    const augmenters = listCatalogAugmentPluginIds({
-      metadata: pluginMetadataSnapshot,
-      config,
-      env,
-      providerIds: discoveryIds,
-    });
+    const listAugmenters = (providerIds: readonly string[]) =>
+      listCatalogAugmentPluginIds({ metadata: pluginMetadataSnapshot, config, env, providerIds });
+    let augmenters = listAugmenters(discoveryIds);
+    if (
+      config.models?.mode !== "replace" &&
+      augmenters.withoutInput.some((id) => !registeredPluginIds.has(id))
+    ) {
+      const rootProviders = safeParseJsonRecord(
+        await fs.readFile(path.join(agentDir, "models.json"), "utf8").catch(() => ""),
+      )?.providers;
+      if (isRecord(rootProviders)) {
+        augmenters = listAugmenters([...discoveryIds, ...Object.keys(rootProviders)]);
+      }
+    }
     runtimePluginIds.push(...augmenters.withInput);
     const idleAugmentPluginIds = augmenters.withoutInput.filter(
       (id) => !registeredPluginIds.has(id),

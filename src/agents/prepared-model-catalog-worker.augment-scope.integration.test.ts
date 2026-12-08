@@ -160,6 +160,15 @@ describe("prepared model catalog worker augmentation scope", () => {
     expect(fixtureRowIds(configured)).toEqual(["augmented-configured-row", "configured-row"]);
   });
 
+  it("loads an otherwise idle augmenter for its hand-authored models.json rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture();
+    const agent = publish("agent-a");
+    fs.writeFileSync(path.join(agent.agentDir, "models.json"), JSON.stringify(configuredRows));
+    const catalog = await loadCompletedFullCatalog(await agent.snapshot());
+    expect(workerRegistrations()).toHaveLength(1);
+    expect(fixtureRowIds(catalog)).toEqual(["augmented-configured-row", "configured-row"]);
+  });
+
   it("loads an otherwise idle augmenter whose saved catalog still publishes rows", async () => {
     const { publish, workerRegistrations } = await createAugmentFixture();
     const agent = publish("agent-a");
