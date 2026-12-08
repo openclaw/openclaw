@@ -36,7 +36,7 @@ Some tools poll or wait, so identical calls are expected. These tools declare
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
-- `agents_wait`, `sessions_yield`, and `subagents` with `list` or `wait`
+- `agents_wait`, `sessions_yield`, and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
 
 A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`

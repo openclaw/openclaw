@@ -39,7 +39,7 @@ import { decodeLaunchdPlistMetadata } from "./launchd-plist.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
-import { resolveSystemdServiceName } from "./systemd-service-files.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadDirectories,
@@ -412,7 +412,7 @@ async function scanGatewayServices(
   if (process.platform === "linux") {
     try {
       const home = resolveDaemonHomeDir(env);
-      const userDir = path.join(home, ".config", "systemd", "user");
+      const userDir = path.dirname(resolveSystemdUnitPath(env));
       const loadDirs = requireComplete
         ? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.())
         : undefined;

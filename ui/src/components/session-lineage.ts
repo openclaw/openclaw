@@ -431,15 +431,14 @@ export class SessionLineageOwner {
         this.#identity(key).sessionKey === identity.sessionKey &&
         this.#identity(key).agentId === identity.agentId &&
         (globalBinding ? this.#bindingIsCurrent(globalBinding) : childScope === this.childScope());
+      const rootRows = this.owner.sessionsResult?.sessions ?? [];
+      const childRowsByParent = this.owner.childSessionRowsByParent;
       const lineage = await fetchSessionLineage({
         client,
         sessions,
         sessionKey: key,
         captureReconcile: sessions.captureReconcile,
-        knownRows: collectKnownSessionRows(
-          this.owner.sessionsResult?.sessions ?? [],
-          this.owner.childSessionRowsByParent,
-        ),
+        knownRows: () => collectKnownSessionRows(rootRows, childRowsByParent),
         isCurrent,
         ...(descriptorBinding
           ? {
