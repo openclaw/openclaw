@@ -331,7 +331,10 @@ exactly as returned, by the first of these that applies:
 - When the harness saved the result to a file instead of showing it, copy that
   file.
 - Otherwise write the result's text unchanged, including its
-  `structuredContent:` first line. When the call failed, write the error
+  `structuredContent:` line and the complete outer Tool Search security frame, when present.
+  The normalizer removes that transport frame, not the security boundary on the content.
+  If output is cut, read the full spill file and save that complete text instead;
+  a partial frame or omission notice is an incomplete copy, not a successful listing. When the call failed, write the error
   text you were shown the same way: the script reads it as Notion's answer.
 
 Never shorten, summarize or reformat a result; the script refuses a page copy
