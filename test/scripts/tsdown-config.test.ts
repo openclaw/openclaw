@@ -1091,6 +1091,24 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       outDir: root,
       dts: false,
       logLevel: "silent",
+      plugins: [
+        selected?.plugins,
+        {
+          name: "test:retained-doctor-gateway-config-boundary",
+          moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
+            if (id.replaceAll("\\", "/").endsWith("/src/plugin-sdk/gateway-config-runtime.ts")) {
+              // Check before tree-shaking and pruning can hide the runtime edge.
+              const sessionRun = [...importedIds, ...dynamicallyImportedIds].find((dependency) =>
+                dependency.replaceAll("\\", "/").endsWith("/src/gateway/operator-session-run.ts"),
+              );
+              expect(
+                sessionRun,
+                "Gateway config facade must not import session execution",
+              ).toBeUndefined();
+            }
+          },
+        },
+      ],
     });
     try {
       const chunks = new Map(

@@ -547,6 +547,55 @@ describe("modelsStatusCommand auth overview", () => {
     expect(text).not.toContain("set an API key env var");
   });
 
+  it.each([
+    ["native-command", "https://inference.example.com/v1", true],
+    ["native-command", "http://inference.example.com/v1", false],
+    ["api-key", "https://inference.example.com/v1", false],
+  ] as const)("checks custom Codex %s eligibility at %s", async (auth, baseUrl, supported) => {
+    mocks.store.profiles = {};
+    mocks.resolveEnvApiKey.mockReturnValue(null);
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+    mocks.loadConfig.mockReturnValue({
+      ...statusConfig("company-inference/status-model"),
+      models: {
+        providers: {
+          "company-inference": {
+            baseUrl,
+            api: "openai-responses",
+            auth,
+            agentRuntime: { id: "codex" },
+            models: [{ id: "status-model", name: "Status model" }],
+          },
+        },
+      },
+    });
+
+    const { payload, runtime } = await jsonStatus({ check: true });
+    const { text, runtime: textRuntime } = await textStatus({ check: true });
+    expect(runtime.exit).toHaveBeenCalledWith(supported ? 0 : 1);
+    expect(textRuntime.exit).toHaveBeenCalledWith(supported ? 0 : 1);
+    if (supported) {
+      expect(payload.auth.modelRouteIssues).toEqual([]);
+      expect(payload.auth.missingProvidersInUse).toEqual([]);
+      expect(payload.auth.runtimeAuthRoutes).toEqual([
+        expect.objectContaining({
+          provider: "company-inference",
+          runtime: "codex",
+          authProvider: "company-inference",
+          status: "usable",
+          effective: { kind: "synthetic", detail: "native command" },
+        }),
+      ]);
+      expect(text).not.toContain("unsupported-codex-runtime-provider");
+      expectText(text, "uses company-inference", "synthetic:native command");
+    } else {
+      expect(payload.auth.modelRouteIssues).toEqual([
+        expect.objectContaining({ code: "unsupported-codex-runtime-provider" }),
+      ]);
+      expect(text).toContain("unsupported-codex-runtime-provider");
+    }
+  });
+
   it("reports usable Codex auth as unavailable when its harness plugin is quarantined", async () => {
     const payloadFailure = {
       pluginId: "codex",
