@@ -87,10 +87,6 @@ export async function modelsAuthOrderGetCommand(
   );
 }
 
-/**
- * Saves an agent's profile order and reports every billing route it moved. Agents and
- * agentless consumers that inherit this agent's store change billing too, so compare all.
- */
 export async function saveModelAuthProfileOrder(params: {
   cfg: OpenClawConfig;
   agentDir: string;

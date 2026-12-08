@@ -40,8 +40,6 @@ it("reports billing changes for every agent that inherits the reordered store", 
     plugins: { enabled: false },
   } satisfies OpenClawConfig;
   try {
-    // Model an upgraded install: Doctor imports main's legacy credentials into main's store,
-    // which stays the shared legacy-main owner that `secondary` inherits, including its order.
     await state.writeJson("agents/main/agent/auth-profiles.json", {
       version: 1,
       profiles: {
