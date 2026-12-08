@@ -158,9 +158,11 @@ health check. When a stopped login job moves to another installation, the
 installer saves the replacement before unloading the old command. A failed write
 leaves the old job registered. A loaded schedule that can wait for a trigger
 without starting at login is registered again after its command is updated. The next login or `openclaw gateway start` uses the saved command. Switching checkouts again updates the saved
-command even while the job remains unloaded. Login settings and scheduled triggers stay in the saved definition. When
-switching from npm to Git, the installer keeps the npm package until it can
-confirm that the registered and saved Gateway commands no longer use it.
+command even while the job remains unloaded. Saved Gateway options, the working directory,
+login settings and scheduled triggers survive the switch. When switching from npm to Git,
+the installer removes a package in your home directory only after checking that saved
+and registered Gateway commands no longer use it. It keeps packages outside your home
+directory because another account can still use them.
 Pinning an older OpenClaw version can still start a
 stopped Gateway during Doctor repairs or the final restart.
 

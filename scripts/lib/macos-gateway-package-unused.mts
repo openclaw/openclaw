@@ -16,6 +16,7 @@ import {
   discoverManagedGatewayBindings,
   readManagedGatewayBindingState,
 } from "../../src/daemon/managed-gateway-bindings.ts";
+import { resolveDaemonHomeDir } from "../../src/daemon/paths.ts";
 import { gatewayServiceCommandOverlapsPhysicalInstallation } from "../../src/daemon/service-layout.ts";
 import { resolveServiceManagerEnv } from "../../src/daemon/service-process-env.ts";
 import { isPathInside } from "../../src/infra/path-guards.ts";
@@ -23,6 +24,10 @@ import { runCommandBuffered } from "../../src/process/exec.ts";
 
 async function packageIsUnused(root: string) {
   const physicalRoot = await realpath(root);
+  // Other accounts can have saved LaunchAgents outside this user's inventory.
+  if (!isPathInside(await realpath(resolveDaemonHomeDir(process.env)), physicalRoot)) {
+    return false;
+  }
   const bindings = await discoverManagedGatewayBindings(process.env, {
     includeInvoking: true,
     requireComplete: true,

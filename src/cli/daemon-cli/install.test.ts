@@ -8,6 +8,7 @@ import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-a
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
@@ -89,6 +90,26 @@ function performServiceInstall() {
 describe("runDaemonInstall", () => {
   setupInstallTests();
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("retargets a parked LaunchAgent without changing how it runs the Gateway", async () => {
+    mockProcessPlatform("darwin");
+    const node = process.execPath;
+    service.readCommand.mockResolvedValue({
+      programArguments: [node, "/old/index.js", "gateway", "--port=18789", "--bind", "loopback"],
+      workingDirectory: "/operator",
+    });
+    buildGatewayInstallPlanMock.mockResolvedValue({
+      programArguments: [node, "/new/index.js", "gateway", "--port", "28789"],
+      workingDirectory: "/new",
+      environment: {},
+    });
+    performServiceInstall();
+    await runDaemonInstall({ force: true, stageOnly: true, port: "28789" });
+    expectPartialCall(service.install, {
+      programArguments: [node, "/new/index.js", "gateway", "--port", "28789", "--bind", "loopback"],
+      workingDirectory: "/operator",
+    });
+  });
 
   it("returns without a readiness wait and names gateway start as the readiness step", async () => {
     installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {

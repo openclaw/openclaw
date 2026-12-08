@@ -36,7 +36,10 @@ import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  resolveServiceEntrypoint,
+  resolveServiceEntrypointIndex,
+} from "../../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -71,7 +74,7 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { parseTcpPort } from "../../infra/tcp-port.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
 import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
@@ -323,7 +326,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     fail(formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const parkedCommand = parkIdleLaunchAgent ? existingManagedCommand : null;
+  const savedPort = parseTcpPortFromArgs(parkedCommand?.programArguments);
+  const port = portOverride ?? savedPort ?? resolveGatewayPort(cfg);
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(formatInvalidConfigPort("gateway.port"));
     return;
@@ -650,17 +655,38 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
-  const {
-    programArguments,
-    workingDirectory,
-    environment,
-    environmentValueSources,
-    durableCliReplacement,
-  } = await buildInstallPlan({
+  const plan = await buildInstallPlan({
     runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
     installDurableCli: true,
     warn,
   });
+  const { environment, environmentValueSources, durableCliReplacement } = plan;
+  let { programArguments, workingDirectory } = plan;
+  if (parkedCommand) {
+    const previous = resolveServiceEntrypointIndex(parkedCommand.programArguments);
+    const next = resolveServiceEntrypointIndex(programArguments);
+    if (previous === undefined || next === undefined) {
+      fail(
+        "Could not match the saved Gateway command to the new launcher. Check it with openclaw gateway status --deep.",
+      );
+      return;
+    }
+    // Run the saved CLI invocation from its original directory using the new installation.
+    const invocation = parkedCommand.programArguments.slice(previous + 1);
+    if (portOverride !== null && portOverride !== savedPort) {
+      const index = invocation.findLastIndex(
+        (arg) => arg === "--port" || arg.startsWith("--port="),
+      );
+      invocation.splice(
+        index < 0 ? invocation.length : index,
+        invocation[index] === "--port" ? 2 : 1,
+        "--port",
+        String(portOverride),
+      );
+    }
+    programArguments = [...programArguments.slice(0, next + 1), ...invocation];
+    workingDirectory = parkedCommand.workingDirectory;
+  }
   // The hooks carry the durable-copy swap into the service's own mutation boundary and put
   // the previous copy back before a failed install's native recovery restarts the old service.
   const install =
