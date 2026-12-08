@@ -17,12 +17,6 @@ struct ExecApprovalPanelView: View {
             self.header
             VStack(alignment: .leading, spacing: 18) {
                 self.commandCard
-                if let overrides = ExecApprovalsPromptPresenter.environmentOverridesText(self.request) {
-                    Text(verbatim: overrides)
-                        .font(.system(size: 12, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
                 self.context
             }
             .padding(.horizontal, 24)

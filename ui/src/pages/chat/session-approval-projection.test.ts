@@ -55,24 +55,6 @@ const ancestorProjection = {
 };
 
 describe("session approval projection", () => {
-  it("retains environment override names through durable replay and events", () => {
-    for (const envKeys of [undefined, ["GIT_SSH_COMMAND", "NODE_OPTIONS"]]) {
-      const approval = {
-        ...pendingPluginApproval,
-        presentation: {
-          kind: "exec",
-          commandText: "git ls-remote origin",
-          allowedDecisions: ["deny"],
-          ...(envKeys ? { envKeys } : {}),
-        },
-      };
-      expect(project({ ...replay(), approvals: [approval] }, host)[0]?.request.envKeys).toEqual(
-        envKeys,
-      );
-      expect(reconcile([], { ...event(), approval }, host)?.[0]?.request.envKeys).toEqual(envKeys);
-    }
-  });
-
   it("preserves exact eligibility and turn attribution in events and replay", () => {
     const turnActor = { id: "profile:pat", label: "Pat" };
     const approval = {

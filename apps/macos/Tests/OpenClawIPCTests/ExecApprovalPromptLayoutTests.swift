@@ -403,21 +403,6 @@ struct ExecApprovalPromptLayoutTests {
         #expect(commandView.accessibilityLabel()?.isEmpty == false)
     }
 
-    @Test func `prompt shows only environment override names`() throws {
-        let data = Data(
-            #"{"command":"git ls-remote origin","envKeys":["GIT_SSH_COMMAND","NODE_OPTIONS"],"env":{"NODE_OPTIONS":"private-value"}}"#.utf8)
-        let request = try JSONDecoder().decode(ExecApprovalPromptRequest.self, from: data)
-        #expect(ExecApprovalsPromptPresenter.environmentOverridesText(request) ==
-            "Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS")
-        #expect(ExecApprovalsPromptPresenter.environmentOverridesText(
-            ExecApprovalPromptRequest(command: "pwd")) == nil)
-        #expect(ExecApprovalsPromptPresenter.environmentOverridesText(
-            ExecApprovalPromptRequest(command: "pwd", envKeys: [])) == nil)
-        #expect(ExecApprovalsPromptPresenter.environmentOverridesText(
-            ExecApprovalPromptRequest(command: "pwd", envKeys: ["KEY\u{202E}\nNEXT"])) ==
-            "Env overrides: KEY\\u{202E}\\u{A}NEXT")
-    }
-
     @Test func `prompt context values escape bidi and control characters`() {
         let spoofed = "safe\u{202E}txt\nnext"
 

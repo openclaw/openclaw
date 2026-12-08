@@ -63,7 +63,6 @@ function projectPendingApproval(
         host: presentation.host ?? null,
         nodeId: presentation.nodeId ?? null,
         warningText: presentation.warningText ?? null,
-        envKeys: presentation.envKeys,
         streamProposal: presentation.streamProposal,
       },
     };

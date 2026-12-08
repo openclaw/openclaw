@@ -33,30 +33,6 @@ function external(
 }
 
 describe("prepareExecApprovalPresentation", () => {
-  it("projects only environment override names, never values or bindings", () => {
-    const presentation = prepare(
-      "exec",
-      {
-        command: "printf safe",
-        envKeys: ["LANG", "TZ"],
-        env: { LANG: "private-language-value", TZ: "private-timezone-value" },
-        systemRunBinding: { envHash: "private-env-hash" },
-      },
-      allowedDecisions,
-    );
-
-    expect(presentation).toMatchObject({ envKeys: ["LANG", "TZ"] });
-    expect(presentation).not.toHaveProperty("env");
-    expect(presentation).not.toHaveProperty("systemRunBinding");
-    expect(JSON.stringify(presentation)).not.toContain("private-");
-  });
-
-  it.for([undefined, []])("omits envKeys without overrides (%j)", (envKeys) => {
-    expect(
-      prepare("exec", { command: "printf safe", envKeys }, allowedDecisions),
-    ).not.toHaveProperty("envKeys");
-  });
-
   it.each([
     { kind: "exec", request: { command: "printf safe" } },
     {

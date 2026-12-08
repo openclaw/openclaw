@@ -8,7 +8,6 @@ let execApprovalsSocketTimeoutMs = 15000
 struct ExecApprovalPromptRequest: Codable {
     var command: String
     var cwd: String?
-    var envKeys: [String]?
     var host: String?
     var security: String?
     var ask: String?
@@ -36,7 +35,6 @@ extension ExecApprovalPromptRequest {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.command = try container.decode(String.self, forKey: .command)
         self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
-        self.envKeys = try container.decodeIfPresent([String].self, forKey: .envKeys)
         self.host = try container.decodeIfPresent(String.self, forKey: .host)
         self.security = try container.decodeIfPresent(String.self, forKey: .security)
         self.ask = try container.decodeIfPresent(String.self, forKey: .ask)

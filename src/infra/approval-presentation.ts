@@ -78,9 +78,6 @@ function buildApprovalPresentation(
       commandText,
       commandPreview,
       warningText,
-      ...(request.envKeys?.length
-        ? { envKeys: request.envKeys.map(sanitizeExecApprovalDisplayText) }
-        : {}),
       ...(request.streamProposal
         ? {
             streamProposal: {

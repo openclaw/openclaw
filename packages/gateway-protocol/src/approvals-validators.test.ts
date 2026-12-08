@@ -84,7 +84,6 @@ describe("unified approval protocol", () => {
     const rocket = String.fromCodePoint(0x1f680);
     presentation.accepts(
       execView,
-      exec({ envKeys: ["LANG", "TZ"] }),
       pluginView,
       systemView,
       { ...external({ decisions: ["allow-once", "allow-always"] }), allowedDecisions: ["deny"] },
@@ -92,8 +91,6 @@ describe("unified approval protocol", () => {
       external({ label: rocket.repeat(80) }),
     );
     presentation.rejects(
-      exec({ envKeys: { TOKEN: "private-value" } }),
-      exec({ envKeys: [42] }),
       plugin({ detail: "" }),
       plugin({ detail: "x".repeat(16_385) }),
       external({ label: "" }),

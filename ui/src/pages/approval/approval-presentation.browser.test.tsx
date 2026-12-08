@@ -48,7 +48,6 @@ it.each(["light", "dark"] as const)("keeps Allow once readable in %s mode", asyn
     presentation: {
       kind: "exec",
       commandText: "printf safe",
-      envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"],
       allowedDecisions: ["allow-once", "deny"],
     },
   };
@@ -72,9 +71,6 @@ it.each(["light", "dark"] as const)("keeps Allow once readable in %s mode", asyn
     />
   ));
   unmount = view.unmount;
-  await expect
-    .element(view.getByText("Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS", { exact: true }))
-    .toBeVisible();
   const allow = view.getByRole("button", { name: "Allow once" });
   await expect.element(allow).toBeEnabled();
   const style = getComputedStyle(allow);
