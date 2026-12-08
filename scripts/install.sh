@@ -3980,8 +3980,6 @@ install_with_bun() {
         return 1
     fi
     OPENCLAW_BIN="$bin_dir/openclaw"
-    # Bun refuses regular global-bin files, including our pinned launcher. Let
-    # its package owner recognize it before making room; EXIT restores failures.
     if [[ -f "$OPENCLAW_BIN" && ! -L "$OPENCLAW_BIN" ]] && previous_entry="$("$BUN_PATH" -e '
         const fs = require("node:fs");
         const path = require("node:path");
