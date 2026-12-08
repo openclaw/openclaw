@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "수동 Gateway",
     "native.android.e79f32b0af7b8ab2": "공개 Gateway에는 wss:// 또는 Tailscale Serve가 필요합니다. ws://는 localhost, .local 호스트, Android 에뮬레이터 및 사설 LAN IP에서 허용됩니다.",
     "native.android.e7e32633960b9a05": "원시",
+    "native.android.e7eaeee76840b1ea": "원래 채팅을 선택하고 답장을 다시 입력하세요.",
     "native.android.e811d66091630de4": "오디오 일시 중지",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "읽기 목록",

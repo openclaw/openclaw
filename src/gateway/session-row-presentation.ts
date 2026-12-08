@@ -69,6 +69,7 @@ import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
 } from "./session-utils-display.js";
+import { readSessionRowYieldWait } from "./session-utils-row.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
 type PersonalPinOrder = ReadonlyMap<string, number> | null;
@@ -179,6 +180,9 @@ export function prepareSessionRowPublication(
   const view = prepareSessionRowPublicationView(projection);
   let activeRuns: Map<VisibleActiveSessionRunProjector, ActiveRunStates> | undefined;
   let subagentRuns: SessionRowReadView["state"]["rowContext"]["subagentRuns"] | undefined;
+  let execution:
+    | { revision: object; candidates: ReadonlySet<string>; ancestors: ReadonlySet<string> }
+    | undefined;
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
     const recipient = prepareSessionRowRecipient(read, client, view, legacyPins);
     let presentation: ReturnType<typeof prepareProjectedSessionPresentation> | undefined;
@@ -191,6 +195,7 @@ export function prepareSessionRowPublication(
       getPresentation() {
         if (subagentRuns?.revision !== recipient.rowContext.subagentRuns.revision) {
           subagentRuns = recipient.rowContext.subagentRuns.atTime(now);
+          execution = undefined;
         }
         let runStates = projectRun && activeRuns?.get(projectRun);
         if (projectRun && !runStates) {
@@ -205,7 +210,23 @@ export function prepareSessionRowPublication(
           recipient,
           runStates,
           subagentRuns,
-          (candidates) => readExecutionAncestorIds(projection, candidates),
+          (candidates) => {
+            const revision = projection.state.revision;
+            if (execution?.revision === revision && execution.candidates.size === candidates.size) {
+              for (const key of candidates) {
+                if (!execution.candidates.has(key)) {
+                  execution = undefined;
+                  break;
+                }
+              }
+              if (execution) {
+                return execution.ancestors;
+              }
+            }
+            const ancestors = readExecutionAncestorIds(projection, candidates);
+            execution = { revision, candidates, ancestors };
+            return ancestors;
+          },
         ));
       },
     };
@@ -285,7 +306,7 @@ export function prepareProjectedSessionPresentation(
   };
   const target = (query: records.Lookup) => {
     const record = projection.describe(query);
-    return record ? toProjectedSessionSharingTarget(record) : null;
+    return record ? toProjectedSessionSharingTarget(record, record.membership) : null;
   };
   const profile = gatewayClientSessionCreator(client ?? null);
   const profiles = rowContext.userProfileIdentityById;
@@ -467,9 +488,17 @@ export function prepareProjectedSessionPresentation(
   const present = (
     record: records.MaterializedRow,
     options: PresentationOptions,
+    requireReadable?: "readable",
   ): GatewaySessionRow | null => {
-    const backgroundProcessActivity = readBackgroundActivity(
-      record.materialized.source.backgroundProcessScope,
+    const readableTarget = requireReadable
+      ? toProjectedSessionSharingTarget(record, record.membership)
+      : undefined;
+    if (readableTarget && !sharing.canReadTarget(readableTarget)) {
+      return null;
+    }
+    const yieldWait = readSessionRowYieldWait(
+      record.materialized,
+      readBackgroundActivity(record.materialized.source.backgroundProcessScope),
     );
     const run = active(record);
     const preparedFacts = record.facts?.present();
@@ -591,9 +620,10 @@ export function prepareProjectedSessionPresentation(
       facts[21] = run?.runIds?.length;
       // A changed child fact retires timestamped views even when the aggregate stays equal.
       facts[22] = childActivity.revision;
-      facts[23] = backgroundProcessActivity.count;
-      facts[24] = backgroundProcessActivity.waiting;
-      facts.length = 25;
+      facts[23] = yieldWait.background.count;
+      facts[24] = yieldWait.background.waiting;
+      facts[25] = yieldWait.subagent;
+      facts.length = 26;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -609,7 +639,7 @@ export function prepareProjectedSessionPresentation(
           facts,
           views: new Map(),
           previousViews,
-          target: toProjectedSessionSharingTarget(record),
+          target: readableTarget ?? toProjectedSessionSharingTarget(record, record.membership),
         };
         publicationState.rows.set(record.materialized, published);
         publicationState.previousViews.set(
@@ -620,7 +650,10 @@ export function prepareProjectedSessionPresentation(
       }
     }
     const views = published?.views;
-    const value = published?.target ?? toProjectedSessionSharingTarget(record);
+    const value =
+      published?.target ??
+      readableTarget ??
+      toProjectedSessionSharingTarget(record, record.membership);
     const recipientView =
       client === undefined
         ? undefined
@@ -678,7 +711,7 @@ export function prepareProjectedSessionPresentation(
       childActivity,
       preparedFacts,
       preparedRunState: temporal,
-      backgroundProcessActivity,
+      yieldWait,
     });
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
@@ -749,12 +782,16 @@ export function prepareProjectedSessionPresentation(
     sharing,
     target,
     canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
-    present(captured: records.MaterializedRow, options = DEFAULT_PRESENTATION_OPTIONS) {
+    present(
+      captured: records.MaterializedRow,
+      options = DEFAULT_PRESENTATION_OPTIONS,
+      requireReadable?: "readable",
+    ) {
       const record = projection.describe(
         { agentId: captured.agentId, key: captured.key, storePath: captured.storeTarget.storePath },
         captured,
       );
-      return record ? present(record, options) : null;
+      return record ? present(record, options, requireReadable) : null;
     },
     select(
       opts: SessionsListParams,

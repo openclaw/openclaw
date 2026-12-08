@@ -6,6 +6,7 @@ import {
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
 import { runCliCleanup } from "./cleanup.js";
+import { isCliReusedProcessAuthFailure } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import {
   buildCliSessionHistoryPrompt,
@@ -129,7 +130,7 @@ export async function runCliRecovery<TAttempt>(params: {
       runParams.controlOperation === "fork" &&
       runParams.sessionManager &&
       isFailoverError(err) &&
-      err.code === "cli_resume_at_unsupported"
+      isCliSessionInvalidatingFailoverReason(err.reason)
     ) {
       const { reseedMessages } = await loadCliSessionPromptContext({
         sessionManager: runParams.sessionManager,
@@ -150,22 +151,32 @@ export async function runCliRecovery<TAttempt>(params: {
       });
     }
     let recoveryError = err;
+    let forkAttempted = false;
     for (const forkResume of [true, false]) {
       if (!isFailoverError(recoveryError) || !retryableSessionId || !runParams.sessionKey) {
         break;
       }
+      // A refused warm process that could not fork reruns in its own session, as a resend
+      // would; the refused prompt then stays in the native transcript.
+      const resumeRefused =
+        !forkResume && !forkAttempted && isCliReusedProcessAuthFailure(recoveryError);
       const prepareRetry = forkResume
         ? runParams.onBeforeForkedCliSessionRetry
-        : runParams.onBeforeFreshCliSessionRetry;
+        : resumeRefused
+          ? undefined
+          : runParams.onBeforeFreshCliSessionRetry;
       const eligible = forkResume
         ? !runParams.forkCliSessionOnResume &&
-          recoveryError.reason === "timeout" &&
-          recoveryError.code === "cli_no_output_timeout" &&
+          // A stalled turn, or a warm process refused for a credential it no longer holds,
+          // reruns from the last answer in a fresh process without the failed attempt.
+          ((recoveryError.reason === "timeout" && recoveryError.code === "cli_no_output_timeout") ||
+            isCliReusedProcessAuthFailure(recoveryError)) &&
           resumeCheckpointId &&
           context.preparedBackend.backend.forkArg &&
           context.preparedBackend.backend.resumeAtArg &&
           prepareRetry
-        : shouldRetryFreshCliSessionAfterFailover({
+        : resumeRefused ||
+          shouldRetryFreshCliSessionAfterFailover({
             error: recoveryError,
             hasHistoryPrompt: Boolean(context.openClawHistoryPrompt),
             recoveryPolicy: context.preparedBackend.backend.freshSessionRecovery,
@@ -173,6 +184,7 @@ export async function runCliRecovery<TAttempt>(params: {
       if (!eligible) {
         continue;
       }
+      forkAttempted ||= forkResume;
       try {
         const remainingBudget = () => {
           const remaining = remainingCliRecoveryBudgetMs(
@@ -218,16 +230,20 @@ export async function runCliRecovery<TAttempt>(params: {
           `cli session recovery ${forkResume ? "fork" : "retry"}: provider=${runParams.provider} reason=${recoveryError.reason} sessionKey=${runParams.sessionKey}`,
         );
         return await params.finishAttempt(
-          await params.executeAttempt(forkResume ? retryableSessionId : undefined, {
-            timeoutMs: retryTimeoutMs,
-            forkCliSessionOnResume: forkResume,
-            ...(!forkResume &&
-            runParams.forkCliSessionOnResume &&
-            recoveryError.reason === "session_expired"
-              ? { freshForkImageContext: context.freshForkImageContext }
-              : {}),
-            ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
-          }),
+          await params.executeAttempt(
+            forkResume || resumeRefused ? retryableSessionId : undefined,
+            {
+              timeoutMs: retryTimeoutMs,
+              forkCliSessionOnResume: forkResume,
+              ...(!forkResume &&
+              runParams.forkCliSessionOnResume &&
+              recoveryError.reason === "session_expired"
+                ? { freshForkImageContext: context.freshForkImageContext }
+                : {}),
+              ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
+            },
+          ),
+          resumeRefused ? retryableSessionId : undefined,
         );
       } catch (retryError) {
         const deliveredRetryFailure = await finishDeliveredFailure(retryError);

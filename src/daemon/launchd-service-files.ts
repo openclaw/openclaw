@@ -554,6 +554,10 @@ export async function writeLaunchAgentPlist(
   return { plistPath, stdoutPath };
 }
 
+function resolveNvmOpenClawPackageRoot(entry: string): string | undefined {
+  return entry.match(/^(\/.*\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u)?.[1];
+}
+
 /** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
 export async function stageLaunchAgentBunRuntime({
   env,
@@ -581,18 +585,24 @@ export async function stageLaunchAgentBunRuntime({
   });
   const argv = command.programArguments;
   const gateway = argv.indexOf("gateway");
-  const oldEntry = argv[gateway - 1];
+  const oldEntry = argv[gateway - 1] ?? "";
   const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
   const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
     await import("./gateway-entrypoint.js");
   // The service installer saves pnpm's stable package link, not its versioned store path.
-  const oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  let oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  const nvmRoot = resolveNvmOpenClawPackageRoot(oldEntry);
+  if (!oldRoot && nvmRoot && (await fs.lstat(nvmRoot).then(() => false, isMissingPathError))) {
+    oldRoot = nvmRoot;
+  }
   const packaged =
     oldRoot &&
     [
       path.join(oldRoot, "openclaw.mjs"),
       ...buildGatewayInstallEntrypointCandidates(oldRoot),
     ].includes(oldEntry);
+  const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+  const resident = !packaged && (await isManagedReleaseLauncher(oldEntry, env));
   const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
   const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
   const runtime = argv[0] ?? "";
@@ -603,7 +613,7 @@ export async function stageLaunchAgentBunRuntime({
   const raw = readLaunchAgentCommandFields(plist).args;
   const prefix = raw.slice(0, raw.length - argv.length);
   if (
-    !packaged ||
+    (!packaged && !resident) ||
     !path.isAbsolute(runtime) ||
     !(isNodeRuntime(runtime) || isBunRuntime(runtime)) ||
     !isDeepStrictEqual(flags, heap) ||
@@ -627,8 +637,11 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
-  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  const entry = await resolveGatewayInstallEntrypoint(root ?? undefined);
+  const entry = resident
+    ? oldEntry
+    : await resolveGatewayInstallEntrypoint(
+        (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
+      );
   const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");
@@ -694,11 +707,8 @@ async function repairMissingLaunchAgentPaths(
   if (typeof position === "number") {
     const entry = argv[position]!;
     if (path.isAbsolute(entry) && (await isMissing(entry))) {
-      // nvm's npm prefix can differ from the prefix of the Node saved by launchd.
-      const nvmRoot = entry.match(
-        /^(.+\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u,
-      )?.[1];
-      const oldRoot = nvmRoot ?? path.resolve(path.dirname(node), "..", npmPackage);
+      const oldRoot =
+        resolveNvmOpenClawPackageRoot(entry) ?? path.resolve(path.dirname(node), "..", npmPackage);
       const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
       if (buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry)) {
         missingEntry = position;

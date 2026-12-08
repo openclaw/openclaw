@@ -27,6 +27,7 @@ type ActivePrompt = {
   persisted: boolean;
   internal: boolean;
   replayCurrentTranscript?: true;
+  resumeAfterEngineCompaction?: true;
 };
 
 export async function createEmbeddedRunSessionPromptState(input: {
