@@ -11,6 +11,7 @@ import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recove
 import * as exec from "../process/exec.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
+import { writeLauncher } from "../update/launcher.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import * as gatewayEntrypoint from "./gateway-entrypoint.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
@@ -353,6 +354,31 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     expect(await refresh()).toBe(false);
     expect(await fs.readFile(plistPath)).toEqual(saved);
     expect(native.launchctl).not.toHaveBeenCalled();
+  });
+
+  it("switches the resident Gateway launcher to Bun without bypassing its release selection", async () => {
+    mockPlutil();
+    const { env, label, plistPath } = fixture("resident-bun", {});
+    const prefix = path.join(env.OPENCLAW_STATE_DIR, "git-install");
+    const launcher = await writeLauncher(prefix);
+    const release = path.join(prefix, "releases", "active", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
+    await writePlist(plistPath, {
+      label,
+      programArguments: ["/usr/bin/node", launcher, "gateway"],
+      environment: { ...env, OPENCLAW_SERVICE_MARKER: "openclaw" },
+    });
+    await seedCompletedRuntimePinMigration(env);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    const original = await fs.readFile(launcher);
+    await fs.appendFile(launcher, "\nconsole.log('operator startup');\n");
+    expect(await refresh()).toBe(false);
+    await fs.writeFile(launcher, original);
+    await refresh();
+    const saved = await readLaunchAgentProgramArguments(env);
+    expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
   });
 
   it("switches a stopped Gateway from a removed nvm installation to Bun", async () => {
