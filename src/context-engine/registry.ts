@@ -240,7 +240,8 @@ function wrapResolvedContextEngine(
           method.call(engine, prepareParams(methodName, params));
         const invokeRaw = fallbackLifetime
           ? (params: Record<string, unknown>) =>
-              fallbackLifetime.signal.aborted
+              fallbackLifetime.signal.aborted &&
+              (!turn || methodName !== "maintain" || disposal !== undefined)
                 ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
                 : callMethod(params)
           : callMethod;
