@@ -47,6 +47,13 @@ const { values } = parseArgs({
     "compare-source-dir": { type: "string" },
     output: { type: "string" },
     pairs: { type: "string", default: "1" },
+    messages: { type: "string", default: "120" },
+    "cpu-throttle": { type: "string", default: "1" },
+    "built-gateway": { type: "boolean", default: false },
+    "serial-gateways": { type: "boolean", default: false },
+    "backend-repeat": { type: "boolean", default: false },
+    "settle-ms": { type: "string", default: "0" },
+    "session-key": { type: "string", default: "agent:main:wire-fixture-a" },
     profile: { type: "string", default: "local" },
     auth: { type: "string", default: "none" },
     "history-format": { type: "string", default: "plain" },
@@ -57,6 +64,7 @@ const { values } = parseArgs({
     "extended-flows": { type: "boolean", default: false },
     "reconnect-trigger": { type: "string", default: "silent" },
     timeline: { type: "boolean", default: false },
+    "cold-only": { type: "boolean", default: false },
     "proxy-nagle": { type: "boolean", default: false },
   },
 });
@@ -80,6 +88,33 @@ if (values["controlled-worker"] && !values.worker) {
 }
 const output = path.resolve(values.output);
 const pairs = Number(values.pairs);
+if (
+  values["cold-only"] &&
+  (pairs !== 1 ||
+    values["compare-source-dir"] ||
+    values["controlled-worker"] ||
+    values["extended-flows"] ||
+    values["backend-repeat"])
+) {
+  throw new Error("cold-only requires one standalone cold-load sample");
+}
+const messageCount = Number(values.messages);
+const cpuThrottle = Number(values["cpu-throttle"]);
+const settleMs = Number(values["settle-ms"]);
+if (!Number.isInteger(settleMs) || settleMs < 0 || settleMs > 60_000) {
+  throw new Error("settle-ms must be an integer between zero and 60000");
+}
+if (values["backend-repeat"] && (!values["serial-gateways"] || !values["compare-source-dir"])) {
+  throw new Error("backend-repeat requires a serial source comparison");
+}
+if (
+  !Number.isInteger(messageCount) ||
+  messageCount < 1 ||
+  !Number.isFinite(cpuThrottle) ||
+  cpuThrottle < 1
+) {
+  throw new Error("messages must be a positive integer and cpu-throttle at least one");
+}
 if (!Number.isInteger(pairs) || pairs < 1) {
   throw new Error("--pairs must be a positive integer");
 }
@@ -105,7 +140,7 @@ const networkProfile =
       ? { roundTripMs: 250, megabitsPerSecond: 3, latencyMs: 125 }
       : { roundTripMs: 100, megabitsPerSecond: 10, latencyMs: 50 };
 const SYNTHETIC_GATEWAY_TOKEN = "synthetic-wire-benchmark-gateway-token";
-const sessionKeys = ["agent:main:wire-fixture-a", "agent:main:wire-fixture-b"];
+const sessionKeys = [values["session-key"], "agent:main:wire-fixture-b"];
 const workerMessagePrefix = "OPENCLAW_WIRE_WORKER ";
 type WireFrame = {
   direction: "sent" | "received";
@@ -485,7 +520,12 @@ async function observeReconnect(page: Page) {
   }
 }
 
-function installReadiness(richHistory = false) {
+function installReadiness(
+  richHistory = false,
+  messageCount = 120,
+  initialSessionKey = "agent:main:wire-fixture-a",
+  profileMarkers = false,
+) {
   type Readiness = {
     startMs: number;
     transcriptMs: number | null;
@@ -508,7 +548,7 @@ function installReadiness(richHistory = false) {
     const element = document.querySelector<HTMLElement>(selector);
     return element?.checkVisibility() ? element : null;
   };
-  let expectedKey: string | undefined = "agent:main:wire-fixture-a";
+  let expectedKey: string | undefined = initialSessionKey;
   let kind: ReadinessKind = "chat";
   const sample = () => {
     const snapshot =
@@ -518,12 +558,13 @@ function installReadiness(richHistory = false) {
     const pane = visible(".chat-pane-cache__pane--active");
     const correctPane = pane && (!expectedKey || Reflect.get(pane, "sessionKey") === expectedKey);
     const transcript = correctPane && visible(".chat-pane-cache__pane--active .chat-virtual-row");
-    if (transcript && transcript.textContent?.trim()) {
-      state.transcriptVisibleMs ??= performance.now() - state.startMs;
+    if (transcript && transcript.textContent?.trim() && state.transcriptVisibleMs === null) {
+      state.transcriptVisibleMs = performance.now() - state.startMs;
+      if (profileMarkers) performance.mark("openclaw-wire-first-text");
     }
     const expectedEntry = expectedKey?.endsWith("wire-fixture-b")
-      ? "synthetic-wire-1-119"
-      : "synthetic-wire-0-119";
+      ? `synthetic-wire-1-${messageCount - 1}`
+      : `synthetic-wire-0-${messageCount - 1}`;
     const richRow = pane?.querySelector(`[data-entry-id="${expectedEntry}"]`);
     const richHeading = richRow?.querySelector(".chat-text h2");
     const richStrong = richRow?.querySelector(".chat-text strong");
@@ -603,6 +644,91 @@ function installReadiness(richHistory = false) {
   requestAnimationFrame(sample);
 }
 
+async function startBuiltGateway(port: number) {
+  const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const log = createWriteStream(path.join(output, "built-gateway.log"));
+  const child = spawn(
+    "pnpm",
+    ["--dir", source, "openclaw", "gateway", "run", "--port", String(port), "--bind", "loopback"],
+    {
+      cwd: source,
+      env: { ...process.env, TSX_TSCONFIG_PATH: undefined },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    },
+  );
+  let startupOutput = "";
+  const observeStartup = (chunk: Buffer) => {
+    startupOutput = (startupOutput + chunk.toString()).slice(-128 * 1024);
+  };
+  child.stdout.on("data", observeStartup);
+  child.stderr.on("data", observeStartup);
+  child.stdout.pipe(log, { end: false });
+  child.stderr.pipe(log, { end: false });
+  const close = async () => {
+    const result = await stopChild(child, { teardownGraceMs: 15_000 });
+    log.end();
+    await writeFile(path.join(output, "built-gateway-cleanup.json"), JSON.stringify(result));
+  };
+  try {
+    const deadline = Date.now() + 120_000;
+    for (;;) {
+      if (child.exitCode !== null || child.signalCode !== null)
+        throw new Error("Built Gateway exited before readiness");
+      const ready = await Promise.all([
+        fetch(`http://127.0.0.1:${port}/readyz`).then(
+          (response) => response.ok,
+          () => false,
+        ),
+        fetch(`http://127.0.0.1:${port}/startupz`).then(
+          async (response) => {
+            const state = await response.json();
+            return response.ok && state.ok === true && state.status === "started";
+          },
+          () => false,
+        ),
+      ]).then((states) => states.every(Boolean));
+      if (ready) break;
+      if (Date.now() >= deadline) throw new Error("Built Gateway readiness deadline exceeded");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const processCpu = () =>
+      process.platform === "linux"
+        ? execFileSync("ps", ["-eo", "pgid=,pid=,cputimes=,pcpu=,comm="], { encoding: "utf8" })
+            .split("\n")
+            .filter((line) => line.trim().split(/\s+/)[0] === String(child.pid))
+        : null;
+    const before = { at: new Date().toISOString(), hostLoad: loadavg(), processCpu: processCpu() };
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error("Built Gateway exited during settlement");
+    }
+    const maintenanceCompleted = /startup phase: post-ready\.startup-maintenance \d/.test(
+      startupOutput,
+    );
+    await writeFile(
+      path.join(output, "built-gateway-settlement.json"),
+      JSON.stringify(
+        {
+          settleMs,
+          maintenanceCompleted,
+          before,
+          after: { at: new Date().toISOString(), hostLoad: loadavg(), processCpu: processCpu() },
+        },
+        null,
+        2,
+      ),
+    );
+    if (settleMs > 0 && !maintenanceCompleted) {
+      throw new Error("Built Gateway maintenance did not finish during settlement");
+    }
+    return { startupSettled: Promise.resolve(), close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
 async function runWorker() {
   console.log("Preparing isolated Gateway fixture");
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -648,6 +774,8 @@ async function runWorker() {
         "SYSTEMROOT",
         "LANG",
         "TMPDIR",
+        "TMP",
+        "TEMP",
         "XDG_CACHE_HOME",
       ].includes(name),
     ),
@@ -738,7 +866,7 @@ async function runWorker() {
             timestamp: new Date(fixtureNow).toISOString(),
           },
         ];
-        for (let row = 0; row < 120; row++) {
+        for (let row = 0; row < messageCount; row++) {
           events.push({
             type: "message",
             id: `${sessionId}-${row}`,
@@ -767,7 +895,9 @@ async function runWorker() {
                     (values["history-format"] === "markdown" && row % 2
                       ? "## Synthetic result\n\n**Measured behavior** with `inline code`.\n\n- Preserve the transcript.\n- Keep the composer ready.\n\n| Check | Result |\n| --- | --- |\n| Rendering | Ready |\n\n"
                       : "") +
-                    `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`,
+                    (messageCount === 1
+                      ? "Please review the deployment checklist: confirm staging is healthy, check the migration plan, and keep the rollback command nearby before starting the production rollout."
+                      : `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`),
                 },
               ],
             },
@@ -783,12 +913,8 @@ async function runWorker() {
     { agentId: "main" },
   );
   await closeOpenClawAgentDatabasesAsync();
-  const [{ startGatewayServer }, { controlUiSessionPath, controlUiSessionUrl }] = await Promise.all(
-    [
-      import("../src/gateway/server.js"),
-      import("../ui/src/test-helpers/control-ui-e2e-session-urls.ts"),
-    ],
-  );
+  const { controlUiSessionPath, controlUiSessionUrl } =
+    await import("../ui/src/test-helpers/control-ui-e2e-session-urls.ts");
   const { ensureCanonicalGatewayOwnerProfile, setCanonicalUserProfileAvatar } =
     await import("../src/state/user-profile-writes.js");
   const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic benchmark operator", {
@@ -814,10 +940,14 @@ async function runWorker() {
   rpcChannel.subscribe(observeGateway);
   stageChannel.subscribe(observeGateway);
   process.chdir(path.join(stateRoot, "workspace"));
-  const gateway = await startGatewayServer(gatewayPort, {
-    bind: "loopback",
-    sidecarStartup: "defer",
-  });
+  const gateway = values["built-gateway"]
+    ? await startBuiltGateway(gatewayPort)
+    : await (
+        await import("../src/gateway/server.js")
+      ).startGatewayServer(gatewayPort, {
+        bind: "loopback",
+        sidecarStartup: "defer",
+      });
   try {
     await gateway.startupSettled;
     const readyDeadline = performance.now() + 60_000;
@@ -950,7 +1080,7 @@ async function runWorker() {
             await page.setViewportSize({ width: 1440, height: 1000 });
           }
           await page.addInitScript({
-            content: `const __name = (fn) => fn; (${installReadiness.toString()})(${values["history-format"] === "markdown"});`,
+            content: `const __name = (fn) => fn; (${installReadiness.toString()})(${values["history-format"] === "markdown"}, ${messageCount}, ${JSON.stringify(sessionKeys[0])}, ${values.timeline});`,
           });
           if (values.timeline) {
             await page.addInitScript(() => {
@@ -959,6 +1089,8 @@ async function runWorker() {
               Reflect.set(window, "__wireJsonParses", samples);
               JSON.parse = (text, reviver) => {
                 const startedAtMs = performance.now();
+                const driverMonotonicMinusPerformanceMs =
+                  Number(process.hrtime.bigint()) / 1e6 - performance.now();
                 const result = parse(text, reviver);
                 const finishedAtMs = performance.now();
                 if (typeof text === "string" && text.includes('"initialHistory"')) {
@@ -978,6 +1110,7 @@ async function runWorker() {
           }
           const cdp = await context.newCDPSession(page);
           await cdp.send("Network.enable");
+          await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
           type HttpRecord = {
             id: string;
             url: string;
@@ -1005,6 +1138,7 @@ async function runWorker() {
             digest: string;
             shape?: unknown;
           };
+          let browserWallOffsetMs: number | undefined;
           const requests = new Map<string, HttpRecord>();
           const decoded: Decoded[] = [];
           const methods = new Map<string, string>();
@@ -1085,7 +1219,9 @@ async function runWorker() {
             });
           });
           page.on("pageerror", (error) => errors.push(error.message));
-          cdp.on("Network.requestWillBeSent", (event) =>
+          cdp.on("Network.requestWillBeSent", (event) => {
+            if (event.type === "Document")
+              browserWallOffsetMs = event.wallTime * 1000 - event.timestamp * 1000;
             requests.set(event.requestId, {
               id: event.requestId,
               url: event.request.url,
@@ -1093,8 +1229,8 @@ async function runWorker() {
               startedAtMs: performance.now(),
               browserStartedAtMs: event.timestamp * 1000,
               bytes: 0,
-            }),
-          );
+            });
+          });
           cdp.on("Network.responseReceived", (event) => {
             const request = requests.get(event.requestId);
             if (request) {
@@ -1266,19 +1402,25 @@ async function runWorker() {
             const performanceSession = await context.newCDPSession(page);
             await performanceSession.send("Performance.enable", { timeDomain: "threadTicks" });
             const traceEvents: unknown[] = [];
-            const trace = values.timeline && (name === "session-switch" || name === "reconnect");
+            const trace = values.timeline;
             if (trace) {
+              await performanceSession.send("Profiler.enable");
+              await performanceSession.send("Profiler.setSamplingInterval", { interval: 1000 });
+              await performanceSession.send("Profiler.start");
               performanceSession.on("Tracing.dataCollected", ({ value }) =>
                 traceEvents.push(...value),
               );
               await performanceSession.send("Tracing.start", {
-                categories: "devtools.timeline,v8,blink.user_timing",
+                categories:
+                  "toplevel,loading,blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,v8,disabled-by-default-v8.compile",
                 transferMode: "ReportEvents",
               });
             }
             try {
               const gatewayCpuBefore = process.cpuUsage();
               const startedAtMs = performance.now();
+              const driverMonotonicMinusPerformanceMs =
+                Number(process.hrtime.bigint()) / 1e6 - performance.now();
               const decodedStart = decoded.length;
               const result = await action();
               if (result && result.status() >= 400) {
@@ -1346,6 +1488,11 @@ async function runWorker() {
               const settledCpu = (await performanceSession.send("Performance.getMetrics")).metrics;
               const settledElapsedMs = performance.now() - startedAtMs;
               if (trace) {
+                const { profile } = await performanceSession.send("Profiler.stop");
+                await writeFile(
+                  path.join(sampleOutput, `${name}.cpuprofile`),
+                  JSON.stringify(profile),
+                );
                 const completed = new Promise<void>((resolve) => {
                   performanceSession.once("Tracing.tracingComplete", () => resolve());
                 });
@@ -1418,7 +1565,12 @@ async function runWorker() {
                 const sessionNumber = name === "session-switch" ? 2 : 1;
                 await page
                   .locator(".chat-pane-cache__pane--active .chat-virtual-row")
-                  .filter({ hasText: `Synthetic session ${sessionNumber}, message 120.` })
+                  .filter({
+                    hasText:
+                      messageCount === 1
+                        ? "Please review the deployment checklist:"
+                        : `Synthetic session ${sessionNumber}, message ${messageCount}.`,
+                  })
                   .first()
                   .waitFor({ state: "visible" });
               }
@@ -1480,6 +1632,20 @@ async function runWorker() {
                 name,
                 ...details,
                 readiness,
+                ...(trace
+                  ? {
+                      clock: {
+                        driverStartedAtMs: startedAtMs,
+                        driverTimeOriginMs: performance.timeOrigin,
+                        driverMonotonicMinusPerformanceMs,
+                        browserWallOffsetMs,
+                        actionBrowserStartMs,
+                        readyBrowserTimestampMs,
+                        transcriptVisibleBrowserTimestampMs,
+                        samplingIntervalUs: 1000,
+                      },
+                    }
+                  : {}),
                 driverElapsedMs: driverReadyAtMs - startedAtMs,
                 hostLoad: loadavg(),
                 httpSettled,
@@ -1601,8 +1767,10 @@ async function runWorker() {
                   wsAllMessages: frames.filter((frame) => frame.opcode === 1 || frame.opcode === 2)
                     .length,
                 },
-                gatewayCpuMs: { user: gatewayCpu.user / 1000, system: gatewayCpu.system / 1000 },
-                gatewayRssBytes,
+                gatewayCpuMs: values["built-gateway"]
+                  ? null
+                  : { user: gatewayCpu.user / 1000, system: gatewayCpu.system / 1000 },
+                gatewayRssBytes: values["built-gateway"] ? null : gatewayRssBytes,
                 cpuMs: cpuMetrics(cpuAfter),
                 settledCpuMs: cpuMetrics(settledCpu),
                 settledElapsedMs,
@@ -1615,6 +1783,41 @@ async function runWorker() {
               await performanceSession.detach();
             }
           }
+          const saveSample = async () => {
+            await writeFile(
+              path.join(sampleOutput, "sample.json"),
+              JSON.stringify(
+                {
+                  format: "control-ui-real-wire-v1",
+                  profile: values.profile,
+                  networkProfile,
+                  proxyNagle: values["proxy-nagle"],
+                  timeline: values.timeline,
+                  cpuThrottle,
+                  builtGateway: values["built-gateway"],
+                  browserVersion: browser?.version(),
+                  extendedFlows: values["extended-flows"],
+                  reconnectTrigger: values["reconnect-trigger"],
+                  revision,
+                  dirty,
+                  bundle,
+                  fixture: {
+                    sessions: 2,
+                    messagesEach: messageCount,
+                    auth: values.auth,
+                    historyFormat: values["history-format"],
+                  },
+                  measurement:
+                    "Real Gateway. Synthetic offline-owned state. TCP proxy measures RFC6455 headers/payloads before delivery. HTTP bytes and wire-request counts are page-observed lower bounds: encodedDataLength includes response headers, but underlying service-worker fetches are not captured. Service-worker delivery is recorded separately and does not itself prove a cache hit. Network profile describes shared bandwidth per direction and one-way application-stream latency; no simulated packet loss/congestion or TCP handshake latency. Readiness is first animation frame with visible enabled selectors; reconnect additionally requires a fresh handshake and roster. Reconnect timing starts at link restoration, excluding the separately reported outage. Board is the session Dashboard face with an empty Board; Settings is Appearance. Screenshots are outside the timed interval.",
+                  samples,
+                  negotiations,
+                  errors,
+                },
+                null,
+                2,
+              ),
+            );
+          };
           try {
             const { buildControlUiSessionEntryUrl } =
               await import("../src/gateway/control-ui-session-entry-path.js");
@@ -1625,6 +1828,10 @@ async function runWorker() {
             await capture("cold-chat", () =>
               page.goto(entryUrl, { waitUntil: "domcontentloaded" }),
             );
+            if (values["cold-only"]) {
+              await saveSample();
+              continue;
+            }
             // Persistence is deferred beyond paint; token auth also needs its real boot receipt.
             // Loaded hosts can delay the boot receipt behind catalog reads; setup is unmeasured.
             const snapshotDeadline = Date.now() + 60_000;
@@ -1918,36 +2125,7 @@ async function runWorker() {
                 await reconnectObserver.dispose();
               }
             }
-            await writeFile(
-              path.join(sampleOutput, "sample.json"),
-              JSON.stringify(
-                {
-                  format: "control-ui-real-wire-v1",
-                  profile: values.profile,
-                  networkProfile,
-                  proxyNagle: values["proxy-nagle"],
-                  timeline: values.timeline,
-                  extendedFlows: values["extended-flows"],
-                  reconnectTrigger: values["reconnect-trigger"],
-                  revision,
-                  dirty,
-                  bundle,
-                  fixture: {
-                    sessions: 2,
-                    messagesEach: 120,
-                    auth: values.auth,
-                    historyFormat: values["history-format"],
-                  },
-                  measurement:
-                    "Real Gateway. Synthetic offline-owned state. TCP proxy measures RFC6455 headers/payloads before delivery. HTTP bytes and wire-request counts are page-observed lower bounds: encodedDataLength includes response headers, but underlying service-worker fetches are not captured. Service-worker delivery is recorded separately and does not itself prove a cache hit. Network profile describes shared bandwidth per direction and one-way application-stream latency; no simulated packet loss/congestion or TCP handshake latency. Readiness is first animation frame with visible enabled selectors; reconnect additionally requires a fresh handshake and roster. Reconnect timing starts at link restoration, excluding the separately reported outage. Board is the session Dashboard face with an empty Board; Settings is Appearance. Screenshots are outside the timed interval.",
-                  samples,
-                  negotiations,
-                  errors,
-                },
-                null,
-                2,
-              ),
-            );
+            await saveSample();
           } catch (error) {
             await page.screenshot({ path: path.join(sampleOutput, "failure.png") }).catch(() => {});
             await writeFile(
@@ -2045,6 +2223,7 @@ if (values.worker) {
   }
   const persistentComparison = Boolean(
     otherSource &&
+    !values["serial-gateways"] &&
     !values.port &&
     (otherSource !== ownSource || (await realpath(otherBundle)) === (await realpath(bundle))),
   );
@@ -2115,11 +2294,20 @@ if (values.worker) {
       values.auth,
       "--history-format",
       values["history-format"],
+      "--messages",
+      values.messages,
+      "--cpu-throttle",
+      values["cpu-throttle"],
+      "--settle-ms",
+      values["settle-ms"],
+      "--session-key",
+      values["session-key"],
       "--reconnect-trigger",
       values["reconnect-trigger"],
       "--output",
       workerOutput,
     ];
+    if (values["built-gateway"]) args.push("--built-gateway");
     if (values.port) {
       args.push("--port", values.port);
     }
@@ -2135,6 +2323,7 @@ if (values.worker) {
     if (values.timeline) {
       args.push("--timeline");
     }
+    if (values["cold-only"]) args.push("--cold-only");
     if (values["proxy-nagle"]) {
       args.push("--proxy-nagle");
     }
@@ -2317,7 +2506,7 @@ if (values.worker) {
         source,
         directory,
         path.join(output, `${String(pairOffset + 1).padStart(2, "0")}-${label}`),
-        workerPairs,
+        workerPairs + (values["backend-repeat"] ? 1 : 0),
         false,
         pairOffset === 0,
       );
@@ -2325,6 +2514,14 @@ if (values.worker) {
         await worker.wait();
         for (let pair = 0; pair < workerPairs; pair++) {
           await recordSample(worker.workerOutput, label, pair + 1, pairOffset + pair + 1);
+        }
+        if (values["backend-repeat"]) {
+          await recordSample(
+            worker.workerOutput,
+            `${label}-backend-warm`,
+            workerPairs + 1,
+            pairOffset + 1,
+          );
         }
       } finally {
         await worker.close();
