@@ -1041,15 +1041,19 @@ extension OpenClawChatViewModel {
             for: context.session,
             preBootstrapBranchState: preBootstrapBranchState)
 
-        await self.syncActiveSessionSubscription(startingWith: context.session.key)
+        let request = context.historyRequest
+        let openingPage = await self.syncActiveSessionSubscription(
+            startingWith: context.session.key,
+            requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
         let history = await self.refreshHistoryOnOpen(
-            request: context.historyRequest,
-            preservingHeldHistory: context.preservingHeldHistory)
+            request: request,
+            preservingHeldHistory: context.preservingHeldHistory,
+            openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let error = history.error { self.reportChatLoadFailure(error) }
