@@ -185,7 +185,7 @@ describe("MemoryDB agent isolation", () => {
       }
       const foreign = await db.store("beta", entry("private beta memory"));
       const rows = own
-        .map(({ id, text, createdAt }) => ({ id, text, createdAt }))
+        .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category }))
         .toSorted((a, b) => a.id.localeCompare(b.id));
       const cursor = rows[3]!.id;
       await expect(readMemoryImportPage({ ...source, idFilter: rows[4]!.id })).resolves.toEqual({

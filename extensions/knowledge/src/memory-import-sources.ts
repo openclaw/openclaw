@@ -185,7 +185,7 @@ export async function listLanceDbImportSources(
   signal?: AbortSignal,
   idFilter?: string,
 ): Promise<{
-  files: CheckedMemorySource[];
+  files: Required<CheckedMemorySource>[];
   nextCursor?: string;
   lanceDbStatus?: LanceDbImportStatus;
 }> {
@@ -200,12 +200,13 @@ export async function listLanceDbImportSources(
     }
     if (Check(LanceDbImportPage, page)) {
       return {
-        files: page.entries.map(({ id, text, createdAt }) => ({
+        files: page.entries.map(({ id, text, createdAt, category }) => ({
           path: `lancedb:${id}`,
           text,
           createdAt,
+          category,
           sha256: createHash("sha256")
-            .update(JSON.stringify([text, createdAt]))
+            .update(JSON.stringify([text, createdAt, category]))
             .digest("hex"),
         })),
         ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
@@ -230,6 +231,7 @@ export async function verifyMemoryImportSource(
     throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
   }
   let hash: string | undefined;
+  let row: Required<CheckedMemorySource> | undefined;
   if (file.path.startsWith("lancedb:")) {
     const page = await listLanceDbImportSources(
       tool,
@@ -237,7 +239,7 @@ export async function verifyMemoryImportSource(
       signal,
       file.path.slice("lancedb:".length),
     );
-    const row = page.files.find((entry) => entry.path === file.path);
+    row = page.files.find((entry) => entry.path === file.path);
     if (!row || (excerpt !== undefined && !row.text?.includes(excerpt))) {
       throw new Error(
         "The LanceDB row is unavailable or its text does not contain the excerpt. Check the row again.",
@@ -267,4 +269,5 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
+  return row;
 }

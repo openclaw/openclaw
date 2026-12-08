@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
@@ -43,20 +43,26 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   // Exercise the factories the host calls, not just the names in the manifest. Even
   // the old UI's exact run-ID format cannot select a Scribe on its own.
   const sessionKey = "agent:main:dock:scribe";
-  const listed = (scope?: unknown) =>
-    [...factories.values()]
-      .flatMap(
-        (factory) =>
-          factory({
-            sessionKey,
-            runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
-            toolBindings: scope ? { knowledge_scribe: scope } : undefined,
-          }) ?? [],
-      )
-      .map((tool) => tool.name);
+  const toolsFor = (scope?: unknown) =>
+    [...factories.values()].flatMap(
+      (factory) =>
+        factory({
+          sessionKey,
+          runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
+          toolBindings: scope ? { knowledge_scribe: scope } : undefined,
+        }) ?? [],
+    );
+  const listed = (scope?: unknown) => toolsFor(scope).map((tool) => tool.name);
   const names = listed();
   const conversationTools = ["knowledge_finish_conversation", "knowledge_plan_conversations"];
   const memoryTool = "knowledge_memory_import_progress";
+  const bare = { operation: "complete", file: { path: "MEMORY.md", sha256: "a".repeat(64) } };
+  const params = (scope: unknown) =>
+    toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
+  const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
+  expect(Check(selected, bare)).toBe(false);
+  expect(Check(selected, { ...bare, file: { ...bare.file, path: "DREAMS.md" } })).toBe(true);
+  expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
   for (const tool of conversationTools) {
     expect(names).not.toContain(tool);
@@ -461,6 +467,31 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+});
+
+it("keeps a saved decision’s original date and category alongside its explicit event date", async () => {
+  const f = await memoryFixture(tempDirs);
+  const text = "The committee chose Orchard on March 2.";
+  const row = { id: randomUUID(), text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
+  Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
+  f.tool.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+    knowledge_memory_import_lancedb: () => ({ entries: [row] }),
+  };
+  await f.service.memory_import_progress(
+    {
+      operation: "save",
+      file: { path: `lancedb:${row.id}` },
+      result: { excerpt: text, items: [{ kind: "fact", text, occurred_at: "2022-03-02" }] },
+    },
+    f.tool,
+  );
+  const dir = path.join(f.root, "private", "claims");
+  const [claim] = await readdir(dir);
+  const saved = await readFile(path.join(dir, claim!), "utf8");
+  expect(saved).toContain(`lancedb:${row.id} (decision, saved 2023-01-01T00:00:00.000Z)`);
+  expect(saved).toContain("claim_kind: decision");
+  expect(saved).toMatch(/occurred_at: ["']?2022-03-02/);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

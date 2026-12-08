@@ -123,15 +123,15 @@ completed path with the same hash is already covered. Leave all originals intact
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending workspace file with `read`. For **Saved memories**, also
    call `knowledge_memory_import_progress` with `operation: "lancedb"`. A
-   pending row already contains the current agent’s source text. A daily note’s
-   date or a row’s creation time dates its facts unless the text says otherwise.
+   pending row contains the current agent’s source text and category. Keep any
+   event date stated in the text. Otherwise use the daily note’s date or let
+   the importer date the claim from the row’s creation time.
    Never open the database with file or shell tools.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
    the excerpt. Give each supported decision, preference, fact, commitment or
-   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
-   citation, then records completion. For a large source, use `operation: "save"`
+   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.

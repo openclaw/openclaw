@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import type { CheckedMemorySource } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
@@ -410,22 +411,25 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
-            if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
-              }
-              await verifyMemoryImportSource(
-                tool,
-                finishing.file,
-                learning?.excerpt,
-                context.signal,
+            if (
+              finishing &&
+              decision &&
+              (!hasMemorySourceSelection(selection) ||
+                (learning && finishing.file.path === "DREAMS.md"))
+            ) {
+              throw new Error(
+                "Use the existing file-only or Dreaming diary workflow for this source.",
               );
             }
+            const row =
+              finishing && decision
+                ? await verifyMemoryImportSource(
+                    tool,
+                    finishing.file,
+                    learning?.excerpt,
+                    context.signal,
+                  )
+                : undefined;
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
@@ -452,10 +456,25 @@ export function createKnowledgeService(
                 let counts;
                 if (learning) {
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
+                    canonical(["memory-import", sourceKey, row?.sha256 ?? sha256, learning]),
                   );
+                  let { items } = learning;
+                  let attribution = path;
+                  if (row) {
+                    const createdAt = new Date(row.createdAt).toISOString();
+                    const { category } = row;
+                    attribution = `${path} (${category}, saved ${createdAt})`;
+                    items = items.map((item) => ({
+                      ...item,
+                      kind:
+                        category === "fact" || category === "preference" || category === "decision"
+                          ? category
+                          : item.kind,
+                      occurred_at: item.occurred_at ?? createdAt,
+                    }));
+                  }
                   const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
+                    value: { ...learning, items, attribution, requestId },
                   });
                   if (
                     saved.items.length !== learning.items.length ||
@@ -478,7 +497,7 @@ export function createKnowledgeService(
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
-              const files = page?.files ?? [];
+              const files: CheckedMemorySource[] = page?.files ?? [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);

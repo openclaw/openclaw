@@ -29,40 +29,58 @@ export const LanceDbImportPage = Type.Object({
       id: cursor,
       text: Type.String(),
       createdAt: Type.Number(),
+      category: Type.String(),
     }),
   ),
   nextCursor: Type.Optional(cursor),
 });
 
-export const MemoryImportProgressInput = Type.Union([
-  Type.Object(
-    {
-      operation: Type.Literal("check"),
-      files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
-      cursor: Type.Optional(Type.String()),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { operation: Type.Literal("lancedb"), cursor: Type.Optional(cursor) },
-    { additionalProperties: false },
-  ),
+const check = Type.Object(
+  {
+    operation: Type.Literal("check"),
+    files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
+    cursor: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+const lanceDb = Type.Object(
+  { operation: Type.Literal("lancedb"), cursor: Type.Optional(cursor) },
+  { additionalProperties: false },
+);
+const complete = Type.Object(
+  {
+    operation: Type.Literal("complete"),
+    file: Type.Object({ path: source, sha256: hash }, { additionalProperties: false }),
+    result: Type.Optional(Type.Union([learning, reviewed])),
+  },
+  { additionalProperties: false },
+);
+const save = Type.Object(
+  {
+    operation: Type.Literal("save"),
+    file: Type.Object(
+      { path: source, sha256: Type.Optional(hash) },
+      { additionalProperties: false },
+    ),
+    result: learning,
+  },
+  { additionalProperties: false },
+);
+
+export const MemoryImportProgressInput = Type.Union([check, lanceDb, complete, save]);
+export const SelectedMemoryImportProgressInput = Type.Union([
+  check,
+  lanceDb,
+  Type.Required(complete),
+  save,
+  // Dreaming publishes its inferences before checkpointing the diary.
   Type.Object(
     {
       operation: Type.Literal("complete"),
-      file: Type.Object({ path: source, sha256: hash }, { additionalProperties: false }),
-      result: Type.Optional(Type.Union([learning, reviewed])),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      operation: Type.Literal("save"),
       file: Type.Object(
-        { path: source, sha256: Type.Optional(hash) },
+        { path: Type.Literal("DREAMS.md"), sha256: hash },
         { additionalProperties: false },
       ),
-      result: learning,
     },
     { additionalProperties: false },
   ),
@@ -73,6 +91,7 @@ const checkedSource = Type.Object(
     sha256: Type.Optional(hash),
     text: Type.Optional(Type.String()),
     createdAt: Type.Optional(Type.Number()),
+    category: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );

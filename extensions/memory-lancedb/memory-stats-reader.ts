@@ -25,14 +25,14 @@ async function readPage(
         ? predicate
         : `(${predicate}) AND id ${idFilter !== undefined ? "=" : ">"} ${quoteLanceSqlString(boundaryId)}`,
     )
-    .select(["id", "text", "createdAt"])
+    .select(["id", "text", "createdAt", "category"])
     .orderBy({ columnName: "id", ascending: true })
     .limit(importPageSize + 1)
     .toArray();
   return {
     entries: rows
       .slice(0, importPageSize)
-      .map(({ id, text, createdAt }) => ({ id, text, createdAt })),
+      .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category })),
     hasMore: rows.length > importPageSize,
   };
 }

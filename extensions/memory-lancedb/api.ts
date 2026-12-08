@@ -32,13 +32,19 @@ export async function readMemoryImportPage(params: {
   const entries = [];
   let lastId: string | undefined;
   for (const entry of page.entries) {
-    const { id, text, createdAt } = asOptionalRecord(entry) ?? {};
-    if (typeof id !== "string" || typeof text !== "string" || typeof createdAt !== "number") {
-      throw new Error("A LanceDB memory is missing its ID, text, or creation date.");
+    const { id, text, createdAt, category } = asOptionalRecord(entry) ?? {};
+    if (
+      typeof id !== "string" ||
+      typeof text !== "string" ||
+      typeof createdAt !== "number" ||
+      !Number.isFinite(new Date(createdAt).getTime()) ||
+      typeof category !== "string"
+    ) {
+      throw new Error("A LanceDB memory is missing a valid ID, text, creation date, or category.");
     }
     lastId = id;
     if (isRecallableMemoryText(text)) {
-      entries.push({ id, text, createdAt });
+      entries.push({ id, text, createdAt, category });
     }
   }
   return { entries, ...(page.hasMore ? { nextCursor: lastId } : {}) };

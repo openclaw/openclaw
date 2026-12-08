@@ -2,6 +2,7 @@ import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { contract } from "./contract.js";
+import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
@@ -78,6 +79,12 @@ const entry = definePluginEntry({
             // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
+              if (
+                tool.name === "knowledge_memory_import_progress" &&
+                hasMemorySourceSelection(scribe)
+              ) {
+                tool.parameters = SelectedMemoryImportProgressInput;
+              }
             }
           }
           return registered;

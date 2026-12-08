@@ -95,6 +95,11 @@ which can be started again.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
+  Knowledge cites each row with its ID, original category and creation time.
+  Facts, preferences and decisions keep their claim kinds. For entity and other
+  rows, the Scribe chooses a claim kind from the text. An explicit event date
+  takes precedence over the row’s creation time. Importance scores and
+  embedding vectors stay in LanceDB.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects
