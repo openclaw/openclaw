@@ -1203,7 +1203,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   function dmHistoryFixture(
     config: ResolvedSlackAccount["config"],
-    messages: Array<Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id">>,
+    messages: Array<
+      Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id" | "attachments">
+    >,
   ) {
     const { storePath } = storeFixture.makeTmpStorePath();
     const history = vi.fn().mockResolvedValue({ messages });
@@ -1264,6 +1266,38 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared?.ctxPayload.Body).toContain(body);
     },
   );
+
+  it("keeps forwarded quotes with or without a note in fresh DM history", async () => {
+    const { ctx, account } = dmHistoryFixture({ dmHistoryLimit: 2 }, [
+      {
+        user: "U1",
+        ts: "299.000",
+        text: "Here is the shipment update.",
+        attachments: [
+          { is_share: true, text: "Tracking identifier CITRUS-413." },
+          { is_msg_unfurl: true, text: "Unrelated link preview" },
+        ],
+      },
+      {
+        user: "U1",
+        ts: "298.000",
+        text: "",
+        attachments: [{ is_share: true, text: "Packing identifier COBALT-626." }],
+      },
+    ]);
+    const prepared = await prepareInbound(
+      ctx,
+      { text: "Which identifiers?", ts: "300.000" },
+      account,
+    );
+
+    expect(prepared?.ctxPayload.InboundHistory?.map(({ body }) => body)).toEqual([
+      "Packing identifier COBALT-626.",
+      "Here is the shipment update.\nTracking identifier CITRUS-413.",
+    ]);
+    expect(prepared?.ctxPayload.Body).toContain("Tracking identifier CITRUS-413.");
+    expect(prepared?.ctxPayload.Body).not.toContain("Unrelated link preview");
+  });
 
   it("keeps earlier DM history outside a batched request", async () => {
     const messages = [

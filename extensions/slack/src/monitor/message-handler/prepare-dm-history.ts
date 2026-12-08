@@ -8,6 +8,7 @@ import type { ResolvedSlackAccount } from "../../accounts.js";
 import { resolveSlackMessageText } from "../block-text.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
+import { resolveSlackForwardedAttachmentText } from "../thread.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 type SlackDmHistoryEntry = {
@@ -57,7 +58,9 @@ export async function resolveSlackDmHistoryContext(params: {
         if (params.currentMessageTs && message.ts === params.currentMessageTs) {
           return [];
         }
-        const body = resolveSlackMessageText(message);
+        const body = resolveSlackMessageText(message, {
+          forwardedText: resolveSlackForwardedAttachmentText(message.attachments),
+        });
         return body ? [{ message, body }] : [];
       })
       .slice(0, maxMessages)
