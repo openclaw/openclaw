@@ -36,7 +36,6 @@ def cli_json(cli, arguments):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise GatewayError("Gateway did not respond. Open diagnostics to check the connection.") from error
     if result.returncode:
-        # CLI stderr may include connection details; keep it in the diagnostics terminal.
         raise GatewayError("Gateway request failed. Update the CLI and check its connection in diagnostics.")
     try:
         value = json.loads(result.stdout)
@@ -68,7 +67,6 @@ def session(row):
     if status not in ("queued", "running", "done", "failed", "killed", "timeout"):
         status = "idle"
     agent_id = text(row.get("agentId"), 128)
-    # Older supported rows encode the owner in the canonical agent session key.
     if not agent_id and row["key"].startswith("agent:"):
         agent_id = row["key"].split(":", 2)[1]
     digest = row.get("observerDigest") or {}
@@ -154,7 +152,6 @@ def send(request, dispatch):
                     "requestId": request_id, "error": "Acceptance was not confirmed. Check the session before sending again."}
         return {"ok": True, "sessionKey": key, "runId": reply["runId"], "requestId": request_id}
     except (GatewayError, ValueError, TypeError, KeyError, AttributeError) as error:
-        # A timeout can follow an accepted write. Never retry or switch targets.
         return {"ok": False, "uncertain": True, "sessionKey": key, "requestId": request_id,
                 "error": (str(error) if isinstance(error, GatewayError) else "The response was not recognized.") + " Acceptance is unknown; check the session before sending again."}
 
@@ -191,7 +188,6 @@ class Desktop:
                 self.Gio.DBusCallFlags.NONE, 65000, None).unpack()
             return json.loads(reply[0]) if reply else None
         except self.GLib.Error as error:
-            # Remote errors can contain Gateway URLs or provider diagnostics.
             raise GatewayError("Desktop request failed. Open the app to check its connection.") from error
 
 
@@ -265,7 +261,6 @@ class Worker:
         return state
 
     def dispatch(self, state, method, params):
-        # Fence once more immediately before writes; never retry over another transport.
         current = self.probe()
         if current["routeId"] != state["routeId"] or current["yield"]:
             raise GatewayError("Gateway changed. Check the session before sending again.")
