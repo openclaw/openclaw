@@ -139,7 +139,7 @@ Update and restart health checks can also reuse the local CLI's existing paired 
   Additional headers that must be present for the request to be trusted.
 </ParamField>
 <ParamField path="gateway.auth.trustedProxy.allowUsers" type="string[]">
-  Allowlist of user identities. Empty means allow all authenticated users.
+  Allowlist of user identities. Email-shaped identities (containing `@`) match case-insensitively; non-email identities match exactly. Empty means allow all authenticated users.
 </ParamField>
 <ParamField path="gateway.auth.trustedProxy.allowLoopback" type="boolean" default="false">
   Opt-in support for same-host loopback reverse proxies.
@@ -661,9 +661,10 @@ The identity-aware proxy must reject every other user **before forwarding any HT
 request or WebSocket upgrade**. Bind that policy to a verified immutable identity,
 such as an issuer-qualified OIDC subject, and overwrite `userHeader` with that
 identity. Set `allowUsers` to the same single value as a second check. Gateway
-`allowUsers` compares the trimmed header value exactly; it does not verify a JWT,
-resolve an account ID, or make an email address immutable. `requiredHeaders` only
-checks that headers are present and non-blank.
+`allowUsers` compares the trimmed header value case-insensitively for email-shaped
+identities (containing `@`) and exactly for non-email identities. It does not verify
+a JWT, resolve an account ID, or make an email address immutable. `requiredHeaders`
+only checks that headers are present and non-blank.
 
 Keep the Gateway reachable only from that proxy. Do not rely on `allowUsers` alone
 to revoke access: valid paired-device or bootstrap credentials have their own
