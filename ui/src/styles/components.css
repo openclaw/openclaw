@@ -439,16 +439,9 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   text-decoration: underline;
 }
 
-.report-issue-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .card {
   border: 1px solid var(--border);
   background: var(--card);
-  border-radius: var(--radius-lg);
   padding: 18px;
   animation: rise 0.25s var(--ease-out) backwards;
   transition:
@@ -775,8 +768,25 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
 }
 
 .app-toast-lane--top-right {
-  right: calc(20px + var(--safe-area-right));
-  width: min(360px, calc(100vw - 24px));
+  --app-toast-right: calc(20px + var(--safe-area-right));
+  --app-toast-width: min(360px, calc(100vw - 24px));
+  width: var(--app-toast-width);
+  right: var(--app-toast-right);
+
+  @supports (right: anchor(--openclaw-chat-details left, 0px)) {
+    /* Clear Details without moving over navigation. With no anchor, keep the right gutter. */
+    right: clamp(
+      var(--app-toast-right),
+      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+    );
+  }
+}
+
+/* The host follows the open drawer. Keep arrivals away from its header. */
+.nav-drawer > openclaw-toast-host .app-toast-lane--top-right {
+  top: auto;
+  bottom: calc(var(--shell-safe-area-bottom) + 20px);
 }
 
 /* An action stays beside the text only while the title and description fit one line
@@ -943,10 +953,18 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     }
   }
 
+  /* Move the shared column without covering the drawer rail. */
+  .nav-drawer > openclaw-toast-host .app-toast-lanes {
+    top: auto;
+    bottom: calc(var(--shell-safe-area-bottom) + 20px);
+    left: calc(var(--safe-area-left) + var(--shell-nav-rail-width, 0px) + 8px);
+  }
+
   .app-toast-lane,
   openclaw-toast-host[data-toast-placement] .app-toast-lane {
     position: relative;
     top: auto;
+    bottom: auto;
     left: auto;
     right: auto;
     width: auto;
@@ -1202,8 +1220,7 @@ select.settings-select:not([multiple]) {
         margin: 0;
         padding: 0;
         background: var(--text-tertiary);
-        mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-          center / contain no-repeat;
+        mask: var(--select-chevron-mask);
         transition: none;
       }
 
@@ -1279,20 +1296,18 @@ select.settings-select:not([multiple]) {
       & option:disabled {
         opacity: 0.5;
       }
-    }
 
-    @starting-style {
-      .field select:not([multiple], [size]):open::picker(select),
-      select.settings-select:not([multiple], [size]):open::picker(select) {
-        opacity: 0;
-        scale: 0.95;
+      @starting-style {
+        &:open::picker(select) {
+          opacity: 0;
+          scale: 0.95;
+        }
       }
-    }
 
-    @media (prefers-reduced-motion: reduce) {
-      .field select:not([multiple], [size])::picker(select),
-      select.settings-select:not([multiple], [size])::picker(select) {
-        transition: none;
+      @media (prefers-reduced-motion: reduce) {
+        &::picker(select) {
+          transition: none;
+        }
       }
     }
   }
@@ -1911,7 +1926,6 @@ openclaw-tooltip:last-child > .refresh-button,
   margin-block: 1em;
   overflow: hidden;
   border: 1px solid var(--inline-code-border, var(--border-strong));
-  border-radius: var(--radius-md);
   background: var(--inline-code-bg, var(--bg-muted));
 }
 
@@ -2527,16 +2541,6 @@ select.data-table-pagination__size {
   width: auto;
 }
 
-.shell--chat .chat {
-  flex: 1;
-}
-
-/* Reading indicator bubble sizing; dot styles live in chat/tool-cards.css. */
-.chat-bubble.chat-reading-indicator {
-  width: fit-content;
-  padding: 10px 16px;
-}
-
 .exec-approval-card {
   --exec-approval-accent: var(--border);
 
@@ -2546,7 +2550,6 @@ select.data-table-pagination__size {
   flex-direction: column;
   background: color-mix(in srgb, var(--exec-approval-accent) 5%, var(--card));
   border: 1px solid color-mix(in srgb, var(--exec-approval-accent) 45%, var(--border));
-  border-radius: var(--radius-lg);
   padding: var(--overlay-modal-padding);
   animation: scale-in 0.2s var(--ease-out);
 }
@@ -2748,6 +2751,7 @@ select.data-table-pagination__size {
   flex: 0 1 auto;
 }
 
+.text-ellipsis,
 .agent-select__label,
 .agent-select__option-label {
   min-width: 0;
@@ -3019,9 +3023,7 @@ select.data-table-pagination__size {
   line-height: 1;
 }
 
-/* A phone has no keys to teach; the switch takes the whole dock. */
 @media (max-width: 560px) {
-  /* 4px on every side of the taller tabs keeps them even in the shorter dock. */
   .cmd-palette__dock {
     padding-inline: 4px;
   }
@@ -3030,13 +3032,7 @@ select.data-table-pagination__size {
     display: none;
   }
 
-  .cmd-palette__mode-tabs {
-    display: flex;
-    flex: 1;
-  }
-
   .cmd-palette__mode {
-    flex: 1;
     height: 40px;
     border-radius: calc(12px * var(--openclaw-corner-radius-scale));
   }
@@ -3820,6 +3816,12 @@ select.data-table-pagination__size {
 
 .provider-brand-icon[data-provider-icon="gemini"] {
   color: var(--brand-google);
+}
+
+/* Full-color mark: render as an image, not the currentColor mask of monochrome icons. */
+.provider-brand-icon[data-provider-icon="llmman"] {
+  background: var(--provider-icon-url) center / contain no-repeat;
+  mask: none;
 }
 
 .provider-brand-icon[data-provider-icon="llamacpp"],

@@ -4,10 +4,12 @@ import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { ExitError } from "../runtime.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
   explainMachineFailure,
+  measureStateUpgradeStep,
   upgradeStateDirectory,
   type StateUpgradeResult,
 } from "./state-upgrade.js";
@@ -22,9 +24,12 @@ const log = createSubsystemLogger("state/upgrade");
 export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
+  deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
 ): Promise<StateUpgradeResult | undefined> {
   try {
-    await replayInterruptedStateUpgrade(env, resolveStateDir(env), log);
+    await measureStateUpgradeStep("replay", () =>
+      replayInterruptedStateUpgrade(env, resolveStateDir(env), log),
+    );
   } catch (error) {
     throw explainMachineFailure(error, resolveStateDir(env));
   }
@@ -44,23 +49,30 @@ export async function upgradeStateOnGatewayStart(
   try {
     // Existing offline custody checks the stopped owner read-only, then admits
     // schema work through lock.run; config-only custody cannot write databases.
-    lock = await acquireGatewayLock({
-      env,
-      role: "sqlite-maintenance",
-      allowInTests: true,
-      waitForTransientSchemaOwner: true,
-    });
+    lock = await measureStateUpgradeStep("acquire", () =>
+      acquireGatewayLock({
+        env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+        waitForTransientSchemaOwner: true,
+      }),
+    );
   } catch (error) {
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    const result = await lock?.run(() => upgradeStateDirectory({ env, log }));
+    // One upgrade's Doctor reads share pinned plugin source instead of recapturing it per phase.
+    const result = await lock?.run(() =>
+      withPluginGenerationSourceCustody(() =>
+        upgradeStateDirectory({ env, log, deferRecoveryCleanup }),
+      ),
+    );
     if (result?.status === "refused") {
       console.error(result.reason);
       throw new ExitError(78, result.reason);
     }
     return result;
   } finally {
-    await lock?.release();
+    await measureStateUpgradeStep("release", () => lock?.release());
   }
 }

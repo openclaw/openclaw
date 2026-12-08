@@ -19,7 +19,7 @@ import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/re
 import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
-  getStoredRateLimitResetAt,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
 } from "../auth-profiles/usage-state.js";
@@ -75,6 +75,7 @@ export function createAuthProfileCooldownError(params: {
   provider: string;
   modelId: string;
   profileIds: string[];
+  resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
   const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
@@ -85,10 +86,9 @@ export function createAuthProfileCooldownError(params: {
       reason,
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-      rateLimitResetAt:
-        reason === "rate_limit" && store
-          ? getStoredRateLimitResetAt(store, profileIds, params.modelId)
-          : undefined,
+      ...(reason === "rate_limit" && store
+        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
+        : {}),
       provider: params.provider,
       model: params.modelId,
       profileId: profileIds[0],
@@ -633,6 +633,7 @@ export function prepareAgentRuntimeAuth(
         provider: params.provider,
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
+        resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({

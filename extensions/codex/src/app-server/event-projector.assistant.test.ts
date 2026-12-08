@@ -48,6 +48,28 @@ async function streamFinalAnswer(
 }
 
 describe("CodexAppServerEventProjector assistant projection", () => {
+  it("publishes only the completed Scribe report, not an earlier draft status", async () => {
+    const stale = "Scribe status: done — 5 files read, 4 items saved";
+    const report = "Scribe status: done — Nothing new to import";
+    const { projector, onAgentEvent } = await fixture.observe({
+      toolBindings: {
+        knowledge_memory_import_report: (text: string) => (text === stale ? report : undefined),
+      },
+    });
+    const commentary = fixture.message("draft", stale, "commentary");
+    await fixture.start(projector, commentary);
+    await fixture.delta(projector, stale, "draft");
+    await fixture.complete(projector, commentary);
+    await streamFinalAnswer(projector, "final", stale);
+    await fixture.finish(projector, [finalItem("final", stale)]);
+
+    const result = fixture.result(projector);
+    expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain(stale);
+    expect(JSON.stringify(result.messagesSnapshot)).not.toContain(stale);
+    expect(result.lastAssistant?.content).toEqual(fixture.text(report));
+    expect(result.preparedTerminalReply).toEqual(terminalReply(report));
+  });
+
   it("bounds candidate snapshots while preserving streamed text and selection transitions", async () => {
     const { projector, onAgentEvent } = await fixture.observe();
     const chunk = "Synthetic answer.   ";

@@ -41,6 +41,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
@@ -85,6 +86,7 @@ import {
   runModelCatalogReadCommand,
 } from "./catalog-warnings.js";
 import {
+  formatAuthProfileStatus,
   formatProviderAuthProfileCounts,
   resolveProviderAuthOverview,
 } from "./list.auth-overview.js";
@@ -556,7 +558,15 @@ async function runModelsStatusCommand(
             const runtimeIncompatibility =
               requestedCodexRuntimeAuth &&
               usage.provider !== OPENAI_PROVIDER_ID &&
-              usage.provider !== "codex"
+              usage.provider !== "codex" &&
+              !resolveNativeCommandAuthRoute({
+                config: cfg,
+                provider: usage.provider,
+                modelId: usage.model,
+                agentId: workspaceAgentId,
+                workspaceDir,
+                metadataSnapshot,
+              })?.supported
                 ? {
                     code: "unsupported-codex-runtime-provider",
                     message: `The Codex runtime does not support provider ${usage.provider}.`,
@@ -757,7 +767,10 @@ async function runModelsStatusCommand(
           return {
             kind: "synthetic",
             detail:
-              syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ?? "native login",
+              evaluation.selectedAuthMode === "native-command"
+                ? "native command"
+                : (syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ??
+                  "native login"),
           };
         }
         const candidates = Array.from(
@@ -824,8 +837,12 @@ async function runModelsStatusCommand(
         ...Array.from(groupByProvider(codexRuntimeAuthUsages)).map(([provider, usages]) => {
           const representative =
             usages.find((usage) => usage.evaluation.availability === true) ?? usages[0];
+          const authProvider =
+            representative?.evaluation.selectedAuthMode === "native-command"
+              ? provider
+              : codexProvider;
           const effective = resolveRuntimeAuthRouteEffective(
-            codexProvider,
+            authProvider,
             representative?.evaluation,
           );
           const availabilities = usages.map((usage) => usage.evaluation.availability);
@@ -838,7 +855,7 @@ async function runModelsStatusCommand(
           const base: StatusRuntimeAuthRoute = {
             provider,
             runtime: "codex",
-            authProvider: codexProvider,
+            authProvider,
             status: authStatus,
             effective,
           };
@@ -854,7 +871,7 @@ async function runModelsStatusCommand(
                   runtimePluginIds: runtimeAvailability.ownerPluginIds,
                 }
               : base;
-          return [`${provider}:codex:${codexProvider}`, route] as const;
+          return [`${provider}:codex:${authProvider}`, route] as const;
         }),
         ...cliRuntimeAuthUsages.map((usage) => {
           const evaluation = authResolver.evaluateModelAuth(usage.runtime);
@@ -1347,13 +1364,6 @@ async function runModelsStatusCommand(
           }
         }
 
-        const statusLabels = new Map([
-          ["ok", colorize(rich, theme.success, "ok")],
-          ["static", colorize(rich, theme.muted, "static")],
-          ["expiring", colorize(rich, theme.warn, "expiring")],
-          ["missing", colorize(rich, theme.warn, "unknown")],
-        ]);
-
         for (const [provider, profiles] of groupByProvider(oauthProfiles)) {
           const usageKey = resolveUsageProviderId(provider, {
             credentialType: profiles[0]?.type,
@@ -1368,20 +1378,8 @@ async function runModelsStatusCommand(
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
             const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
-            if (profile.reasonCode === "refresh_failed") {
-              const message = colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
-              runtime.log(`  - ${labelLocal} ${message}`);
-              continue;
-            }
-            const status =
-              statusLabels.get(profile.status) ?? colorize(rich, theme.error, "expired");
-            const expiry =
-              profile.status === "static"
-                ? ""
-                : profile.expiresAt
-                  ? ` expires in ${formatRemainingShort(profile.remainingMs)}`
-                  : " expires unknown";
-            runtime.log(`  - ${labelLocal} ${status}${expiry}`);
+            const status = await formatAuthProfileStatus(profile, healthStore, cfg, rich);
+            runtime.log(`  - ${labelLocal} ${status}`);
           }
         }
       }
@@ -1452,4 +1450,3 @@ async function runModelsStatusCommand(
 export async function modelsStatusCommand(opts: ModelsStatusOptions, runtime: RuntimeEnv) {
   await runModelCatalogReadCommand((signal) => runModelsStatusCommand(opts, runtime, signal));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

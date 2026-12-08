@@ -17,12 +17,12 @@ export type SessionActorEntryReference = Pick<
   "target" | "entry" | "writeToken"
 >;
 
-export type SessionActorCommittedWireOutcome<Value> = Extract<
-  SessionActorOutcome<Value>,
-  { kind: "committed" }
-> & {
-  receipt: {
-    entryReference?: string;
+type CommittedOutcome<Value> = Extract<SessionActorOutcome<Value>, { kind: "committed" }>;
+
+export type SessionActorCommittedWireOutcome<Value> = Omit<CommittedOutcome<Value>, "receipt"> & {
+  receipt: Omit<SessionActorReceipt, "postimage"> & {
+    postimage: Omit<SessionActorHotState, "target"> & { target?: SessionActorHotState["target"] };
+    entryReference?: true;
     entryDelta?: { values: [string, unknown][]; removed: string[] };
     entryMetadataReferences?: number[];
     appendMessageReference?: number;
@@ -33,11 +33,11 @@ export type SessionActorCommittedWireOutcome<Value> = Extract<
 export function projectSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
 >(
-  outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
+  outcome: CommittedOutcome<Value>,
   reference: SessionActorEntryReference | undefined,
   reusePreparedAppendMessage?: true,
 ): SessionActorCommittedWireOutcome<Value> {
-  const { receipt }: SessionActorCommittedWireOutcome<Value> = outcome;
+  const { receipt }: CommittedOutcome<Value> & SessionActorCommittedWireOutcome<Value> = outcome;
   if (reusePreparedAppendMessage) {
     const snapshot = receipt.transcript.append?.value.snapshot;
     const result = snapshot?.ok && snapshot.value.result;
@@ -57,7 +57,7 @@ export function projectSessionActorCommittedOutcome<
   // Initialization retains entry aliases; turn results are detached by the phase owner.
   if (
     receipt.transcript.append?.initialEntry ||
-    !reference ||
+    receipt.postimage.target !== reference?.target ||
     (receipt.postimage.entry !== reference.entry && (!receipt.postimage.entry || !reference.entry))
   ) {
     return outcome;
@@ -95,11 +95,11 @@ export function projectSessionActorCommittedOutcome<
     ...outcome,
     receipt: {
       ...receipt,
-      entryReference: reference.writeToken,
+      entryReference: true,
       ...(entryDelta ? { entryDelta } : {}),
       entryMetadata,
       ...(entryMetadataReferences ? { entryMetadataReferences } : {}),
-      postimage: { ...receipt.postimage, entry: undefined },
+      postimage: { ...receipt.postimage, target: undefined, entry: undefined },
     },
   };
 }
@@ -108,7 +108,7 @@ export function restoreSessionActorCommittedOutcome<Value>(
   outcome: SessionActorCommittedWireOutcome<Value>,
   reference: SessionActorEntryReference | undefined,
   preparedAppendMessage?: object,
-): Extract<SessionActorOutcome<Value>, { kind: "committed" }> {
+): CommittedOutcome<Value> {
   const { receipt } = outcome;
   if (receipt.appendMessageReference !== undefined) {
     const row = receipt.transcript.appendedEvents?.[receipt.appendMessageReference];
@@ -119,7 +119,7 @@ export function restoreSessionActorCommittedOutcome<Value>(
     delete receipt.appendMessageReference;
   }
   if (receipt.entryReference !== undefined) {
-    if (!reference || receipt.entryReference !== reference.writeToken) {
+    if (!reference) {
       throw new Error("Session actor receipt entry reference is unavailable");
     }
     // The command retains this frozen preimage; settlement and observers only read it.
@@ -132,9 +132,10 @@ export function restoreSessionActorCommittedOutcome<Value>(
         Reflect.deleteProperty(entry, key);
       }
     }
+    receipt.postimage.target = reference.target;
     receipt.postimage.entry = entry;
     for (const index of receipt.entryMetadataReferences ?? []) {
-      const fact = receipt.entryMetadata![index]!.facts.get(receipt.postimage.target.sessionKey);
+      const fact = receipt.entryMetadata![index]!.facts.get(reference.target.sessionKey);
       if (fact?.kind === "postimage") {
         fact.value.fullEntry = entry;
         fact.value.entry = attachSessionEntrySnapshots({ ...entry! }, {}, "list");
@@ -144,7 +145,11 @@ export function restoreSessionActorCommittedOutcome<Value>(
     delete receipt.entryDelta;
     delete receipt.entryMetadataReferences;
   }
-  return outcome;
+  if (!receipt.postimage.target) {
+    throw new Error("Session actor receipt target is unavailable");
+  }
+  // SAFETY: The full receipt carries the target; an admitted preimage supplies it for a reference.
+  return outcome as CommittedOutcome<Value>;
 }
 
 function collectAppendedEvents(

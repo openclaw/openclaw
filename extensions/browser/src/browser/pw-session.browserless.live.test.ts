@@ -18,25 +18,37 @@ describeLive("browser (live): remote CDP tab persistence", () => {
     const { pwAi: pw } = await import("./pw-ai.js");
     await pw.closePlaywrightBrowserConnection().catch(() => {});
 
-    const created = await pw.createPageViaPlaywright({ cdpUrl: CDP_URL, url: "about:blank" });
+    const created = await pw.createPageViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: CDP_URL,
+      url: "about:blank",
+    });
     expect(created.targetId).toBeTypeOf("string");
     expect(created.targetId).not.toBe("");
     try {
       await waitFor(
         async () => {
-          const pages = await pw.listPagesViaPlaywright({ cdpUrl: CDP_URL });
+          const pages = await pw.listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: CDP_URL });
           return pages.some((p) => p.targetId === created.targetId);
         },
         { timeoutMs: 10_000, intervalMs: 250 },
       );
 
-      await pw.focusPageByTargetIdViaPlaywright({ cdpUrl: CDP_URL, targetId: created.targetId });
+      await pw.focusPageByTargetIdViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl: CDP_URL,
+        targetId: created.targetId,
+      });
 
-      await pw.closePageByTargetIdViaPlaywright({ cdpUrl: CDP_URL, targetId: created.targetId });
+      await pw.closePageByTargetIdViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl: CDP_URL,
+        targetId: created.targetId,
+      });
 
       await waitFor(
         async () => {
-          const pages = await pw.listPagesViaPlaywright({ cdpUrl: CDP_URL });
+          const pages = await pw.listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: CDP_URL });
           return !pages.some((p) => p.targetId === created.targetId);
         },
         { timeoutMs: 10_000, intervalMs: 250 },

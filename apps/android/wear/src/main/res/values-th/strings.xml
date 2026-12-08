@@ -81,6 +81,12 @@
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"รายการที่เลือกไม่พร้อมใช้งานแล้ว"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"การดำเนินการไม่ได้รับการยอมรับ"</string>
     <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ฉบับร่าง"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ข้อความของคุณอาจยังส่งไปไม่ถึง"</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ข้อความแรกของคุณอาจยังส่งถึงปลายทางได้"</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งอีกครั้ง"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งข้อความใหม่"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ข้อความใหม่"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"แก้ไขเป็นข้อความใหม่"</string>
     <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งข้อความแล้ว"</string>
     <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งไปยังแชทที่คุณเริ่มต้นแล้ว"</string>
     <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"บันทึกฉบับร่างแล้ว"</string>
@@ -100,7 +106,8 @@
     <string name="notification_reply" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ตอบกลับ"</string>
     <string name="notification_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"คำตอบจาก OpenClaw"</string>
     <string name="notification_reply_failed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ส่งข้อความตอบกลับไม่สำเร็จ"</string>
-    <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"โทรศัพท์ไม่พร้อมใช้งาน แตะตอบกลับเพื่อลองอีกครั้ง"</string>
+    <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"แตะส่งอีกครั้งเพื่อลองส่งข้อความของคุณใหม่"</string>
+    <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"เชื่อมต่อ Gateway ของแชตนี้อีกครั้งบนโทรศัพท์ของคุณ"</string>
     <string name="notification_phone_changed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"เปิด OpenClaw เพื่อตอบกลับ"</string>
     <string name="notification_phone_changed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"โทรศัพท์ที่คุณตั้งเป็นเครื่องหลักเปลี่ยนไปแล้ว เปิดแอปเพื่อโหลดเซสชันใหม่ก่อนตอบกลับ"</string>
     <string name="tile_label" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"OpenClaw"</string>

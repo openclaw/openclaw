@@ -6,29 +6,17 @@ plugin's tools ([source acquisition](source-acquisition.md)).
 
 ## Learn from Granola
 
-The pending, checkpoint and completion rules below address the November 12, 2026
-live run that stopped after digesting a meeting instead of finishing ingestion:
-[#197890](https://github.com/openclaw/openclaw/pull/197890) and
-[#197391](https://github.com/openclaw/openclaw/pull/197391). The per-run meeting
-target in step 5 addresses runs that ingested one meeting while others stayed
-pending ([#199744](https://github.com/openclaw/openclaw/pull/199744)). The
-`gone` state in step 3 addresses runs that failed every time on a pending
-meeting deleted from Granola
-([#202388](https://github.com/openclaw/openclaw/pull/202388)). The
-`insufficient evidence` and `review` outcomes address
-[unsupported meeting records](https://github.com/openclaw/openclaw/pull/205816).
-
 The prompt names which meetings (the owner's, or every meeting the account can
 read) and how far back to start (today, or the last 7 or 30 days, in the owner's
 time zone).
 
-1. **Plugin.** Tool search for `granola list_meetings`. If the Granola tools
+1. **Plugin.** Tool search for `granola search_meetings`. If the Granola tools
    are missing or say the account is not connected, stop with
    `Scribe status: failed — the Granola plugin is not installed or connected`.
 2. **Checkpoint.** `knowledge_lookup` the note page
    `Knowledge scribe checkpoint · Learn from Granola`. Its first line is
    `Start: YYYY-MM-DD`, the start date the prompt set when the page was
-   created. Then one line per Granola meeting: meeting date, UUID,
+   created. Then one line per Granola meeting: meeting date, meeting ID,
    `updated_at` and a state: `done` (with the meeting page title), `no
    transcript`, `gone`, `insufficient evidence` (with the observed source
    version and brief reason), `review` (with the existing page title and
@@ -36,18 +24,17 @@ time zone).
    resume notes, plans or instructions for a later run on the page.
    Create the page with `knowledge_save_page` (type `note`) on the first run,
    writing the prompt's start date.
-3. **List.** `list_meetings` from the later of `Start` and 7 days before the
+3. **List.** `search_meetings` from the later of `Start` and 7 days before the
    newest `done` meeting date, through today; never earlier than `Start`. For
-   the owner's meetings pass
-   `involvement: {captured_by_me: true, listed_as_participant: true}`. Follow
-   `next_cursor`. Add every `pending` meeting by UUID (read with
-   `get_meetings`), whatever its date, until its outcome is known.
+   the owner's meetings pass `attended_only: true`. Follow `next_cursor`. Add
+   every `pending` meeting by ID (read with `get_meetings`), whatever its
+   date, until its outcome is known.
    A `pending` meeting that `get_meetings` reports
    as not found or inaccessible was deleted or unshared in Granola: record it
    `gone` and go on to the other meetings; it is not a run failure. Skip
    `done`, `no transcript`, `gone`, `insufficient evidence` and `review`
    meetings unless a later `updated_at` shows the note changed.
-4. **Dedup.** Before acquiring, `knowledge_grep` the UUID, then the meeting
+4. **Dedup.** Before acquiring, `knowledge_grep` the meeting ID, then the meeting
    title, and read candidate meeting pages with the same date (±1 day). A
    page is not proof of a complete ingestion: an earlier run may have stopped
    after publishing it. Before recording an existing page `done`, acquire and

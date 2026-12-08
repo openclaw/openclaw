@@ -29,6 +29,8 @@ struct ChatRowPassInputs {
     let liveToolCalls: [String: [OpenClawChatPendingToolCall]]
     /// Messages other people wrote in a shared chat, by row.
     var peers: [UUID: ChatPeerPlacement] = [:]
+    /// "↩ name" lines by the row that shows them.
+    var replyLines: [UUID: ChatReplyLine] = [:]
 
     static func liveToolCallsByRun(_ calls: [OpenClawChatPendingToolCall]) -> [String: [OpenClawChatPendingToolCall]] {
         var byRun: [String: [OpenClawChatPendingToolCall]] = [:]

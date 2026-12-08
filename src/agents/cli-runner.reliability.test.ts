@@ -503,6 +503,48 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
 
+  const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
+  it.each([
+    [rejectedCheckpoint, false],
+    [rejectedCheckpoint, true],
+    ["No conversation found with session ID: parent", false],
+  ] as const)(
+    "recovers a rejected plugin fork from its captured branch only for the same account (%s, changed=%s)",
+    async (stderr, changed) => {
+      const context = checkpointContext({ sessionKey: "agent:main:fork", cliSessionId: "parent" });
+      if (changed) {
+        context.effectiveAuthProfileId = "another-account";
+      }
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: "Remember PELICAN",
+        timestamp: 1,
+      });
+      queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
+      const result = runPreparedCliAgent(
+        withParams(context, {
+          controlOperation: "fork",
+          forkCliSessionOnResume: true,
+          cliSessionResumeAt: "assistant-before-stall",
+          sessionManager,
+        }),
+      );
+      if (changed) {
+        await expect(result).rejects.toThrow("cannot resume from the stored checkpoint");
+        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+        return;
+      }
+      expect((await result).payloads).toEqual([{ text: "fresh answer" }]);
+      expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
+      const retry = supervisorSpawnMock.mock.calls[1]?.[0];
+      expect(retry).toMatchObject({
+        argv: expect.arrayContaining([expect.stringContaining("Remember PELICAN")]),
+      });
+      expect(retry).not.toMatchObject({ argv: expect.arrayContaining(["--resume"]) });
+    },
+  );
+
   it("does not treat unsupported-flag wording fragments as a Claude downgrade", async ({
     onTestFinished,
   }) => {
@@ -1979,5 +2021,3 @@ describe("runCliAgent reliability", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

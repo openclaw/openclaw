@@ -3,14 +3,14 @@ import {
   type MessageReceipt,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { stripChannelTargetPrefix, stripTargetKindPrefix } from "openclaw/plugin-sdk/core";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveZaloAccount } from "./accounts.js";
 import { sendMessage, sendPhoto } from "./api.js";
 import { resolveZaloProxyFetch } from "./proxy.js";
+import { formatZaloTarget, parseZaloTarget } from "./target.js";
 
 export async function sendMessageZalo(
-  chatId: string,
+  to: string,
   text: string,
   options: {
     accountId?: string;
@@ -22,10 +22,8 @@ export async function sendMessageZalo(
   const account = resolveZaloAccount({ cfg: options.cfg, accountId: options.accountId });
   const { token } = account;
   const fetcher = resolveZaloProxyFetch(account.config.proxy);
-  const normalizedChatId = token
-    ? stripTargetKindPrefix(stripChannelTargetPrefix(chatId, "zalo", "zl"))
-    : "";
-  if (!token || !normalizedChatId) {
+  const target = token ? parseZaloTarget(to) : undefined;
+  if (!token || !target) {
     throw new Error(token ? "No chat_id provided" : "No Zalo bot token configured");
   }
 
@@ -36,13 +34,13 @@ export async function sendMessageZalo(
   const response = photoUrl
     ? await sendPhoto(
         token,
-        { chat_id: normalizedChatId, photo: photoUrl, caption: text || undefined },
+        { chat_id: target.chatId, photo: photoUrl, caption: text || undefined },
         fetcher,
         options.assertDirectAdapterHandoff,
       )
     : await sendMessage(
         token,
-        { chat_id: normalizedChatId, text: truncateUtf16Safe(text, 2000) },
+        { chat_id: target.chatId, text: truncateUtf16Safe(text, 2000) },
         fetcher,
         options.assertDirectAdapterHandoff,
       );
@@ -52,9 +50,16 @@ export async function sendMessageZalo(
   const messageId = response.result.message_id ?? "";
   return {
     messageId,
+    // The receipt names the delivered address with its kind, so it matches the turn's reply target.
     receipt: createMessageReceiptFromOutboundResults({
       results: messageId.trim()
-        ? [{ channel: "zalo", messageId: messageId.trim(), chatId: normalizedChatId }]
+        ? [
+            {
+              channel: "zalo",
+              messageId: messageId.trim(),
+              chatId: formatZaloTarget(target.kind, target.chatId),
+            },
+          ]
         : [],
       kind: photoUrl ? "media" : "text",
     }),

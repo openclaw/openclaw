@@ -1,7 +1,6 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
-import * as runTools from "./agent-loop-run-tools.js";
 import {
   commitInputMessages,
   createStreamedSteeringConfig,
@@ -235,7 +234,7 @@ async function runLoop(
 
       if (prepareContinuation) {
         const prepare = prepareContinuation;
-        const update = runTools.keepLoaded(await prepare(state.context), state.context);
+        const update = (await prepare(state.context)) ?? state.context;
         state.context = {
           ...state.context,
           systemPrompt: update.systemPrompt,
@@ -404,7 +403,7 @@ async function runLoop(
       });
       prepareContinuation = nextTurnSnapshot?.prepareContinuation;
       if (nextTurnSnapshot) {
-        state.context = runTools.keepLoaded(nextTurnSnapshot.context, state.context);
+        state.context = nextTurnSnapshot.context ?? state.context;
         const nextModel = nextTurnSnapshot.model ?? config.model;
         const nextThinkingLevel = nextTurnSnapshot.thinkingLevel ?? config.thinkingLevel;
         const shouldResolveReasoning =
@@ -762,7 +761,6 @@ async function prepareToolCallEntry(
           ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
           : undefined,
       toolCall: preparation.toolCall,
-      loadTool: (tool) => runTools.load(batch.currentContext, tool),
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
         batch.assistantMessage.content
@@ -805,7 +803,7 @@ async function resolveToolCallTool(
           `Deferred tool resolver returned "${resolvedTool.name}" for requested "${toolCall.name}"`,
         );
       }
-      tool = runTools.append(batch.currentContext, resolvedTool);
+      tool = resolvedTool;
     }
     resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
   } catch (error) {
@@ -882,5 +880,3 @@ async function validateToolCall(
 
   return prepareResolvedToolCall(tool, toolCall);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -20,6 +20,10 @@ struct ChatActivityDock: View {
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
+    @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
+    private var pullRequestPills = OpenClawPullRequestPillFilter.all
+    /// The last state each PR pill showed, so a pill stays shown or hidden while its details reload.
+    @State private var knownPullRequestStates: [String: ChatPullRequestState] = [:]
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
@@ -34,6 +38,29 @@ struct ChatActivityDock: View {
         self.accessory = accessory
         self.column = column
         self._dismissedProgressCards = dismissedProgressCards
+    }
+
+    /// Drops the PRs hidden in this chat and the ones Settings › Coding filters out. A pill without a state uses
+    /// the last state it showed, so it doesn't flicker while its details reload.
+    nonisolated static func visiblePills(
+        _ pills: [ChatActivityPill],
+        hidden: Set<String>,
+        filter: OpenClawPullRequestPillFilter,
+        knownStates: [String: ChatPullRequestState] = [:]) -> [ChatActivityPill]
+    {
+        pills.filter { pill in
+            guard case let .pullRequest(id) = pill.kind else { return true }
+            return filter.shows(pill.pullRequestState ?? knownStates[id]) && !hidden.contains(id.lowercased())
+        }
+    }
+
+    /// The states the PR pills carry right now, by pill ID.
+    nonisolated static func pullRequestStates(_ pills: [ChatActivityPill]) -> [String: ChatPullRequestState] {
+        var states: [String: ChatPullRequestState] = [:]
+        for pill in pills {
+            if case let .pullRequest(id) = pill.kind, let state = pill.pullRequestState { states[id] = state }
+        }
+        return states
     }
 
     /// The Mac keeps its progress card; the phone shows the pills instead.
@@ -54,10 +81,12 @@ struct ChatActivityDock: View {
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
-        let pills = ChatActivityRules.pills(input).filter { pill in
-            if case let .pullRequest(id) = pill.kind { return !hidden.contains(id.lowercased()) }
-            return true
-        }
+        let allPills = ChatActivityRules.pills(input)
+        let pills = Self.visiblePills(
+            allPills,
+            hidden: hidden,
+            filter: self.pullRequestPills,
+            knownStates: self.knownPullRequestStates)
         // The connection's status strip opens the dock, above the pills and the approval card: it grows the
         // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
         // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.
@@ -67,7 +96,13 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
-            .onChange(of: self.viewModel.sessionKey) { _, _ in self.viewModel.statusStrip.chatDidChange() }
+            .onChange(of: self.viewModel.sessionKey) { _, _ in
+                self.viewModel.statusStrip.chatDidChange()
+                self.knownPullRequestStates = [:]
+            }
+            .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
+                self.knownPullRequestStates.merge(states) { _, new in new }
+            }
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
@@ -90,7 +125,14 @@ struct ChatActivityDock: View {
                         self.sheet = .subagents
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
-                    case let .pullRequest(id): self.sheet = .pullRequest(id)
+                    case let .pullRequest(id):
+                        // Settings › Coding can send pull requests to the GitHub app or the browser instead.
+                        let url = self.viewModel.linkedPullRequests.first { $0.id == id }
+                            .flatMap { URL(string: $0.url) }
+                        if let url, ChatPullRequestOpener.openOutside(url) { break }
+                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
+                    case let .suggestion(id): self.sheet = .suggestion(id)
+                    case .approvalWaiting: break
                     }
                 })
                 .chatColumn(self.column)
@@ -115,8 +157,18 @@ struct ChatActivityDock: View {
                     },
                     onHideProgress: { if let signature { self.dismissedProgressCards.insert(signature) } })
                     .openClawSheetHeaderEdge()
+                    // The chat can't present a PR sheet over this one, so links in it open outside the app.
+                    .environment(\.openClawChatPullRequestLink, nil)
             }
             .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
+            .task(id: pills.first { !$0.isPassive && $0.kind.isSuggestion }?.kind) {
+                // Screenshots open the owner's first suggestion without a tap.
+                guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-suggestion-sheet"),
+                      self.sheet == nil,
+                      case let .suggestion(id)? = pills.first(where: { !$0.isPassive && $0.kind.isSuggestion })?.kind
+                else { return }
+                self.sheet = .suggestion(id)
+            }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
         #endif

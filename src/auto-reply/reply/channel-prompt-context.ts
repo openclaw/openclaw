@@ -81,6 +81,7 @@ export function selectInboundHistoryContext(
       ? resolvePromptHistoryLimit(configuredLimit, 20)
       : 20;
   return {
+    limit,
     boundedHistory: limit > 0 ? history.slice(-limit) : [],
     historyLabel: recent ? "Recent chat history:" : "Chat history since last reply:",
     truncated: history.length > limit,

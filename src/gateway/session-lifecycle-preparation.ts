@@ -355,8 +355,8 @@ export function projectPreparedSessionWorkspace(
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
 ): Partial<SessionEntry> {
-  const { projectId, pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } =
-    params;
+  const { pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } = params;
+  const projectId = params.projectId ?? preparedLifecycle?.projectId;
   const createdNewEntry = existingEntry === undefined;
   const recovered =
     preparedLifecycle?.worktree &&

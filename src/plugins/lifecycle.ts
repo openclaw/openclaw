@@ -135,6 +135,8 @@ export type PluginLifecycleRuntimeApply = (params: {
   write?: Pick<ConfigReplaceResult, "persistedHash" | "persistedSourceConfig">;
   pluginIds: readonly string[];
   reason: PluginLifecycleReason;
+  /** Install persistence created a package record, rather than reapplying an existing one. */
+  newInstall?: true;
   /** Explicit reload admission wait; cancellation never owns recovery or published cleanup. */
   waitForDrain?: boolean;
   drainSignal?: AbortSignal;

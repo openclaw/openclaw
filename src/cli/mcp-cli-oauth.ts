@@ -14,9 +14,12 @@ import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
+import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
 import { shouldShowDebugDetails } from "./failure-output.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -194,24 +197,51 @@ async function loginMcpServer(
     }
     defaultRuntime.log(`Open this URL to authorize "${name}":`);
     defaultRuntime.log(session.authorizationUrl);
-    if (callbackServer) {
-      defaultRuntime.log("Waiting for the browser to return to OpenClaw...");
+    // A terminal can take the address the browser ended on, racing the local callback; a
+    // script without one completes with a second command.
+    const interactive = process.stdin.isTTY;
+    if (!interactive) {
+      if (callbackServer) {
+        defaultRuntime.log("Waiting for the browser to return to OpenClaw...");
+        defaultRuntime.log(
+          `If the callback cannot reach this terminal, cancel this attempt, then run ${manualCommand}.`,
+        );
+      } else {
+        defaultRuntime.log(`After approval, run ${manualCommand}.`);
+      }
       defaultRuntime.log(
-        `If the callback cannot reach this terminal, cancel this attempt, then run ${manualCommand}.`,
+        "If the callback URL includes iss, pass its exact value with --issuer <iss> when completing login manually.",
       );
-    } else {
-      defaultRuntime.log(`After approval, run ${manualCommand}.`);
-    }
-    defaultRuntime.log(
-      "If the callback URL includes iss, pass its exact value with --issuer <iss> when completing login manually.",
-    );
-    if (!callbackServer) {
-      return;
+      if (!callbackServer) {
+        return;
+      }
     }
 
     let callback;
     try {
-      callback = await callbackServer.waitForCallback();
+      callback = await waitForOAuthRedirect({
+        server: callbackServer,
+        paste: interactive
+          ? (signal) =>
+              createClackPrompter().text({
+                message: "Paste the address the browser ended on, or wait for it to return here",
+                signal,
+                validate: (value) => {
+                  try {
+                    parseOAuthAuthorizationInput(value, {
+                      state: session.state,
+                      signInUrl: session.authorizationUrl,
+                    });
+                    return undefined;
+                  } catch (error) {
+                    return formatErrorMessage(error);
+                  }
+                },
+              })
+          : undefined,
+        expectedState: session.state,
+        signal: owner.signal,
+      });
     } catch (error) {
       return fail(`${formatErrorMessage(error)}. Complete login manually with ${manualCommand}.`);
     }

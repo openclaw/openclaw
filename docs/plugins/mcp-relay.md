@@ -275,7 +275,8 @@ Revocation is persisted locally before the Gateway notifies the relay. It also
 cancels runs under that grant, including work resumed after a Gateway restart. If
 the relay is offline, the Gateway still refuses further requests using that grant;
 the command reports whether the relay was notified. A revoked client must pair
-again to regain access.
+again to regain access. Unused pairing codes that the client created from its
+own session stop working when its grant is revoked.
 
 To disconnect all clients, disable the plugin:
 

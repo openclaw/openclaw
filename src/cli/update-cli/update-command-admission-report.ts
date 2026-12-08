@@ -2,12 +2,17 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readPackageVersion } from "../../infra/package-json.js";
-import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-control-plane-sentinel.js";
+import {
+  resolveManagedServiceUpdateFailureExitCode,
+  UPDATE_RUN_ID_ENV,
+} from "../../infra/update-control-plane-sentinel.js";
+import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
   isMainPackageTarget,
   resolveGlobalInstallSpec,
   verifyPackageUpdateRecovery,
 } from "../../infra/update-global.js";
+import { isCurrentManagedServiceUpdateHandoffProcess } from "../../infra/update-managed-service-handoff-current.js";
 import { UpdateRunAdmissionBusyError } from "../../infra/update-run-admission.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
@@ -43,7 +48,10 @@ import {
   writeControlPlaneUpdateRestartSentinelBestEffort,
 } from "./update-command-result.js";
 import { completeUpdateCommandRun, type prepareUpdateCommand } from "./update-command-run.js";
-import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
+import {
+  resolveServiceRefreshEnv,
+  withOwnedManagedUpdateEnv,
+} from "./update-command-service-env.js";
 import { GatewayServiceUpdateOwnershipError } from "./update-command-service-plan.js";
 
 type Run = NonNullable<UpdateCommandOptions["run"]>;
@@ -76,12 +84,21 @@ async function assertReleaseUpdateAdmission(
       ),
     );
   }
-  if (params.opts.reapplyLocalOverrides) {
+}
+
+function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false) {
+  if (opts.reapplyLocalOverrides && !firstDevSwitch) {
     throw new Error(
       "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
     );
   }
-  if (params.opts.fullIntegrityCheck) {
+  if (opts.fullIntegrityCheck) {
+    if (firstDevSwitch) {
+      const keep = opts.reapplyLocalOverrides ? "; keep --reapply-local-overrides" : "";
+      throw new Error(
+        `The first switch to dev cannot run full migration checks. Retry without --full-integrity-check${keep}. After the dev Gateway starts, run \`openclaw doctor --fix --full-integrity-check\` for any remaining migrations. Doctor does not recheck completed migrations or scan an already-current database.`,
+      );
+    }
     throw new Error(
       "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
     );
@@ -96,32 +113,62 @@ export async function tryRunReleaseUpdateCommand(
 ): Promise<boolean> {
   // Release readers use process.env; retain admission's service selectors
   // through routing and execution so they cannot touch the caller's profile.
+  const operatorEnv = resolveServiceRefreshEnv(process.env);
   return await withOwnedManagedUpdateEnv(env, async () => {
-    const channelConfig = opts.dryRun ? undefined : await readUpdateChannelConfig(false);
-    const switchesToGit =
-      prepared.requestedChannel === "dev" ||
-      (prepared.requestedChannel === null &&
-        channelConfig?.storedChannel === "dev" &&
-        normalizeTag(opts.tag) === null);
-    const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
+    if (opts.dryRun) {
+      return false;
+    }
+    const channelConfig = await readUpdateChannelConfig(false);
+    const tagOverride = normalizeTag(opts.tag);
+    const switching =
+      prepared.installKind === "package" &&
+      (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
     const releaseRoute =
-      !opts.dryRun &&
-      ((prepared.installKind === "package" &&
-        !switchesToGit &&
-        !isMainPackageTarget(normalizeTag(opts.tag))) ||
-        (prepared.installKind === "git" && staysGit));
+      (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
+      (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
-    if (!releaseRoute) {
-      if (owned && !opts.dryRun) {
-        const route = opts.channel ? `--channel ${opts.channel}` : "--tag main";
+    const legacyRoute = (resident: boolean) => {
+      if (resident) {
+        const channel = switching ? "dev" : opts.channel;
+        const route = channel ? `--channel ${channel}` : "--tag main";
         throw new Error(
           `The resident launcher owns this installation. ${route} requires the in-place installer, which cannot replace it. To update the current installation instead, run: ${formatCliCommand("openclaw update", env)}`,
         );
       }
       return false;
+    };
+    if (!releaseRoute) {
+      return legacyRoute(owned);
     }
-    if (prepared.installKind === "package" && !owned && (await isNodeOnlyUpdateInstallation(env))) {
+    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
+    if (
+      !resume &&
+      prepared.installKind === "package" &&
+      !owned &&
+      (await isNodeOnlyUpdateInstallation(env))
+    ) {
       return false;
+    }
+    const helper =
+      switching &&
+      (await isCurrentManagedServiceUpdateHandoffProcess({
+        root: prepared.discoveredRoot,
+        runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
+        env,
+      }));
+    if (resume) {
+      const pin = prepared.devTarget ?? readDevUpdateTarget();
+      if (!helper || pin?.mode !== "detached" || pin.ref !== resume.sha) {
+        throw new UpdatePreMutationError(
+          "invalid-dev-target",
+          "The native helper does not own this historical Git selection. Retry the original update.",
+        );
+      }
+      prepared.devTarget = { ...pin, cursor: resume.cursor };
+    }
+    if (helper) {
+      // This executor already owns the native run and its parked service.
+      return legacyRoute(owned);
     }
     await assertReleaseUpdateAdmission({
       root: prepared.discoveredRoot,
@@ -131,21 +178,37 @@ export async function tryRunReleaseUpdateCommand(
       opts,
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
     });
+    if (!switching) {
+      assertReleaseOptions(opts);
+    }
     await assertUpdateRecoveryAdmission();
+    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
-    let tag = prepared.installKind === "git" ? undefined : (normalizeTag(opts.tag) ?? undefined);
-    if (prepared.installKind !== "git") {
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
-      if (spec !== `openclaw@${tag ?? ""}`) {
-        tag = spec;
-      }
+    let tag: string | undefined;
+    if (
+      !switching &&
+      (prepared.installKind === "package" ||
+        prepared.requestedChannel === "stable" ||
+        prepared.requestedChannel === "beta")
+    ) {
+      const requested = tagOverride ?? "";
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     }
     await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
+      operatorEnv,
+      firstDevSwitch: switching
+        ? {
+            devTarget,
+            reapplyLocalOverrides: opts.reapplyLocalOverrides,
+            assertOptions: () => assertReleaseOptions(opts, true),
+          }
+        : undefined,
       channel: prepared.requestedChannel ?? undefined,
-      storedChannel: channelConfig?.storedChannel ?? undefined,
+      storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
       tag,
       yes: Boolean(opts.yes),

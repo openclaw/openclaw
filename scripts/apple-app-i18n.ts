@@ -188,7 +188,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
   ],
   "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(verbatim: title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: OpenClawTextValue\n    let detail: OpenClawTextValue",
     "private func actionButton(\n        _ title: OpenClawTextValue",
     "self.actionButton(.verbatim(category)",
   ],
@@ -203,7 +202,9 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     "message: .verbatim(self.problem.localizedMessage)",
     "Text(verbatim: primaryActionTitle)",
   ],
-  "apps/ios/Sources/LiveActivity/LiveActivityManager.swift": ["status: .disconnected"],
+  "apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift": [
+    "phase: .offline, caption: caption, updatedAt: lastUpdate",
+  ],
   "apps/ios/WatchApp/Sources/WatchInboxView.swift": [
     "enum WatchTextValue {\n    case localized(LocalizedStringResource)",
     "private struct WatchFaceHeader: View {\n    let section: WatchTextValue\n    let title: WatchTextValue\n    let subtitle: WatchTextValue",

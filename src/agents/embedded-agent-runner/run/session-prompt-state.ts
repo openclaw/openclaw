@@ -19,10 +19,8 @@ import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
 } from "./session-bootstrap.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
-
-const CONTINUATION_PROMPT =
-  "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
 
 type ActivePrompt = {
   override?: string;
@@ -168,20 +166,23 @@ export async function createEmbeddedRunSessionPromptState(input: {
       markCurrentUserMessagePersisted();
       return;
     }
+    if (blockedBeforeAgentRun !== undefined) {
+      // The policy gate already appended the redacted message under the runtime writer.
+      recorder.markBlocked();
+      markCurrentUserMessagePersisted();
+      return;
+    }
     const markWhenPersisted = (persisted: { message?: unknown } | undefined) => {
       if (persisted?.message || recorder.hasPersisted()) {
         markCurrentUserMessagePersisted();
       }
     };
-    const canonicalPersistence =
-      blockedBeforeAgentRun !== undefined
-        ? recorder.persistBlocked(message)
-        : recorder.persistApproved();
-    const observedPersistence = canonicalPersistence
+    const observedPersistence = recorder
+      .persistApproved()
       .then(markWhenPersisted)
       .catch((persistError: unknown) => {
         log.warn(
-          `failed to persist canonical ${blockedBeforeAgentRun !== undefined ? "blocked " : ""}embedded user turn transcript: ${formatErrorMessage(persistError)}`,
+          `failed to persist canonical embedded user turn transcript: ${formatErrorMessage(persistError)}`,
         );
       });
     recorder.markRuntimePersistencePending(observedPersistence);
@@ -208,8 +209,8 @@ export async function createEmbeddedRunSessionPromptState(input: {
     }
     activateInternalPrompt(
       includeToolFailureInstruction
-        ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : CONTINUATION_PROMPT,
+        ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
+        : TRANSCRIPT_CONTINUATION_PROMPT,
     );
   };
   const waitForCurrentUserMessagePersistence = async () => {

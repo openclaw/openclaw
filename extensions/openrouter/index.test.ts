@@ -11,6 +11,13 @@ import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
+it("declares the provider transport so decision rows survive openai-completions routes", () => {
+  const provider = manifest.modelCatalog.providers.openrouter;
+  expect(provider.api).toBe("openai-completions");
+  const decisionsFast = provider.models.find((model) => model.id === "parallel/decisions-fast");
+  expect(decisionsFast?.inference?.decision).toBeDefined();
+});
+
 const { loadedCapabilities, loadCapabilities } = vi.hoisted(() => ({
   loadedCapabilities: vi.fn(),
   loadCapabilities: vi.fn(async () => {}),
@@ -332,7 +339,7 @@ describe("openrouter provider hooks", () => {
     });
   });
 
-  // Regression for #58012: OpenRouter proxies Mistral, which requires the
+  // OpenRouter proxies Mistral, which requires the
   // strict9 tool_call_id mode the direct `mistral` provider already applies.
   // Without strict9, replayed assistant turns fail with HTTP 400
   // `invalid_function_call` 3280. Other OpenRouter-routed models (Gemini,

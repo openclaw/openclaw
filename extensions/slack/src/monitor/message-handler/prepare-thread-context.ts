@@ -20,6 +20,7 @@ import type { SlackEventScope } from "../event-scope.js";
 import type { SlackMediaResult } from "../media-types.js";
 import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js";
 import { formatSlackUnavailableMedia } from "./prepare-content.js";
+import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
@@ -108,6 +109,7 @@ export async function resolveSlackThreadContextData(params: {
 
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
+  const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
   // Gateway startup supplies the full channel runtime, but the public surface
@@ -159,6 +161,7 @@ export async function resolveSlackThreadContextData(params: {
   const readThreadContextData = () => ({
     threadStarterBody,
     threadHistoryBody,
+    threadHistoryMedia,
     shouldSeedInitialThreadContext,
     threadLabel,
     threadStarterMedia,
@@ -203,13 +206,13 @@ export async function resolveSlackThreadContextData(params: {
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
-      starter.files &&
-      starter.files.length > 0
+      (starter.files?.length || starter.attachments?.length)
     ) {
       const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
       params.assertHistoryCurrent?.();
       const attachmentContent = await resolveSlackAttachmentContent({
         files: starter.files,
+        attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
         token: params.ctx.botToken,
         maxBytes: params.ctx.mediaMaxBytes,
@@ -279,7 +282,7 @@ export async function resolveSlackThreadContextData(params: {
         );
       },
     });
-    if (historyOmitted) {
+    if (historyOmitted && !includeRoomBotRoot) {
       return readThreadContextData();
     }
 
@@ -351,6 +354,18 @@ export async function resolveSlackThreadContextData(params: {
       }
 
       const historyParts: string[] = [];
+      const resolveHistoryMedia =
+        params.historyLimit !== undefined &&
+        params.ctx.threadHistoryScope === "thread" &&
+        !params.effectiveDirectMedia &&
+        !threadStarterMedia
+          ? createSlackHistoryMediaResolver({
+              ctx: params.ctx,
+              eventScope: params.eventScope,
+              assertCurrent: params.assertHistoryCurrent,
+              abortSignal: params.abortSignal,
+            })
+          : undefined;
       for (const historyMsg of filteredThreadHistory) {
         const msgUser = historyMsg.userId ? userMap.get(historyMsg.userId) : null;
         const isCurrentBot = isCurrentBotAuthor(historyMsg);
@@ -362,6 +377,9 @@ export async function resolveSlackThreadContextData(params: {
           historyMsg.ts === currentBotRootTs && threadStarterBody
             ? threadStarterBody
             : historyMsg.text;
+        if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
+          threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
+        }
         const msgWithId = `${historyBody}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
         historyParts.push(
           formatInboundEnvelope({

@@ -8,6 +8,8 @@ import {
   issueTicket,
   mocks,
   nowMs,
+  policyEntry,
+  policyServer,
   releaseRuntimeLease,
   request,
   resetStandaloneMcpAppTestState,
@@ -446,7 +448,7 @@ describe("MCP App standalone host", () => {
     const invoke = operations(issued.ticket);
 
     expect(await invoke(appCall())).toBe(200);
-    expect(runtime.callTool).toHaveBeenCalledWith("demo", "app-only", {});
+    expect(runtime.callTool).toHaveBeenCalledWith("demo", "app-only", {}, expect.anything());
     expect(await invoke(resourceRead)).toBe(200);
     expect(runtime.readResource).toHaveBeenCalledWith("demo", "ui://demo/state");
 
@@ -457,6 +459,35 @@ describe("MCP App standalone host", () => {
     expect(releaseRuntimeLease).toHaveBeenCalled();
     expect(mocks.completeRetirement).toHaveBeenCalledWith(runtime);
   });
+
+  it.each(["session deny", "approval required", "missing Gateway context"])(
+    "does not let a ticket skip current tool policy (%s)",
+    async (reason) => {
+      if (reason === "session deny") {
+        policyEntry.toolOverrides = { mcpToolsDeny: { demo: ["app-only"] } };
+      } else if (reason === "approval required") {
+        policyServer.codex = { defaultToolsApprovalMode: "prompt" };
+      }
+      const issued = issue();
+      const refused = await appRequest(issued.ticket, {
+        method: "POST",
+        body: appCall(),
+        ...(reason === "missing Gateway context" ? { options: { policyContext: undefined } } : {}),
+      });
+
+      expect(refused.res.statusCode).toBe(403);
+      expect(JSON.parse(String(refused.end.mock.calls[0]?.[0])).error).toBe(
+        reason === "session deny"
+          ? "MCP App tool is denied by current policy"
+          : reason === "approval required"
+            ? "This App tool requires an authenticated request for approval"
+            : "MCP App current session policy is unavailable",
+      );
+      // A bearer ticket has no requester, so it must not raise operator approval prompts either.
+      expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
+      expect(runtime.callTool).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["read-only", "unbound", "rejected-authority"])(
     "denies server operations for a %s view",

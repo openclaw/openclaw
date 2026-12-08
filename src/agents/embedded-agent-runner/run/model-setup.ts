@@ -37,7 +37,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.j
 import { selectAgentHarness } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   createModelCatalogSnapshotView,
   listModelCatalogObservedRoutes,
@@ -58,13 +58,13 @@ import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import { buildBeforeModelResolveAttachments, resolveHookModelSelection } from "./setup.js";
 
 export type PreparedNativeSessionRuntime = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   assertCurrent: () => Promise<void>;
 } & ({ auth: "native"; modelRef?: ModelRef } | { auth: "host"; modelRef: ModelRef });
 
 async function prepareNativeSessionRuntime(
   runParams: RunEmbeddedAgentInternalParams,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   admission: Awaited<ReturnType<typeof assertAgentHarnessRunAdmission>>,
   assertCallerCurrent: () => void,
 ): Promise<PreparedNativeSessionRuntime | undefined> {

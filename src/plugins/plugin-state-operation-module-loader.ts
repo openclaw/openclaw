@@ -18,15 +18,22 @@ import {
   type PluginSdkResolutionPreference,
 } from "./sdk-alias.js";
 
-/** Select the same operation closure for inline and worker preparation. */
-export function resolveBundledPluginStateOperationCapture(params: {
+type OperationCaptureSource = {
   rootDir: string;
   source: string;
-}) {
+};
+
+function resolveOperationDirectory({ rootDir, source }: OperationCaptureSource) {
+  return isTypeScriptPackageEntry(source) ? rootDir : path.dirname(source);
+}
+
+function selectBundledPluginStateOperationCapture(
+  params: OperationCaptureSource,
+  operationDirectory: string,
+  directoryEntries: fs.Dirent[],
+) {
   const sourceFamily = isTypeScriptPackageEntry(params.source);
-  const operationDirectory = sourceFamily ? params.rootDir : path.dirname(params.source);
-  const entries = fs
-    .readdirSync(operationDirectory, { withFileTypes: true })
+  const entries = directoryEntries
     .filter(
       (entry) =>
         entry.isFile() &&
@@ -51,6 +58,27 @@ export function resolveBundledPluginStateOperationCapture(params: {
     standalone: true as const,
     independentOperationSource: true as const,
   };
+}
+
+/** Select the same operation closure for inline and async preparation. */
+export function resolveBundledPluginStateOperationCapture(params: OperationCaptureSource) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    fs.readdirSync(directory, { withFileTypes: true }),
+  );
+}
+
+export async function resolveBundledPluginStateOperationCaptureAsync(
+  params: OperationCaptureSource,
+) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    await fs.promises.readdir(directory, { withFileTypes: true }),
+  );
 }
 
 /** Bundled worker modules share captured bytes across logical recovery of the same host code. */

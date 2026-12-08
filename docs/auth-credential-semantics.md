@@ -440,8 +440,9 @@ existing credential owner:
   Control UI **Models** page (shown for `refresh_failed`), or run
   `openclaw models auth login --provider <id>` for the affected agent/profile. Personal model accounts reconnect from
   **Settings → Profile → Connected accounts**, not the system auth store.
-- Shared MCP OAuth: run `openclaw mcp logout <name>`, then
-  `openclaw mcp login <name>`. Per-requester MCP users use their own sign-in flow.
+- Shared MCP OAuth: ask the agent to connect `<name>` in a direct chat, or run
+  `openclaw mcp login <name>`. The saved tokens stay until the new sign-in
+  completes. Per-requester MCP users use their own sign-in flow.
 - GitHub accounts: reconnect the affected shared or personal connection through
   its existing account setup, preserving the intended account identity.
 - Twitch: reauthorize the configured bot account and replace its configured
@@ -477,7 +478,9 @@ OAuth re-authentication preserves an existing profile id only when the provider'
 ## Explicit auth order filtering
 
 - When `auth.order.<provider>` or the auth-store order override is set for a provider, `models status --probe` only checks profile ids that remain in the resolved auth order for that provider. The stored override wins over `auth.order` config.
+- Saving an API key can activate a profile already listed ahead of a subscription profile: a new key, or a replacement for a key that is disabled or cooling down. If that switches a configured model to metered API-key access, OpenClaw reports the billing-route change when saving the key. `models.authSetApiKey` returns these lines in `billingRouteWarnings`, apart from `warning`, which still means the provider settings may not be applied yet. A move caused by the save's config change instead, such as binding a provider connection to the key, is logged with the other config-write billing lines but not returned.
 - A stored profile for that provider that is omitted from the explicit order is not silently tried later. Check output reports it with `reasonCode: excluded_by_auth_order` and the detail `Excluded by auth.order for this provider.`
+- A compatible saved profile bound by `models.providers.<provider>.apiKey` takes precedence over fallback order. Both named and provider-wide checks include that binding; a named check still tests only the requested profile, without adding direct config or environment keys.
 - A valid session user pin is an explicit per-session exception: OpenClaw tries that profile first even when it is omitted from the provider order, then uses the ordered same-provider profiles as retry candidates. A cooldown or disabled window applies only to the affected profile; it does not suppress its eligible siblings.
 
 Prepared agent requests use their selected plugin metadata, configuration, workspace, and environment for auth profile eligibility, ordering, and environment credential evidence. An empty selected plugin set remains authoritative; another request’s plugin aliases cannot add profiles or change the credential owner.
