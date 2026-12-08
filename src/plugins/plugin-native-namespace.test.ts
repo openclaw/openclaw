@@ -72,34 +72,24 @@ it.each([
 it.each(["nested", "enclosing"] as const)(
   "captures native companions when the output directory is %s",
   (placement) => {
-    const root = dirs.make("plugin-native-output-");
-    const sourceDirectory = path.join(root, "source");
-    const outputRoot = placement === "nested" ? path.join(sourceDirectory, "output") : root;
-    const capturedRoot = path.join(outputRoot, "native");
-    fs.mkdirSync(sourceDirectory, { recursive: true });
-    fs.mkdirSync(capturedRoot, { recursive: true });
-    fs.writeFileSync(path.join(sourceDirectory, "addon.node"), originalBytes);
-
-    const { fact } = capturePluginNativeNamespace({
-      sourceDirectory,
-      boundary: sourceDirectory,
-      capturedRoot,
-      outputRoot,
-      managed: false,
-      copyOnly: true,
-    });
-    finishPluginNativeNamespace(fact);
-
-    const content = path.join(capturedRoot, "content");
-    expect(fs.readdirSync(content)).toEqual(["addon.node"]);
-    expect(fs.readFileSync(path.join(content, "addon.node"))).toEqual(originalBytes);
-    expect(pluginNativeNamespaceIsCurrent(fact, sourceDirectory, outputRoot)).toBe(true);
+    const fixture = namespaceFixture("fresh-copy", placement);
+    const fact = fixture.finish();
+    expect(fs.readdirSync(path.dirname(fixture.capturedFile))).toEqual(["LICENSE.md"]);
+    expect(fs.readFileSync(fixture.capturedFile)).toEqual(originalBytes);
+    expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory, fixture.outputRoot)).toBe(
+      true,
+    );
   },
 );
 
-function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") {
+function namespaceFixture(
+  phase: "fresh-copy" | "dormant-finish" | "recapture",
+  outputPlacement?: "nested" | "enclosing",
+) {
   const root = dirs.make("plugin-native-namespace-");
   const sourceDirectory = path.join(root, "source");
+  const outputRoot =
+    outputPlacement && (outputPlacement === "nested" ? path.join(sourceDirectory, "output") : root);
   fs.mkdirSync(sourceDirectory);
   const sourceFile = path.join(sourceDirectory, "LICENSE.md");
   fs.writeFileSync(sourceFile, originalBytes);
@@ -108,14 +98,16 @@ function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") 
   const fixture = {
     sourceDirectory,
     sourceFile,
-    capturedFile: (name: string) => path.join(root, name, "content", "LICENSE.md"),
+    outputRoot,
+    capturedFile: (name: string) => path.join(outputRoot ?? root, name, "content", "LICENSE.md"),
     capture(name: string, previous?: PluginNativeNamespaceFact) {
-      const capturedRoot = path.join(root, name);
-      fs.mkdirSync(capturedRoot);
+      const capturedRoot = path.join(outputRoot ?? root, name);
+      fs.mkdirSync(capturedRoot, { recursive: true });
       return capturePluginNativeNamespace({
         sourceDirectory,
         boundary: sourceDirectory,
         capturedRoot,
+        outputRoot,
         managed: false,
         copyOnly: true,
         previous,
