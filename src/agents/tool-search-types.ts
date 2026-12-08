@@ -121,6 +121,7 @@ export type ToolSearchCatalogRef = {
   sessionPinnedToolNames?: ReadonlySet<string>;
   /** Set by a runner that loads an on-demand tool as soon as the model looks it up. */
   loadOnDemandTool?: (name: string) => void;
+  /** Directly visible tools omitted from the catalog, including selector-excluded tools. */
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;
   closedTelemetry?: ToolSearchCatalogTelemetry;

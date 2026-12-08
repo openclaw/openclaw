@@ -453,8 +453,11 @@ describe("Tool Search", () => {
 
     expect(compacted.tools.map((tool) => tool.name)).toEqual([...controlNames, "computer"]);
     expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["fake_lookup"]);
-    const { dispatch } = controlCalls({ catalogRef });
+    const { dispatch, describe: describeCatalog } = controlCalls({ catalogRef });
     await expect(dispatch("computer")).rejects.toThrow("Call it directly by its declared name");
+    await expect(describeCatalog("computer")).rejects.toThrow(
+      "Call it directly by its declared name",
+    );
     expect(computer.execute).not.toHaveBeenCalled();
     let activeToolNames = compacted.tools.map((tool) => tool.name);
     const definitions = toToolDefinitions(compacted.tools);
@@ -474,9 +477,58 @@ describe("Tool Search", () => {
     });
     policy.apply(["fake_lookup"]);
     await expect(dispatch("computer")).rejects.toThrow("Use tool_search");
+    await expect(describeCatalog("computer")).rejects.toThrow("Use tool_search");
     policy.apply(undefined);
     await expect(dispatch("computer")).rejects.toThrow("Call it directly by its declared name");
+    await expect(describeCatalog("computer")).rejects.toThrow(
+      "Call it directly by its declared name",
+    );
     await expect(dispatch("not_a_tool")).rejects.toThrow("Use tool_search");
+  });
+
+  it("redirects catalog calls for tools toolSearch.exclude kept directly visible", async () => {
+    const browser = fakeTool("browser", "Browse the web");
+    const lookup = pluginTool("fake_lookup", "Look up a record");
+    const { catalogRef, compacted } = catalogFixture([browser, lookup], {
+      config: { tools: { toolSearch: { enabled: true, exclude: [{ name: "browser" }] } } },
+    });
+
+    expect(compacted.tools.map((tool) => tool.name)).toEqual([...controlNames, "browser"]);
+    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["fake_lookup"]);
+    const { dispatch, describe: describeCatalog } = controlCalls({ catalogRef });
+    await expect(dispatch("browser")).rejects.toThrow("Call it directly by its declared name");
+    await expect(describeCatalog("browser")).rejects.toThrow(
+      "Call it directly by its declared name",
+    );
+    expect(browser.execute).not.toHaveBeenCalled();
+    await expect(dispatch("fake_lookup")).resolves.toMatchObject({
+      details: expect.objectContaining({ tool: expect.objectContaining({ name: "fake_lookup" }) }),
+    });
+    expect(lookup.execute).toHaveBeenCalled();
+    let activeToolNames = compacted.tools.map((tool) => tool.name);
+    const definitions = toToolDefinitions(compacted.tools);
+    const policy = createPromptBuildToolPolicy({
+      session: {
+        getActiveToolNames: () => activeToolNames,
+        getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+        setActiveToolsByName: (names) => {
+          activeToolNames = names;
+        },
+      },
+      effectiveTools: compacted.tools,
+      uncompactedEffectiveTools: [browser, lookup],
+      tools: compacted.tools,
+      catalogRef,
+      codeModeControlsEnabled: false,
+    });
+    policy.apply(["fake_lookup"]);
+    await expect(dispatch("browser")).rejects.toThrow("Use tool_search");
+    await expect(describeCatalog("browser")).rejects.toThrow("Use tool_search");
+    policy.apply(undefined);
+    await expect(dispatch("browser")).rejects.toThrow("Call it directly by its declared name");
+    await expect(describeCatalog("browser")).rejects.toThrow(
+      "Call it directly by its declared name",
+    );
   });
 
   it("keeps run-contract tools direct-only so search never hides them", async () => {

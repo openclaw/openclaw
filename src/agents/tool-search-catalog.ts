@@ -748,9 +748,12 @@ export function applyToolCatalogCompaction(
     toolExecutionAllow: params.toolExecutionAllow,
     directTools,
   });
-  catalogRef.directOnlyToolNames = new Set(
-    visible.filter((tool) => tool.catalogMode === "direct-only").map((tool) => tool.name),
-  );
+  // Direct-only tools and tools the selection left visible (exclude/include/shouldCatalogTool)
+  // are omitted from the catalog. Mistaken catalog lookups need the same recovery guidance.
+  catalogRef.directOnlyToolNames = new Set([
+    ...visible.filter((tool) => tool.catalogMode === "direct-only").map((tool) => tool.name),
+    ...directTools.map((tool) => tool.name),
+  ]);
   catalogRef.baselineDirectOnlyToolNames = catalogRef.directOnlyToolNames;
   // dispatch_action executes any catalog entry, so it carries every entry's own declaration.
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
