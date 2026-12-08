@@ -244,6 +244,33 @@ it.for<{
     });
   },
 );
+it("preserves a draft when an absent qualified-global alias resolves to Home", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    holdStartupHistory: true,
+    env: {
+      OPENCLAW_STATE_DIR: tempDirs.make("openclaw-tui-alias-draft-"),
+      OPENCLAW_TUI_PTY_SESSION: "agent:main:global",
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+      OPENCLAW_TUI_PTY_MAIN_SESSION_KEY: "agent:main:main",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.call("startupHistoryPending", signal, "sessionKey", "agent:main:global");
+    const draft = "keep this unsent Home draft";
+    await fixture.write(`${draft}\r`);
+    await fixture.containing("local runtime not ready", draft);
+    await fixture.releaseStartup();
+    const rows = await fixture.containing("session main", "local ready");
+    expect(rows.join("\n")).toContain(draft);
+    expect(markerSends(await readFixtureLog(fixture.logPath), draft)).toEqual([]);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: "agent:main:main",
+    });
+  });
+}, 65_000);
 it.for([{ failInitialHistory: true }])(
   "handles literal initial messages when startup history failure is $failInitialHistory",
   { timeout: 65_000 },
