@@ -119,7 +119,6 @@ function pickCompatibilityExports(
 
 function familyFiles(family: SchemaFamily): string[] {
   return [
-    ...(family === "agent" ? [SCHEMA_READER_FLOOR_VERSION_FILE] : []),
     ...SCHEMA_READER_FLOOR_ALLOWLIST_FILES[family],
     SCHEMA_READER_FLOOR_ENGINE_FILES[family],
     ...SCHEMA_READER_FLOOR_STEP_FILES[family],
