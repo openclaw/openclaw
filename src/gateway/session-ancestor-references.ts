@@ -10,22 +10,22 @@ import {
 } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SessionEventRowsResetCause } from "../infra/diagnostic-rpc-types.js";
 import {
+  leastRecentlyUsedForAdmission,
   recordSessionEventRowReset,
+  SESSION_EVENT_MAX_VECTOR_BYTES,
+  type SessionEventRowBaseline,
   updateSessionEventRowRetention,
 } from "./session-event-row-retention.js";
 import {
   prepareSessionRowDeltaFields,
-  type SessionRowDeltaFields,
   type createSessionRowDeltaDiffer,
 } from "./session-row-delta-fields.js";
 import { serializeSessionRow } from "./session-row-serialization.js";
 
 const MAX_ROWS = 128;
 const MAX_CONTENT_CHARS = 128 * 1024;
-const MAX_VECTOR_BYTES = 2 * 1024 * 1024;
 const EMPTY_HISTORY = {};
 
-type DeliveredRow = { version: number; fields: SessionRowDeltaFields; bytes: number };
 const fixedFullRowBytes = new WeakMap<SessionRow, number>();
 
 function fullRowByteLength(
@@ -76,9 +76,11 @@ export class ConnectionSessionRows {
   readonly #rows = new Map<string, DeliveredAncestor>();
   #chars = 0;
   // Separate indexes preserve legacy ancestor admission order and wire-row LRU order.
-  readonly #wireRows = new Map<string, DeliveredRow>();
+  readonly #wireRows = new Map<string, SessionEventRowBaseline>();
+  #wireVectors = 0;
   #wireBytes = 0;
   #version = 0;
+  #lastMiss: { identity: string; version: number } | undefined;
   #history: object = EMPTY_HISTORY;
 
   get history(): object {
@@ -100,10 +102,12 @@ export class ConnectionSessionRows {
   }
 
   clear(cause: SessionEventRowsResetCause = "close", histories?: Map<object, object>): void {
-    recordSessionEventRowReset(cause, this.#wireRows.size);
-    updateSessionEventRowRetention(-this.#wireRows.size, -this.#wireBytes);
+    recordSessionEventRowReset(cause, this.#wireVectors);
+    updateSessionEventRowRetention(-this.#wireVectors, -this.#wireBytes);
     this.#wireRows.clear();
+    this.#wireVectors = 0;
     this.#wireBytes = 0;
+    this.#lastMiss = undefined;
     this.#rows.clear();
     this.#chars = 0;
     // Versions survive clearing, so even an empty socket may have a different history.
@@ -120,6 +124,31 @@ export class ConnectionSessionRows {
 
   forget(key: string, histories?: Map<object, object>): void {
     if (this.#forget(key)) {
+      this.#invalidateHistory(histories);
+    }
+  }
+
+  retire(key: string, agentId: string | undefined, histories?: Map<object, object>): void {
+    const identity = sessionRowIdentity(key, agentId);
+    const previous = this.#wireRows.get(identity);
+    const missed = this.#lastMiss?.identity === identity;
+    if (previous?.fields) {
+      const markerBytes =
+        this.#wireRows.keys().next().value === identity ? 0 : 64 + 2 * identity.length;
+      if (markerBytes) {
+        this.#wireRows.set(identity, { version: previous.version, bytes: markerBytes });
+      } else {
+        this.#wireRows.delete(identity);
+      }
+      const delta = markerBytes - previous.bytes;
+      this.#wireVectors--;
+      this.#wireBytes += delta;
+      updateSessionEventRowRetention(-1, delta);
+    }
+    if (missed) {
+      this.#lastMiss = undefined;
+    }
+    if (this.#forget(key) || previous?.fields || missed) {
       this.#invalidateHistory(histories);
     }
   }
@@ -143,58 +172,71 @@ export class ConnectionSessionRows {
     }
   }
 
-  #prepareRows(rows: SessionRow[], diff: ReturnType<typeof createSessionRowDeltaDiffer>) {
-    const updates = new Map<string, DeliveredRow | undefined>();
+  #prepareRows(
+    rows: SessionRow[],
+    diff: ReturnType<typeof createSessionRowDeltaDiffer>,
+    ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
+    publicationIdentity: object | undefined,
+  ) {
+    const updates = new Map<string, SessionEventRowBaseline | undefined>();
     let count = this.#wireRows.size;
+    let vectors = this.#wireVectors;
     let bytes = this.#wireBytes;
     let version = this.#version;
+    let lastMiss = this.#lastMiss;
     let generations = 0;
     let evictions = 0;
     const encoded: Array<string | undefined> = [];
-    const update = (identity: string, next: DeliveredRow | undefined) => {
+    const update = (identity: string, next: SessionEventRowBaseline | undefined) => {
       const previous = updates.has(identity) ? updates.get(identity) : this.#wireRows.get(identity);
       count += Number(Boolean(next)) - Number(Boolean(previous));
+      vectors += Number(Boolean(next?.fields)) - Number(Boolean(previous?.fields));
       bytes += (next?.bytes ?? 0) - (previous?.bytes ?? 0);
       updates.delete(identity);
       updates.set(identity, next);
     };
-    const wire = rows.map((row): SessionRowWire => {
+    const wire = rows.map((row, index): SessionRowWire => {
       const identity = sessionRowIdentity(row.key, row.agentId);
-      const fields = prepareSessionRowDeltaFields(row);
       const previous = updates.has(identity) ? updates.get(identity) : this.#wireRows.get(identity);
+      const previousFields = previous?.fields;
+      const primary = index === 0;
+      const header = { key: row.key, agentId: row.agentId, version: ++version };
+      const missVersion = lastMiss?.identity === identity ? lastMiss.version : 0;
+      const oldest =
+        primary && !previous && (missVersion || count !== vectors)
+          ? leastRecentlyUsedForAdmission(this.#wireRows, missVersion)
+          : undefined;
+      const victim =
+        oldest && !ancestors?.some((ancestor) => ancestor.identity === oldest[0])
+          ? oldest
+          : undefined;
+      if (!previous && !victim && count === SESSION_ROW_DELTA_MAX_ENTRIES) {
+        if (primary) {
+          lastMiss = { identity, version };
+        }
+        encoded.push(undefined);
+        return { ...header, full: row, retain: false };
+      }
+      const fields = prepareSessionRowDeltaFields(row, primary ? publicationIdentity : undefined);
       const sameGeneration =
-        previous &&
-        previous.fields.fingerprints.get("sessionId") === fields.fingerprints.get("sessionId") &&
-        previous.fields.fingerprints.get("lifecycleRevision") ===
+        previousFields &&
+        previousFields.fingerprints.get("sessionId") === fields.fingerprints.get("sessionId") &&
+        previousFields.fingerprints.get("lifecycleRevision") ===
           fields.fingerprints.get("lifecycleRevision");
       const charge = 64 + 16 * fields.fieldCount + 2 * identity.length;
-      let eviction: string | undefined;
-      if (!previous && count === SESSION_ROW_DELTA_MAX_ENTRIES) {
-        for (const candidate of this.#wireRows.keys()) {
-          if (!updates.has(candidate)) {
-            eviction = candidate;
-            break;
-          }
-        }
-        if (!eviction) {
-          for (const [candidate, value] of updates) {
-            if (value) {
-              eviction = candidate;
-              break;
-            }
-          }
-        }
-      }
-      const evictionBytes = eviction
-        ? ((updates.get(eviction) ?? this.#wireRows.get(eviction))?.bytes ?? 0)
-        : 0;
-      const retain = bytes - (previous?.bytes ?? 0) - evictionBytes + charge <= MAX_VECTOR_BYTES;
-      const next = { version: ++version, fields, bytes: charge };
-      const header = { key: row.key, agentId: row.agentId, version: next.version };
+      const nextBytes = bytes - (previous?.bytes ?? 0) + charge;
+      const needsRoom =
+        (!previous && count === SESSION_ROW_DELTA_MAX_ENTRIES) ||
+        nextBytes > SESSION_EVENT_MAX_VECTOR_BYTES;
+      const eviction =
+        needsRoom && victim && nextBytes - victim[1].bytes <= SESSION_EVENT_MAX_VECTOR_BYTES
+          ? victim
+          : undefined;
+      const retain = !needsRoom || eviction !== undefined;
       let result: SessionRowWire | undefined;
       let encoding: string | undefined;
       if (retain && previous && sameGeneration) {
-        const delta = diff(previous.fields, fields, row);
+        const delta = diff(previousFields, fields, row);
         const patchHeader = { ...header, base: previous.version };
         const prefix = JSON.stringify(patchHeader).slice(0, -1);
         const prefixBytes = Buffer.byteLength(prefix);
@@ -220,19 +262,24 @@ export class ConnectionSessionRows {
         }
       }
       encoded.push(encoding);
-      if (retain && eviction) {
-        update(eviction, undefined);
-        evictions++;
+      if (eviction) {
+        update(eviction[0], undefined);
+        evictions += Number(Boolean(eviction[1].fields));
       }
-      if (previous && !sameGeneration) {
+      if (previousFields && !sameGeneration) {
         generations++;
-      } else if (previous && !retain) {
+      } else if (previousFields && !retain) {
         evictions++;
       }
-      update(identity, retain ? next : undefined);
+      if (retain || previous) {
+        update(identity, retain ? { version, fields, bytes: charge } : undefined);
+      }
+      if (primary && !retain) {
+        lastMiss = { identity, version };
+      }
       return result ?? { ...header, full: row, ...(!retain ? { retain: false as const } : {}) };
     });
-    return { wire, encoded, updates, count, bytes, version, generations, evictions };
+    return { wire, encoded, updates, vectors, bytes, version, lastMiss, generations, evictions };
   }
 
   #prepareAncestors(
@@ -250,7 +297,7 @@ export class ConnectionSessionRows {
       if (
         previous?.content === content &&
         snapshotAt !== undefined &&
-        (!requireWireBaseline || this.#wireRows.has(identity))
+        (!requireWireBaseline || this.#wireRows.get(identity)?.fields)
       ) {
         ancestorSessionRefs.push({
           key: row.key,
@@ -292,9 +339,17 @@ export class ConnectionSessionRows {
     revision = randomUUID(),
     diff?: ReturnType<typeof createSessionRowDeltaDiffer>,
     certifyAncestors = true,
+    publicationIdentity?: object,
   ) {
     const ancestor = ancestors && this.#prepareAncestors(ancestors, revision, Boolean(diff));
-    const rows = diff && this.#prepareRows([row, ...(ancestor?.ancestorSessions ?? [])], diff);
+    const rows =
+      diff &&
+      this.#prepareRows(
+        [row, ...(ancestor?.ancestorSessions ?? [])],
+        diff,
+        ancestors,
+        publicationIdentity,
+      );
     return {
       ancestor,
       rows,
@@ -310,7 +365,7 @@ export class ConnectionSessionRows {
     const unchanged = this.#history === plan.before;
     const { rows, ancestor } = plan;
     if (rows) {
-      const previousCount = this.#wireRows.size;
+      const previousCount = this.#wireVectors;
       const previousBytes = this.#wireBytes;
       for (const [identity, next] of rows.updates) {
         this.#wireRows.delete(identity);
@@ -319,8 +374,12 @@ export class ConnectionSessionRows {
         }
       }
       this.#wireBytes = rows.bytes;
+      this.#wireVectors = rows.vectors;
       this.#version = rows.version;
-      updateSessionEventRowRetention(rows.count - previousCount, rows.bytes - previousBytes);
+      this.#lastMiss = rows.lastMiss;
+      if (rows.vectors !== previousCount || rows.bytes !== previousBytes) {
+        updateSessionEventRowRetention(rows.vectors - previousCount, rows.bytes - previousBytes);
+      }
       recordSessionEventRowReset("generation", rows.generations);
       recordSessionEventRowReset("evicted", rows.evictions);
     }
