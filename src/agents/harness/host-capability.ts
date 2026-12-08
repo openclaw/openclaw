@@ -37,6 +37,7 @@ import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
@@ -458,6 +459,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: attempt.permissionMode
+        ? { mode: attempt.permissionMode }
+        : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)
+        ?.participationCeiling,
+    }),
     assertActive,
     ...bindHostContinuationRetryCount(prepareContinuationRetryCount, assertActive),
     captureRequestCustody: () => {

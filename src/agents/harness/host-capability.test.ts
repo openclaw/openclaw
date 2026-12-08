@@ -36,6 +36,7 @@ import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
 } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import * as agentTools from "../agent-tools.async.js";
 import { findSkillUsageMatch } from "../agent-tools.before-tool-call.diagnostics.js";
 import {
@@ -64,6 +65,7 @@ import {
   testTool,
   workspaceDefaults,
 } from "./host-capability.shard.test-support.js";
+import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
 
 vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
@@ -85,6 +87,43 @@ afterEach(() => {
 });
 
 describe("agent harness host capability", () => {
+  it("captures a participant's read-only ceiling before the harness starts", async () => {
+    const host = await createAdmittedHostCapabilityTestFixture(
+      {
+        runId: "participant-review",
+        sessionId: "session-1",
+        sessionKey: "agent:main:session-1",
+        permissionMode: "full",
+      },
+      {
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "participant",
+          scopes: ["operator.write"],
+          participationCeiling: {
+            kind: "send",
+            profileId: "participant",
+            sessionKey: "agent:main:session-1",
+            permission: "read-only",
+            tools: ["read"],
+            source: {
+              agentId: "main",
+              sessionId: "session-1",
+              lifecycleRevision: "original-lifecycle",
+              creatorProfileId: "author",
+              root: "/synthetic/participant-root",
+            },
+          },
+        }),
+      },
+    );
+    try {
+      expect(host.hostCapabilities.readOnly).toBe(true);
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+    }
+  });
+
   it.each([
     ["direct input", true, false, undefined, "external_user"],
     ["explicit system input", true, false, "internal_system", "internal_system"],

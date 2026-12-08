@@ -63,6 +63,7 @@ type AgentHarnessToolSurfaceBindingOptions = Readonly<{
 export type AgentHarnessHostCapabilities = Readonly<{
   kind: "agent-harness-host-capability";
   version: 1;
+  readOnly?: boolean;
   /** Fails closed unless this exact admitted run capability remains active. */
   assertActive: () => void;
   /** Prepare history only when a native thread must be freshly seeded, under this run's authority. */
