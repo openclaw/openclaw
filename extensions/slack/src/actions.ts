@@ -442,6 +442,7 @@ export async function editSlackRenderedMessage(
   await applySlackMessageEdit(channelId, messageId, content, {
     ...opts,
     preparedEditText: content,
+    contentIsSlackMrkdwn: true,
   });
 }
 
@@ -454,20 +455,25 @@ export async function applySlackMessageEdit(
     blocks?: (Block | KnownBlock)[];
     nativeListBlocks?: (Block | KnownBlock)[];
     preparedEditText?: string;
+    contentIsSlackMrkdwn?: boolean;
   },
 ): Promise<string> {
   let renderedContent = opts.preparedEditText;
   let nativeListBlocks = opts.blocks == null ? opts.nativeListBlocks : undefined;
-  if (renderedContent === undefined) {
+  const derivesNativeLists =
+    opts.blocks == null && nativeListBlocks === undefined && !opts.contentIsSlackMrkdwn;
+  if (renderedContent === undefined || derivesNativeLists) {
     const accountId =
       opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
     const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
-    const message =
-      opts.blocks == null
-        ? markdownToSlackMessages(content, Number.POSITIVE_INFINITY, { tableMode })[0]
-        : undefined;
-    renderedContent = message?.text ?? normalizeSlackOutboundText(content, { tableMode });
-    nativeListBlocks = message?.blocks;
+    const message = derivesNativeLists
+      ? markdownToSlackMessages(content, Number.POSITIVE_INFINITY, { tableMode })[0]
+      : undefined;
+    renderedContent ??= message?.text ?? normalizeSlackOutboundText(content, { tableMode });
+    // Native blocks must describe the same render as the prepared fallback text.
+    if (message?.blocks && message.text === renderedContent) {
+      nativeListBlocks = message.blocks;
+    }
   }
   const client = await getClient(opts, "write");
   const blocks = opts.blocks == null ? undefined : validateSlackBlocksArray(opts.blocks);

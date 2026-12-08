@@ -1,3 +1,4 @@
+import type { RichTextList } from "@slack/types";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
@@ -10,7 +11,8 @@ import { createSlackEditTestClient, createSlackSendTestClient } from "./blocks.t
 import { createSlackActions } from "./channel-actions.js";
 import { slackSetupPlugin } from "./channel.setup.js";
 
-const { editSlackMessage, applySlackMessageEdit, sendSlackMessage } = await import("./actions.js");
+const { editSlackMessage, editSlackRenderedMessage, applySlackMessageEdit, sendSlackMessage } =
+  await import("./actions.js");
 type EditOptions = NonNullable<Parameters<typeof editSlackMessage>[3]>;
 const textCell = (text: string) => ({ type: "raw_text", text });
 const revenueRow = (name: string, value: number, text: string) => [
@@ -137,6 +139,39 @@ describe("Slack edits", () => {
       { cfg: { channels: { slack } } },
     );
     expectUpdate("*bold* and <https://example.com|OpenClaw>\n\n" + expected);
+  });
+
+  it("sends native list blocks for a Markdown message-tool edit", async () => {
+    const actions = createSlackActions("slack");
+    if (!actions.handleAction) {
+      throw new Error("Slack message actions unavailable");
+    }
+    await actions.handleAction({
+      action: "edit",
+      channel: "slack",
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      conversationReadOrigin: "direct-operator",
+      params: { channelId: "C123", messageId: "171234.567", message: "- Parent\n  - Child" },
+    });
+    const bullet = (indent: number, text: string): RichTextList => ({
+      type: "rich_text_list",
+      style: "bullet",
+      indent,
+      elements: [{ type: "rich_text_section", elements: [{ type: "text", text }] }],
+    });
+    expect(client.chat.update).toHaveBeenCalledExactlyOnceWith(
+      update("• Parent\n  • Child", [
+        { type: "rich_text", elements: [bullet(0, "Parent"), bullet(1, "Child")] },
+      ]),
+    );
+  });
+
+  it("does not reparse rendered mrkdwn edits as Markdown lists", async () => {
+    await editSlackRenderedMessage("C123", "171234.567", "1. *First*", {
+      token: "xoxb-test",
+      client,
+    });
+    expectUpdate("1. *First*");
   });
 
   it.each([
