@@ -12,8 +12,6 @@ import { buildDisabledAppsConfigPatch } from "./plugin-thread-config.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 
 describe("Codex plugin thread config deadline", () => {
-  // Account apps are opt-in: omitting codexPlugins must not leave Codex's native
-  // apps feature (on by default) exposing every app on the signed-in account.
   it.each([
     ["omitted", {}],
     ["explicitly disabled", { codexPlugins: { enabled: false } }],

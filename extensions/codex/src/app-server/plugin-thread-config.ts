@@ -418,8 +418,6 @@ export function isCodexPluginThreadBindingStale(params: {
   if (!params.codexPluginsEnabled) {
     return stamped;
   }
-  // The deny-all patch rides on the resume config, so a thread bound before any app
-  // policy applied (codexPlugins omitted on older releases) resumes with apps off.
   if (params.appsDenied && !stamped) {
     return false;
   }

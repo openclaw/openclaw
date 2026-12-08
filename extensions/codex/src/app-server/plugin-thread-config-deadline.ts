@@ -82,8 +82,6 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
     (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
-  // An omitted codexPlugins block is disabled too: every thread gets the deny-all
-  // apps patch, so account apps stay opt-in instead of following Codex's default.
   const resolvedPluginPolicy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
   return {
     pluginThreadConfigPluginConfig,

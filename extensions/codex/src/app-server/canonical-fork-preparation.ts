@@ -120,8 +120,6 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  // Creation has native tools and no scheduled run. An omitted or disabled policy
-  // still yields the deny-all apps patch without reading inventory.
   const apps = await buildCodexPluginThreadConfig({
     pluginConfig,
     configCwd: cwd,

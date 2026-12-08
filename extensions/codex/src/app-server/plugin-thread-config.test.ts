@@ -2411,8 +2411,6 @@ describe("Codex plugin thread config", () => {
     { name: "changed input", missing: false, enabled: true, current: "input-2", stale: true },
     { name: "unchanged input", missing: false, enabled: true, current: "input-1", stale: false },
     { name: "disabled plugins", missing: false, enabled: false, current: undefined, stale: true },
-    // A thread bound before any app policy resumes under the deny-all patch; one bound
-    // under an admitting policy still rotates when the policy turns deny-all.
     {
       name: "unstamped binding under deny-all",
       missing: true,

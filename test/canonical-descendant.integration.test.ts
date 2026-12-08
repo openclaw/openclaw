@@ -1482,7 +1482,6 @@ describe("canonical descendant lifecycle through real owners", () => {
             "cold first child resume",
           );
           expect(resumed.params.threadId).toBe(firstBinding.threadId);
-          // An omitted codexPlugins block gets the same deny-all patch as enabled: false.
           const expectedApps = {
             _default: {
               enabled: false,
