@@ -285,7 +285,7 @@ it.each(["landed", "not-landed"] as const)(
           error: expect.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
         },
       });
-      expect(restored?.collectorCompletion).toMatchObject({ status: "failed" });
+      expect(restored?.collectorCompletion).toMatchObject({ status: "interrupted" });
       expect(restored?.collectorLaunchCleanupPending).toBeUndefined();
       expect(restartSettles).toEqual([
         [expect.any(String), expect.objectContaining({ runId: gatewayRunId })],

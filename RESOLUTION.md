@@ -832,3 +832,12 @@ Core and agents-other test typechecks passed in the isolated same-host clone;
 format and `git diff --check` passed. The first adjacent wake run's assertions
 passed but its compiled-artifact verification correctly rejected an edit made
 during the run; the final 18/18 receipt is a clean rerun on frozen files.
+
+### Restart settled collector status (T14)
+
+The collector status is upstream-owned. On `457a1591fd` the landed T14 row
+was RED: the real restart sweeper wrote `collectorCompletion.status=interrupted`
+while the fork assertion expected `failed`. This commit pins `interrupted`
+without a production override. The full launch-dispatch custody file passed
+5/5, including the sibling whose start did not land and still reports `failed`.
+The focused logs are `/tmp/j13a2-t14-{red,green}.log` on this host.
