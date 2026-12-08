@@ -29,7 +29,7 @@ def _extract_frontmatter(content: str) -> Optional[str]:
 def _strip_scalar_comment(value: str) -> str:
     if value.startswith("#"):
         return ""
-    # Only a leading quote delimits a quoted scalar; apostrophes in plain text do not.
+
     return re.sub(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^'"].*?)[ \t]+#.*$""", r"\1", value)
 
 
@@ -55,7 +55,7 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
                 if not current_value:
                     stripped = _strip_scalar_comment(stripped)
                 elif not current_value.startswith(("'", '"')):
-                    # Quotes on a plain scalar's continuation are literal text.
+
                     stripped = re.sub(r"[ \t]+#.*$", "", stripped)
             parsed[current_key] = f"{current_value}\n{stripped}" if current_value else stripped
             continue
@@ -67,7 +67,7 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
         value = _strip_scalar_comment(value.strip())
         if not key:
             return None
-        # Block headers describe the scalar; only its indented body is content.
+
         block_scalar = bool(re.fullmatch(r"[>|](?:[1-9][+-]?|[+-][1-9]?)?", value))
         if block_scalar:
             value = ""
