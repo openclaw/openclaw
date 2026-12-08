@@ -320,8 +320,22 @@ function prepareReferenceScope(
     rows: visibility.rows,
     childRowsByParent: visibility.childSessionRowsByParent,
   });
+  const now = Date.now();
+  let until = Infinity;
+  for (const rows of [
+    sourceRows,
+    involvedChildren ?? [],
+    ...Object.values(host.sessionData.childSessionRowsByParent),
+  ]) {
+    for (const row of rows) {
+      if (row.snoozedUntil !== undefined && row.snoozedUntil > now) {
+        until = Math.min(until, row.snoozedUntil);
+      }
+    }
+  }
   let childKeysByParent: ReturnType<typeof collectSidebarSessionChildKeys> | undefined;
   return {
+    until,
     visibility,
     involvedKeys,
     rowsByKey,
@@ -366,6 +380,8 @@ export function projectSidebarSessionReference({
     ? referenceMemo.read(
         () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
         prepare,
+        undefined,
+        (cached) => Date.now() < cached.until,
       )
     : prepare();
   const { visibility, involvedKeys } = scope;
