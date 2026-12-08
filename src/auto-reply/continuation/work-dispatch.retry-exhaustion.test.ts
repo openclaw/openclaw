@@ -199,6 +199,7 @@ vi.mock("../../sessions/session-controller.steer.js", async (importOriginal) => 
 // mock-isolation: Scripted lane size, drain and idle waits replace the process-wide command queue.
 vi.mock("../../process/command-queue.js", () => ({
   getQueueSize: () => mainQueueSize,
+  getTotalQueueSize: () => mainQueueSize,
   isGatewayDraining: () => gatewayDraining,
   waitForCommandLaneIdle: async (
     lane = "main",
