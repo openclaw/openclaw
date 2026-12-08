@@ -5,6 +5,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { buildAssistantMediaUrl } from "../../app/assistant-media.ts";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
@@ -726,12 +727,15 @@ export async function fetchBrowserScreenshotDataUrl(params: {
   );
   let blob: Blob;
   try {
-    const res = await fetch(buildAssistantMediaUrl(params.path, params.resourceBasePath), {
-      method: "GET",
-      headers,
-      credentials: "same-origin",
-      signal: controller.signal,
-    });
+    const res = await fetchControlUiResource(
+      buildAssistantMediaUrl(params.path, params.resourceBasePath),
+      {
+        method: "GET",
+        headers,
+        credentials: "same-origin",
+        signal: controller.signal,
+      },
+    );
     if (!res.ok) {
       // A response stream can take indefinitely to cancel; release it without
       // delaying the stable HTTP error or defeating the request deadline.

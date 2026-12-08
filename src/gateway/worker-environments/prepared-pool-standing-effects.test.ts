@@ -82,6 +82,37 @@ function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () =>
   return { service, allocate, destroy, warn };
 }
 
+it("refills capacity after an attached cloud node never reconnects", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  const effects = lifecycle();
+  const waiting = f.gate();
+  const service = effects.service({
+    waitForRetainedNode: async () => {
+      waiting.entered.resolve();
+      await waiting.release.promise;
+    },
+  });
+  await service.setHumanPresence(false);
+  const attached = await f.attach(f.reserves()[0]!);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const recovering = service.recoverDisconnectedNode(attached.environmentId, attached.ownerEpoch);
+  try {
+    await waiting.entered.promise;
+    await vi.advanceTimersByTimeAsync(45_000);
+    await expect(recovering).resolves.toBe("retired");
+    expect(effects.destroy).toHaveBeenCalledOnce();
+    await service.setHumanPresence(false);
+    expect(f.store.get(attached.environmentId)?.state).toBe("failed");
+    expect(f.reserves().filter((record) => record.state === "ready")).toHaveLength(1);
+    expect(effects.allocate).toHaveBeenCalledTimes(2);
+  } finally {
+    waiting.release.resolve();
+    vi.useRealTimers();
+    await recovering;
+  }
+});
+
 it.each(["active", "unknown", "destroyed", "unavailable"] as const)(
   "retires and refills a disconnected provisioning reserve when inspection is %s",
   async (status) => {

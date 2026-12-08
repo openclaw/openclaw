@@ -250,8 +250,9 @@ async function assertSettledCorruptUpdate(updateJsonPath, pluginId, entry, versi
   if (expectation === "unavailable") {
     assert.equal(receipt.status, "succeeded", "unavailable plugin must not block core activation");
     assert(
-      pluginStep.detail
-        ?.split("\n")
+      [pluginStep.detail, ...(pluginStep.failureFacts ?? []).map((fact) => fact.message)]
+        .join("\n")
+        .split("\n")
         .some((line) => line.includes(pluginId) && line.includes("openclaw ")),
       "same-run plugin result must name the corrupt plugin and a repair command",
     );

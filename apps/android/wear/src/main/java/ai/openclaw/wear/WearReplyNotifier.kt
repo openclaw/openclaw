@@ -58,13 +58,15 @@ internal class WearReplyNotifier(
     sessionKey: String,
     notificationTag: String,
     phoneNodeId: String,
-    gatewayRoute: String? = null,
+    gatewayRoute: String?,
+    reply: String,
   ) {
     notify(notificationTag) {
       replyNotification(
         context.getString(R.string.notification_reply_failed_title),
         context.getString(R.string.notification_reply_failed_text),
-      ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
+      ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply))
+        .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
         .build()
     }
   }
@@ -102,34 +104,42 @@ internal class WearReplyNotifier(
     notificationTag: String,
     phoneNodeId: String,
     gatewayRoute: String?,
+    failedReply: String? = null,
   ): NotificationCompat.Action {
+    val isRetry = failedReply != null
     val replyIntent =
       Intent(context, WearReplyReceiver::class.java).apply {
-        action = replyPendingIntentAction(sessionKey, notificationTag)
+        action = replyPendingIntentAction(sessionKey, notificationTag) + if (isRetry) ".retry" else ""
         putExtra(EXTRA_SESSION_KEY, sessionKey)
         putExtra(EXTRA_NOTIFICATION_TAG, notificationTag)
         putExtra(EXTRA_PHONE_NODE_ID, phoneNodeId)
         putExtra(EXTRA_GATEWAY_ROUTE, gatewayRoute)
+        // RemoteInput choices truncate long text; the retry carries the original.
+        failedReply?.let { putExtra(REPLY_RESULT_KEY, it) }
       }
     val replyPendingIntent =
       PendingIntent.getBroadcast(
         context,
         NOTIFICATION_ID,
         replyIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT or
+          (if (isRetry) PendingIntent.FLAG_IMMUTABLE else PendingIntent.FLAG_MUTABLE),
       )
-    val remoteInput =
-      RemoteInput
-        .Builder(REPLY_RESULT_KEY)
-        .setLabel(context.getString(R.string.notification_reply))
-        .build()
     return NotificationCompat.Action
       .Builder(
         R.drawable.ic_notification,
-        context.getString(R.string.notification_reply),
+        context.getString(if (isRetry) R.string.recovery_send_again else R.string.notification_reply),
         replyPendingIntent,
-      ).addRemoteInput(remoteInput)
-      .setAllowGeneratedReplies(true)
+      ).apply {
+        if (!isRetry) {
+          addRemoteInput(
+            RemoteInput
+              .Builder(REPLY_RESULT_KEY)
+              .setLabel(context.getString(R.string.notification_reply))
+              .build(),
+          )
+        }
+      }.setAllowGeneratedReplies(!isRetry)
       .build()
   }
 
@@ -177,10 +187,10 @@ class WearReplyReceiver : BroadcastReceiver() {
     val phoneNodeId = intent.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() } ?: return
     val gatewayRoute = intent.getStringExtra(EXTRA_GATEWAY_ROUTE)
     val reply =
-      RemoteInput
-        .getResultsFromIntent(intent)
-        ?.getCharSequence(REPLY_RESULT_KEY)
-        ?.toString()
+      (
+        RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY_RESULT_KEY)
+          ?: intent.getStringExtra(REPLY_RESULT_KEY)
+      )?.toString()
         ?.trim()
         ?.takeIf { it.isNotEmpty() } ?: return
     val pendingResult = goAsync()
@@ -212,7 +222,7 @@ class WearReplyReceiver : BroadcastReceiver() {
         Log.w(LOG_TAG, message, err)
         val notifier = WearReplyNotifier(context.applicationContext)
         when (notificationReplyFailureAction(err)) {
-          NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId, gatewayRoute)
+          NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply)
           NotificationReplyFailureAction.OpenApp -> notifier.showPreferredPhoneChanged(notificationTag)
         }
       } finally {

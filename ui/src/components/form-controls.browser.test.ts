@@ -540,7 +540,7 @@ describeBrowserLayout("form controls and app chrome styles", () => {
   );
 
   it.each(["shell--merged-chat-chrome", ""])(
-    "hides rail search in the mobile drawer with or without a topbar (%s)",
+    "shows rail search in the mobile drawer with or without a topbar (%s)",
     async (chromeClass) => {
       await withBrowserPage(mobileContext.newPage(), async (page) => {
         await setFixture(
@@ -554,7 +554,7 @@ describeBrowserLayout("form controls and app chrome styles", () => {
           `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`,
         );
         await page.addStyleTag({ content: readStyleSheet("ui/src/styles/sidebar-rail.css") });
-        expect(await page.locator(".sidebar-brand__search").isVisible()).toBe(false);
+        expect(await page.locator(".sidebar-brand__search").isVisible()).toBe(true);
       });
     },
   );

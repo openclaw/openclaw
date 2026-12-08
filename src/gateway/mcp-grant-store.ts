@@ -112,10 +112,10 @@ export type McpLoopbackRequestContext = {
   /** Canonical observed native authority; null awaits this turn's initialization. */
   nativeCronCreatorToolAllowlist?: string[] | null;
   /**
-   * Host-minted for native control operations (manual compaction): the grant lists the
-   * session's tools so the request prefix matches its turns, but no tool call runs.
+   * Host-minted for native control operations (manual compaction, session forks): the grant
+   * lists the session's tools so the request prefix matches its turns, but only these run.
    */
-  toolCallsRefused?: true;
+  toolExecutionAllow?: string[];
   /**
    * Attempt-local authority to start or redirect delegated work, stamped into
    * the grant so a fallback completion-report turn running on a CLI backend

@@ -23,6 +23,7 @@ How Slack conversations map to OpenClaw sessions, and where replies land.
 - `channels.slack.thread.historyScope` default is `thread`; `thread.inheritParent` default is `false`.
 - `channels.slack.thread.initialHistoryLimit` controls how many existing thread messages are fetched when a new thread session starts (default `20`; set `0` to disable). Room thread seeding is also bounded by `historyLimit`.
 - Channel and group thread follow-ups retain permitted root text as thread context, so the original subject remains available after transcript eviction or compaction. When OpenClaw receives a root edit, the next follow-up reads the updated root even if `historyLimit` is `0`.
+- Forwarded messages in thread context retain both the sender's added note and the quoted text.
 - `channels.slack.implicitMentions.replyToBot` controls whether a reply to the bot's own message bypasses mention gating (default `true`).
 - `channels.slack.implicitMentions.threadParticipation` controls whether follow-ups in a thread where the bot has replied, or was explicitly mentioned, bypass mention gating (default `true`). A mention counts as soon as its turn starts, so a plain reply while that turn is still running (or after it failed) reaches the agent. Set it to `false` to require a new explicit mention in those follow-ups. `openclaw doctor --fix` migrates the former `channels.slack.thread.requireExplicitMention` key to this positive flag.
 - Account overrides live at `channels.slack.accounts.<id>.implicitMentions`; shared defaults live at `channels.defaults.implicitMentions`.

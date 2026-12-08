@@ -160,6 +160,7 @@ import {
   prepareCliToolResolvedPrompt,
   prepareCliSystemPrompt,
   prepareCliTurnPromptContext,
+  splitCliRuntimeFacts,
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
 import {
@@ -566,7 +567,7 @@ async function prepareCliRunContextWithinReadFence(
   // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const normalizedContextModelId = params.nativeModelId ?? normalizedCatalogModel;
-  const { contextWindowInfo, providerThinkingLevel } = resolveCliModelCapabilities({
+  const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
     run: params,
     runConfig,
     workspaceDir,
@@ -575,6 +576,9 @@ async function prepareCliRunContextWithinReadFence(
     normalizedModel: normalizedCatalogModel,
     contextModelIds: [requestedContextModelId, normalizedContextModelId],
   });
+  // Callers without a prepared answer (session forks, compaction) list the same media tools as
+  // the session's turns, so their tool list and system prompt keep the turns' cached prefix.
+  params = { ...params, modelHasVision: params.modelHasVision ?? modelHasVision };
   let openClawHistoryMessages: unknown[] | undefined;
   const { turnAudience, promptBuildHookContext } = await prepareCliTurnHookContext(
     { ...params, config: runConfig },
@@ -1494,7 +1498,15 @@ async function prepareCliRunContextWithinReadFence(
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
-    if (!skipsTurnPreparation) {
+    if (skipsTurnPreparation && !skipsTurnPrefix) {
+      // A control operation resumes the session's native transcript: its system prompt leaves
+      // out the facts the session's turns moved into their messages, as theirs does.
+      systemPrompt =
+        splitCliRuntimeFacts(systemPrompt, {
+          backendId: backendResolved.id,
+          privateContext: executionTarget.kind === "plugin",
+        })?.remainingPrompt ?? systemPrompt;
+    } else if (!skipsTurnPreparation) {
       const current = buildCliCurrentPrompt(params, reusableCliSession, {
         ...sessionPromptContext,
         privateContext: executionTarget.kind === "plugin",

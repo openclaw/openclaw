@@ -251,6 +251,67 @@ not grant access during a policy failure.
 
 </Accordion>
 
+### HTTP authentication behind a proxy
+
+An HTTPS reverse proxy can require HTTP Basic login while the Gateway separately
+requires a token, password, or paired-device credential. On Gateway-owned HTTP
+routes, send the proxy credential in `Authorization: Basic …` and the Gateway
+credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary
+`Authorization: Bearer …` remains supported. Supplying two different Gateway
+Bearer credentials is rejected.
+
+Forward the separate header unchanged on every Gateway-owned route and method,
+including upload routes and APIs outside the Control UI mount path. Caddy and
+nginx normally forward it. Include it in every applicable request-header
+allowlist before updating the Gateway or clients. A route that strips this
+header may reject a request that previously worked with ordinary Bearer
+authentication. The Control UI reports the failure without automatically
+replaying a write.
+
+Preserve the response headers `X-OpenClaw-Gateway-Authorization-Accepted` and
+`X-OpenClaw-Gateway-Authorization-Rejected`, both with value `v1`. The first
+confirms that the Gateway accepted the dedicated credential. The second appears
+on an authentication rejection before the route runs. The Control UI can try a
+saved credential after that rejection. A missing receipt leaves a failed write's
+outcome uncertain, so the Control UI reports the failure without replaying it.
+Older Gateways retain ordinary Bearer authentication and its existing recovery
+behavior. Keep their authentication responses intact, and use the same auth
+configuration across backends during a rolling deployment.
+
+These receipts prevent authentication fallback from replaying an accepted write.
+They do not guarantee exactly-once execution if a browser or network transport
+retries a request after losing its response. Operations that need that guarantee
+must provide their own idempotency contract.
+
+The authenticated Gateway connection advertises whether it supports the separate
+header. The Control UI uses that capability for its actual reads and writes,
+including the first request after reconnect. It sends no preliminary transport
+qualification request. Older Gateways retain ordinary Bearer authentication.
+Before the connection finishes, safe reads may try both transports.
+
+A write retries another saved credential only when the response confirms rejection
+before execution. On older Gateways, an ambiguous authentication failure may
+require signing in or reconnecting before trying the action again. In a mixed-version
+backend pool, a request routed to an older backend can fail visibly until reconnect
+selects that backend's transport. Keep backend versions and forwarding rules
+consistent; missing response receipts never establish that a write did not run.
+
+Requests carrying the dedicated Gateway credential do not follow redirects.
+Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send
+the Gateway credential to its destination. If that redirect blocks a request,
+the browser sign-in recovery flow checks the proxy without a Gateway credential.
+
+This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
+limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
+login alone does not establish a Gateway user identity. Upload endpoints that
+require an upload ticket still require that ticket, rather than a Gateway token.
+
+Current mobile clients use the accepted WebSocket hello to detect this feature.
+They preserve working connections to older Gateways. An older Gateway behind
+independent Basic and Gateway authentication may still connect chat while HTTP
+images or source previews fail; update the Gateway to enable those resources.
+No credential migration or re-pairing is required.
+
 ### Disable file and image uploads
 
 Set `gateway.uploads.enabled` to `false` to disable client file and image uploads:

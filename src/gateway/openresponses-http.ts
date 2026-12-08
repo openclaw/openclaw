@@ -19,11 +19,11 @@ import {
 import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
   authorizeOpenAiCompatibleHttpSession,
-  getBearerToken,
   getHeader,
   isGatewayAgentRequestError,
   isGatewayRequestContextError,
@@ -73,7 +73,8 @@ function resolveResponseSessionAuthSubject(params: {
   if (params.requestAuth.authMethod === "trusted-proxy") {
     return `trusted-proxy:${params.requestAuth.user}`;
   }
-  const bearer = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  const bearer = selected.ok ? selected.token : undefined;
   if (bearer) {
     const projector = params.resolveGatewayContext?.()?.configRevisionProjector;
     if (!projector) {

@@ -126,13 +126,11 @@ export function finalizeUpdatedJob(params: {
     (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
       (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (nextJob.activeHours) {
-      delete deferred.activeHoursEligibleAtMs;
-    } else if (job.activeHours) {
-      deferred.activeHoursEligibleAtMs ??=
+    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+      deferred.activeHoursEligibleAtMs =
         firstCronActiveTimeInRange(
           job.activeHours,
-          job.state.nextRunAtMs ?? now,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
           now,
           params.userTimezone,
         ) ?? now;
