@@ -545,4 +545,83 @@ struct GatewayFileSecretTests {
         let expectedReads = ["json", "missing", "malformed"].contains(scenario) ? 1 : 0
         #expect(reads.withLock { $0 } == expectedReads)
     }
+
+    /// Config-read template semantics, exercised through real credential dispatch and secure I/O.
+    @Test(arguments: ["token", "password"], [
+        ("${HOME}/fixture.json", "fixture.json"),
+        ("${ROOT}/${LEAF}", "fixture.json"),
+        ("${ABSENT:-fixture.json}", "fixture.json"),
+        ("${EMPTY:-fixture.json}", "fixture.json"),
+        ("${LEAF:-wrong}", "fixture.json"),
+        ("$${LEAF}", "${LEAF}"),
+        ("$${ABSENT:-literal}", "${ABSENT:-literal}"),
+        ("${ABSENT}", nil),
+        ("${EMPTY}", nil),
+        ("${APP_ONLY}", nil),
+        ("$HOME", "$HOME"),
+        ("${lower}", "${lower}"),
+        ("${LEAF:?wrong}", "${LEAF:?wrong}"),
+        ("${LEAF:=wrong}", "${LEAF:=wrong}"),
+        ("${LEAF:+wrong}", "${LEAF:+wrong}"),
+        ("${LEAF-wrong}", "${LEAF-wrong}"),
+        ("${}", "${}"),
+        ("${LEAF", "${LEAF"),
+        ("${INDIRECT}", "${HOME}"),
+        ("${ABSENT:-${LEAF}}", "${ABSENT:-fixture.json}"),
+        ("${EMPTY:-}fixture.json", "fixture.json"),
+        ("${_P2}", "fixture.json"),
+        ("$$${LEAF}", "$${LEAF}"),
+        ("${LEAF}\u{0301}", "fixture.json\u{0301}"),
+        ("prefix${SPACE}file", "prefix file"),
+        // Config reads preserve an unset template; an explicitly named literal file is valid.
+        ("${ABSENT_LITERAL}", "${ABSENT_LITERAL}"),
+    ])
+    func `file path templates use captured service environment`(
+        _ kind: String, _ testCase: (String, String?)) async throws
+    {
+        let directory = URL(fileURLWithPath: "/tmp/openclaw-path-template-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch {
+                Issue.record("Owned path template fixture cleanup failed")
+            }
+        }
+        // A real file also exists for the app-only variable: service lookup must not borrow it.
+        let file = directory.appendingPathComponent(testCase.1 ?? "fixture.json")
+        try Data(#"{"credential":"synthetic-path-value"}"#.utf8).write(to: file)
+        try #require(chmod(file.path, 0o600) == 0)
+        let root: [String: Any] = [
+            "gateway": [
+                "auth": ["mode": kind, kind: ["source": "file", "provider": "runtime", "id": "/credential"]],
+                "remote": ["token": "synthetic-remote", "password": "synthetic-remote"],
+            ],
+            "secrets": ["providers": ["runtime": ["source": "file", "path": testCase.0]]],
+        ]
+        let service = GatewayCredentialResolver.Service(
+            environment: [
+                "HOME": directory.path, "ROOT": directory.path, "LEAF": "fixture.json",
+                "EMPTY": "", "INDIRECT": "${HOME}", "_P2": "fixture.json", "SPACE": " ",
+            ],
+            token: "synthetic-service-fallback",
+            password: "synthetic-service-fallback",
+            workingDirectory: directory.path)
+        let credentials = try await GatewayCredentialResolver.localCredentials(
+            root: root,
+            env: [
+                "HOME": directory.appendingPathComponent("absent-app-home").path,
+                "APP_ONLY": file.path, "ABSENT": file.path, "EMPTY": file.path,
+                "OPENCLAW_GATEWAY_TOKEN": "synthetic-app-fallback",
+                "OPENCLAW_GATEWAY_PASSWORD": "synthetic-app-fallback",
+            ],
+            service: service,
+            fileContext: .init(osHome: directory.path, workingDirectory: directory.path))
+        let selected = kind == "token" ? credentials.token : credentials.password
+        let other = kind == "token" ? credentials.password : credentials.token
+        let matches = selected == (testCase.1 == nil ? nil : "synthetic-path-value")
+        #expect(matches)
+        #expect(other == nil)
+    }
 }

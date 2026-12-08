@@ -65,8 +65,9 @@ enum GatewayFileSecret {
               mode == "json" || mode == "singleValue",
               mode == "singleValue" ? id == "value" : id.utf8.first == 47,
               let pointer = mode == "singleValue" ? [] : self.pointer(id),
+              let expandedPath = self.expandConfigPath(path, environment: environment),
               let resolvedPath = self.resolvePath(
-                  path, environment: environment, osHome: osHome, workingDirectory: workingDirectory)
+                  expandedPath, environment: environment, osHome: osHome, workingDirectory: workingDirectory)
         else { return nil }
         return Request(
             path: resolvedPath,
@@ -74,6 +75,36 @@ enum GatewayFileSecret {
             singleValue: mode == "singleValue",
             timeoutMs: timeout,
             maxBytes: maxBytes)
+    }
+
+    /// Match config/env-substitution.ts at the config-read boundary: missing/empty values
+    /// keep their authored template, defaults are literal, and substitutions are not recursive.
+    /// Only the captured service (or explicitly supplied app) environment is consulted.
+    private static func expandConfigPath(_ raw: String, environment: [String: String]) -> String? {
+        guard let pattern = try? NSRegularExpression(
+            pattern: #"\$(\$)?\{([A-Z_][A-Z0-9_]*)(?::-([^${}]*))?\}"#)
+        else { return nil }
+        let input = raw as NSString
+        var result = ""
+        var end = 0
+        for match in pattern.matches(in: raw, range: NSRange(location: 0, length: input.length)) {
+            result += input.substring(with: NSRange(location: end, length: match.range.location - end))
+            let literal = input.substring(with: match.range)
+            if match.range(at: 1).location != NSNotFound {
+                // UTF-16 ranges preserve literal separators next to combining scalars.
+                result += input.substring(with: NSRange(
+                    location: match.range.location + 1, length: match.range.length - 1))
+            } else {
+                let name = input.substring(with: match.range(at: 2))
+                let value = environment[name].flatMap { $0.isEmpty ? nil : $0 }
+                let fallback = match.range(at: 3).location == NSNotFound
+                    ? nil : input.substring(with: match.range(at: 3))
+                result += value ?? fallback ?? literal
+            }
+            end = NSMaxRange(match.range)
+        }
+        result += input.substring(from: end)
+        return result
     }
 
     private static func pointer(_ id: String) -> [[UInt16]]? {
