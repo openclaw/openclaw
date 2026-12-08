@@ -1,7 +1,13 @@
 import { vi } from "vitest";
+import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
+
+const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+  buildAnthropicCliBackend: () => CliBackendPlugin;
+}>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 export function buildContext(runId: string): PreparedCliRunContext {
   const backend = {
@@ -19,7 +25,12 @@ export function buildContext(runId: string): PreparedCliRunContext {
       agentId: "main",
       sessionKey: "agent:main:main",
     },
-    { id: "claude-cli", config: backend, bundleMcp: false },
+    {
+      id: "claude-cli",
+      config: backend,
+      bundleMcp: false,
+      projectNativeToolAuthority: buildAnthropicCliBackend().projectNativeToolAuthority,
+    },
   );
 }
 

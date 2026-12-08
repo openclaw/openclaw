@@ -5,14 +5,6 @@ import { normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const NATIVE_NETWORK_CAPABILITIES = new Set(["web_search", "web_fetch"]);
-const NATIVE_NETWORK_TOOL_NAMES = new Set([
-  "websearch",
-  "web_search",
-  "webfetch",
-  "web_fetch",
-  "google_web_search",
-]);
-
 export function resolveCliToolResultContentSource(
   context: PreparedCliRunContext,
   eventName: string,
@@ -33,7 +25,7 @@ export function resolveCliToolResultContentSource(
   if (capabilities?.some((capability) => NATIVE_NETWORK_CAPABILITIES.has(capability))) {
     return "network";
   }
-  return NATIVE_NETWORK_TOOL_NAMES.has(strippedName.trim().toLowerCase()) ? "network" : undefined;
+  return undefined;
 }
 
 /** Marks the run's turn as tainted once a network result reached the model, unless the run is isolated or aborted. */
