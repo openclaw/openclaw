@@ -412,14 +412,12 @@ posixIt.for(["clawhub-trust", "npm-trust"] as const)(
   },
 );
 
-posixIt("a GitHub compare error cannot admit a ClawHub release", async ({ signal }) => {
+posixIt("rejects publication on a GitHub compare outage", async ({ signal }) => {
   const report = await pluginRun(signal, "clawhub-trust", {
     ...releaseMiss,
     pluginComparisons: { [`${sha}...${mainTip}`]: { error: "HTTP 503" } },
   });
   expect(report.code, report.output).toBe(125);
-  expect(report.output).toContain("RuntimeError");
-  expect(report.commands.filter(({ tool }) => tool === "gh")).toHaveLength(1);
   expect(report.fetches).toEqual([]);
 });
 

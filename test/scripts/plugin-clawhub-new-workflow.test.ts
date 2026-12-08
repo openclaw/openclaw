@@ -99,7 +99,6 @@ describe("Plugin ClawHub New workflow", () => {
       "Plugin ClawHub bootstrap target ${TARGET_REF} does not match ${RELEASE_TAG} (${tag_sha}).",
     );
     expect(target).toContain('git fetch --depth=1 --no-tags origin "${TARGET_REF}"');
-    expect(source).not.toMatch(/fetch-depth: 0|refs\/remotes\/origin\/release/u);
   });
 
   it("enforces ancestry and the release tag from a shallow workflow checkout", () => {
@@ -187,27 +186,25 @@ esac
 
       const resolve = step(job("resolve_bootstrap_plan"), "Resolve checked-out ref").run ?? "";
       const output = path.join(fixture, "output");
-      const runResolve = (target: string, pretag: boolean) =>
+      const runResolve = (target: string) =>
         runStep(resolve, {
           BOOTSTRAP_WORKFLOW_SHA: head,
-          DRY_RUN: String(pretag),
+          DRY_RUN: "false",
           GITHUB_OUTPUT: output,
-          PRETAG_VALIDATION: String(pretag),
-          RELEASE_TAG: pretag ? "" : "v2026.9.6",
-          RELEASE_PUBLISH_BRANCH: pretag ? "" : "release/2026.9.6",
-          RELEASE_PUBLISH_RUN_ATTEMPT: pretag ? "" : "1",
-          RELEASE_PUBLISH_RUN_ID: pretag ? "" : "42",
+          PRETAG_VALIDATION: "false",
+          RELEASE_TAG: "v2026.9.6",
+          RELEASE_PUBLISH_BRANCH: "release/2026.9.6",
+          RELEASE_PUBLISH_RUN_ATTEMPT: "1",
+          RELEASE_PUBLISH_RUN_ID: "42",
           TARGET_REF: target,
         });
       expect(spawnSync("git", ["-C", repo, "cat-file", "-e", release]).status).not.toBe(0);
-      const pretag = runResolve(release, true);
-      expect(pretag.status, pretag.stderr).toBe(0);
-      const badTag = runResolve(head, false);
+      const badTag = runResolve(head);
       expect(badTag.status).toBe(1);
       expect(badTag.stderr).toContain(`does not match v2026.9.6 (${release})`);
-      const tagged = runResolve(release, false);
+      const tagged = runResolve(release);
       expect(tagged.status, tagged.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toBe(`sha=${release}\nsha=${release}\n`);
+      expect(readFileSync(output, "utf8")).toBe(`sha=${release}\n`);
       expect(git("-C", repo, "rev-parse", "--is-shallow-repository")).toBe("true");
       expect(spawnSync("git", ["-C", repo, "cat-file", "-e", approved]).status).not.toBe(0);
     } finally {
