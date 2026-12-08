@@ -188,6 +188,23 @@ Unset all `CRABBOX_TAILSCALE*` overrides, force `--network public
 --tailscale=false`, clear exit-node/LAN flags, and require `crabbox inspect` to
 report public networking with no Tailscale state before uploading any script.
 
+## Published heartbeat installer upgrade
+
+Build a self-contained candidate package, then exercise the npm shell installer
+with the published CLI and its original saved config:
+
+```bash
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir .artifacts/heartbeat-upgrade --output-name openclaw-candidate.tgz
+node scripts/e2e/heartbeat-installer-upgrade.mjs 2026.10.34 \
+  .artifacts/heartbeat-upgrade/openclaw-candidate.tgz
+```
+
+The opt-in regression checks the owner-only heartbeat written by roster expansion,
+both supported disabled intervals, config backups, and an unchanged second standalone
+Doctor pass. It installs real published packages and removes its isolated state afterward.
+Use `2026.9.7` as the baseline argument for the older supported updater contract.
+
 ## Focused Android proof
 
 Select the Android entry when a focused Gradle task needs a fresh Testbox:

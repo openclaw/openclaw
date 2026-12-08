@@ -228,12 +228,13 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
-  credentialChange?: { before: ModelBillingRoutes; profileId: string };
+  authStoreChange?: { before: ModelBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const authStores: AuthStores = new Map();
+  const { authStoreChange } = params;
   const options = { metadataSnapshot: params.metadataSnapshot, authStores };
   const before =
-    params.credentialChange?.before ??
+    authStoreChange?.before ??
     (await collectModelBillingRoutes({ ...options, cfg: params.before }));
   const after = await collectModelBillingRoutes({ ...options, cfg: params.after });
   const describe = (route: BillingRoute) =>
@@ -250,7 +251,7 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
     if (
       current &&
       current.requirement !== previous.requirement &&
-      (!params.credentialChange || current.profileId === params.credentialChange.profileId)
+      (authStoreChange?.profileId === undefined || current.profileId === authStoreChange.profileId)
     ) {
       warnings.push(
         sanitizeDoctorNote(

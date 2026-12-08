@@ -154,6 +154,7 @@ export function buildSidebarSessionNavigationState(input: {
   showSystem: boolean;
   statusFilter: SidebarSessionStatusFilter;
   compareSessions: (a: SessionRow, b: SessionRow) => number;
+  projectRows?: Parameters<typeof resolveSessionNavigation>[0]["projectRows"];
   highlightCurrentSession: boolean;
   rowProjection: SidebarSessionRowProjection;
   loadingChildSessionKeys: ReadonlySet<string>;
@@ -180,6 +181,7 @@ export function buildSidebarSessionNavigationState(input: {
     showSystem: input.showSystem,
     archivedFilter: input.statusFilter,
     compareSessions: input.compareSessions,
+    projectRows: input.projectRows,
   });
   const matchesSession = createUiSessionRowMatcher(sessionDefaults, navigation.currentSessionKey);
   const selectionForSession: SidebarSessionNavigationState["selectionForSession"] = (row) => ({

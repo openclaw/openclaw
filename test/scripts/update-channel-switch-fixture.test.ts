@@ -76,6 +76,7 @@ it("preserves the package-derived Git fixture identity through build and lifecyc
   mkdirSync(file("scripts/lib"), { recursive: true });
   for (const name of [
     "node-version.mjs",
+    "cli-root-options.mjs",
     "scripts/preinstall-package-manager-warning.mjs",
     "scripts/postinstall-bundled-plugins.mjs",
     "scripts/lib/fs-safe-prebuild.mjs",

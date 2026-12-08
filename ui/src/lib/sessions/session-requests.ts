@@ -106,6 +106,8 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     params.archived = true;
   } else if (options.archivedFilter === "all") {
     params.archived = "all";
+  } else if (options.archivedFilter === "snoozed") {
+    params.snoozedOnly = true;
   }
   const activeMinutes =
     options.archivedFilter === "archived" || options.archivedFilter === "all"
