@@ -1115,6 +1115,14 @@ public struct OpenClawChatSessionInfo: Codable, Sendable {
         self.activeRunIds = activeRunIds
         self.reasoningLevel = nil
     }
+
+    fileprivate init(sessionRow: OpenClawChatSessionEntry) {
+        self.key = sessionRow.key
+        self.agentId = sessionRow.agentId
+        self.hasActiveRun = sessionRow.hasActiveRun
+        self.activeRunIds = sessionRow.activeRunIds
+        self.reasoningLevel = sessionRow.reasoningLevel
+    }
 }
 
 public struct OpenClawAgentActivityItem: Codable, Hashable, Sendable {
@@ -1232,8 +1240,12 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
-        self.sessionInfo = try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)
+        self.sessionInfo = if let sessionRow = self.sessionRow {
+            OpenClawChatSessionInfo(sessionRow: sessionRow)
+        } else {
+            try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
+        }
         self.inFlightRun = try values.decodeIfPresent(OpenClawChatInFlightRun.self, forKey: .inFlightRun)
         self.inputConsumptions = try values.decodeIfPresent([InputConsumption].self, forKey: .inputConsumptions)
         self.pendingInputs = try? values.decode(PendingInputs.self, forKey: .pendingInputs)
