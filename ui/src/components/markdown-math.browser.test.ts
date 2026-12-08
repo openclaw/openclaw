@@ -231,13 +231,14 @@ describe("Control UI lazy LaTeX rendering", () => {
       expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(true);
       const host = mount(source);
       await typeset(host);
+      host.insertAdjacentHTML("afterbegin", "<p hidden>25 ms</p>");
       for (const query of ["25 ms", "25", command]) {
         const search = compileTranscriptSearch(query);
         expect(search.matches!(message), query).toBe(true);
         expect(search.matches!({ role: "assistant", content: "25 ms" })).toBe(query !== command);
-        expect(
-          search.highlightMatcher!.firstMatch(host)?.range.getBoundingClientRect().width,
-        ).toBeGreaterThan(0);
+        const range = search.highlightMatcher!.firstMatch(host)?.range;
+        expect(range?.getBoundingClientRect().width).toBeGreaterThan(0);
+        expect(range?.getBoundingClientRect().height).toBeGreaterThan(0);
       }
       const phrase = compileTranscriptSearch("25 ms").highlightMatcher!;
       expect(phrase.firstMatch(host)!.range.toString().replace(/\s/gu, "")).toBe("25ms");

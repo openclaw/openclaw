@@ -305,14 +305,20 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
       const content = readBlock(element);
       const projections = content.rendered ? [content, content.rendered] : [content];
       let first: { range: Range; clip: Element | null } | null = null;
+      let firstMeasured = false;
       for (const projection of projections) {
         const range = element.ownerDocument.createRange();
         const [match] = matchesFor(projection, pattern, range);
+        const measured = match !== undefined;
         if (
           !range.collapsed &&
-          (!first || range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0)
+          (!first ||
+            (measured && !firstMeasured) ||
+            (measured === firstMeasured &&
+              range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0))
         ) {
           first = { range, clip: match?.clip ?? null };
+          firstMeasured = measured;
         }
       }
       return first;
