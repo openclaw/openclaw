@@ -468,6 +468,10 @@ it("preserves indentation and narration positions after a held reply and a disca
     parser,
     init("indented-reply"),
     ...message("Interim."),
+    { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
+    toolStart("first-read", 1),
+    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
+    messageStop,
     result("Interim.", { openclaw_interim_result: true }),
     ...draftMessage,
     ...message("Reading the file."),
@@ -486,7 +490,7 @@ it("preserves indentation and narration positions after a held reply and a disca
     rawFinalText: answer,
     preToolText: [{ offset: "Interim.\n\n".length, text: "Reading the file." }],
   });
-  expect(native).toEqual([answer]);
+  expect(native).toEqual(["Interim.", answer]);
 });
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {

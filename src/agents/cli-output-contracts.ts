@@ -33,8 +33,8 @@ export type CliTerminalInterruption = {
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
 export type CliNativeReply = {
-  line: number;
-  sourceText: string;
+  line?: number;
+  sourceText?: string;
   messageId?: string;
   text: string;
   cliSessionId: string;
@@ -43,7 +43,8 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
-export type CliPreToolText = Pick<CliNativeReply, "line" | "messageId" | "text" | "timestamp"> & {
+export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+  line: number;
   sourceText?: string;
   offset: number;
 };
