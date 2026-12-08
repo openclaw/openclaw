@@ -66,8 +66,12 @@ newly admitted or replaced claims keep their live execution ownership. Gateway
 shutdown drains accepted recovery work before stopping the environment service.
 Gateway readiness does not imply that every retained worker is ready to execute.
 When a worker reconnects, the Gateway retries pending workspace recovery for that
-worker without waiting for the next periodic sweep. A new message can run once
+worker without waiting for the next periodic sweep. If the connection drops during
+final workspace verification, OpenClaw drains outstanding work and releases the old
+workspace lock before recovery verifies the result again. A new message can run once
 the interrupted turn's files are settled; reconnecting does not replay the old turn.
+Stop also retries a result already handed to recovery before waiting for its turn
+to end. If recovery remains blocked, Stop reports that error and preserves the saved result.
 
 ## Dispatch a session
 
