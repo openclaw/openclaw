@@ -75,6 +75,7 @@ export function canApplySessionListSnapshot(
   if (
     !result ||
     !parsed ||
+    options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
       ...options,
       archivedFilter: "active",
@@ -664,6 +665,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   const query = normalizeManagedSessionListQuery(options);
   return (
     query.archived === undefined &&
+    !query.snoozedOnly &&
     !query.spawnedBy &&
     !query.subagentView &&
     (query.boardFace ?? query.hasBoard) === undefined &&
