@@ -343,7 +343,8 @@ describe("installContextEngineLoopHook", () => {
     const restored = [history, user, call, output];
     const retry = () =>
       hook(
-        { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
+        // A plugin may use the legacy display ID while owning its own compaction.
+        { ...engine, info: { ...engine.info, id: "legacy", activeTurnProjection: "tool-results" } },
         {
           deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
           getPrePromptMessageCount: () => restored.length,
@@ -720,7 +721,12 @@ describe("installContextEngineLoopHook", () => {
     const remove = installContextEngineLoopHook({
       agent,
       contextEngine: {
-        info: { id: "retention-engine", name: "Retention Engine", version: "0.0.1" },
+        info: {
+          id: "retention-engine",
+          name: "Retention Engine",
+          version: "0.0.1",
+          ownsCompaction: true,
+        },
         ingest: async () => ({ ingested: true }),
         assemble: async () => ({ messages: [makeUser("assembled")], estimatedTokens: 0 }),
         compact: async () => {

@@ -388,6 +388,7 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
   try {
     const retained = turn.begin().engine;
     const send = retained.assemble;
+    const compact = retained.compact;
     const params = { ...session, messages: [message()] };
     await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
     await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
@@ -400,6 +401,20 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
     await concurrent.engine.assemble(params);
     expect(assemble).toHaveBeenCalledTimes(2);
     expect(await quarantines()).toEqual([]);
+
+    const fallbackCompact = retained.compact;
+    await turn.handOver();
+    await expect(compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(fallbackCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await turn.rebind();
+    const rebound = turn.begin().engine;
+    await expect(rebound.assemble(params)).resolves.toMatchObject({ messages: params.messages });
+    await expect(retained.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    const currentCompact = rebound.compact;
+    await turn.dispose();
+    await expect(currentCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(rebound.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    expect(compactRuntime).not.toHaveBeenCalled();
   } finally {
     await Promise.all([turn.dispose(), concurrent.dispose()]);
   }

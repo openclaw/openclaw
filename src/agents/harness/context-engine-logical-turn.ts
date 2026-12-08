@@ -244,6 +244,7 @@ export async function createContextEngineLogicalTurnLease(params: {
         return;
       }
       state = "handed-over";
+      resolution.fallbackLifetime?.abort();
       await disposeEngines(resolution);
     },
     async rebind() {
@@ -282,6 +283,7 @@ export async function createContextEngineLogicalTurnLease(params: {
       // A turn that ends before rebinding released its engines when it was handed over.
       const ownsEngines = state !== "handed-over";
       state = "disposed";
+      resolution.fallbackLifetime?.abort();
       await Promise.all(
         [...settlements.values()].map((cleanup) =>
           runAgentCleanupStep({
