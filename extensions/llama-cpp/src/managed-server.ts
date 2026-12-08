@@ -402,7 +402,6 @@ async function updatePreset(
     reconcileOrigin?: string;
     initialContents?: string;
     embeddingSha256?: string;
-    embeddingPinnedSha256?: string;
   },
 ): Promise<AbortSignal | undefined> {
   return runPresetTransition(async () => {
@@ -435,7 +434,7 @@ async function updatePreset(
             file,
             digest,
             changed: await watchVerifiedLlamaFile(file, digest),
-            pending: digest !== params.embeddingPinnedSha256 || previous !== undefined,
+            pending: true,
           }
         : undefined;
     }
@@ -462,9 +461,15 @@ export async function reconcileManagedLlamaServer(
     if (!revision || (revision.applied === revision.preset && !weights?.pending)) {
       return;
     }
-    const request = async (unload: boolean) => {
+    const request = async (action: "reload" | "list" | "unload") => {
+      const unload = action === "unload";
+      const route = unload
+        ? "/models/unload"
+        : action === "reload"
+          ? "/models?reload=1"
+          : "/models";
       const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-        url: origin + (unload ? "/models/unload" : "/models?reload=1"),
+        url: origin + route,
         configuredLocalOriginBaseUrl: origin,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
         signal: params.signal,
@@ -479,7 +484,25 @@ export async function reconcileManagedLlamaServer(
           : undefined,
       });
       try {
-        if (!response.ok) {
+        if (response.ok && weights?.pending && !unload) {
+          const inventory = await readProviderJsonResponse(
+            response,
+            "llama.cpp model inventory",
+          ).catch(() => undefined);
+          params.signal?.throwIfAborted();
+          const rows = asOptionalRecord(inventory)?.data;
+          const selected = Array.isArray(rows)
+            ? rows.filter(
+                (row) => asOptionalRecord(row)?.id === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+              )
+            : [];
+          if (
+            selected.length === 1 &&
+            asOptionalRecord(asOptionalRecord(selected[0])?.status)?.value === "unloaded"
+          ) {
+            weights.pending = false;
+          }
+        } else if (!response.ok) {
           const error =
             unload && response.status === 400
               ? asOptionalRecord(
@@ -499,11 +522,13 @@ export async function reconcileManagedLlamaServer(
       }
     };
     if (revision.applied !== revision.preset) {
-      await request(false);
+      await request("reload");
       revision.applied = revision.preset;
+    } else if (weights?.pending) {
+      await request("list").catch(() => params.signal?.throwIfAborted());
     }
     if (weights?.pending) {
-      await request(true);
+      await request("unload");
       weights.pending = false;
     }
   });
@@ -534,7 +559,6 @@ export async function prepareManagedLlamaServer(params: {
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
   embeddingSha256?: string;
-  embeddingPinnedSha256?: string;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -666,7 +690,6 @@ export async function prepareManagedLlamaServer(params: {
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
       embeddingSha256: params.embeddingSha256,
-      embeddingPinnedSha256: params.embeddingPinnedSha256,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
       mediaModels: params.mediaModels,

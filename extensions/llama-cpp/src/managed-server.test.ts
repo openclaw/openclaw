@@ -26,7 +26,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
-  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
 } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import * as llamaServerInstall from "./llama-server-install.js";
@@ -89,18 +89,12 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = async (
-  port: number,
-  reconcileBaseUrl?: string,
-  file?: string,
-  embeddingPinnedSha256?: string,
-) =>
+const prepareEmbedding = async (port: number, reconcileBaseUrl?: string, file?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: file ?? "/models/embedding.gguf",
     embeddingSha256: file ? await llamaServerInstall.sha256File(file) : undefined,
-    embeddingPinnedSha256,
     port,
     reconcileBaseUrl,
   });
@@ -395,21 +389,20 @@ it("retires shared embedding weights when their file is replaced", async () => {
   await vi.waitFor(() => expect(next?.aborted).toBe(true));
 });
 
-it("unloads a reserved cache alias only when its weights differ from the released pin", async () => {
-  const { presetPath } = await createPresetFixture("pinned-alias");
-  const origin = await createReloadServer();
-  const file = path.join(path.dirname(presetPath), LEGACY_LLAMA_CPP_EMBEDDING_MODEL.cacheFile);
+it("skips a model unload when native inventory reports an empty slot", async () => {
+  const { presetPath } = await createPresetFixture("empty-embedding-slot");
+  const origin = await createReloadServer("127.0.0.1", 0, (res) =>
+    res.end(
+      JSON.stringify({
+        data: [{ id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, status: { value: "unloaded" } }],
+      }),
+    ),
+  );
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
   await fs.writeFile(file, "GGUF-original");
-  const pin = await llamaServerInstall.sha256File(file);
-  const prepare = async () =>
-    (await prepareEmbedding(origin.port, origin.baseUrl, file, pin)).embeddingWeightsChanged;
-  const original = await prepare();
-  await reconcileManagedLlamaServer(origin, original);
+  const { embeddingWeightsChanged } = await prepareEmbedding(origin.port, origin.baseUrl, file);
+  await reconcileManagedLlamaServer(origin, embeddingWeightsChanged);
   expect(origin.state.unloads).toBe(0);
-  await fs.writeFile(file, "GGUF-different");
-  await reconcileManagedLlamaServer(origin, await prepare());
-  expect(original?.aborted).toBe(true);
-  expect(origin.state.unloads).toBe(1);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {
