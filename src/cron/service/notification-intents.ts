@@ -57,9 +57,9 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
 
 export function resolveCronNotificationQueueOwner(
   job: CronNotificationJob,
-  kind: CronNotificationIntent["kind"],
+  kind: CronNotificationIntent["kind"] | "owner-fallback",
 ) {
-  const owner = kind === "auto-disabled" ? job.owner : undefined;
+  const owner = kind === "auto-disabled" || kind === "owner-fallback" ? job.owner : undefined;
   const ownerSessionKey = owner?.sessionKey?.trim() || undefined;
   const sessionKey =
     kind === "failure-alert"

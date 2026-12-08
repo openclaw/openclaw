@@ -56,6 +56,51 @@ describe("cron failure alert outcome write-back", () => {
     return { store, state, job };
   }
 
+  it("posts a private owner notice after a named job alert cannot be delivered", async () => {
+    const { storePath } = fixtures.makeStorePath();
+    const job = createAlertJob({ id: "alert-named-target", dueAt });
+    const ownerKey = "agent:main:conversation:creator";
+    job.agentId = "main";
+    job.owner = { agentId: "main", sessionKey: ownerKey };
+    job.sessionTarget = "session:agent:main:conversation:target";
+    job.delivery = { mode: "none" };
+    job.failureAlert = { after: 1, channel: "whatsapp" };
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const send = vi.fn<SendCronFailureAlert>(async (alert) => {
+      await alert.onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+        error: "Delivering to WhatsApp requires target",
+      });
+    });
+    const state = createAlertState({ storePath, nowMs: () => endedAt, sendCronFailureAlert: send });
+    await finalizeAlertOutcome({
+      state,
+      job,
+      status: "error",
+      error: "workspace unavailable",
+      startedAt: dueAt,
+      endedAt,
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "whatsapp", to: undefined }),
+    );
+    await send.mock.results[0]?.value;
+    expect((await loadCronStore(storePath)).jobs[0]?.state).toMatchObject({
+      lastFailureNotificationDelivered: false,
+      lastFailureNotificationDeliveryStatus: "not-delivered",
+    });
+    expect(state.deps.enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('Automation "alert-named-target" failed'),
+      expect.objectContaining({
+        agentId: "main",
+        sessionKey: ownerKey,
+        deliver: false,
+        requireExactSessionKey: true,
+      }),
+    );
+  });
+
   it.each([
     { name: "the original owner", initialOwner: "alpha" },
     { name: "an unresolved owner", initialOwner: undefined },
