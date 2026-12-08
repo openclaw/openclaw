@@ -5,7 +5,7 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isIndexedSessionEntry } from "../agents/sessions/session-manager-codec.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import {
-  readTranscriptStorageRows,
+  readTranscriptStorageRowsDigest,
   type SqliteTranscriptStorageRow,
 } from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -29,7 +29,6 @@ import type { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-tra
 import {
   checkDoctorSessionTranscriptsPending,
   scanDoctorSessionTranscripts,
-  transcriptSnapshotsMatch,
 } from "./doctor-session-transcript-scan.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -149,17 +148,18 @@ function planSessionTranscriptHeaderRepair(
   if (!snapshot.ok) {
     return snapshot;
   }
-  if (!snapshot.sessionKey || !parser.hasIndexedEntries() || snapshot.rows.length === 0) {
+  if (!snapshot.sessionKey || !parser.hasIndexedEntries() || snapshot.createdAt.length === 0) {
     return { ok: true as const, repair: undefined };
   }
-  const headerTimestamp = timestampMsToIsoString(snapshot.rows[0]?.createdAt ?? Number.NaN);
+  const headerTimestamp = timestampMsToIsoString(snapshot.createdAt[0] ?? Number.NaN);
   if (!headerTimestamp) {
     return { ok: true as const, repair: "invalid-timestamp" as const };
   }
   return {
     ok: true as const,
     repair: {
-      rows: snapshot.rows,
+      snapshot: snapshot.snapshot,
+      createdAt: snapshot.createdAt,
       sessionKey: snapshot.sessionKey,
       events: parser.events,
       headerTimestamp,
@@ -240,8 +240,11 @@ export async function noteSessionTranscriptHeaderHealth(
         }
         runOpenClawAgentWriteTransaction(
           (database) => {
-            const currentRows = readTranscriptStorageRows(database, sessionId);
-            if (!transcriptSnapshotsMatch(snapshot.rows, currentRows, true)) {
+            const current = readTranscriptStorageRowsDigest(database, sessionId);
+            if (
+              current.count !== snapshot.snapshot.count ||
+              current.sha256 !== snapshot.snapshot.sha256
+            ) {
               throw new Error(`transcript changed while preparing header repair for ${sessionId}`);
             }
             const context = readHeaderRepairContext(database, sessionId);
@@ -269,8 +272,8 @@ export async function noteSessionTranscriptHeaderHealth(
               [header, ...snapshot.events],
               {
                 createdAtByIndex: [
-                  currentRows[0]?.createdAt ?? Date.parse(headerTimestamp),
-                  ...currentRows.map((row) => row.createdAt),
+                  snapshot.createdAt[0] ?? Date.parse(headerTimestamp),
+                  ...snapshot.createdAt,
                 ],
                 preserveSessionWindowRecency: true,
               },

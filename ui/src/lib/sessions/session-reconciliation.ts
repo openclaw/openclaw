@@ -327,7 +327,7 @@ export function createSessionReconciliation(host: Host) {
       );
     });
     if (held) {
-      roster.observations.stageObservedRows([held], host.connection.capture(), owned.agentId)();
+      registration.seed(held);
     }
     return {
       get row() {

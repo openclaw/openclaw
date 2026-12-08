@@ -118,8 +118,8 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await capability.parseAsync(args, { from: "user" });
 }
 
-it("authenticates the default image model without requiring an unused model's secret", async () =>
-  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+it.each(["model", "image", "header", "separate"])("uses %s credentials", async (scope) =>
+  withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
     vi.mocked(media.describeImageFile).mockRestore();
     const describe = vi
       .spyOn(imageRuntime, "describeImageWithModel")
@@ -137,10 +137,39 @@ it("authenticates the default image model without requiring an unused model's se
         },
       },
     });
+    const vision = model("vision", envKey);
+    const { baseUrl, request, ...entry } = vision;
+    const selected =
+      scope === "image"
+        ? entry
+        : scope === "header"
+          ? {
+              ...vision,
+              request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+            }
+          : vision;
     const cfg: OpenClawConfig = {
       agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
       tools: {
-        media: { models: [model("vision", envKey), model("unused", "UNSET_IMAGE_TEST_HEADER")] },
+        media: {
+          models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
+          image: {
+            baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
+            request:
+              scope === "image"
+                ? request
+                : {
+                    auth: {
+                      mode: "authorization-bearer",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "UNSET_VISION",
+                      },
+                    },
+                  },
+          },
+        },
       },
     };
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
@@ -156,7 +185,8 @@ it("authenticates the default image model without requiring an unused model's se
         },
       }),
     );
-  }));
+  }),
+);
 
 it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
   withOpenClawTestState(
