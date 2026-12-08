@@ -13,8 +13,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { getEnvironmentData } from "node:worker_threads";
-import workers from "node:worker_threads";
+import workers, { getEnvironmentData } from "node:worker_threads";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -252,7 +251,9 @@ async function countAdmissionWork() {
   };
   const scopes = new Set();
   function watchScopes(scope) {
-    if (scopes.has(scope)) return;
+    if (scopes.has(scope)) {
+      return;
+    }
     scopes.add(scope);
     const { get, forEach } = scope;
     scope.get = function (key) {
