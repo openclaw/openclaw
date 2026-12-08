@@ -1,4 +1,3 @@
-// A CLI settle wake that owes no reply stays silent when it ends on NO_REPLY (embedded parity).
 import { describe, expect, it } from "vitest";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { prepareCliRunTerminalReply } from "./terminal-reply.js";

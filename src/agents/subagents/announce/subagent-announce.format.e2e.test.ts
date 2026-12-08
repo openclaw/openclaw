@@ -506,8 +506,6 @@ describe("subagent announce formatting", () => {
           "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
         );
       } else {
-        // A failed child's findings must reach the user; a nested requester's
-        // reply is the result its own parent receives.
         expect(message).not.toContain(SILENT_REPLY_TOKEN);
       }
     },

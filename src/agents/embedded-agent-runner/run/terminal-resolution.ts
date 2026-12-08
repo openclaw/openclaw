@@ -186,8 +186,6 @@ export async function resolveEmbeddedRunTerminal(input: {
   // A failed isolated finalization is terminal for this user turn. Do not let
   // its settled side effects cascade into any ordinary retry family.
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  // A settle wake that owes no reply chose silence when it ends on a NO_REPLY line or waits again
-  // at a resuming already_pending yield; text before that is commentary on waiting, not a reply.
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
     (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) ||

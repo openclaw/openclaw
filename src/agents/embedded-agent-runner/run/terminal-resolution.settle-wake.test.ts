@@ -1,4 +1,3 @@
-// A settle wake that owes no reply stays silent when it ends on NO_REPLY or waits again.
 import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
@@ -71,7 +70,6 @@ async function resolve(turn: Turn, attempt: ReturnType<typeof assistantAttempt>)
   };
 }
 
-// The model writes a status line and then the token, on its own last line.
 function statusThenNoReply() {
   const text = `${STATUS}\n\nNO_REPLY`;
   return assistantAttempt(textAssistant(text, { provider: "anthropic" }), {
@@ -80,7 +78,6 @@ function statusThenNoReply() {
   });
 }
 
-// The model writes a status line, re-yields, and the runtime ends the wake at already_pending.
 function statusThenPendingYield() {
   const call = { type: "toolCall" as const, id: "yield-1", name: "sessions_yield", arguments: {} };
   const assistant = buildEmbeddedRunnerAssistant({
@@ -138,7 +135,6 @@ describe("optional settle wake terminal reply", () => {
   it.each(controls)("keeps narration before a terminating yield in %s", async (_name, turn) => {
     const { texts, payloads } = await resolve(turn, statusThenPendingYield());
     expect(texts).toEqual([STATUS]);
-    // An ordinary reply payload, not commentary that a channel could hide.
     expect(payloads.some((payload) => payload.isCommentary)).toBe(false);
   });
 });

@@ -1,4 +1,3 @@
-// A settle wake that owes no reply ends at a resuming already_pending yield.
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
@@ -33,7 +32,6 @@ function sessionsYieldTool(state: "running" | "paused", wakeArmed: boolean): Age
 function settleWakeRun(params: {
   sourceTool?: string;
   child?: ["running" | "paused", boolean];
-  // A person's message joins the run during request 1, which answers with text only.
   userJoins?: boolean;
 }) {
   const counts = { requests: 0 };
@@ -51,7 +49,6 @@ function settleWakeRun(params: {
     streamFn: () => {
       counts.requests += 1;
       if (params.userJoins && counts.requests === 1) {
-        // As accepted steering records it for an automatic run.
         markReplyOperationUserReplyAccepted(attempt.replyOperation, "required");
         agent.steer(makeAgentUserMessage({ content: "Any news?", timestamp: 2 }));
         return terminalResponse([{ type: "text", text: "NO_REPLY" }], "stop");

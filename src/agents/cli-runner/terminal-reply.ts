@@ -56,7 +56,6 @@ export function resolveCliSourceReplyMirror(params: {
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
-  // A settle wake that owes no reply and ends on a NO_REPLY line chose silence (embedded parity).
   const prepared =
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }

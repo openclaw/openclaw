@@ -201,11 +201,6 @@ export function resolveReplyExpectation(params: {
     : expectation;
 }
 
-/**
- * A top-level requester's settle wake that may end without a reply: other children are still
- * pending and wake the session again. A sub-agent requester is excluded because its turn reply
- * is the result its own parent receives.
- */
 export function isOptionalTopLevelSettleWake(
   params: Parameters<typeof resolveReplyExpectation>[0],
 ): boolean {

@@ -111,10 +111,6 @@ export function installMessageToolTerminalHook(
     agent: Agent;
     onDeliveredSourceReply?: () => void;
     progressCardRefreshOperation?: ReplyOperation;
-    /**
-     * Read at the yield result: the run is a top-level settle wake whose reply is still optional.
-     * A person whose message joins the run makes it owe a reply, which ends this.
-     */
     isOptionalSettleWake?: () => boolean;
   },
 ): void {
@@ -214,8 +210,7 @@ export function installMessageToolTerminalHook(
         params.onDeliveredSourceReply?.();
       }
     }
-    // An earlier turn's wake resumes this session, and this input already delivered its visible
-    // reply or belongs to a settle wake that owes none: the pending children wake it again.
+    // The visible reply already went out and an earlier turn's wake resumes this session.
     const endsAfterPendingYield =
       inputScope !== undefined &&
       !context.isError &&

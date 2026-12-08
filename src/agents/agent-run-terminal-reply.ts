@@ -72,7 +72,6 @@ export function prepareAgentRunReplyText(rawText: string): string | undefined {
   return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(TRAILING_SILENT_REPLY_LINE, "");
 }
 
-/** The reply is exactly NO_REPLY or ends with a standalone NO_REPLY line. */
 export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
   return (
     rawText !== undefined &&

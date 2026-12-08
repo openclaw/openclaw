@@ -30,7 +30,6 @@ export function buildRequesterSettleWakeMessage(params: {
   children: readonly SubagentRunRecord[];
   /** Members of the same yielded batch that are still working and report later. */
   pendingMembers?: readonly SubagentRunRecord[];
-  /** The requester is itself a subagent whose run still owes its own final result. */
   requesterIsSubagent?: boolean;
   completionChannel?: string;
   requesterOrigin: DeliveryContext | undefined;
@@ -87,7 +86,6 @@ export function buildRequesterSettleWakeMessage(params: {
     ...(pending.length
       ? [
           `[Subagent Context] These results are ready, but ${pending.length} other subagent(s) from this batch are still working: ${pendingNames.join("; ")}. Each remaining result arrives later as its own completion. If the request needs those results before you answer, call sessions_yield to wait for them; otherwise act on the ready results now without reporting the batch as finished.`,
-          // A user-facing requester may wait silently; a subagent's ended turn would end its task.
           ...(params.requesterIsSubagent
             ? []
             : [

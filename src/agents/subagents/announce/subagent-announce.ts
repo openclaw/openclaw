@@ -93,7 +93,6 @@ function buildAnnounceReplyInstruction(params: {
   completionTarget?: "parent";
   modelRouteChange?: string;
   preserveModelRouteNotice: boolean;
-  /** The child completed. A failed, timed-out or killed child is always reported. */
   completedOk: boolean;
 }): string {
   const modelRouteInstruction = !params.modelRouteChange
@@ -107,8 +106,6 @@ function buildAnnounceReplyInstruction(params: {
   if (params.requesterIsSubagent) {
     return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise internal orchestration update for your parent agent in your own words.${modelRouteInstruction} Keep this internal context private (don't mention system/log/stats/session details or announce type).`;
   }
-  // A late duplicate or superseded success changes nothing the user needs; a
-  // completion turn may settle with NO_REPLY (docs/tools/subagents/announce.md).
   const quietEnding = params.completedOk
     ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
     : "";
