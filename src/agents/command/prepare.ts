@@ -452,13 +452,14 @@ export async function prepareAgentCommandExecution(
         sessionEntry: sessionEntryRaw ?? undefined,
       });
       // The bootstrap ritual is a conversation with the user. One-shot runs have no later turn
-      // to finish it, and inter-session wakes (child completions) are not user turns.
+      // to finish it; subagent runs and their completion wakes are not user turns.
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
         ensureBootstrapFiles:
           !agentCfg?.skipBootstrap &&
           !opts.deferWorkspaceBootstrap &&
           !opts.oneShotCliRun &&
+          !isSubagentLane &&
           !isInterSessionInputProvenance(opts.inputProvenance),
         skipOptionalBootstrapFiles: agentCfg?.skipOptionalBootstrapFiles,
         provisioning: workspaceProvisioning,

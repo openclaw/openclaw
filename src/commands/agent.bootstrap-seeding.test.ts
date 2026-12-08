@@ -47,9 +47,10 @@ describe("agent command bootstrap seeding", () => {
       inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
       seeded: false,
     },
+    { name: "subagent run", oneShotCliRun: false, lane: "subagent", seeded: false },
   ])(
     "seeds the bootstrap ritual only on a user turn a later turn can finish: $name",
-    async ({ oneShotCliRun, inputProvenance, seeded }) => {
+    async ({ oneShotCliRun, inputProvenance, lane, seeded }) => {
       await withTempHome(async (home) => {
         const workspace = path.join(home, "openclaw");
         const cfg: OpenClawConfig = {
@@ -71,6 +72,7 @@ describe("agent command bootstrap seeding", () => {
             sessionId: "first-run",
             oneShotCliRun,
             inputProvenance,
+            lane,
           },
           runtime,
         );
