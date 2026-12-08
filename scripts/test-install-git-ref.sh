@@ -147,4 +147,52 @@ case "$scenario" in
   authentication|ssh-auth|lightweight|annotated|full|retained|retained-annotated) [[ "$(cat "$work/probes")" == 1 ]] ;;
   missing) [[ "$(cat "$work/probes")" == 2 ]] ;;
 esac || exit 1
+if [[ "$scenario" == full ]]; then
+  node_bin="$(command -v node)"
+  PREFIX="$work/prefix"
+  mkdir -p "$PREFIX/tools/node/bin"
+  ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
+  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n.openclaw-launcher\n' >> "$repo/.git/info/exclude"
+  git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
+  printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
+  ensure_node() { :; }
+  ensure_pnpm() { :; }
+  ensure_user_local_bin_on_path() { mkdir -p "$HOME/.local/bin"; }
+  should_prefer_offline_pnpm_install() { return 1; }
+  run_pnpm() {
+    [[ "$3" == build ]] || return 0
+    [[ "$build_mode" != failed ]] || return 41
+    mkdir -p "$repo/dist"
+    payload='console.log("requested-checkout");'
+    [[ "$build_mode" != invalid ]] || payload='process.exit(42);'
+    printf 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\nif (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) %s\n' "$payload" > "$repo/dist/entry.js"
+  }
+  for repo in "$repo" "$work/linked"; do
+    printf '{"type":"module"}\n' > "$repo/package.json"
+    cp "$(dirname "$0")/../release-launcher-forward.mjs" "$repo/release-launcher-forward.mjs"
+    marker="$repo/.openclaw-launcher"
+    [[ ! -d "$repo/.git" ]] || marker="$repo/.git/openclaw-launcher"
+    printf '%s\n' "$work/launcher.mjs" > "$marker"
+    build_mode=valid
+    run_pnpm -C "$repo" build
+    [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+    for build_mode in valid failed invalid; do
+      printf '%s\n' "$work/launcher.mjs" > "$marker"
+      set +e
+      (set -e; OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+      result=$?
+      set -e
+      if [[ "$build_mode" != valid ]]; then
+        [[ "$result" != 0 && "$(cat "$marker")" == "$work/launcher.mjs" ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+      else
+        [[ "$result" == 0 ]] || { cat "$work/reinstall.log"; exit 1; }
+        wrapper="$PREFIX/bin/openclaw"
+        [[ -x "$wrapper" ]] || wrapper="$HOME/.local/bin/openclaw"
+        [[ "$("$wrapper" --version)" == requested-checkout ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$work/launcher.mjs" --version)" == previous-release ]] || exit 1
+      fi
+    done
+  done
+fi
 printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"
