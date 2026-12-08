@@ -1587,7 +1587,7 @@ struct ChatStreamingAssistantTextBody: View {
         self.inputSnapshot = snapshot
         let location = snapshot.lastProseLocation
         let revealState = location.map {
-            step(state: ChatStreamingRevealState(), newText: snapshot.prose(at: $0).plainText, now: now)
+            step(state: ChatStreamingRevealState(), input: snapshot.prose(at: $0).revealInput, now: now)
         } ?? ChatStreamingRevealState()
         self._snapshot = State(initialValue: snapshot)
         self._revealState = State(initialValue: revealState)
@@ -1658,7 +1658,7 @@ struct ChatStreamingAssistantTextBody: View {
         let nextRevealState = nextLocation.map { location in
             step(
                 state: location == self.revealLocation ? self.revealState : ChatStreamingRevealState(),
-                newText: nextSnapshot.prose(at: location).plainText,
+                input: nextSnapshot.prose(at: location).revealInput,
                 now: now)
         } ?? ChatStreamingRevealState()
 
