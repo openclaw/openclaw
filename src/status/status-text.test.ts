@@ -184,6 +184,18 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it("shows queue details for a zero debounce override", async () => {
+    await expectText(
+      prepared({ sessionEntry: entry({ queueMode: "collect", queueDebounceMs: 0, queueCap: 5 }) }),
+      ["debounce 0ms", "cap 5"],
+    );
+  });
+
+  it("shows a plain collect queue line without option overrides", async () => {
+    const { text } = await prepared({ sessionEntry: entry({ queueMode: "collect" }) });
+    expect(text.split("\n")).toContain("🪢 Queue: collect");
+  });
+
   it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
     { marked: false, expected: "medium" },
