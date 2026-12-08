@@ -69,7 +69,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       .map((line) => line.replace(/^_(.*)_$/su, "$1"))
       .join("\n");
   const toolProgress = readChannelStreamingToolProgress(params.entry, params.mode);
-  // Unset keeps compact work names in progress mode, but not the detailed tool log.
   const previewToolProgressEnabled = params.active && (toolProgress ?? params.mode !== "progress");
   const quietProgress = params.presentation === "summary" || !previewToolProgressEnabled;
   const commentaryProgressEnabled =
