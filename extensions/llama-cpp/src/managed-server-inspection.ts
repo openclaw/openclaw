@@ -3,7 +3,7 @@ import {
   readProviderTextResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
+import { fetchWithConfiguredLocalProviderHttpGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 async function fetchEndpoint(
@@ -12,7 +12,7 @@ async function fetchEndpoint(
 ): Promise<{ ok: boolean; value?: unknown }> {
   try {
     const configuredLocalOriginBaseUrl = new URL(url).origin;
-    const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
+    const { response, release } = await fetchWithConfiguredLocalProviderHttpGuard({
       url,
       configuredLocalOriginBaseUrl,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredLocalOriginBaseUrl),
@@ -53,15 +53,11 @@ export async function inspectLlamaServerRuntime(params: {
   const modalities = asOptionalRecord(propsRecord?.modalities);
   const modelsRecord = asOptionalRecord(models.value);
   const modelRows = Array.isArray(modelsRecord?.data) ? modelsRecord.data : [];
-  const selected = modelRows
-    .map((row) => asOptionalRecord(row))
-    .find((row) => row?.id === params.modelId);
   const pathValue =
     typeof propsRecord?.model_path === "string"
       ? propsRecord.model_path
-      : typeof selected?.path === "string"
-        ? selected.path
-        : undefined;
+      : asOptionalRecord(modelRows.find((row) => asOptionalRecord(row)?.id === params.modelId))
+          ?.path;
   return {
     engine: "llama.cpp" as const,
     state:
@@ -70,7 +66,10 @@ export async function inspectLlamaServerRuntime(params: {
         : ("failed" as const),
     backend: undefined,
     buildInfo: typeof propsRecord?.build_info === "string" ? propsRecord.build_info : undefined,
-    model: { id: params.modelId, ...(pathValue ? { path: pathValue } : {}) },
+    model: {
+      id: params.modelId,
+      ...(typeof pathValue === "string" && pathValue ? { path: pathValue } : {}),
+    },
     capabilities: {
       vision: modalities?.vision === true,
       // OpenClaw does not configure a draft model in the managed preset.

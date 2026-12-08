@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -64,9 +64,13 @@ export type ManagedLlamaServer = {
   args: string[];
   embeddingModelId?: string;
   embeddingWeightsChanged?: AbortSignal;
+  reconcileEmbedding?: (context: { signal?: AbortSignal }) => Promise<void>;
 };
 
-type EmbeddingRoute = Pick<ManagedLlamaServer, "embeddingModelId" | "embeddingWeightsChanged">;
+type EmbeddingRoute = Pick<
+  ManagedLlamaServer,
+  "embeddingModelId" | "embeddingWeightsChanged" | "reconcileEmbedding"
+>;
 
 type ModelFile = { file: string; sha256?: string; sourceDirectory?: string };
 const modelPromises = new Map<string, Promise<ModelFile>>();
@@ -83,7 +87,10 @@ type PresetRevision = {
   >;
 };
 const presetRevisions = new Map<string, PresetRevision>();
-const runPresetTransition = createAsyncLock();
+const presetTransitions = new Map<string, Promise<void>>();
+function runPresetTransition<T>(keys: string[], task: () => Promise<T>) {
+  return enqueueKeyedTask({ tails: presetTransitions, keys, task });
+}
 const MANAGED_FILE_WRITE_LOCK = {
   stale: 30_000,
   retries: { retries: 30, factor: 1.5, minTimeout: 10, maxTimeout: 100 },
@@ -316,17 +323,6 @@ export async function resolveLlamaCppModelDownloadSize(
   }
 }
 
-async function cachedModelSha256(file: string): Promise<string | undefined> {
-  try {
-    return (await fsp.stat(file)).isFile() ? await sha256File(file) : undefined;
-  } catch (error) {
-    if (asOptionalRecord(error)?.code === "ENOENT") {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 type ModelFileOptions = {
   source: string;
   cacheDir: string;
@@ -340,15 +336,10 @@ type ModelFileOptions = {
 function sharedModelLoad(key: string, run: () => Promise<ModelFile>, signal?: AbortSignal) {
   let load = modelPromises.get(key);
   if (!load) {
-    const pending = run();
-    modelPromises.set(key, pending);
-    const release = () => {
-      if (modelPromises.get(key) === pending) {
-        modelPromises.delete(key);
-      }
-    };
-    void pending.then(release, release);
-    load = pending;
+    load = run();
+    modelPromises.set(key, load);
+    const release = () => modelPromises.delete(key);
+    void load.then(release, release);
   }
   return racePromiseWithAbortSignal(load, signal);
 }
@@ -373,23 +364,21 @@ async function loadScopedEmbedding(
     .digest("hex");
   const installed = await store?.lookup(key);
   const trusted = artifact.expectedSha256 ?? params.indexedSha256;
-  const optionalDigest = (file: string) => cachedModelSha256(file).catch(() => undefined);
+  const readDigest = (file: string) => sha256File(file).catch(() => undefined);
   const verifiedFile = async (digest: string, allowFlat: boolean) => {
     const scoped = pathFor(digest);
-    if ((await optionalDigest(scoped)) === digest) {
-      await assertGguf(scoped);
-      return scoped;
+    for (const file of allowFlat ? [scoped, flat] : [scoped]) {
+      if ((await readDigest(file)) === digest) {
+        await assertGguf(file);
+        return file;
+      }
     }
-    if (!allowFlat || (await optionalDigest(flat)) !== digest) {
-      return undefined;
-    }
-    await assertGguf(flat);
-    return flat;
+    return undefined;
   };
-  const preferred = artifact.expectedSha256
-    ? [artifact.expectedSha256]
-    : [params.indexedSha256, installed].filter((digest): digest is string => Boolean(digest));
-  for (const digest of new Set(preferred)) {
+  for (const digest of new Set([trusted, installed])) {
+    if (!digest) {
+      continue;
+    }
     const file = await verifiedFile(digest, true);
     if (file) {
       if (!installed) {
@@ -403,8 +392,8 @@ async function loadScopedEmbedding(
       throw new Error("Embedding model is not cached with a verified digest");
     }
     params.signal?.throwIfAborted();
-    return await sharedModelLoad(directory, () =>
-      downloadVerifiedFile({
+    return await sharedModelLoad(directory, async () => {
+      const verified = await downloadVerifiedFile({
         url: artifact.url,
         destination: path.join(directory, artifact.fileName),
         expectedSha256: artifact.expectedSha256,
@@ -412,16 +401,11 @@ async function loadScopedEmbedding(
         requireServerDigest: !artifact.expectedSha256,
         onProgress: params.onProgress,
         verifiedCache: {
-          reuse: async (digest) => {
-            const file = await verifiedFile(
+          reuse: (digest) =>
+            verifiedFile(
               digest,
               (!installed || installed === digest) && (!trusted || trusted === digest),
-            );
-            if (file) {
-              await store?.register(key, digest);
-            }
-            return file;
-          },
+            ),
           publish: async (digest, partial) => {
             await assertGguf(partial);
             return withFileLock(
@@ -430,14 +414,13 @@ async function loadScopedEmbedding(
               async () => {
                 const selected = pathFor(digest);
                 await fsp.mkdir(path.dirname(selected), { recursive: true });
-                await store?.register(key, digest);
-                if ((await optionalDigest(selected)) !== digest) {
+                if ((await readDigest(selected)) !== digest) {
                   await fsp.rename(partial, selected);
                 }
                 const old = trusted ?? installed;
                 if (old && old !== digest) {
                   const obsolete = pathFor(old);
-                  const content = await optionalDigest(obsolete);
+                  const content = await readDigest(obsolete);
                   if (content && content !== old) {
                     await fsp
                       .unlink(obsolete)
@@ -451,8 +434,10 @@ async function loadScopedEmbedding(
             );
           },
         },
-      }),
-    );
+      });
+      await store?.register(key, verified.sha256);
+      return verified;
+    });
   } catch (error) {
     params.signal?.throwIfAborted();
     const expected = trusted ?? installed;
@@ -492,25 +477,19 @@ export async function resolveLlamaCppModelFile(params: ModelFileOptions): Promis
     );
     return { ...model, sourceDirectory: directory };
   }
-  const key = JSON.stringify([
-    path.resolve(destination),
-    localSource,
-    params.download,
-    params.purpose,
-  ]);
+  const key = JSON.stringify([path.resolve(destination), localSource, params.download]);
   return sharedModelLoad(
     key,
     async () => {
       const stat = await fsp.stat(destination).catch(() => undefined);
-      if (stat?.isFile()) {
-        if (
-          !artifact.expectedSha256 ||
+      if (
+        stat?.isFile() &&
+        (!artifact.expectedSha256 ||
           ((artifact.expectedSize === undefined || stat.size === artifact.expectedSize) &&
-            (await sha256File(destination)) === artifact.expectedSha256)
-        ) {
-          await assertGguf(destination);
-          return { file: destination };
-        }
+            (await sha256File(destination)) === artifact.expectedSha256))
+      ) {
+        await assertGguf(destination);
+        return { file: destination };
       }
       if (!params.download) {
         const repair = resolveLlamaCppMediaArtifact(localSource)
@@ -597,14 +576,34 @@ async function updatePreset(
         }
       }
       presetRevisions.set(params.reconcileOrigin, revision);
+      const changed = digest ? weights?.changed.signal : undefined;
+      const origin = params.reconcileOrigin;
       return {
         embeddingModelId,
-        embeddingWeightsChanged: digest ? weights?.changed.signal : undefined,
+        embeddingWeightsChanged: changed,
+        reconcileEmbedding: async (ctx) => {
+          changed?.throwIfAborted();
+          const active = changed ? revision : presetRevisions.get(origin);
+          const selected = changed ? weights : active?.weights.get(embeddingModelId);
+          if (
+            presetTransitions.has(origin) ||
+            (active && (active.applied !== active.preset || selected?.pending))
+          ) {
+            await reconcileManagedLlamaServer(
+              { baseUrl: origin, signal: ctx.signal },
+              embeddingModelId,
+              changed,
+            );
+          }
+        },
       };
     }
     return { embeddingModelId };
   }
-  return runPresetTransition(() => update(false));
+  return runPresetTransition(
+    params.reconcileOrigin ? [params.reconcileOrigin, presetPath] : [presetPath],
+    () => update(false),
+  );
 }
 
 export async function reconcileManagedLlamaServer(
@@ -615,16 +614,15 @@ export async function reconcileManagedLlamaServer(
   modelId?: string,
   embeddingWeightsChanged?: AbortSignal,
 ): Promise<void> {
-  await runPresetTransition(async () => {
+  const origin = new URL(params.baseUrl).origin;
+  await runPresetTransition([origin], async () => {
     embeddingWeightsChanged?.throwIfAborted();
-    const origin = new URL(params.baseUrl).origin;
     const revision = presetRevisions.get(origin);
     const weights = modelId ? revision?.weights.get(modelId) : undefined;
-    if (!revision || (revision.preset === revision.applied && !weights?.pending)) {
+    if (!revision || (revision.applied === revision.preset && !weights?.pending)) {
       return;
     }
-    const request = async (modelToUnload?: string) => {
-      const unload = modelToUnload !== undefined;
+    const request = async (unload: boolean) => {
       const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
         url: origin + (unload ? "/models/unload" : "/models?reload=1"),
         configuredLocalOriginBaseUrl: origin,
@@ -636,35 +634,36 @@ export async function reconcileManagedLlamaServer(
           ? {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ model: modelToUnload }),
+              body: JSON.stringify({ model: modelId }),
             }
           : undefined,
       });
       try {
-        if (response.ok) {
-          return;
-        }
-        if (unload && response.status === 400) {
-          const body = asOptionalRecord(
-            await readProviderJsonResponse(response, "llama.cpp model unload"),
-          );
-          if (asOptionalRecord(body?.error)?.message === "model is not running") {
-            return;
+        if (!response.ok) {
+          const error =
+            unload && response.status === 400
+              ? asOptionalRecord(
+                  asOptionalRecord(
+                    await readProviderJsonResponse(response, "llama.cpp model unload"),
+                  )?.error,
+                )
+              : undefined;
+          if (error?.message !== "model is not running") {
+            throw new Error(
+              `llama.cpp ${unload ? "model unload" : "preset reload"} failed: HTTP ${response.status}`,
+            );
           }
         }
-        throw new Error(
-          `llama.cpp ${unload ? "model unload" : "preset reload"} failed: HTTP ${response.status}`,
-        );
       } finally {
         await release();
       }
     };
     if (revision.applied !== revision.preset) {
-      await request();
+      await request(false);
       revision.applied = revision.preset;
     }
-    if (modelId && weights?.pending) {
-      await request(modelId);
+    if (weights?.pending) {
+      await request(true);
       weights.pending = false;
     }
   });
@@ -795,7 +794,7 @@ export async function prepareManagedLlamaServer(params: {
   // Existing services may own a direct --model command instead of a router preset.
   // Keep that public localService contract; only setup creates a new router.
   if (params.localService && !configuredPreset && !params.isolated) {
-    await runPresetTransition(async () => {
+    await runPresetTransition([reconcileOrigin], async () => {
       for (const weights of presetRevisions.get(reconcileOrigin)?.weights.values() ?? []) {
         weights.changed.abort();
       }

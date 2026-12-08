@@ -11,6 +11,14 @@ import { ensureLlamaCppModel } from "./managed-server.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const sha256Text = (value: string) => createHash("sha256").update(value).digest("hex");
 
+function publisherResponse(url: string, weights: string, body = "") {
+  return {
+    finalUrl: url,
+    release: async () => {},
+    response: new Response(body, { headers: { "x-checksum-sha256": sha256Text(weights) } }),
+  };
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -26,13 +34,7 @@ it("keeps case-equivalent embedding downloads distinct and available offline", a
   const fetch = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => {
     const legacy = url === a && firstWeights;
     const bytes = legacy ? "GGUF-A" : "GGUF-B";
-    return {
-      finalUrl: url,
-      release: async () => {},
-      response: new Response(legacy ? "" : bytes, {
-        headers: { "x-checksum-sha256": sha256Text(bytes) },
-      }),
-    };
+    return publisherResponse(url, bytes, legacy ? "" : bytes);
   });
   const load = (source: string, download: boolean) =>
     ensureLlamaCppModel({ source, cacheDir, download, purpose: "embedding" });
@@ -70,50 +72,38 @@ it("reuses the indexed HTTPS digest even with another verified file and an unrea
       ? Promise.reject(Object.assign(new Error("unreadable"), { code: "EACCES" }))
       : hashFile(file, signal),
   );
-  const options = { cacheDir, source, download: false, purpose: "embedding" as const };
-  const indexedSha256 = sha256Text("GGUF-bravo");
-  await expect(ensureLlamaCppModel(options)).rejects.toThrow("<publisher-sha256>");
+  const load = (indexedSha256?: string, download = false, url = source) =>
+    ensureLlamaCppModel({ cacheDir, source: url, download, purpose: "embedding", indexedSha256 });
+  const target = (bytes: string) => path.join(directory, sha256Text(bytes), "Model.gguf");
+  const indexed = sha256Text("GGUF-bravo");
+  await expect(load()).rejects.toThrow("<publisher-sha256>");
   const receipts = createPluginStateKeyedStore<string>("llama-cpp", {
     namespace: "embedding-gguf-digests",
     retention: "retained",
   });
   expect(await receipts.lookup(sha256Text(JSON.stringify([flat, source])))).toBeUndefined();
-  await expect(ensureLlamaCppModel({ ...options, indexedSha256 })).resolves.toBe(
-    path.join(directory, indexedSha256, "Model.gguf"),
-  );
-  await expect(ensureLlamaCppModel(options)).resolves.toBe(
-    path.join(directory, indexedSha256, "Model.gguf"),
-  );
-  await fs.unlink(path.join(directory, indexedSha256, "Model.gguf"));
-  await expect(ensureLlamaCppModel({ ...options, indexedSha256 })).rejects.toThrow(indexedSha256);
-  vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
-    finalUrl: source,
-    release: async () => {},
-    response: new Response("", { headers: { "x-checksum-sha256": sha256Text("GGUF-alpha") } }),
-  });
-  await expect(ensureLlamaCppModel({ ...options, indexedSha256, download: true })).resolves.toBe(
-    path.join(directory, sha256Text("GGUF-alpha"), "Model.gguf"),
-  );
-  await expect(ensureLlamaCppModel({ ...options, indexedSha256 })).resolves.toBe(
-    path.join(directory, sha256Text("GGUF-alpha"), "Model.gguf"),
-  );
+  await expect(load(indexed)).resolves.toBe(target("GGUF-bravo"));
+  await expect(load()).resolves.toBe(target("GGUF-bravo"));
+  await fs.unlink(target("GGUF-bravo"));
+  await expect(load(indexed)).rejects.toThrow(indexed);
+  const fetch = vi
+    .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+    .mockResolvedValue(publisherResponse(source, "GGUF-alpha"));
+  await expect(load(indexed, true)).resolves.toBe(target("GGUF-alpha"));
+  await expect(load(indexed)).resolves.toBe(target("GGUF-alpha"));
   vi.mocked(llamaServerInstall.sha256File).mockRestore();
   await fs.writeFile(flat, "GGUF-bravo");
-  await fs.writeFile(path.join(directory, indexedSha256, "Model.gguf"), "damaged");
-  await expect(ensureLlamaCppModel({ ...options, indexedSha256 })).resolves.toBe(flat);
-  await fs.rm(path.join(directory, indexedSha256), { recursive: true });
+  await fs.writeFile(target("GGUF-bravo"), "damaged");
+  await expect(load(indexed)).resolves.toBe(flat);
+  await fs.rm(path.dirname(target("GGUF-bravo")), { recursive: true });
   const sources = path.dirname(directory);
   await fs.chmod(sources, 0o555);
   try {
-    await expect(ensureLlamaCppModel({ ...options, indexedSha256 })).resolves.toBe(flat);
-    const otherSource = { ...options, source: "https://another.example/Model.gguf" };
-    await expect(ensureLlamaCppModel(otherSource)).rejects.toThrow("<publisher-sha256>");
-    vi.mocked(ssrfRuntime.fetchWithSsrFGuard).mockResolvedValue({
-      finalUrl: otherSource.source,
-      release: async () => {},
-      response: new Response("", { headers: { "x-checksum-sha256": indexedSha256 } }),
-    });
-    await expect(ensureLlamaCppModel({ ...otherSource, download: true })).resolves.toBe(flat);
+    await expect(load(indexed)).resolves.toBe(flat);
+    const other = "https://another.example/Model.gguf";
+    await expect(load(undefined, false, other)).rejects.toThrow("<publisher-sha256>");
+    fetch.mockResolvedValue(publisherResponse(other, "GGUF-bravo"));
+    await expect(load(undefined, true, other)).resolves.toBe(flat);
     expect(await fs.readdir(sources)).toEqual([path.basename(directory)]);
   } finally {
     await fs.chmod(sources, 0o755);

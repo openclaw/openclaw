@@ -218,7 +218,11 @@ function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: strin
 export async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   try {
-    const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+    const stat = await fsp.stat(filePath, { bigint: true });
+    if (!stat.isFile()) {
+      throw new Error(`Expected a regular file: ${filePath}`);
+    }
+    const identity = fileIdentity(stat);
     const verified = verifiedFiles.get(filePath);
     if (verified?.identity === identity) {
       return verified.sha256;

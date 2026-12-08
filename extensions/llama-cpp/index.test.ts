@@ -331,18 +331,13 @@ describe("llama.cpp provider plugin", () => {
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
-    const acquireLocalService: OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"] = async (
-      target,
-    ) => {
-      await target.reconcile?.({ baseUrl: target.baseUrl });
-      return { release: vi.fn() };
-    };
+    const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
     const options = { ...fixture.options, acquireLocalService };
     const provider = fixture.providerConfig;
     provider.baseUrl = "http://127.0.0.1:29434/v1";
     provider.params = { modelCacheDir: "/models/embedding-transition-cache" };
     mocks.ensureModel.mockImplementation(async ({ source }) => source);
-    mocks.prepareServer.mockResolvedValue({ embeddingModelId: "route-a" });
+    mocks.prepareServer.mockResolvedValue({ reconcileEmbedding: mocks.reconcileServer });
     const sequence = ["/models/a.gguf", "/models/b.gguf", "/models/a.gguf"];
     for (const modelPath of sequence) {
       await createEmbedding({ ...options, local: { modelPath } });
@@ -356,9 +351,8 @@ describe("llama.cpp provider plugin", () => {
     >;
     const target = { providerId: PROVIDER_ID, baseUrl: "http://127.0.0.1:19432/v1" };
     await forwarded.acquireLocalService?.(target);
-    expect(mocks.reconcileServer).toHaveBeenCalledWith(
-      { baseUrl: target.baseUrl },
-      "route-a",
+    expect(acquireLocalService).toHaveBeenCalledWith(
+      { ...target, reconcile: mocks.reconcileServer },
       undefined,
     );
   });

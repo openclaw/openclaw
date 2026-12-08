@@ -780,19 +780,14 @@ pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
 
-Custom embedding downloads are cached by source and verified GGUF digest. URLs
-with the same filename keep separate selections. On upgrade, keep the original
-HTTPS URL in `modelPath`. If the publisher's digest matches the older flat cache
-file, OpenClaw reuses that file in place. If the bytes later change, it downloads
-verified weights for that URL.
+Custom embedding URLs keep separate verified files even when their filenames match.
+Keep the HTTPS URL in `modelPath`. A matching publisher or index checksum lets OpenClaw
+reuse the original file in place. Semantic search rebuilds an older URL-only index once,
+and rebuilds again if a refill changes the weights.
 
-For an offline upgrade, an index that records a verified digest can reuse
-matching weights automatically. Older indexes record the HTTPS URL alone. To
-keep that URL and verify the weights before the first upgraded search, stop the
-Gateway and get the publisher's SHA-256 for this exact URL. Run the following
-from the installed `openclaw` package directory, with the same profile and
-state directory as the Gateway. For a global npm install, the package directory
-is `$(npm root -g)/openclaw`.
+For an offline upgrade from a URL-only index, stop the Gateway and obtain the publisher's
+SHA-256 for that URL. Run this in the installed `openclaw` package directory with the
+Gateway's profile and state directory. For a global npm install use `$(npm root -g)/openclaw`.
 
 ```sh
 model_url='https://models.example/Model.gguf'
@@ -816,12 +811,9 @@ NODE
 )
 ```
 
-The checksum check runs before the command records the digest. The command
-also works on OpenClaw 2026.12.4 and replaces an older receipt for that URL.
-Leave the flat file in place. To restore a file from another installation,
-keep its source-specific path under the same cache directory and set `gguf`
-to the restored file before running the same command. The next search checks
-the bytes again and uses the verified file offline.
+This procedure can run before upgrading OpenClaw 2026.12.4 or later. It verifies the
+file before replacing the installed checksum. For a transferred file, keep its source-specific
+path and point `gguf` there. Leave the verified file in place for the next search.
 
 Changing `modelPath` to a local filename changes the index identity. Only choose
 that option if you intend to [rebuild the agent's index](/cli/memory#memory-index).
@@ -830,16 +822,9 @@ ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
 an ONNX model download.
 
-For managed HTTPS embeddings, OpenClaw checks the GGUF when loading it and
-watches the file for changes. It records the installed digest in plugin state
-independently of each agent's index. A verified replacement can be used offline
-even if a previous index rebuild was interrupted. Agents using the same file
-share its download.
-
-The first semantic search rebuilds an older index that recorded only the URL
-and embedding settings. It keeps the notes and indexes them with the installed
-weights. Later searches rebuild when the GGUF digest changes. The managed server
-evicts stale resident weights before embedding with the new file.
+Agents share downloads of the same file. Plugin state records the installed checksum
+independently of each agent's index, so a verified replacement stays available offline
+after an interrupted rebuild. The managed server evicts replaced weights before serving them.
 
 ## Troubleshooting
 

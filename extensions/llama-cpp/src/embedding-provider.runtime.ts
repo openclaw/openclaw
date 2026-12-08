@@ -19,7 +19,6 @@ import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   resolveLlamaCppModelFile,
   prepareManagedLlamaServer,
-  reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
@@ -42,7 +41,8 @@ async function prepareEmbeddingServer(
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   // Direct commands do not consume the managed preset, so a new default cannot
   // replace their loaded model or safely identify its existing vector space.
-  if (!resolveLlamaCppPresetPath(provider.localService) && !options.local?.modelPath?.trim()) {
+  const preset = resolveLlamaCppPresetPath(provider.localService);
+  if (!preset && !options.local?.modelPath?.trim()) {
     throw new Error(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
@@ -54,7 +54,7 @@ async function prepareEmbeddingServer(
     source: embeddingSource,
     cacheDir,
     download: true,
-    purpose: resolveLlamaCppPresetPath(provider.localService) ? "embedding" : undefined,
+    purpose: preset ? "embedding" : undefined,
     indexedSha256:
       indexed?.provider === "local" && indexed.model === embeddingSource
         ? indexed.sha256
@@ -75,6 +75,8 @@ async function prepareEmbeddingServer(
     modelId: server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
     sha256: artifact.sha256,
     changed: server.embeddingWeightsChanged,
+    reconcile: server.reconcileEmbedding,
+    baseUrl: provider.baseUrl ?? "",
   };
 }
 
@@ -102,18 +104,11 @@ export async function createLlamaCppEmbeddingProvider(
     remote: undefined,
     // The local wrapper owns projection; llama-server always returns native vectors.
     dimensions: undefined,
-    ...(acquireLocalService
+    ...(acquireLocalService && weights.reconcile
       ? {
           acquireLocalService: (
             ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
-          ) =>
-            acquireLocalService(
-              {
-                ...target,
-                reconcile: (ctx) => reconcileLocalService(ctx, weights.modelId, weights.changed),
-              },
-              signal,
-            ),
+          ) => acquireLocalService({ ...target, reconcile: weights.reconcile }, signal),
         }
       : {}),
   });
@@ -122,7 +117,6 @@ export async function createLlamaCppEmbeddingProvider(
   }
   const provider = result.provider;
   const canonicalModel = identity.model;
-  const baseUrl = resolveManagedLlamaCppProviderConfig(options.config).baseUrl ?? "";
   const dimensions = options.dimensions;
   const normalize = (vector: number[]): number[] => {
     if (dimensions !== undefined && vector.length < dimensions) {
@@ -145,7 +139,7 @@ export async function createLlamaCppEmbeddingProvider(
   let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
-      baseUrl,
+      baseUrl: weights.baseUrl,
       modelId: weights.modelId,
       loadError,
     });

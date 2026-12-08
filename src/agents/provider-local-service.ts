@@ -12,10 +12,7 @@ import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/reques
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
-import {
-  fetchConfiguredLocalOriginWithSsrFGuard,
-  type GuardedFetchResult,
-} from "../infra/net/fetch-guard.js";
+import type { GuardedFetchResult } from "../infra/net/fetch-guard.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -52,6 +49,7 @@ import type {
 import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
+import { fetchWithConfiguredLocalProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const log = createSubsystemLogger("provider-local-service");
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
@@ -364,7 +362,7 @@ async function probeHealth(
   let guarded: GuardedFetchResult | undefined;
   let credentialRevoked = false;
   try {
-    guarded = await fetchConfiguredLocalOriginWithSsrFGuard({
+    guarded = await fetchWithConfiguredLocalProviderHttpGuard({
       url,
       configuredLocalOriginBaseUrl: url,
       init: { headers: egressHeaders },
