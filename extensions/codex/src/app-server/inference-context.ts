@@ -409,9 +409,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
             anchor !== undefined &&
             anchor.index <= input.length &&
             anchorFingerprint(input[anchor.index - 1]) === anchor.after;
-          // A changed text is appended; earlier copies are replayed where the provider first
-          // saw them, so the cached prefix survives. Copies whose history was rewritten
-          // (compaction) are dropped, and past the byte cap the outgoing copy is dropped.
           const earlier = (placement?.earlier ?? []).filter((copy) => holds(copy.anchor));
           if (
             placement &&
