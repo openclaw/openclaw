@@ -296,6 +296,41 @@ function commandSequence(): CommandInput[] {
   ];
 }
 
+it.each(
+  [false, true, undefined].flatMap((toolProgress) =>
+    [false, true].map((reasoningGate) => ({ toolProgress, reasoningGate })),
+  ),
+)(
+  "separates reasoning around prepared work (tools=$toolProgress, reasoning=$reasoningGate)",
+  async ({ toolProgress, reasoningGate }) => {
+    const before = "Checking the input before running the operation";
+    const after = "Comparing the results";
+    const progress = createChannelProgressDraftCompositor({
+      active: true,
+      mode: "progress",
+      seed: "reasoning-boundary",
+      preparedItems: true,
+      showWorkStatus: true,
+      reasoningGate,
+      entry: { streaming: { progress: { toolProgress, maxLineChars: before.length + 2 } } },
+    });
+    await progress.pushReasoningProgress(before, { snapshot: true });
+    await progress.pushItemEvent({
+      itemId: "tool:read-1",
+      kind: "tool",
+      name: "read",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushReasoningProgress(`${before}\n\n${after}`, { snapshot: true });
+    expect(progress.getSnapshot().lines).toEqual([
+      ...(reasoningGate ? [`_${before}_`] : []),
+      ...(toolProgress === false ? [] : [expect.objectContaining({ label: "Read" })]),
+      ...(reasoningGate ? [`_${after}_`] : []),
+    ]);
+  },
+);
+
 it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
   const progress = createChannelProgressDraftCompositor({
     active: true,
