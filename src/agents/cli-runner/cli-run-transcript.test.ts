@@ -101,21 +101,18 @@ it("saves missing narration outside model context and gives transcript hooks eac
     },
   });
   initializeGlobalHookRunner(registry);
-  const first = {
+  const native = (messageId: string, text: string, line: number) => ({
     cliSessionId: "session",
-    externalId: "first",
-    messageId: "second-message",
-    text: "Found it.",
-    timestamp: 20,
-  };
-  const draft = {
-    ...first,
-    externalId: "draft",
-    messageId: "draft-message",
-    text: "Draft.",
-    timestamp: 5,
-  };
-  const last = { ...first, externalId: "answer", text: "Two private colors.", timestamp: 40 };
+    externalId: messageId,
+    messageId,
+    text,
+    sourceText: text,
+    line,
+    timestamp: 10,
+  });
+  const draft = native("draft", "Draft.", 1);
+  const first = native("second-message", "Found it.", 3);
+  const last = native("answer", "Two private colors.", 5);
   const intro = first.text;
   const before = "Reading the private file.";
   const delivered = [intro, first.text, before, last.text].join("\n\n");
@@ -124,8 +121,8 @@ it("saves missing narration outside model context and gives transcript hooks eac
       text: delivered,
       resumeCheckpointId: last.externalId,
       preToolText: [
-        { messageId: "first-message", text: intro, offset: 0, timestamp: 10 },
-        { text: before, offset: delivered.indexOf(before), timestamp: 30 },
+        { messageId: "first-message", text: intro, offset: 0, timestamp: 10, line: 2 },
+        { text: before, offset: delivered.indexOf(before), timestamp: 30, line: 4 },
       ],
     },
     deliveryText: delivered,

@@ -18,26 +18,28 @@ function claudeNativeReply(
   record: Record<string, unknown>,
   cliSessionId: string,
   externalId: string,
+  line: number,
 ): CliNativeReply | undefined {
   const message = isRecord(record.message) ? record.message : undefined;
   const content = message?.content;
-  const text =
+  const raw =
     Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-      ? claudeVisibleText(
-          content
-            .flatMap((block) =>
-              isRecord(block) && block.type === "text" && typeof block.text === "string"
-                ? [block.text]
-                : [],
-            )
-            .join(""),
-        )
+      ? content
+          .flatMap((block) =>
+            isRecord(block) && block.type === "text" && typeof block.text === "string"
+              ? [block.text]
+              : [],
+          )
+          .join("")
       : "";
+  const text = claudeVisibleText(raw);
   const recordedAt =
     typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
   return text
     ? {
         text,
+        sourceText: text + raw.slice(raw.trimEnd().length),
+        line,
         cliSessionId,
         externalId,
         ...(typeof message?.id === "string" && { messageId: message.id }),
@@ -101,6 +103,7 @@ export function createClaudeNativeReplies(
       record: Record<string, unknown>,
       sessionId: string | undefined,
       externalId: string | undefined,
+      line: number,
     ) {
       if (!isRecord(record.message)) {
         return false;
@@ -115,7 +118,7 @@ export function createClaudeNativeReplies(
       if (!sessionId || !externalId) {
         return false;
       }
-      const reply = claudeNativeReply(record, sessionId, externalId);
+      const reply = claudeNativeReply(record, sessionId, externalId, line);
       if (!reply) {
         return false;
       }

@@ -28,7 +28,12 @@ export function transformCliResultText(
     }
     const rendered = applyPluginTextReplacements(part, replacements, ranges);
     for (const { start, end, entry } of ranges) {
-      mapped.push({ ...entry, offset: outputOffset + start, text: rendered.slice(start, end) });
+      mapped.push({
+        ...entry,
+        sourceText: entry.text,
+        offset: outputOffset + start,
+        text: rendered.slice(start, end),
+      });
     }
     sourceOffset = sourceEnd + 2;
     outputOffset += rendered.length + 2;

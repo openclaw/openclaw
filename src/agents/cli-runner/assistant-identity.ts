@@ -40,14 +40,16 @@ function includeStreamedNarration(
     if (cliNativeReplyKey(reply) === terminalKey) {
       continue;
     }
-    nativeTexts.add(reply.text);
-    if (reply.messageId) {
-      textByMessage.set(reply.messageId, (textByMessage.get(reply.messageId) ?? "") + reply.text);
+    const { sourceText, messageId } = reply;
+    const text = sourceText.trimEnd();
+    nativeTexts.add(text);
+    if (messageId) {
+      textByMessage.set(messageId, (textByMessage.get(messageId) ?? "") + sourceText);
     } else {
-      unkeyed.add(reply.text);
+      unkeyed.add(text);
     }
   }
-  const missing = observations.filter(({ messageId, offset, text }) => {
+  const missing = observations.filter(({ messageId, offset, sourceText, text }) => {
     const end = offset + text.length;
     if (
       !text ||
@@ -58,23 +60,15 @@ function includeStreamedNarration(
     ) {
       return false;
     }
-    if (!messageId) {
-      return !nativeTexts.has(text);
-    }
-    return !textByMessage.get(messageId)?.includes(text) && !unkeyed.has(text);
+    const recorded = (sourceText ?? text).trimEnd();
+    return (
+      recorded &&
+      (messageId
+        ? !textByMessage.get(messageId)?.includes(recorded) && !unkeyed.has(recorded)
+        : !nativeTexts.has(recorded))
+    );
   });
-  if (!missing.length) {
-    return replies;
-  }
-  const rows: (CliNativeReply | CliPreToolText)[] = [];
-  let index = 0;
-  for (const observed of missing) {
-    while (index < replies.length && replies[index]!.timestamp < observed.timestamp) {
-      rows.push(replies[index++]!);
-    }
-    rows.push(observed);
-  }
-  return rows.concat(replies.slice(index));
+  return missing.length ? [...replies, ...missing].toSorted((a, b) => a.line - b.line) : replies;
 }
 
 /**

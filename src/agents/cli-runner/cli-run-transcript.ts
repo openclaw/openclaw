@@ -99,7 +99,8 @@ export function collectCliNativeReplies(
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
-        replies.set(reply.externalId, report ? { ...reply, text: report } : reply);
+        const line = replies.get(reply.externalId)?.line ?? reply.line;
+        replies.set(reply.externalId, { ...reply, line, text: report || reply.text });
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },

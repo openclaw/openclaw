@@ -89,6 +89,8 @@ it.each(["current", "missing", "other run"] as const)(
       });
     }
     const narration: CliNativeReply = {
+      line: 1,
+      sourceText: "Sending the answer.",
       timestamp: 1,
       cliSessionId: "native",
       externalId: "send-uuid",

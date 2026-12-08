@@ -490,28 +490,34 @@ it("preserves indentation and narration positions after a held reply and a disca
 });
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {
+  const source = "red two, red three.\n\n";
+  const observed = { messageId: "step", text: source, offset: 9, timestamp: 1, line: 1 };
   const output = transformCliResultText(
-    {
-      text: "red one\n\nred two\n\nDone. red two and red two",
-      preToolText: [{ text: "red two", offset: 9, timestamp: 1 }],
-    },
+    { text: `red one\n\n${source}Done.`, preToolText: [observed] },
     [{ from: "red", to: "blue" }],
   );
-  const final = {
+  const native = (externalId: string, sourceText: string, line: number) => ({
     cliSessionId: "native",
-    externalId: "last",
-    text: "Done. blue two and red two",
-    timestamp: 2,
-  };
-  const rows = resolveCliAssistantRows({
-    output,
-    deliveryText: output.text,
-    finalMessageText: final.text,
-    cliSessionId: "native",
-    sourceReplyWasDelivered: false,
-    nativeReplies: [final],
+    messageId: "step",
+    externalId,
+    sourceText,
+    line,
+    timestamp: 1,
+    text: sourceText.trimEnd().replace("red", "blue"),
   });
-  expect(rows.nativeReplies).toContainEqual({ text: "red two", offset: 10, timestamp: 1 });
+  const final = native("last", "Done.", 5);
+  const recover = (nativeReplies: Cli.CliNativeReply[]) =>
+    resolveCliAssistantRows({
+      output,
+      deliveryText: output.text,
+      finalMessageText: final.text,
+      cliSessionId: "native",
+      sourceReplyWasDelivered: false,
+      nativeReplies,
+    }).nativeReplies;
+  expect(recover([final])).toContainEqual({ ...observed, sourceText: source, offset: 10 });
+  const saved = [native("one", "red two, ", 2), native("two", "red three.", 3), final];
+  expect(recover(saved)).toEqual(saved);
 });
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];

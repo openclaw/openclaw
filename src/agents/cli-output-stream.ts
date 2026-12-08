@@ -171,6 +171,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       boundaryPending && assistantText ? missingMessageBoundarySeparator(assistantText, delta) : "";
     if (claudeStreamJson && params.onNativeReply && (boundaryPending || !visibleSegment)) {
       visibleSegment = {
+        line: rawLines,
         offset: assistantText.length + separator.length,
         timestamp: Date.now(),
         messageId: currentClaudeMessageId,
@@ -403,7 +404,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const nativeId = pickCliResumeCheckpointId({ ...params, parsed });
       resumeCheckpointId = nativeId ?? resumeCheckpointId;
-      if (nativeReplies.record(parsed, sessionId, nativeId)) {
+      if (nativeReplies.record(parsed, sessionId, nativeId, rawLines)) {
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(parsed.message);
