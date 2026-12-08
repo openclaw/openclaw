@@ -25,11 +25,15 @@ import {
   type OutboundMediaAccess,
   type OutboundMediaReadFile,
 } from "../../media/load-options.js";
+import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
 } from "../../media/media-reference.js";
-import { resolveOutboundAttachmentFromBuffer } from "../../media/outbound-attachment.js";
+import {
+  resolveOutboundAttachmentFromBuffer,
+  resolveOutboundAttachmentFromUrl,
+} from "../../media/outbound-attachment.js";
 import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import { loadWebMedia } from "../../media/web-media.js";
 import { resolveSnakeCaseParamKey } from "../../param-key.js";
@@ -74,13 +78,26 @@ function readAttachmentContentType(args: Record<string, unknown>): string | unde
 function resolveMediaParamEntry(
   args: Record<string, unknown>,
   key: string,
-): { key: string; value: string } | undefined {
-  const resolvedKey = resolveSnakeCaseParamKey(args, key);
+): { target: Record<string, unknown>; key: string; value: string } | undefined {
+  let target = args;
+  let fieldKey = key;
+  if (!resolveSnakeCaseParamKey(target, key)) {
+    const parts = key.split(".");
+    fieldKey = parts.pop() ?? key;
+    for (const part of parts) {
+      const child = Object.hasOwn(target, part) ? target[part] : undefined;
+      if (!isRecord(child)) {
+        return undefined;
+      }
+      target = child;
+    }
+  }
+  const resolvedKey = resolveSnakeCaseParamKey(target, fieldKey);
   if (!resolvedKey) {
     return undefined;
   }
-  const value = readToolStringParam(args, key, { trim: false });
-  return value ? { key: resolvedKey, value } : undefined;
+  const value = readToolStringParam(target, fieldKey, { trim: false });
+  return value ? { target, key: resolvedKey, value } : undefined;
 }
 
 function hasExplicitAttachmentPayload(
@@ -91,7 +108,7 @@ function hasExplicitAttachmentPayload(
     Boolean(readToolStringParam(args, "buffer", { trim: false })) ||
     buildActionMediaSourceParamKeys(extraParamKeys).some((key) => {
       const entry = resolveMediaParamEntry(args, key);
-      return Boolean(entry && normalizeOptionalString(entry.value));
+      return Boolean(entry?.target === args && normalizeOptionalString(entry.value));
     })
   );
 }
@@ -103,7 +120,7 @@ function hasExplicitSendMediaSource(
   return (
     buildActionMediaSourceParamKeys(extraParamKeys).some((key) => {
       const entry = resolveMediaParamEntry(args, key);
-      const value = entry ? normalizeOptionalString(entry.value) : undefined;
+      const value = entry?.target === args ? normalizeOptionalString(entry.value) : undefined;
       return Boolean(value && value !== SEND_BUFFER_DRY_RUN_MEDIA_URL);
     }) ||
     readStringArrayParam(args, "mediaUrls")?.some(
@@ -351,7 +368,7 @@ export async function normalizeSandboxMediaParams(params: {
   for (const key of buildActionMediaSourceParamKeys(params.extraParamKeys)) {
     const entry = resolveMediaParamEntry(params.args, key);
     if (entry) {
-      await normalize(params.args, entry);
+      await normalize(entry.target, entry);
     }
   }
   for (const attachmentSource of selectStructuredAttachmentSources(
@@ -394,6 +411,29 @@ export async function hydrateAttachmentParamsForAction(params: {
   extraParamKeys?: readonly string[];
 }): Promise<void> {
   const shouldHydrateUploadFile = params.action === "upload-file";
+  if (params.action === "send" && params.preserveSendBuffer && !params.dryRun) {
+    const mediaAccess =
+      params.mediaPolicy.mode === "sandbox"
+        ? {
+            localRoots: [params.mediaPolicy.sandboxRoot],
+            readFile: params.mediaPolicy.mediaReadFile,
+          }
+        : params.mediaPolicy.mediaAccess;
+    if (mediaAccess?.readFile && mediaAccess.localRoots?.length) {
+      for (const key of params.extraParamKeys ?? []) {
+        const entry = resolveMediaParamEntry(params.args, key);
+        if (!entry || entry.target === params.args || !resolveLocalMediaPath(entry.value)) {
+          continue;
+        }
+        const staged = await resolveOutboundAttachmentFromUrl(
+          entry.value,
+          resolveAttachmentMaxBytes(params) ?? MEDIA_MAX_BYTES,
+          { mediaAccess },
+        );
+        entry.target[entry.key] = staged.path;
+      }
+    }
+  }
   if (params.action === "send" || params.action === "thread-reply") {
     const { args, preserveSendBuffer } = params;
     if (hasExplicitSendMediaSource(args, params.extraParamKeys)) {

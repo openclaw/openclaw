@@ -60,6 +60,7 @@ export const lineMessageActions: ChannelMessageActionAdapter = {
       ? {
           actions: ["send"],
           capabilities: ["presentation"],
+          mediaSourceParams: { send: ["channelData.line.previewImageUrl"] },
           schema: {
             actions: ["send"],
             properties: { channelData: lineChannelDataSchema },
