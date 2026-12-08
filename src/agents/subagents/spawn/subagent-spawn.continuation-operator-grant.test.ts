@@ -457,29 +457,47 @@ describe("continuation delegate dispatch under the elector's bounded grant", () 
     await expectRefused(gateway, recordId, /operator dispatch grant was revoked/);
   });
 
-  it("refuses when the operator's role no longer admits the session's agent", async () => {
-    const config: OpenClawConfig = {
-      ...runtimeConfig(),
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: { scopes: MEMBER, agents: "*", sessions: { others: "view" } },
-            // Same scopes, so only the agent restriction can refuse the start.
-            ops: { scopes: MEMBER, agents: ["ops"], sessions: { others: "view" } },
+  it.for([false, true])(
+    "refuses when the operator's role no longer admits the session's agent (restart=$0)",
+    async (restart) => {
+      const config: OpenClawConfig = {
+        ...runtimeConfig(),
+        gateway: {
+          roles: {
+            default: "member",
+            definitions: {
+              member: { scopes: MEMBER, agents: "*", sessions: { others: "view" } },
+              // Same scopes, so only the agent restriction can refuse the start.
+              ops: { scopes: MEMBER, agents: ["ops"], sessions: { others: "view" } },
+            },
           },
         },
-      },
-    };
-    await configure(config);
-    const gateway = gatewayInstance(config);
-    setUserProfileRole(ensureProfileForEmail("elector@example.test").id, "member");
-    const operator = await operatorConnection(gateway, [...MEMBER], { config });
-    const recordId = await operator.elect(0.5);
-    setUserProfileRole(operator.profileId, "ops");
-
-    await expectRefused(gateway, recordId, /operator dispatch grant was revoked/);
-  });
+      };
+      await configure(config);
+      const gateway = gatewayInstance(config);
+      setUserProfileRole(ensureProfileForEmail("elector@example.test").id, "member");
+      const operator = await operatorConnection(gateway, [...MEMBER], { config });
+      const recordId = await operator.elect(0.5);
+      if (restart) {
+        config.gateway!.roles!.definitions.member!.agents = ["ops"];
+        await configure(config);
+        resetDelegateDispatchHedgesForTests();
+        operator.disconnect();
+        const after = gatewayInstance(config);
+        await runContinuationCustodyBoot({
+          armedAt: Date.now(),
+          resolveGatewayContext: after.context.resolveGatewayContext,
+          whenSubagentRegistryActivated: async () => {},
+        });
+        await dispatchQueued(OWNER);
+        await expectRefused(after, recordId, /operator dispatch grant was revoked/);
+        expect(gateway.launches).toEqual([]);
+      } else {
+        setUserProfileRole(operator.profileId, "ops");
+        await expectRefused(gateway, recordId, /operator dispatch grant was revoked/);
+      }
+    },
+  );
 
   it.for([
     // A widening is not a revocation: the delegate spawns, but never past the saved grant.

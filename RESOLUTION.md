@@ -798,3 +798,17 @@ the recovery rows passed 2/2, release command 1/1, and resident CLI matrix
 infra,update,cli-green}.log` on this host. Real release update runs remain
 unproven by this focused child-process proof; the update contract requires them
 before a stable release.
+
+### Delayed delegate role allowlist after restart (item 0b)
+
+The existing `96af4516` owner already passes the session agent to queued
+operator recovery, and its before-fire role-change row passes. This lane adds
+the restart/rehydration variant: elect while `main` is allowed, remove it from
+the same role, restart the Gateway custody flow, and fire the retained delegate.
+With the owner `agentId` line removed in the isolated exact stage A base, the
+new row was RED: the work succeeded and launched a child. With that line present
+on this successor, the row passed 1/1: zero launches and a failed work row
+reasoned `operator dispatch grant was revoked`. The pre-existing same-process
+row passed beside it (2/2). Logs:
+`/tmp/j13a2-delegate-restart-exact-{red,green}.log` and
+`/tmp/j13a2-delegate-restart-green.log`.
