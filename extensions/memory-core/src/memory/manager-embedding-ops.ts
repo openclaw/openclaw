@@ -46,6 +46,7 @@ import {
   readMemoryIndexSource,
   verifyMemoryIndexFile,
 } from "./manager-index-source.js";
+import { getLocalEmbeddingRuntimeFacts } from "./manager-provider-runtime-facts.js";
 import { memoryPublicationGroup } from "./manager-publication-transfer.js";
 import {
   resolveMemoryIndexProviderIdentities,
@@ -317,6 +318,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       });
     } catch (err) {
       signal?.throwIfAborted();
+      provider.weightsChanged?.throwIfAborted();
       if (!structured) {
         log.debug("memory embeddings: batch failed", {
           provider: provider.id,
@@ -369,15 +371,22 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         message: `memory embedding probe timed out after ${Math.round(timeoutMs / 1000)}s`,
         signal,
         deadlineControl,
-        run: (operationSignal) =>
-          embedMemoryQuery(provider, "ping", this.settings, {
+        run: async (operationSignal) => {
+          const previous = getLocalEmbeddingRuntimeFacts(provider);
+          await embedMemoryQuery(provider, "ping", this.settings, {
             signal: operationSignal,
             [MEMORY_SEARCH_DEADLINE_CONTROL]: deadlineControl,
-          }),
+          });
+          operationSignal.throwIfAborted();
+          if (previous !== undefined) {
+            await getLocalEmbeddingRuntimeFacts(provider, { refreshIfUnchanged: previous });
+            provider.weightsChanged?.throwIfAborted();
+          }
+        },
       });
     } catch (error) {
       // An interrupted check says nothing about the provider's health.
-      if (provider === this.provider && !signal?.aborted) {
+      if (provider === this.provider && !signal?.aborted && !provider.weightsChanged?.aborted) {
         this.markEmbeddingProviderFailure(error);
       }
       throw error;

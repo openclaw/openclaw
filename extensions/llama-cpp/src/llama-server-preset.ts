@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { hash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -29,6 +29,7 @@ export type LlamaServerPresetOptions = {
   embeddingModelPath?: string;
   preserveEmbeddingBinding?: boolean;
   embeddingSourceDirectory?: string;
+  replacedEmbeddingFile?: string;
   modelCwd?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
@@ -196,7 +197,7 @@ function updateModelSection(
 }
 
 function embeddingRouteId(file: string): string {
-  return "openclaw-embedding-" + createHash("sha256").update(file).digest("hex").slice(0, 32);
+  return "openclaw-embedding-" + hash("sha256", file).slice(0, 32);
 }
 
 const EMBEDDING_ROUTE_PATTERN = /^openclaw-embedding-[0-9a-f]{32}$/u;
@@ -210,6 +211,11 @@ const MODEL_SELECTORS = new Set([
   "shard",
   "mmu",
   "load-on-startup",
+  "tags",
+  "lora",
+  "lora-scaled",
+  "model-draft",
+  "md",
 ]);
 
 function isEmbeddingTuning(key: string) {
@@ -217,58 +223,90 @@ function isEmbeddingTuning(key: string) {
     .replace(/^LLAMA_ARG_/u, "")
     .toLowerCase()
     .replaceAll("_", "-");
-  return !MODEL_SELECTORS.has(name) && !name.startsWith("hf") && !name.startsWith("mmproj");
+  return !MODEL_SELECTORS.has(name) && !/^(?:hf|mmproj|spec-draft-|control-vector)/u.test(name);
 }
 
-function presetModelPath(section: string | undefined, cwd?: string) {
+function presetSetting(section: string | undefined, setting: string) {
   let selectedKey = "";
-  let file: string | undefined;
+  let selected: string | undefined;
   for (const [, key = "", , value] of (section ?? "").matchAll(PRESET_SETTING_PATTERN)) {
-    if ((PRESET_KEY_ALIASES[key] ?? key) === "model" && key >= selectedKey) {
+    if ((PRESET_KEY_ALIASES[key] ?? key) === setting && key >= selectedKey) {
       selectedKey = key;
-      file = value?.trim();
+      selected = value?.trim();
     }
   }
-  return file && (path.isAbsolute(file) ? file : path.resolve(cwd ?? ".", file));
+  return selected;
+}
+
+export function presetNeedsReload(
+  applied: string | undefined,
+  next: string,
+  modelId?: string,
+): boolean {
+  if (applied === next) {
+    return false;
+  }
+  if (!modelId || !applied) {
+    return true;
+  }
+  const before = readModelSections(applied);
+  const after = readModelSections(next);
+  return (
+    before.header !== after.header ||
+    before.sections.get("*") !== after.sections.get("*") ||
+    before.sections.get(modelId)?.trimEnd() !== after.sections.get(modelId)?.trimEnd()
+  );
 }
 
 export function buildLlamaServerPreset(
   existing: string | undefined,
   params: LlamaServerPresetOptions,
-): { contents: string; embeddingModelId: string; retiredEmbeddingRoutes: string[] } {
+): {
+  contents: string;
+  embeddingModelId: string;
+  activeEmbeddingRoutes: Set<string>;
+} {
   const newline = existing?.match(/\r\n|\n|\r/u)?.[0] ?? "\n";
   const { header, sections } = readModelSections(existing ?? "version = 1\n\n");
   const configuredIds = params.configuredChatModelIds
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
   const embeddingSectionId = DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
+  const selected = params.embeddingModelPath;
   const retainedPath = (section: string | undefined) => {
-    const file = presetModelPath(section, params.modelCwd);
-    if (
-      file &&
-      params.embeddingModelPath &&
-      file !== params.embeddingModelPath &&
-      params.embeddingSourceDirectory &&
-      path.dirname(path.dirname(file)) === params.embeddingSourceDirectory &&
-      path.basename(file) === path.basename(params.embeddingModelPath) &&
-      /^[a-f0-9]{64}$/u.test(path.basename(path.dirname(file)))
-    ) {
-      try {
-        statSync(file);
-      } catch (error) {
-        if (asOptionalRecord(error)?.code === "ENOENT") {
+    const model = presetSetting(section, "model");
+    const file = model && path.resolve(params.modelCwd ?? ".", model);
+    if (!file || file === params.replacedEmbeddingFile) {
+      return undefined;
+    }
+    if (file === selected) {
+      return file;
+    }
+    try {
+      return realpathSync.native(file);
+    } catch (error) {
+      if (
+        asOptionalRecord(error)?.code === "ENOENT" &&
+        selected &&
+        params.embeddingSourceDirectory
+      ) {
+        const source = params.embeddingSourceDirectory;
+        if (
+          file === path.resolve(source, "../..", path.basename(selected)) ||
+          file.startsWith(source + path.sep)
+        ) {
           return undefined;
         }
       }
+      return file;
     }
-    return file;
   };
   const bound = params.preserveEmbeddingBinding && retainedPath(sections.get(embeddingSectionId));
-  const primary = (params.embeddingModelPath && bound) || params.embeddingModelPath;
+  const primary = selected && (bound || selected);
   const otherFiles = new Set<string>();
-  const retiredEmbeddingRoutes: string[] = [];
-  if (params.embeddingModelPath && params.embeddingModelPath !== primary) {
-    otherFiles.add(params.embeddingModelPath);
+  const activeEmbeddingRoutes = new Set<string>();
+  if (selected && selected !== primary) {
+    otherFiles.add(selected);
   }
   for (const [id, section] of sections) {
     if (
@@ -278,19 +316,15 @@ export function buildLlamaServerPreset(
     ) {
       continue;
     }
-    if (
-      EMBEDDING_ROUTE_PATTERN.test(id) &&
-      (params.preserveEmbeddingBinding || !params.embeddingModelPath)
-    ) {
-      const file = retainedPath(section);
-      if (file && file !== primary) {
-        otherFiles.add(file);
-      } else {
-        retiredEmbeddingRoutes.push(id);
-        sections.delete(id);
+    if (EMBEDDING_ROUTE_PATTERN.test(id)) {
+      if (params.preserveEmbeddingBinding || !selected) {
+        const file = retainedPath(section);
+        if (file && file !== primary) {
+          otherFiles.add(file);
+        }
       }
-    }
-    if (configuredIds || params.chatModel.mode === "remove") {
+      sections.delete(id);
+    } else if (configuredIds || params.chatModel.mode === "remove") {
       sections.delete(id);
     }
   }
@@ -371,19 +405,22 @@ export function buildLlamaServerPreset(
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
   }
   const globalSelectors = [...readSettingKeys(sections.get("*"))]
-    .filter((key) => key !== "model" && key !== "load-on-startup" && !isEmbeddingTuning(key))
+    .filter(
+      (key) =>
+        key !== "model" && key !== "load-on-startup" && key !== "tags" && !isEmbeddingTuning(key),
+    )
     .map((key) => `${key} =`);
   const embeddingModelId =
-    params.embeddingModelPath && params.embeddingModelPath !== primary
-      ? embeddingRouteId(params.embeddingModelPath)
-      : embeddingSectionId;
+    selected && selected !== primary ? embeddingRouteId(selected) : embeddingSectionId;
   if (embeddingSection) {
+    activeEmbeddingRoutes.add(embeddingSectionId);
     const tuning = [...embeddingSection.matchAll(PRESET_SETTING_PATTERN)]
       .filter(([, key]) => isEmbeddingTuning(key!))
       .map(([line]) => line.replace(/[\r\n]+$/u, ""))
       .join(newline);
     for (const file of otherFiles) {
       const id = embeddingRouteId(file);
+      activeEmbeddingRoutes.add(id);
       if (configuredIds?.has(id)) {
         throw new Error(`llama.cpp model name already in use: ${id}`);
       }
@@ -408,7 +445,7 @@ export function buildLlamaServerPreset(
   ];
   return {
     embeddingModelId,
-    retiredEmbeddingRoutes,
+    activeEmbeddingRoutes,
     contents:
       header +
       (header && !/[\r\n]$/u.test(header) ? newline : "") +

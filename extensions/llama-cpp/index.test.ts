@@ -41,6 +41,7 @@ vi.mock("./src/managed-server.js", async (importOriginal) => ({
   ensureLlamaCppModel: mocks.ensureModel,
   resolveLlamaCppModelFile: async (options: unknown) => ({
     file: await mocks.ensureModel(options),
+    sha256: "a".repeat(64),
   }),
   ensureManagedLlamaServerForChat: mocks.ensureChat,
   prepareManagedLlamaServer: mocks.prepareServer,
@@ -66,6 +67,7 @@ import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 const runtimeFacts = {
+  state: "ready",
   buildInfo: "b10357 (689e227db)",
   endpoints: { health: "ready", metrics: "ready" },
 };
@@ -281,6 +283,7 @@ describe("llama.cpp provider plugin", () => {
         mediaModels: [],
         localService: providerConfig.localService,
         embeddingModelPath: "/models/model.gguf",
+        embeddingSha256: "a".repeat(64),
       });
       expect(result.runtime?.cacheKeyData).toEqual({
         provider: "local",
@@ -295,6 +298,8 @@ describe("llama.cpp provider plugin", () => {
       expectCall(mocks.inspectRuntime, { modelId: route });
       const readFacts = Reflect.get(provider, LOCAL_EMBEDDING_RUNTIME_FACTS);
       expect(readFacts()).toMatchObject(runtimeFacts);
+      await provider.embed("another query");
+      expect(mocks.inspectRuntime).toHaveBeenCalledTimes(1);
     },
   );
 

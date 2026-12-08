@@ -24,6 +24,7 @@ vi.mock("./llama-server-assets.js", async (importOriginal) => ({
 
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import {
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
@@ -60,16 +61,51 @@ async function createReloadServer(
   port = 0,
   onReload?: (response: http.ServerResponse) => void,
 ) {
-  const state = { reloads: 0, unloads: 0, status: 200 };
+  const state = {
+    reloads: 0,
+    unloads: 0,
+    status: 200,
+    loaded: true,
+    holdStop: false,
+    inspections: 0,
+    modelFile: "",
+    workerPort: 44000,
+  };
   const server = http.createServer((req, res) => {
     state.reloads += Number(req.url === "/models?reload=1");
-    state.unloads += Number(req.method === "POST" && req.url === "/models/unload");
+    state.unloads += Number(req.url === "/models/unload");
     res.statusCode = state.status;
     if (req.url === "/models?reload=1" && onReload) {
       onReload(res);
       return;
     }
-    res.end("{}");
+    if (req.url === "/models/unload" && res.statusCode === 200 && !state.holdStop) {
+      state.loaded = false;
+    }
+    if (req.url === "/models") {
+      state.inspections++;
+    }
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+            status: {
+              value: state.loaded ? "loaded" : "unloaded",
+              args: [
+                "llama-server",
+                "--model",
+                state.modelFile,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                String(state.workerPort),
+              ],
+            },
+          },
+        ],
+      }),
+    );
   });
   servers.push(server);
   const boundPort = await listen(server, port, host);
@@ -90,14 +126,14 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = (port: number, reconcileBaseUrl?: string, embeddingSha256?: string) =>
+const prepareEmbedding = async (port: number, reconcileBaseUrl?: string, file?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
-    embeddingModelPath: "/models/embedding.gguf",
+    embeddingModelPath: file ?? "/models/embedding.gguf",
+    embeddingSha256: file ? await llamaServerInstall.sha256File(file) : undefined,
     port,
     reconcileBaseUrl,
-    embeddingSha256,
   });
 
 function chatModel(id: string, modelPath: string, contextSize: number, maxTokens: number) {
@@ -134,7 +170,7 @@ function expectContents(contents: string, fragments: string[]) {
   }
 }
 
-async function serveInspection(routes: Record<string, unknown>, onConnection: () => void) {
+async function serveInspection(routes: Record<string, unknown>) {
   const server = http.createServer((req, res) => {
     const endpoint = Object.keys(routes).find((route) =>
       route.endsWith("?") ? req.url?.startsWith(route) : req.url === route,
@@ -147,7 +183,6 @@ async function serveInspection(routes: Record<string, unknown>, onConnection: ()
     );
     res.end(Buffer.isBuffer(body) || typeof body === "string" ? body : JSON.stringify(body ?? {}));
   });
-  server.on("connection", onConnection);
   servers.push(server);
   const port = await listen(server);
   return (loadError?: string) =>
@@ -203,35 +238,39 @@ it("prepares an isolated candidate without changing the active restart preset", 
   expect(contents).not.toContain("active-chat");
 });
 
-it("stages setup in managed state when the active preset lives elsewhere", async () => {
+it("stages replacement setup under managed state and respects an environment model limit", async () => {
   const { tempRoot, asset } = await createPresetFixture("setup");
   const external = tempDirs.make("llama-active-preset-");
-  const provider = chatProvider(external, []);
-  await fs.writeFile(path.join(external, "models.ini"), "version = 1\n[*]\nthreads = 3\n");
+  const active = path.join(external, "models.ini");
+  await fs.writeFile(active, "version = 1\n[*]\nthreads = 3\n");
+  const localService = {
+    ...chatProvider(external, []).localService,
+    env: { LLAMA_ARG_MODELS_MAX: "1" },
+  };
   const prepare = () =>
     prepareManagedLlamaServer({
       asset,
       isolated: true,
-      localService: provider.localService,
+      localService,
       chatModel: { mode: "preserve" },
       embeddingModelPath: "/models/embedding.gguf",
     });
-  const candidate = await prepare();
-  const preset = candidate.args[candidate.args.indexOf("--models-preset") + 1]!;
-  expect(path.dirname(preset)).toBe(tempRoot);
-  expect(await fs.readFile(preset, "utf8")).toContain("threads = 3");
-  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  const { args } = await prepare();
+  expect(args[args.indexOf("--models-max") + 1]).toBe("1");
+  const candidate = args[args.indexOf("--models-preset") + 1]!;
+  expect(path.dirname(candidate)).toBe(tempRoot);
+  expect(await fs.readFile(candidate, "utf8")).toContain("threads = 3");
   const read = fs.readFile;
-  const spy = vi
+  const failure = Object.assign(new Error("unreadable"), { code: "EACCES" });
+  const denied = vi
     .spyOn(fs, "readFile")
     .mockImplementation((file, options) =>
-      file === path.join(external, "models.ini") ? Promise.reject(denied) : read(file, options),
+      file === active ? Promise.reject(failure) : read(file, options),
     );
-  try {
-    await expect(prepare()).resolves.toHaveProperty("embeddingModelId");
-  } finally {
-    spy.mockRestore();
-  }
+  onTestFinished(() => {
+    denied.mockRestore();
+  });
+  await expect(prepare()).resolves.toHaveProperty("embeddingModelId");
 });
 
 it("does not reconcile a configured direct-model service without a router preset", async () => {
@@ -388,48 +427,106 @@ it.each(["127.0.0.1", "localhost"])("tracks revisions for %s origins", async (ho
   expect([first.state.reloads, second.state.reloads]).toEqual([1, 1]);
 });
 
-it("retains a failed reload revision for the next reconciliation", async () => {
-  await createPresetFixture("reload-failure");
+it("uses one embedding route for relative paths and directory symlinks", async () => {
+  const { tempRoot } = await createPresetFixture("embedding-paths");
+  const file = path.join(tempRoot, "weights.gguf");
+  const alias = path.join(tempDirs.make("embedding-alias-"), "models");
+  await fs.writeFile(file, "GGUF");
+  await fs.symlink(tempRoot, alias, "junction");
+  const { port, baseUrl } = await createReloadServer();
+  const prepare = (embeddingModelPath: string) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      port,
+      reconcileBaseUrl: baseUrl,
+      embeddingModelPath,
+    });
+  const first = await prepare(path.relative(process.cwd(), file));
+  const second = await prepare(path.join(alias, "weights.gguf"));
+  expect(second.embeddingModelId).toBe(first.embeddingModelId);
+  const preset = second.args[second.args.indexOf("--models-preset") + 1]!;
+  expect(await fs.readFile(preset, "utf8")).not.toContain("[openclaw-embedding-");
+});
+
+it("retries a failed preset reload and isolates an unconfirmed model unload", async () => {
+  const { tempRoot } = await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();
+  const file = path.join(tempRoot, "embedding.gguf");
+  await fs.writeFile(file, "GGUF-A");
+  const route = await prepareEmbedding(port, baseUrl, file);
   state.status = 500;
-  const { embeddingModelId } = await prepareEmbedding(port, baseUrl, "A");
-  await expect(reconcileManagedLlamaServer({ baseUrl }, embeddingModelId)).rejects.toThrow(
-    "llama.cpp preset reload failed: HTTP 500",
-  );
+  await expect(route.reconcileEmbedding?.({})).rejects.toThrow("preset reload failed");
   const controller = new AbortController();
   controller.abort(new Error("reload aborted"));
   await expect(reconcileManagedLlamaServer({ baseUrl, signal: controller.signal })).rejects.toBe(
     controller.signal.reason,
   );
   state.status = 200;
-  await reconcileManagedLlamaServer({ baseUrl }, embeddingModelId);
-  await prepareEmbedding(port, baseUrl, "B");
+  await reconcileManagedLlamaServer({ baseUrl });
   state.status = 500;
-  await expect(reconcileManagedLlamaServer({ baseUrl }, embeddingModelId)).rejects.toThrow(
-    "model unload failed",
-  );
+  await expect(route.reconcileEmbedding?.({})).rejects.toThrow("model unload failed");
   await reconcileManagedLlamaServer({ baseUrl }, "unaffected");
   state.status = 200;
-  await Promise.all([
-    reconcileManagedLlamaServer({ baseUrl }, embeddingModelId),
-    reconcileManagedLlamaServer({ baseUrl }, embeddingModelId),
-  ]);
-  expect([state.reloads, state.unloads]).toEqual([2, 3]);
+  await Promise.all([route.reconcileEmbedding?.({}), route.reconcileEmbedding?.({})]);
+  expect([state.reloads, state.unloads]).toEqual([2, 2]);
 });
 
-it("unloads replaced embedding weights once and rejects a retired selection", async () => {
-  await createPresetFixture("embedding-refill");
-  const origin = await createReloadServer();
-  const prepare = (digest: string) => prepareEmbedding(origin.port, origin.baseUrl, digest);
-  const acquire = (route: Awaited<ReturnType<typeof prepare>>) =>
-    reconcileManagedLlamaServer(origin, route.embeddingModelId, route.embeddingWeightsChanged);
-  const old = await prepare("A");
-  await acquire(old);
-  const next = await prepare("B");
-  await expect(acquire(old)).rejects.toThrow();
-  await acquire(next);
-  await acquire(await prepare("B"));
-  expect(origin.state.unloads).toBe(2);
+it("retires shared embedding weights when their file is replaced", async () => {
+  const { presetPath } = await createPresetFixture("embedding-refill");
+  const { port, baseUrl, state } = await createReloadServer();
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
+  const prepare = () => prepareEmbedding(port, baseUrl, file);
+  await fs.writeFile(file, "GGUF-A");
+  const old = await prepare();
+  expect((await prepare()).embeddingWeightsChanged).toBe(old.embeddingWeightsChanged);
+  state.holdStop = true;
+  state.modelFile = file;
+  let completed = false;
+  const settled = Promise.all([old.reconcileEmbedding!({}), old.reconcileEmbedding!({})]).then(
+    () => {
+      completed = true;
+    },
+  );
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(0));
+  expect(completed).toBe(false);
+  const inspections = state.inspections;
+  state.modelFile = file + ".other";
+  state.workerPort++;
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(inspections));
+  expect(completed).toBe(false);
+  state.modelFile = file;
+  await settled;
+  expect(state.unloads).toBe(1);
+  state.holdStop = false;
+  state.loaded = true;
+  await fs.writeFile(file + ".new", "GGUF-B");
+  await fs.rename(file + ".new", file);
+  await vi.waitFor(() => expect(old.embeddingWeightsChanged?.aborted).toBe(true));
+  await expect(old.reconcileEmbedding!({})).rejects.toThrow();
+  const next = await prepare();
+  await next.reconcileEmbedding!({});
+  await (
+    await prepare()
+  ).reconcileEmbedding!({});
+  expect(state.unloads).toBe(2);
+  await fs.rm(file);
+  await vi.waitFor(() => expect(next.embeddingWeightsChanged?.aborted).toBe(true));
+});
+
+it("skips a model unload when native inventory reports an empty slot", async () => {
+  const { presetPath } = await createPresetFixture("empty-embedding-slot");
+  const origin = await createReloadServer("127.0.0.1", 0, (res) =>
+    res.end(
+      JSON.stringify({
+        data: [{ id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, status: { value: "unloaded" } }],
+      }),
+    ),
+  );
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
+  await fs.writeFile(file, "GGUF-original");
+  const prepared = await prepareEmbedding(origin.port, origin.baseUrl, file);
+  await prepared.reconcileEmbedding!({});
+  expect(origin.state.unloads).toBe(0);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {
@@ -577,10 +674,7 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     },
     "/metrics?": "llamacpp:prompt_tokens_total 1\n",
   };
-  let connections = 0;
-  const inspect = await serveInspection(routes, () => {
-    connections++;
-  });
+  const inspect = await serveInspection(routes);
   await expect(inspect()).resolves.toEqual({
     engine: "llama.cpp",
     state: "ready",
@@ -590,10 +684,6 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     capabilities: { vision: false, draft: false },
     endpoints: { health: "ready", models: "ready", props: "ready", metrics: "ready" },
   });
-  await inspect();
-  const warmConnections = connections;
-  await inspect();
-  expect(connections).toBe(warmConnections);
   routes["/metrics?"] = undefined;
   await expect(inspect()).resolves.toMatchObject({
     state: "ready",

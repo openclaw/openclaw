@@ -20,6 +20,7 @@ import {
   resolveLlamaCppModelFile,
   prepareManagedLlamaServer,
   resolveLlamaCppPresetPath,
+  resolveKnownLlamaCppModelArtifact,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
@@ -37,6 +38,7 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
+  canonicalSource: string,
 ) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   // Direct commands do not consume the managed preset, so a new default cannot
@@ -60,20 +62,23 @@ async function prepareEmbeddingServer(
         ? indexed.sha256
         : undefined,
   });
+  const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
+  const digest = preset ? (artifact.sha256 ?? pin) : undefined;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map(({ id }) => id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath: artifact.file,
     embeddingSourceDirectory: artifact.sourceDirectory,
-    embeddingSha256: artifact.sha256,
+    replacedEmbeddingFile: artifact.replacedEmbeddingFile,
+    embeddingSha256: digest,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
   return {
     modelId: server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
-    sha256: artifact.sha256,
+    sha256: digest === pin ? undefined : digest,
     changed: server.embeddingWeightsChanged,
     reconcile: server.reconcileEmbedding,
     baseUrl: provider.baseUrl ?? "",
@@ -91,7 +96,7 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  const weights = await prepareEmbeddingServer(options, embeddingSource);
+  const weights = await prepareEmbeddingServer(options, embeddingSource, identity.model);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
@@ -146,17 +151,19 @@ export async function createLlamaCppEmbeddingProvider(
   };
   const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
     weights.changed?.throwIfAborted();
-    let value: T;
     try {
-      value = await operation();
-      await refreshFacts();
+      const value = await operation();
+      if (runtimeFacts?.state !== "ready") {
+        await refreshFacts();
+      }
+      return value;
     } catch (error) {
       const failure = formatLlamaServerRuntimeError(error);
       await refreshFacts(failure.message);
       throw failure;
+    } finally {
+      weights.changed?.throwIfAborted();
     }
-    weights.changed?.throwIfAborted();
-    return value;
   };
   const wrapped: EmbeddingProvider = {
     id: "local",
@@ -174,7 +181,12 @@ export async function createLlamaCppEmbeddingProvider(
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {
     enumerable: false,
-    value: () => runtimeFacts,
+    value: (request?: { refreshIfUnchanged: unknown }) => {
+      if (weights.changed?.aborted) {
+        return undefined;
+      }
+      return request && request.refreshIfUnchanged === runtimeFacts ? refreshFacts() : runtimeFacts;
+    },
   });
   return {
     provider: wrapped,

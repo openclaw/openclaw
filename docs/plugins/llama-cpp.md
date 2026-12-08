@@ -667,12 +667,11 @@ openclaw memory index --force
 openclaw memory status --deep
 ```
 
-`--llama-cpp-embedding-only` installs the server runtime and the first configured
-local embedding model (about 0.3 GB for the default), preserving chat. Other agents'
-GGUFs are prepared on first use. Each file gets its own route with the historical
-preset’s tuning. The existing `--models-max` limit controls residency, so switching
-models can incur a reload. Live routes keep their file bindings until managed setup
-rebuilds the inventory.
+`--llama-cpp-embedding-only` preserves chat and installs the runtime and the first
+configured embedding model. Other agents' models load on first use. Agents
+using the same GGUF share a native worker. `--models-max` limits how many models
+stay loaded at once. When OpenClaw joins a running server, it reloads a model if it
+cannot verify which weights the worker has loaded.
 
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
@@ -780,51 +779,14 @@ pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
 
-Custom embedding URLs keep separate verified files even when their filenames match.
-Keep the HTTPS URL in `modelPath`. A matching publisher or index checksum lets OpenClaw
-reuse the original file in place. Semantic search rebuilds an older URL-only index once,
-and rebuilds again if a refill changes the weights.
-
-For an offline upgrade from a URL-only index, stop the Gateway and obtain the publisher's
-SHA-256 for that URL. Run this in the installed `openclaw` package directory with the
-Gateway's profile and state directory. For a global npm install use `$(npm root -g)/openclaw`.
-
-```sh
-model_url='https://models.example/Model.gguf'
-cache_dir='/path/to/cache'
-gguf="$cache_dir/Model.gguf"
-digest='PUBLISHER_SHA256'
-(
-  set -e
-  printf '%s  %s\n' "$digest" "$gguf" | shasum -a 256 -c -
-  node --input-type=module - "$cache_dir" "$model_url" "$digest" <<'NODE'
-import { createHash } from 'node:crypto';
-import path from 'node:path';
-import { createPluginStateKeyedStore } from 'openclaw/plugin-sdk/plugin-state-store-runtime';
-
-const [cacheDir, url, digest] = process.argv.slice(2);
-const name = path.basename(decodeURIComponent(new URL(url).pathname));
-const key = createHash('sha256').update(JSON.stringify([path.resolve(cacheDir, name), url])).digest('hex');
-const store = createPluginStateKeyedStore('llama-cpp', { namespace: 'embedding-gguf-digests', retention: 'retained' });
-await store.register(key, digest.toLowerCase());
-NODE
-)
-```
-
-This procedure can run before upgrading OpenClaw 2026.12.4 or later. It verifies the
-file before replacing the installed checksum. For a transferred file, keep its source-specific
-path and point `gguf` there. Leave the verified file in place for the next search.
-
-Changing `modelPath` to a local filename changes the index identity. Only choose
-that option if you intend to [rebuild the agent's index](/cli/memory#memory-index).
+Keep the HTTPS URL in `modelPath` to reuse a cached GGUF. OpenClaw checks it against
+the saved checksum, or contacts the publisher once if an older index has only the URL.
+Different URLs can use identical filenames. A verified replacement stays available
+offline after restart. Changed weights [rebuild the agent's index](/cli/memory#memory-index).
 
 ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
 an ONNX model download.
-
-Agents share downloads of the same file. Plugin state records the installed checksum
-independently of each agent's index, so a verified replacement stays available offline
-after an interrupted rebuild. The managed server evicts replaced weights before serving them.
 
 ## Troubleshooting
 

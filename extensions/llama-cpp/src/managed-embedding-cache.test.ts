@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createPluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-store-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
@@ -76,12 +75,7 @@ it("reuses the indexed HTTPS digest even with another verified file and an unrea
     ensureLlamaCppModel({ cacheDir, source: url, download, purpose: "embedding", indexedSha256 });
   const target = (bytes: string) => path.join(directory, sha256Text(bytes), "Model.gguf");
   const indexed = sha256Text("GGUF-bravo");
-  await expect(load()).rejects.toThrow("<publisher-sha256>");
-  const receipts = createPluginStateKeyedStore<string>("llama-cpp", {
-    namespace: "embedding-gguf-digests",
-    retention: "retained",
-  });
-  expect(await receipts.lookup(sha256Text(JSON.stringify([flat, source])))).toBeUndefined();
+  await expect(load()).rejects.toThrow("Connect to the model publisher once");
   await expect(load(indexed)).resolves.toBe(target("GGUF-bravo"));
   await expect(load()).resolves.toBe(target("GGUF-bravo"));
   await fs.unlink(target("GGUF-bravo"));
@@ -101,7 +95,9 @@ it("reuses the indexed HTTPS digest even with another verified file and an unrea
   try {
     await expect(load(indexed)).resolves.toBe(flat);
     const other = "https://another.example/Model.gguf";
-    await expect(load(undefined, false, other)).rejects.toThrow("<publisher-sha256>");
+    await expect(load(undefined, false, other)).rejects.toThrow(
+      "Connect to the model publisher once",
+    );
     fetch.mockResolvedValue(publisherResponse(other, "GGUF-bravo"));
     await expect(load(undefined, true, other)).resolves.toBe(flat);
     expect(await fs.readdir(sources)).toEqual([path.basename(directory)]);

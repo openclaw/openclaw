@@ -74,7 +74,7 @@ export function embeddingEndpoint(
       } else if (req.method !== "GET") {
         event.status = 405;
       } else if (local && file && (req.url === "/models" || req.url === "/models?reload=1")) {
-        answer = { data: [{ id: model, path: file }] };
+        answer = { data: [{ id: model, path: file, status: { value: "unloaded" } }] };
       } else if (local && file && req.url === "/props?model=" + model + "&autoload=false") {
         answer = { model_path: file };
       } else if (

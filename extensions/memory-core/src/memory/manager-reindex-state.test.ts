@@ -68,16 +68,18 @@ describe("memory reindex state", () => {
       })[0]!.providerKey;
     const first = "a".repeat(64);
     const second = "b".repeat(64);
-    const compare = (published: string) =>
+    const compare = (published: string, current = key(second)) =>
       identity({
         provider,
-        providerKey: key(second),
+        providerKey: current,
         meta: createMeta({ provider: provider.id, model: provider.model, providerKey: published }),
       });
     for (const old of [key(), key(first)]) {
       expect(compare(old)).toMatchObject({ status: "mismatched", code: "embedding_weights" });
     }
     expect(compare(key(second))).toEqual({ status: "valid" });
+    expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
+    expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
     expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
   });
 
