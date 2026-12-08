@@ -225,6 +225,8 @@ async function uploadDirectoryToRemoteCommand(
     }
     // Abort and stream errors can precede close; cleanup must still join both children.
     failure = toErrorObject(error, "Non-Error rejection");
+    tar.stdout?.destroy();
+    remote.stdin?.destroy();
     for (const child of [tar, remote]) {
       try {
         child.kill("SIGKILL");
@@ -242,7 +244,7 @@ async function uploadDirectoryToRemoteCommand(
     child.stdout?.on("error", fail);
     return new Promise<Error | undefined>((resolve) => {
       child.on("close", (code, signal) => {
-        resolve(
+        const exitError =
           code === 0
             ? undefined
             : new Error(
@@ -250,8 +252,11 @@ async function uploadDirectoryToRemoteCommand(
                   ? `${name} exited from signal ${signal ?? "unknown"}`
                   : Buffer.concat(stderr).toString("utf8").trim() ||
                       `${name} exited with code ${code}`,
-              ),
-        );
+              );
+        if (exitError) {
+          fail(exitError);
+        }
+        resolve(exitError);
       });
     });
   };

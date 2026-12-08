@@ -573,4 +573,93 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     );
     await session.dispose();
   });
+
+  it("settles an aborted backpressured skills upload and unblocks later same-key sandbox calls", async () => {
+    const root = await fs.realpath(tempDirs.make("remote-shell-abort-backpressure-"));
+    const workspaceDir = path.join(root, "workspace");
+    const skillsDir = path.join(root, "skills");
+    const remoteRoot = path.join(root, "remote");
+    const pausedMarker = path.join(root, "paused");
+    const payload = Buffer.alloc(1024 * 1024, 0x61);
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.mkdir(remoteRoot, { recursive: true });
+    await writeFile(path.join(workspaceDir, "note.txt"), "workspace");
+    await fs.writeFile(path.join(skillsDir, "large-skill.bin"), payload);
+
+    let pauseSkillsUpload = false;
+    const backend = await createBackend(
+      workspaceDir,
+      async () =>
+        sessionFor(root, (remoteCommand) => {
+          if (
+            pauseSkillsUpload &&
+            remoteCommand.includes("openclaw-sandbox-upload") &&
+            remoteCommand.includes("sandbox-skills")
+          ) {
+            pauseSkillsUpload = false;
+            return [
+              process.execPath,
+              "-e",
+              `const fs=require("node:fs");process.stdin.once("data",()=>{process.stdin.pause();fs.writeFileSync(${JSON.stringify(pausedMarker)},"1");setTimeout(()=>{},15000);});`,
+            ];
+          }
+          return ["/bin/sh", "-c", remoteCommand];
+        }),
+      {
+        cfg: sandboxConfig(remoteRoot),
+        scopeKey: "agent:backpressure-abort",
+        skillsWorkspaceDir: skillsDir,
+      },
+    );
+
+    await backend.runShellCommand({ script: "printf warmup" });
+    pauseSkillsUpload = true;
+    const controller = new AbortController();
+    const abortedRun = backend.runShellCommand({
+      script: "printf aborted",
+      signal: controller.signal,
+    });
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      try {
+        await fs.access(pausedMarker);
+        break;
+      } catch {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      }
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 60);
+    });
+    controller.abort(new Error("cancelled"));
+
+    await expect(abortedRun).rejects.toThrow();
+
+    const followup = await backend.runShellCommand({ script: "printf recovered" });
+    expect(followup.stdout.toString("utf8")).toBe("recovered");
+    const prepared = await backend.buildExecSpec({ command: "printf exec-ok", env: {} });
+    expect(prepared.argv.length).toBeGreaterThan(0);
+    await backend.finalizeExec?.({ finalizeToken: prepared.finalizeToken });
+    const uploaded = await fs.readFile(
+      path.join(backend.remoteWorkspaceDir, ".openclaw", "sandbox-skills", "large-skill.bin"),
+    );
+    expect(uploaded.equals(payload)).toBe(true);
+  });
+
+  it("joins tar without hanging when the remote upload command fails under backpressure", async () => {
+    const upload = await uploadFixture(
+      "remote-shell-remote-fail-",
+      Buffer.alloc(1024 * 1024, 0x62),
+    );
+    const session = sessionFor(upload.root, () => [
+      process.execPath,
+      "-e",
+      'process.stdin.once("data",()=>{process.stdin.pause();setTimeout(()=>{process.stderr.write("remote-rejected\\n");process.exit(255);},40);});',
+    ]);
+    await expect(session.uploadDirectory(upload)).rejects.toThrow();
+    await session.dispose();
+  });
 });
