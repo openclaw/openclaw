@@ -10,6 +10,12 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
+declare global {
+  interface Window {
+    recordUpdateError: (text: string) => Promise<void>;
+  }
+}
+
 const suite = createControlUiE2eSuite({ name: "Update dialog chunk recovery" });
 const config = { update: { auto: { enabled: false }, channel: "stable" } };
 const scenario: ControlUiMockGatewayScenario = {
@@ -97,28 +103,25 @@ suite.define(() => {
             target
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true });
-          // While the previous release serves, each failure shows guidance and schedules a
-          // guarded document reload, so read the message in the same poll that clicks.
-          await page.goto(`${proxy.baseUrl}settings/updates`);
-          const alert = page.locator(".updates-layout [role=alert]");
           let message = "";
+          await page.exposeFunction("recordUpdateError", (text: string) => {
+            message ||= text;
+          });
+          await page.addInitScript(() => {
+            const observer = new MutationObserver(() => {
+              const alert = document.querySelector<HTMLElement>(".updates-layout [role=alert]");
+              if (!alert?.checkVisibility() || !alert.textContent) {
+                return;
+              }
+              observer.disconnect();
+              void window.recordUpdateError(alert.textContent);
+            });
+            observer.observe(document, { childList: true, subtree: true, characterData: true });
+          });
+          await page.goto(`${proxy.baseUrl}settings/updates`);
+          await Promise.all([page.waitForEvent("domcontentloaded"), clickUpdate(page)]);
           await expect
-            .poll(
-              async () => {
-                if (!(await alert.isVisible())) {
-                  await clickUpdate(page).catch(() => undefined);
-                }
-                message = (await alert.textContent({ timeout: 1_000 }).catch(() => null)) ?? "";
-                if (message) {
-                  await page.screenshot({
-                    path: path.join(suite.artifactDir, "update-chunk-missing.png"),
-                    animations: "disabled",
-                  });
-                }
-                return message;
-              },
-              { timeout: 30_000 },
-            )
+            .poll(() => message, { timeout: 30_000 })
             .toContain("Some interface files could not be downloaded.");
           expect(message).not.toContain("/assets/");
           expect(proxy.misses.size).toBeGreaterThan(0);
