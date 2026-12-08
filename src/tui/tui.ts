@@ -813,16 +813,26 @@ async function runTuiUnlocked(
   });
 
   let visibleEditorKey: string | undefined;
-  const updateHeaderAndEditor = () => {
+  const updateHeaderAndEditor = (resolvedAlias = false) => {
     const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
     const nextKey = editorKey(state.currentAgentId, displayedSession);
     if (visibleEditorKey && visibleEditorKey !== nextKey) {
       submitBurst.flush();
-      // /new parks the original editor before creation so later input cannot enter its undo stack.
-      if (!sessionEditors.has(visibleEditorKey)) {
-        sessionEditors.set(visibleEditorKey, editor);
+      const nextEditor = sessionEditors.get(nextKey);
+      if (resolvedAlias) {
+        if (nextEditor) {
+          const draft = editor.getExpandedText();
+          if (draft) {
+            nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
+          }
+          showEditor(nextEditor);
+        }
+      } else {
+        if (!sessionEditors.has(visibleEditorKey)) {
+          sessionEditors.set(visibleEditorKey, editor);
+        }
+        showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
       }
-      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
       sessionEditors.delete(nextKey);
     }
     visibleEditorKey = nextKey;
