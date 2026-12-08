@@ -31,7 +31,7 @@ const enNewSessionSetup = {
     requiredWorkerChanged: runtime.requiredWorkerChanged,
     title: en.newSession.title,
     gateway: "This computer",
-    cloudRuntimeUnsupported: "The {runtime} runtime doesn’t support cloud devices.",
+    cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
@@ -86,8 +86,7 @@ const enNewSessionSetup = {
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
     cloudWorkerProvider: "Cloud provider: {provider}",
-    cloudRecoveryUnavailable:
-      "Cloud devices are unavailable because this connection doesn’t support session recovery. Reconnect or update the Gateway.",
+    cloudRecoveryUnavailable: "This Gateway connection doesn’t support cloud session recovery.",
     placementSyncsFolder: "Syncs {folder} to the selected device",
     placementClonesRepository:
       "Clones {folder} on the selected device. No checkout is created on this computer.",
@@ -206,7 +205,7 @@ const enNewSessionSetup = {
     newWorkspace: "New workspace",
     newWorkspaceDescription: "Start without existing files. The agent uses its default workspace.",
     remoteSourceUnavailable:
-      "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+      "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
     environmentSearchPlaceholder: "Search devices",
     environmentSearchEmpty: "No devices match your search.",
     gatewayHost: "This computer",
@@ -229,7 +228,7 @@ const enNewSessionSetup = {
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
     loadingAgentDefaults: "Refreshing agent defaults…",
-    agentDefaultsUnavailable: "Couldn’t refresh agent defaults. Reload to try again.",
+    agentDefaultsUnavailable: "Couldn’t load the agent list.",
     terminalHostUnavailable:
       "Native CLI unavailable on this device. Check that the CLI is installed and the device is connected with its fresh-start command approved, then try again.",
     terminalDisabled: "Enable CLI agents and terminals in Gateway settings to start a native CLI.",

@@ -421,7 +421,7 @@ const enSessionOrganization = {
       "Roles that can use this project only through this share always get a new worktree.",
     accessUnavailable: "Role access is unavailable until the Gateway configuration loads.",
     accessSaveFailed: "Couldn’t save access for {role}. Try again.",
-    accessRoleMissing: "The role {role} is no longer configured.",
+    accessRoleMissing: "The role {role} isn’t in the Gateway configuration.",
     accessAllProjects: "The role {role} already uses all projects.",
   },
 } satisfies TranslationMap;
