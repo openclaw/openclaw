@@ -532,7 +532,10 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           messageId,
           parentSessionKey: rootRoute.sessionKey,
           parentSessionId: rootEntry.sessionId,
-          title: sendPayload.message,
+          title:
+            result.kind === "send"
+              ? (result.deliveredText ?? sendPayload.message)
+              : sendPayload.message,
         });
         return;
       }
