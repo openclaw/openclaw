@@ -23,11 +23,13 @@ export function selectActivityHeadline(
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
 ): ActivityHeadline | undefined {
-  const latest = activity.at(-1);
+  // Status notes describe the run, not an operation, so they never own the headline.
+  const operations = activity.filter((item) => item.kind !== "status");
+  const latest = operations.at(-1);
   const urgent = latest?.status === "failed" || latest?.status === "blocked";
   const operation = urgent
     ? latest
-    : (activity.findLast((item) => item.status === "running") ?? latest);
+    : (operations.findLast((item) => item.status === "running") ?? latest);
   if (!operation) {
     return undefined;
   }

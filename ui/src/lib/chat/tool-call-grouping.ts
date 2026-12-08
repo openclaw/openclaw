@@ -59,7 +59,8 @@ export function describeToolGroup(
   const all = [
     ...new Map(
       scoped
-        .filter((item) => !item.suppressChannelProgress)
+        // Status notes (fast mode changes) are not work; they render as their own note.
+        .filter((item) => !item.suppressChannelProgress && item.kind !== "status")
         .map((item) => [item.toolCallId ?? item.itemId, item]),
     ).values(),
   ];

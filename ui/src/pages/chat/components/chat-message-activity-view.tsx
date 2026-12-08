@@ -48,6 +48,7 @@ import type {
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
+import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
@@ -91,7 +92,9 @@ function prepareActivityGroup(
   const visibleActivity = [...source.visibleActivity]
     .filter((item) => !item.hideFromChannelProgress && !item.suppressChannelProgress)
     .toSorted((left, right) => data.activityOrder.get(left)! - data.activityOrder.get(right)!);
-  const rawFallback = cardGroups.length > 0 && !visibleActivity.some((item) => !item.compaction);
+  const rawFallback =
+    cardGroups.length > 0 &&
+    !visibleActivity.some((item) => !item.compaction && item.kind !== "status");
   const activityKeys = rawFallback ? new Map(data.activityKeys) : data.activityKeys;
   const currentActivity = [
     ...new Map(
@@ -498,10 +501,15 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                             <Show
                               when={activity().compaction}
                               fallback={
-                                <PreparedActivityRow
-                                  activity={activity()}
-                                  options={props.options}
-                                />
+                                <Show
+                                  when={activity().kind !== "status"}
+                                  fallback={<ChatStatusNote item={activity()} />}
+                                >
+                                  <PreparedActivityRow
+                                    activity={activity()}
+                                    options={props.options}
+                                  />
+                                </Show>
                               }
                             >
                               {(compaction) => <ChatCompactionActivity item={compaction()} />}
