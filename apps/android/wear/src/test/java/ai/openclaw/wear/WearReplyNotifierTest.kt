@@ -66,7 +66,7 @@ class WearReplyNotifierTest {
             WearMessageTransport { node, _, bytes ->
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
               requests.send(request)
-              val ok = ++attempts == 2
+              val ok = ++attempts == 4
               if (attempts == 3) {
                 val error = JsonObject(request.params + mapOf("state" to JsonPrimitive("error"), "runId" to request.params.getValue("idempotencyKey")))
                 WearReplyNotifier(app).show(WearInboundEvent(node, sequence = 4, event = WearEventType.Chat, payload = error), activityVisible = true)
@@ -121,27 +121,32 @@ class WearReplyNotifierTest {
             .toList()
             .joinAll()
         }
-        assertEquals(1, manager.activeNotifications.size)
-        assertNotEquals(original.tag, manager.activeNotifications.single().tag)
         val terminal = Json.parseToJsonElement("""{"state":"error","sessionKey":"agent:main:main","gatewayRoute":"${"a".repeat(64)}","runId":"$firstKey"}""")
         notifier.show(inbound.copy(sequence = 3, payload = terminal))
-        val failed =
-          manager.activeNotifications.single {
-            it.notification.extras.getString(Notification.EXTRA_TITLE) == app.getString(R.string.notification_reply_failed_title)
-          }
-        val retry = failed.notification.actions.single { it.title == app.getString(R.string.recovery_send_again) }
-        retry.actionIntent.send()
-        shadowOf(Looper.getMainLooper()).idle()
-        val resent = withTimeout(5_000) { requests.receive() }
+
+        suspend fun resend(tag: String?): WearMessage.Request {
+          val card = manager.activeNotifications.single { it.tag == tag }
+          val retry = card.notification.actions.single { it.title == app.getString(R.string.recovery_send_again) }
+          retry.actionIntent.send()
+          shadowOf(Looper.getMainLooper()).idle()
+          val request = withTimeout(5_000) { requests.receive() }
+          app.processScope.coroutineContext[Job]!!
+            .children
+            .toList()
+            .joinAll()
+          return request
+        }
+        val resent = resend(firstKey)
         assertEquals(text, resent.params["message"]?.jsonPrimitive?.content)
         assertEquals("a".repeat(64), resent.params["gatewayRoute"]?.jsonPrimitive?.content)
         assertNotEquals(firstKey, resent.params["idempotencyKey"]?.jsonPrimitive?.content)
-        app.processScope.coroutineContext[Job]!!
-          .children
-          .toList()
-          .joinAll()
-        val failureTags = manager.activeNotifications.filter { it.notification.actions.any { action -> action.title == app.getString(R.string.recovery_send_again) } }.map { it.tag }
-        assertEquals(listOf(resent.params["idempotencyKey"]?.jsonPrimitive?.content), failureTags)
+        val nextKey =
+          resent.params
+            .getValue("idempotencyKey")
+            .jsonPrimitive.content
+        resend(nextKey)
+        assertEquals(1, manager.activeNotifications.size)
+        assertNotEquals(original.tag, manager.activeNotifications.single().tag)
       } finally {
         field.set(app, previous)
         requests.close()

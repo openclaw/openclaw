@@ -242,10 +242,10 @@ class WearReplyReceiver : BroadcastReceiver() {
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
         Log.w(LOG_TAG, message, err)
         val notifier = WearReplyNotifier(context.applicationContext)
-        val uncertain = err is TimeoutCancellationException || (err is WearProxyException && err.code == "timeout")
+        val rejected = err is WearProxyException && (err.definitelyRejectedSend || err.cancelledInput)
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
-          if (!remembered || store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute, remove = !uncertain) != null) {
+          if (!remembered || store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
             when (notificationReplyFailureAction(err)) {
               NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply)
               NotificationReplyFailureAction.OpenApp -> notifier.showPreferredPhoneChanged(notificationTag)
