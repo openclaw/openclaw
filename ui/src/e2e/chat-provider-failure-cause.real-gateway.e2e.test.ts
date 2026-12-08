@@ -8,9 +8,9 @@ import { openChatModelPicker, selectChatModelOption } from "../test-helpers/sele
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
 
-// A provider that rejects every request with the key it was given, like a revoked key.
 let instance: OpenClawTestInstance;
 let upstreamRequests = 0;
+let blankToolStream = false;
 const suite = createControlUiE2eSuite({
   name: "A failed reply says why",
   startServerBeforeBrowser: true,
@@ -26,6 +26,35 @@ const suite = createControlUiE2eSuite({
               return;
             }
             upstreamRequests += 1;
+            if (blankToolStream) {
+              response.writeHead(200, { "content-type": "text/event-stream" });
+              response.end(
+                `data: ${JSON.stringify({
+                  id: "chatcmpl-blank-tool",
+                  object: "chat.completion.chunk",
+                  model: "current",
+                  created: 1,
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        role: "assistant",
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "call_blank",
+                            type: "function",
+                            function: { name: "read", arguments: " ".repeat(2048) },
+                          },
+                        ],
+                      },
+                      finish_reason: "tool_calls",
+                    },
+                  ],
+                })}\n\ndata: [DONE]\n\n`,
+              );
+              return;
+            }
             response.writeHead(401, { "content-type": "application/json" });
             response.end(
               JSON.stringify({
@@ -161,5 +190,53 @@ suite.define(() => {
           .toBe("Workstation didn’t accept the saved credentials");
       },
     );
+  });
+
+  it("keeps the blank tool call explanation in the saved chat", async () => {
+    blankToolStream = true;
+    try {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const terminalCodes: unknown[] = [];
+          page.on("websocket", (socket) => {
+            socket.on("framereceived", ({ payload }) => {
+              const event = JSON.parse(payload.toString());
+              if (event.event === "chat" && event.payload?.state === "error") {
+                terminalCodes.push(event.payload.errorDetail?.providerErrorCode);
+              }
+            });
+          });
+          await page.goto(await open("chat"));
+          await waitForControlUiGatewayReady(page);
+          await page
+            .getByRole("textbox", { name: "Chat composer", exact: true })
+            .fill("Read the project overview.");
+          const failures = page.locator(".chat-run-failure");
+          const priorFailures = await failures.count();
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
+          const failure = failures.last();
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await failure.waitFor();
+          const shot = process.env.OPENCLAW_E2E_SHOT;
+          if (shot) {
+            await page.screenshot({ path: `${shot}-collapsed.png`, animations: "disabled" });
+          }
+          await failure.locator(".chat-run-failure__toggle").click();
+          const detail = page.locator(".chat-run-failure__log:visible");
+          if (shot) {
+            await detail.waitFor();
+            await page.screenshot({ path: `${shot}-expanded.png`, animations: "disabled" });
+          }
+          expect(terminalCodes).toContain("degenerate_output");
+          await expect.poll(() => detail.textContent()).toContain("returned only blank output");
+          expect(await detail.textContent()).not.toContain("Tool-call argument stream exceeded");
+        },
+      );
+    } finally {
+      blankToolStream = false;
+    }
   });
 });

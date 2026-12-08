@@ -36,7 +36,7 @@ type GatewaySessionRunFailure = {
   summaryAsTitle?: true;
   /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded provider, failover reason and code are kept. */
+  /** Provider error observation; only its bounded cause is kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -70,6 +70,9 @@ export async function recordGatewaySessionRunFailure(
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        renderAssistantRequestFailureCopy({
+          code: typeof observedCode === "string" ? observedCode : undefined,
+        }) ??
         renderRecordedAssistantFailureCopy(
           { errorMessage: sanitized },
           { includeRawFormatDetails: false },
