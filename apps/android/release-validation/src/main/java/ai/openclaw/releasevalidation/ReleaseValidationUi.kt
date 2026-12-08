@@ -239,14 +239,10 @@ internal class ReleaseValidationUi(
     expected: String,
     forward: Boolean,
   ) {
-    var found = device.hasObject(By.pkg(candidatePackage).text(expected))
-    traceWearPager("start", found)
-    if (found) return
+    if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
     repeat(3) {
       pageWear(forward)
-      found = device.hasObject(By.pkg(candidatePackage).text(expected))
-      traceWearPager("check", found)
-      if (found) return
+      if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
     }
     error("Native Wear $expected page was not reachable")
   }
@@ -475,8 +471,14 @@ internal class ReleaseValidationUi(
       return null
     }
 
-    val pager = checkNotNull(automation.rootInActiveWindow?.let(::outerPager)) { "Native Wear home pager was not exposed" }
-    traceWearPager("before")
+    fun currentPager(): AccessibilityNodeInfo? {
+      // Refreshing individual Compose nodes can leave their parent/children cached at
+      // different layout generations. Observe each transition from one fresh tree.
+      if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+      return automation.rootInActiveWindow?.let(::outerPager)
+    }
+
+    val pager = checkNotNull(currentPager()) { "Native Wear home pager was not exposed" }
     val viewport = Rect().also(pager::getBoundsInScreen)
     val previousPage =
       checkNotNull(
@@ -486,70 +488,26 @@ internal class ReleaseValidationUi(
           .firstOrNull { it.packageName?.toString() == candidatePackage && it.isVisibleToUser },
       ) { "Native Wear home page was not exposed" }
     assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
-    var recordedOutgoing = false
     assertTrue(
       "Native Wear home page did not settle",
       device.wait(
         Condition<UiDevice, Boolean> {
-          if ((previousPage.refresh() && previousPage.isVisibleToUser) || !pager.refresh()) {
-            false
-          } else {
-            if (!recordedOutgoing) {
-              recordedOutgoing = true
-              traceWearPager("outgoing")
+          val pages =
+            currentPager()
+              ?.let { node ->
+                (0 until node.childCount)
+                  .mapNotNull(node::getChild)
+                  .filter { it.packageName?.toString() == candidatePackage && it.isVisibleToUser }
+              }.orEmpty()
+          pages.none { it == previousPage } &&
+            pages.any { page ->
+              val bounds = Rect().also(page::getBoundsInScreen)
+              bounds.left == viewport.left && bounds.right == viewport.right && page.childCount > 0
             }
-            // An outgoing Compose node can disappear before the incoming page is laid out.
-            // Do not inspect its heading or issue another action until it fills the viewport.
-            (0 until pager.childCount)
-              .asSequence()
-              .mapNotNull(pager::getChild)
-              .any { page ->
-                val bounds = Rect()
-                page != previousPage && page.refresh() && page.packageName?.toString() == candidatePackage && page.isVisibleToUser &&
-                  bounds.also(page::getBoundsInScreen).let { it.left == viewport.left && it.right == viewport.right }
-              }
-          }
         },
         30_000,
       ),
     )
-    traceWearPager("settled")
-  }
-
-  private fun traceWearPager(
-    moment: String,
-    found: Boolean = false,
-  ) {
-    val lines = StringBuilder()
-    val elapsed = SystemClock.elapsedRealtime()
-
-    fun visit(
-      node: AccessibilityNodeInfo,
-      parentPager: Boolean,
-      depth: Int,
-    ) {
-      if (depth > 32) return
-      val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT
-      val pager = action in node.actionList
-      val text = node.text?.toString()
-      val description = node.contentDescription?.toString()
-      val heading = listOf("CHAT", "CONTROLS", "PULSE", "Type", "Talk", "Refresh", "Gateway").firstOrNull { label -> text?.contains(label, ignoreCase = true) == true || description?.contains(label, ignoreCase = true) == true }
-      val kind =
-        if (pager) {
-          "pager"
-        } else if (parentPager) {
-          "page"
-        } else {
-          heading
-        }
-      if (kind != null && node.packageName?.toString() == candidatePackage) {
-        val bounds = Rect().also(node::getBoundsInScreen)
-        lines.append("OPENCLAW_WEAR_PAGE $moment ${if (found) 1 else 0} $kind ${node.hashCode()} ${node.parent?.hashCode() ?: 0} ${if (node.isVisibleToUser) 1 else 0} ${bounds.left} ${bounds.top} ${bounds.right} ${bounds.bottom} ${node.childCount} ${if (pager) 1 else 0} ${if (text == heading && heading != null) 1 else 0} ${if (description == heading && heading != null) 1 else 0} $elapsed\n")
-      }
-      repeat(node.childCount) { index -> node.getChild(index)?.let { visit(it, pager, depth + 1) } }
-    }
-    automation.rootInActiveWindow?.let { visit(it, false, 0) }
-    instrumentation.sendStatus(0, Bundle().apply { putString("stream", lines.toString()) })
   }
 
   private fun imeBounds(): Rect? =

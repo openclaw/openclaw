@@ -157,25 +157,5 @@ export function androidReleaseNativeFacts(text: string) {
     ]
       .slice(0, 8)
       .map((match) => ({ file: `${match[1]}.kt`, line: Number(match[2]) })),
-    wearPager: [
-      ...text.matchAll(
-        /OPENCLAW_WEAR_PAGE (start|check|before|outgoing|settled) ([01]) (pager|page|CHAT|CONTROLS|PULSE|Type|Talk|Refresh|Gateway) (-?\d+) (-?\d+) ([01]) (-?\d+) (-?\d+) (-?\d+) (-?\d+) (\d+) ([01]) ([01]) ([01]) (\d+)\r?\n/gu,
-      ),
-    ]
-      .slice(-128)
-      .map((match) => ({
-        moment: match[1],
-        found: match[2] === "1",
-        kind: match[3],
-        node: Number(match[4]),
-        parent: Number(match[5]),
-        visible: match[6] === "1",
-        bounds: match.slice(7, 11).map(Number),
-        children: Number(match[11]),
-        pageRight: match[12] === "1",
-        exactText: match[13] === "1",
-        exactDescription: match[14] === "1",
-        elapsed: Number(match[15]),
-      })),
   };
 }

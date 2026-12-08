@@ -314,9 +314,6 @@ it.each([
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
-        if (role === "wear" && count === 2) {
-          emit("OPENCLAW_WEAR_PAGE check 1 CONTROLS 11 10 1 0 64 384 320 2 0 1 0 1000\n");
-        }
         emit(
           ["initial", "relaunch", "phone-restart", "long-reply", "reader"]
             .map((phase) => "OPENCLAW_ANDROID_PHASE_READY " + phase)
@@ -384,28 +381,6 @@ it.each([
         });
       }
     } else {
-      if (scenario === "default") {
-        expect(proof.diagnostics).toContainEqual({
-          stage: "wear-phone-restart",
-          kind: "wear-pager",
-          details: [
-            {
-              moment: "check",
-              found: true,
-              kind: "CONTROLS",
-              node: 11,
-              parent: 10,
-              visible: true,
-              bounds: [0, 64, 384, 320],
-              children: 2,
-              pageRight: false,
-              exactText: true,
-              exactDescription: false,
-              elapsed: 1000,
-            },
-          ],
-        });
-      }
       expect(launchedFrom).toEqual([buildRoot]);
       expect(apkPaths.length).toBeGreaterThan(0);
       expect(apkPaths.every((apk) => apk.startsWith(buildRoot + path.sep))).toBe(true);
