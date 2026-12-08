@@ -326,8 +326,14 @@ it("sanitizes cwd before embedding it in reaction prompts", () => {
   );
 });
 
-it("explains the approval policy in exec reaction prompts", () => {
-  const payload = prompt(exec({ ask: "always" }));
+it("preserves the producer’s policy explanation in exec reaction prompts", () => {
+  const payload = prompt(
+    exec({
+      ask: "always",
+      warningText:
+        "Always allow here is unavailable because your approval policy requires approval every time.",
+    }),
+  );
   expectText(
     payload.text,
     [
@@ -345,7 +351,8 @@ it("preserves producer reasons in reaction prompts and manual fallback", () => {
   const request = exec({
     ask: "on-miss",
     unavailableDecisions: ["allow-always"],
-    allowAlwaysUnavailableReasons: ["runtime-payload"],
+    warningText:
+      "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
   });
   const content = reaction.buildApprovalReactionPendingContent({
     request,

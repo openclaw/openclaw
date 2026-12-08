@@ -1,5 +1,4 @@
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
-import type { AllowAlwaysPersistenceReason } from "../infra/exec-approvals-contracts.js";
 import type { ExecApprovalDecision, ExecHost } from "../infra/exec-approvals.js";
 import type { TerminationReason } from "../process/supervisor/types.js";
 import type { ToolApprovalReview } from "../shared/tool-approval-reviews.js";
@@ -64,8 +63,6 @@ export type ExecToolDetails = {
       approvalId: string;
       approvalSlug: string;
       expiresAtMs: number;
-      ask?: string | null;
-      allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
       allowedDecisions?: readonly ExecApprovalDecision[];
       host: ExecHost;
       command: string;

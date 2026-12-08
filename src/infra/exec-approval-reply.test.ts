@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatExecApprovalAllowAlwaysUnavailableReason } from "./exec-approval-copy.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
@@ -51,7 +52,10 @@ describe("exec approval reply helpers", () => {
     const payload = typedPending({
       command: "python3 -c 'print(1)'",
       allowedDecisions: ["allow-once", "deny"],
-      allowAlwaysUnavailableReasons: ["runtime-payload"],
+      warningText: formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: "on-miss",
+        persistence: { kind: "one-shot", reasons: ["runtime-payload"] },
+      }),
     });
     expect(payload.text).toContain(
       "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
@@ -74,7 +78,10 @@ describe("exec approval reply helpers", () => {
     const { text } = typedPending({
       ask: "on-miss",
       allowedDecisions: ["allow-once", "deny"],
-      allowAlwaysUnavailableReasons: [reason],
+      warningText: formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: "on-miss",
+        persistence: { kind: "one-shot", reasons: [reason] },
+      }),
     });
     expect(text).toContain(`Always allow here is unavailable because ${copy}.`);
     expect(text).not.toContain("your approval policy");
@@ -82,7 +89,7 @@ describe("exec approval reply helpers", () => {
 
   it("keeps unknown exclusions neutral instead of inferring a cause from ask", () => {
     const { text } = typedPending({ ask: "on-miss", allowedDecisions: ["allow-once", "deny"] });
-    expect(text).toContain("Always allow here is unavailable for this command.");
+    expect(text).not.toContain("Always allow here");
     expect(text).not.toContain("because");
   });
 
@@ -245,9 +252,6 @@ describe("exec approval reply helpers", () => {
     });
     expect(payload.text).toContain("```txt\n/approve slug-always allow-once\n```");
     expect(payload.text).not.toContain("allow-always");
-    expect(payload.text).toContain(
-      "Always allow here is unavailable because your approval policy requires approval every time.",
-    );
     expect(payload.presentation).toMatchObject(
       approvalButtons("req-ask-always", ["allow-once", "deny"]),
     );

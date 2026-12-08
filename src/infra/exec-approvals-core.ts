@@ -9,7 +9,6 @@ import type {
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import type { AllowAlwaysPersistenceReason } from "./exec-approvals-contracts.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
 export type ExecHost = "sandbox" | "gateway" | "node";
@@ -189,7 +188,6 @@ export type ExecApprovalRequestPayload = {
   scope?: ApprovalScope | null;
   commandAnalysis?: CommandExplanationSummary | null;
   commandSpans?: ExecApprovalCommandSpan[];
-  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[];
   allowedDecisions?: readonly ExecApprovalDecision[];
   agentId?: string | null;

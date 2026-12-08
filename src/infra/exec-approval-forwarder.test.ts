@@ -553,6 +553,14 @@ describe("exec approval forwarder", () => {
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
     { request: { ask: "always" }, expectedText: "Reply with: /approve req-1 allow-once|deny" },
     {
+      request: {
+        unavailableDecisions: ["allow-always"],
+        warningText:
+          "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
+      },
+      expectedText: "this command includes code or shell values evaluated when it runs",
+    },
+    {
       request: { command: "bash safe\u200B.sh" },
       expectedText: "Command: `bash safe\\u{200B}.sh`",
     },
@@ -589,9 +597,8 @@ describe("exec approval forwarder", () => {
       expect(text).toContain(expectedText);
       expect(text).toContain("🔒 Exec approval required");
       expect(text).toContain("Expires in: 5s");
-      if (request.ask === "always") {
+      if (request.ask === "always" || request.unavailableDecisions?.includes("allow-always")) {
         expect(text).not.toContain("allow-once|allow-always|deny");
-        expect(text).toContain("Always allow here is unavailable");
       } else {
         expect(text).toContain("Reply with: /approve req-1 allow-once|allow-always|deny");
       }

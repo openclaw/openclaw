@@ -9,7 +9,6 @@ import {
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
-import { readAllowAlwaysUnavailableReasons } from "../infra/exec-approval-copy.js";
 import type {
   ExecApprovalPendingReplyParams,
   ExecApprovalUnavailableReplyParams,
@@ -420,10 +419,6 @@ function readExecApprovalPendingDetails(result: unknown): ExecApprovalPendingRep
     approvalId,
     approvalSlug,
     expiresAtMs: typeof details.expiresAtMs === "number" ? details.expiresAtMs : undefined,
-    ask: readStringValue(details.ask),
-    allowAlwaysUnavailableReasons: readAllowAlwaysUnavailableReasons(
-      details.allowAlwaysUnavailableReasons,
-    ),
     allowedDecisions: Array.isArray(details.allowedDecisions)
       ? details.allowedDecisions.filter(
           (decision): decision is ExecApprovalDecision =>

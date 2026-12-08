@@ -66,13 +66,12 @@ function expectStage(payload: unknown, phase: string, text: string) {
 const APPROVAL_OUTPUT =
   "Approval required (id abc123, full abc12345).\nHost: gateway\nCWD: /workspace\nCommand:\n```sh\ntrue\n```\nMode: foreground (interactive approvals available).\nBackground mode: runs can’t wait for chat approvals. For jobs whose arguments change, configure a manual allowlist rule.\nReply with: /approve abc123 allow-once|allow-always|deny\nAlways allow here covers only this exact command in this folder.\nIf the short code is ambiguous, use the full id in /approve.";
 
-const APPROVAL_RESTRICTED_OUTPUT = APPROVAL_OUTPUT.replace(
-  "allow-once|allow-always|deny",
-  "allow-once|deny",
-).replace(
-  "Always allow here covers only this exact command in this folder.",
-  "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
-);
+const APPROVAL_RESTRICTED_OUTPUT =
+  "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.\n\n" +
+  APPROVAL_OUTPUT.replace("allow-once|allow-always|deny", "allow-once|deny").replace(
+    "Always allow here covers only this exact command in this folder.\n",
+    "",
+  );
 
 type ProgressResult = {
   tool: string;

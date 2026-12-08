@@ -758,13 +758,17 @@ describe("processGatewayAllowlist", () => {
     expectPending(result);
     expectCall(pendingResultMock, {
       allowedDecisions: ["allow-once", "deny"],
-      allowAlwaysUnavailableReasons: expect.arrayContaining(["runtime-payload"]),
+      warningText: expect.stringContaining(
+        "this command includes code or shell values evaluated when it runs",
+      ),
     });
     expect(gatewayMock).toHaveBeenCalledWith(
       "exec.approval.request",
       expect.any(Object),
       expect.objectContaining({
-        allowAlwaysUnavailableReasons: expect.arrayContaining(["runtime-payload"]),
+        warningText: expect.stringContaining(
+          "this command includes code or shell values evaluated when it runs",
+        ),
       }),
       { expectFinal: false },
     );
@@ -854,7 +858,9 @@ describe("processGatewayAllowlist", () => {
     expectPending(result);
     expectCall(pendingResultMock, {
       allowedDecisions: ["allow-once", "deny"],
-      allowAlwaysUnavailableReasons: ["no-reusable-pattern"],
+      warningText: expect.stringContaining(
+        "OpenClaw can’t save a reusable allowlist rule for this command",
+      ),
     });
   });
 

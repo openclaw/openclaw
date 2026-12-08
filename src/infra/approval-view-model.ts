@@ -109,7 +109,6 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
     description: phase === "pending" ? "A command needs your approval." : null,
     metadata: buildExecMetadata(request),
     ask: request.request.ask ?? null,
-    allowAlwaysUnavailableReasons: request.request.allowAlwaysUnavailableReasons,
     agentId: request.request.agentId ?? null,
     warningText: request.request.warningText ?? null,
     commandAnalysis: request.request.commandAnalysis ?? null,

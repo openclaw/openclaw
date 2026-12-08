@@ -17,13 +17,12 @@ import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
-import { formatExecApprovalAllowAlwaysHint } from "./exec-approval-copy.js";
+import { buildExecApprovalAllowAlwaysScopeLines } from "./exec-approval-copy.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
-import type { AllowAlwaysPersistenceReason } from "./exec-approvals-contracts.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -56,7 +55,6 @@ export type ExecApprovalPendingReplyParams = {
   approvalId: string;
   approvalSlug: string;
   approvalCommandId?: string;
-  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   ask?: string | null;
   agentId?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
@@ -341,7 +339,7 @@ export function buildExecApprovalPendingReplyPayload(
       ),
     );
   }
-  lines.push(formatExecApprovalAllowAlwaysHint({ ...params, allowedDecisions }));
+  lines.push(...buildExecApprovalAllowAlwaysScopeLines({ ...params, allowedDecisions }));
   const info: string[] = [];
   info.push(`Host: ${params.host}`);
   if (params.nodeId) {

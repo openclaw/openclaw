@@ -1343,8 +1343,8 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         host: "gateway",
         command: "npm view diver name version description",
         cwd: "/tmp/work",
-        warningText: "Warning: heredoc execution requires explicit approval in allowlist mode.",
-        allowAlwaysUnavailableReasons: ["unplanned"],
+        warningText:
+          "Always allow here is unavailable because OpenClaw couldn’t fully analyze this command.\nWarning: heredoc execution requires explicit approval in allowlist mode.",
       }),
     });
 

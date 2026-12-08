@@ -9,9 +9,8 @@ import {
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   EXEC_APPROVAL_BACKGROUND_HINT,
-  formatExecApprovalAllowAlwaysHint,
+  buildExecApprovalAllowAlwaysScopeLines,
 } from "../infra/exec-approval-copy.js";
-import type { AllowAlwaysPersistenceReason } from "../infra/exec-approvals-contracts.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   resolveExecApprovalAllowedDecisions,
@@ -158,8 +157,6 @@ export function buildApprovalPendingMessage(params: {
   warningText?: string;
   approvalSlug: string;
   approvalId: string;
-  ask?: string | null;
-  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   allowedDecisions?: readonly ExecApprovalDecision[];
   command: string;
   cwd: string | undefined;
@@ -188,7 +185,7 @@ export function buildApprovalPendingMessage(params: {
     lines.push(EXEC_APPROVAL_BACKGROUND_HINT);
   }
   lines.push(`Reply with: /approve ${params.approvalSlug} ${decisionText}`);
-  lines.push(formatExecApprovalAllowAlwaysHint({ ...params, allowedDecisions }));
+  lines.push(...buildExecApprovalAllowAlwaysScopeLines({ ...params, allowedDecisions }));
   lines.push("If the short code is ambiguous, use the full id in /approve.");
   return lines.join("\n");
 }

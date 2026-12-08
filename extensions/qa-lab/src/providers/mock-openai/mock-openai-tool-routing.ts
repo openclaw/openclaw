@@ -441,7 +441,7 @@ function readProgressCommandOutput(input: ResponsesInputItem[], command: string,
   // Bind the command inside the matcher so warning text cannot hide a later native notice.
   const commandPattern = escapeRegExp(command);
   const approval = new RegExp(
-    String.raw`(?:^|\n\n)Approval required \(id (?<approvalSlug>[^,\n]+), full [^\n]+\)\.\nHost: (?:gateway|node)\n(?:Node: [^\n]+\n)?CWD: [^\n]+\nCommand:\n(?<fence>\x60{3,})sh\n${commandPattern}\n\k<fence>\nMode: foreground \(interactive approvals available\)\.\n(?:Background mode: [^\n]+\n)?Reply with: \/approve \k<approvalSlug> (?<decisions>allow-once(?:\|allow-always)?\|deny)\n(?:Always allow here covers only this exact command in this folder\.|(?<unavailable>Always allow here is unavailable [^\n]+))\nIf the short code is ambiguous, use the full id in \/approve\.$`,
+    String.raw`(?:^|\n\n)Approval required \(id (?<approvalSlug>[^,\n]+), full [^\n]+\)\.\nHost: (?:gateway|node)\n(?:Node: [^\n]+\n)?CWD: [^\n]+\nCommand:\n(?<fence>\x60{3,})sh\n${commandPattern}\n\k<fence>\nMode: foreground \(interactive approvals available\)\.\n(?:Background mode: [^\n]+\n)?Reply with: \/approve \k<approvalSlug> (?<decisions>allow-once(?:\|allow-always)?\|deny)\n(?:(?<scope>Always allow here covers only this exact command in this folder\.)\n)?If the short code is ambiguous, use the full id in \/approve\.$`,
     "u",
   ).exec(text)?.groups;
   const fence = approval?.fence;
@@ -450,7 +450,7 @@ function readProgressCommandOutput(input: ResponsesInputItem[], command: string,
     fence &&
     !command.includes(fence) &&
     (fence.length === 3 || command.includes(fence.slice(1))) &&
-    Boolean(approval?.decisions?.includes("allow-always")) !== Boolean(approval?.unavailable);
+    Boolean(approval?.decisions?.includes("allow-always")) === Boolean(approval?.scope);
   const unknownNotice = new RegExp(
     String.raw`(?:^|\n\n)Node command outcome is unknown for [^\n]+\.\nThe command may have executed\. Do not rerun it automatically\.\n\nCommand:\n${commandPattern}\n\nDetails: `,
     "u",

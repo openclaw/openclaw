@@ -89,7 +89,6 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
           approvalCommandId: request.id,
           warningText: request.request.warningText ?? undefined,
           ask: request.request.ask ?? null,
-          allowAlwaysUnavailableReasons: request.request.allowAlwaysUnavailableReasons,
           agentId: request.request.agentId ?? null,
           allowedDecisions,
           command,
@@ -105,7 +104,6 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
           ...payload,
           text: addApprovalReactionHintToText({
             text: replaceApprovalIdPlaceholder(payload.text, request.id),
-            approvalKind: "exec",
             allowedDecisions,
           }),
         };

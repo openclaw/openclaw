@@ -196,32 +196,6 @@ describe("exec approvals protocol validators", () => {
     ).toBe(false);
   });
 
-  it("accepts existing persistence reasons and rejects arbitrary reason text", () => {
-    expect(
-      validateExecApprovalRequestParams({
-        command: "python3 -c 'print(1)'",
-        allowAlwaysUnavailableReasons: [
-          "runtime-payload",
-          "prompt-only",
-          "no-reusable-pattern",
-          "unplanned",
-        ],
-      }),
-    ).toBe(true);
-    for (const reasons of [
-      ["invented"],
-      ["runtime-payload", "runtime-payload"],
-      "runtime-payload",
-    ]) {
-      expect(
-        validateExecApprovalRequestParams({
-          command: "echo hi",
-          allowAlwaysUnavailableReasons: reasons,
-        }),
-      ).toBe(false);
-    }
-  });
-
   it("accepts only optional unavailable approval decisions", () => {
     expect(
       validateExecApprovalRequestParams({

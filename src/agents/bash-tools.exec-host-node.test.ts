@@ -1173,7 +1173,10 @@ describe("executeNodeHostCommand", () => {
       expect(requireRegisteredApprovalRequest().unavailableDecisions).toEqual(["allow-always"]);
       if (detached) {
         expect(registerApprovalMock).toHaveBeenCalledTimes(1);
-        expectCall(pendingResultMock, { allowedDecisions: ["allow-once", "deny"], ask: "always" });
+        expectCall(pendingResultMock, {
+          allowedDecisions: ["allow-once", "deny"],
+          warningText: expect.stringContaining("your approval policy requires approval every time"),
+        });
       }
     },
   );
@@ -1559,8 +1562,8 @@ describe("executeNodeHostCommand", () => {
 
     await expect(result).rejects.toThrow("exec denied: approval-timeout");
     expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ runtimePayload: true }));
-    expect(requireRegisteredApprovalRequest().allowAlwaysUnavailableReasons).toContain(
-      "runtime-payload",
+    expect(requireRegisteredApprovalRequest().warningText).toContain(
+      "this command includes code or shell values evaluated when it runs",
     );
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);

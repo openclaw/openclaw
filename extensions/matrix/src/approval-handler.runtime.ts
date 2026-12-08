@@ -226,7 +226,7 @@ function buildPendingApprovalContent(params: {
       approvalSlug: params.view.approvalId.slice(0, 8),
       approvalCommandId: params.view.approvalId,
       ask: params.view.ask ?? undefined,
-      allowAlwaysUnavailableReasons: params.view.allowAlwaysUnavailableReasons,
+      warningText: params.view.warningText ?? undefined,
       agentId: params.view.agentId ?? undefined,
       allowedDecisions,
       command: params.view.commandText,

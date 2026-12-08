@@ -5,7 +5,7 @@ import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import { normalizeApprovalRequest, type ChannelApprovalKind } from "../infra/approval-types.js";
 import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import type { ApprovalRequest, PendingApprovalView } from "../infra/approval-view-model.types.js";
-import { formatExecApprovalAllowAlwaysHint } from "../infra/exec-approval-copy.js";
+import { buildExecApprovalAllowAlwaysScopeLines } from "../infra/exec-approval-copy.js";
 import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
@@ -336,7 +336,7 @@ function buildManualInstructionSection(params: {
   const lines: string[] = [];
   if (params.view.approvalKind === "exec") {
     lines.push(
-      formatExecApprovalAllowAlwaysHint({
+      ...buildExecApprovalAllowAlwaysScopeLines({
         ...params.view,
         allowedDecisions: params.allowedDecisions,
       }),
@@ -583,7 +583,6 @@ export function buildApprovalReactionPendingContent(params: {
         approvalCommandId: request.id,
         warningText: params.view.warningText ?? undefined,
         ask: params.view.ask ?? null,
-        allowAlwaysUnavailableReasons: params.view.allowAlwaysUnavailableReasons,
         agentId: params.view.agentId ?? null,
         allowedDecisions: reactionPayload.allowedDecisions,
         command: params.view.commandText,

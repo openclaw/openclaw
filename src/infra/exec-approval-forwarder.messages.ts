@@ -21,7 +21,7 @@ import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import {
   EXEC_APPROVAL_BACKGROUND_HINT,
-  formatExecApprovalAllowAlwaysHint,
+  buildExecApprovalAllowAlwaysScopeLines,
 } from "./exec-approval-copy.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
@@ -87,7 +87,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   lines.push("Approval: awaiting your decision in this chat.");
   lines.push(EXEC_APPROVAL_BACKGROUND_HINT);
   lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
-  lines.push(formatExecApprovalAllowAlwaysHint({ ...request.request, allowedDecisions }));
+  lines.push(...buildExecApprovalAllowAlwaysScopeLines({ ...request.request, allowedDecisions }));
   return lines.join("\n");
 }
 

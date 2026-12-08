@@ -6,6 +6,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
+import { formatExecApprovalAllowAlwaysUnavailableReason } from "../infra/exec-approval-copy.js";
 import {
   type AllowAlwaysPersistenceDecision,
   commitExecAuthorizationLocked,
@@ -559,10 +560,6 @@ export async function processGatewayAllowlist(
     ask: hostAsk,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
-  const allowAlwaysUnavailableReasons =
-    approvalAllowAlwaysPersistence.kind === "one-shot"
-      ? approvalAllowAlwaysPersistence.reasons
-      : undefined;
   const unavailableDecisionRequestParams =
     approvalUnavailableDecisions.length > 0
       ? { unavailableDecisions: approvalUnavailableDecisions }
@@ -756,6 +753,13 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
+    const allowAlwaysWarning = formatExecApprovalAllowAlwaysUnavailableReason({
+      ask: hostAsk,
+      persistence: approvalAllowAlwaysPersistence,
+    });
+    if (allowAlwaysWarning) {
+      params.warnings.unshift(allowAlwaysWarning);
+    }
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
@@ -767,7 +771,6 @@ export async function processGatewayAllowlist(
         host: "gateway",
         security: hostSecurity,
         ask: hostAsk,
-        allowAlwaysUnavailableReasons,
         ...unavailableDecisionRequestParams,
         commandHighlighting: params.commandHighlighting,
         warningText: params.warnings.join("\n").trim() || undefined,
@@ -1214,8 +1217,6 @@ export async function processGatewayAllowlist(
         sentApproverDms,
         unavailableReason,
         allowedDecisions: approvalAllowedDecisions,
-        ask: hostAsk,
-        allowAlwaysUnavailableReasons,
         processContinuationAvailable: params.processContinuationAvailable,
       }),
     };

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
+import { formatExecApprovalAllowAlwaysUnavailableReason } from "../infra/exec-approval-copy.js";
 import {
   type ExecSecurity,
   maxAsk,
@@ -112,8 +113,6 @@ export async function executeNodeHostCommand(
     ask: approvalDecisionAsk,
     allowAlwaysPersistence,
   });
-  const allowAlwaysUnavailableReasons =
-    allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : undefined;
   const unavailableDecisionRequestParams =
     unavailableDecisions.length > 0 ? { unavailableDecisions } : {};
   const effectiveSecurity =
@@ -155,8 +154,8 @@ export async function executeNodeHostCommand(
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
-      ask: effectiveAsk,
-      allowAlwaysUnavailableReasons,
+      ask: hostAsk,
+      warningText: params.warnings.join("\n").trim() || undefined,
       ...unavailableDecisionRequestParams,
       commandHighlighting: params.commandHighlighting,
       agentId: prepared.agentId,
@@ -344,6 +343,13 @@ export async function executeNodeHostCommand(
     }
 
     if (!inlineApprovedByAsk) {
+      const allowAlwaysWarning = formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: effectiveAsk,
+        persistence: allowAlwaysPersistence,
+      });
+      if (allowAlwaysWarning) {
+        params.warnings.unshift(allowAlwaysWarning);
+      }
       const approvalDecisionPolicy = {
         askFallback,
         resolveTimedOut: async () => {
@@ -601,8 +607,6 @@ export async function executeNodeHostCommand(
           sentApproverDms,
           unavailableReason,
           allowedDecisions,
-          ask: effectiveAsk,
-          allowAlwaysUnavailableReasons,
           nodeId: target.nodeId,
           processContinuationAvailable: params.processContinuationAvailable,
         });

@@ -858,7 +858,8 @@ it("keeps producer reasons and exact-command labels through native and forwarded
       command: "python3 -c 'print(1)'",
       ask: "on-miss",
       unavailableDecisions: ["allow-always"] as const,
-      allowAlwaysUnavailableReasons: ["runtime-payload"] as const,
+      warningText:
+        "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
     },
   };
   try {

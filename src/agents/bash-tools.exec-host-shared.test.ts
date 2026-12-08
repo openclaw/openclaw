@@ -340,13 +340,13 @@ describe("buildExecApprovalPendingToolResult", () => {
   it("preserves the inline-code cause in foreground text and structured details", () => {
     const result = buildResult({
       command: "python3 -c 'print(1)'",
-      ask: "on-miss",
       allowedDecisions: ["allow-once", "deny"],
-      allowAlwaysUnavailableReasons: ["runtime-payload"],
+      warningText:
+        "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
     });
     expect(result.details).toMatchObject({
-      ask: "on-miss",
-      allowAlwaysUnavailableReasons: ["runtime-payload"],
+      warningText:
+        "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
     });
     const text = result.content.find((part) => part.type === "text")?.text ?? "";
     expect(text).toContain("this command includes code or shell values evaluated when it runs");

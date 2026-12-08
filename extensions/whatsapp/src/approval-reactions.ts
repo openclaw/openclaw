@@ -134,6 +134,7 @@ function visibleApprovalBindingMatches(
     cursor += 1;
   }
   const knownBindings = listApprovalReactionBindings({
+    approvalKind: binding.approvalKind,
     allowedDecisions: ["allow-once", "allow-always", "deny"],
   });
   const visibleDecisions = decisionLines.map(
