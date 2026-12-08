@@ -138,7 +138,7 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
-  it("creates an empty session before starting Talk from the new composer", async () => {
+  it.each(["direct", "reconnect"])("starts New Session Talk (%s)", async (scenario) => {
     await suite.withPage(
       {
         locale: "en-US",
@@ -151,7 +151,7 @@ suite.define(() => {
         const relaySessionId = "new-voice-chat-relay";
         const gateway = await installTalkGateway(page, relaySession(relaySessionId), {
           historyMessages: [],
-          deferredMethods: ["sessions.create"],
+          heldMethods: ["sessions.create"],
         });
         await installTalkBrowserFixtures(page);
         await page.goto(`${suite.server.baseUrl}new`);
@@ -168,10 +168,19 @@ suite.define(() => {
         await draft.clear();
         await talk.click();
 
-        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        const { params } = await gateway.waitForRequest("sessions.create");
+        expect(params).toMatchObject({
           agentId: "main",
           message: "",
+          idempotencyKey: expect.any(String),
         });
+        const reconnecting = scenario === "reconnect";
+        if (reconnecting) {
+          await gateway.closeLatest(1012, "Reconnect during voice session creation");
+          expect((await gateway.waitForRequest("sessions.create", { after: 1 })).params).toEqual(
+            params,
+          );
+        }
         expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
         await gateway.resolveDeferred("sessions.create", {
           key: sessionKey,
@@ -184,9 +193,14 @@ suite.define(() => {
         await gateway.emitGatewayEvent("talk.event", { relaySessionId, type: "ready" });
         await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
         expect(new URL(page.url()).pathname).toContain("new-voice-chat");
-        expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(reconnecting ? 2 : 1);
+        expect(await gateway.getRequests("talk.client.create")).toHaveLength(1);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await captureComposerProof(suite, page, "new-session-connected.png");
+        await captureComposerProof(
+          suite,
+          page,
+          reconnecting ? "new-session-reconnected-talk.png" : "new-session-connected.png",
+        );
         await page.getByRole("button", { name: "Stop voice input" }).click();
         await gateway.waitForRequest("talk.session.close");
       },

@@ -407,11 +407,12 @@ export class DraftSubmissionFlow {
   async submit(
     startup?: DraftStartupResumption,
     backgroundRequested = false,
-    talkPlayback?: GatewaySpeechPlayback,
+    requestedTalkPlayback?: GatewaySpeechPlayback,
   ) {
-    if (talkPlayback && !this.canStartTalk()) {
+    if (requestedTalkPlayback && !this.canStartTalk()) {
       return;
     }
+    const talkPlayback = startup?.talkPlayback ?? requestedTalkPlayback;
     if (!startup && catalog.isTarget(this.read().data)) {
       return this.startInTerminal();
     }
@@ -577,6 +578,7 @@ export class DraftSubmissionFlow {
           input.pendingPlacement && pending.phase !== "creating" ? pending.sessionKey : undefined,
         resumedParams: placementCreateParams ?? startup?.params,
         background,
+        talkPlayback,
         allowPrepared: !placementTarget && !talkPlayback,
         signal: requestSignal,
       });
