@@ -104,12 +104,6 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
   return false;
 }
 
-/**
- * Supersedes a running plan follow-up so queued human input runs next. Nobody asked for
- * this automatic turn, and its prompt re-checks remaining steps against the latest user
- * instructions, which the queued input now carries. A turn that joined other input
- * (claimed or steered), Goal work, or an answer already committed for delivery keeps running.
- */
 export function supersedeReplyPlanFollowup(operation: ReplyOperation): boolean {
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   if (

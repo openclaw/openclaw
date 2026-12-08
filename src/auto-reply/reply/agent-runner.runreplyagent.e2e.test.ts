@@ -859,7 +859,6 @@ describe("runReplyAgent active steering", () => {
     });
     return {
       planTurn,
-      // The automatic turn keeps its requester but not the human turn's tool authority.
       start: async (requesterPrincipalKey: string | undefined) => {
         await planTurn.bindToolAuthoritySnapshotAsync({
           requesterPrincipalKey,
@@ -946,6 +945,30 @@ describe("runReplyAgent active steering", () => {
       activeBackendRunId: "plan-run",
     });
     await plan.start("another-requester");
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
+  });
+
+  it("keeps a running plan follow-up that already absorbed steered input", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+    plan.planTurn.markSteeredInputAccepted({ inboundAudio: false });
 
     await expect(run()).resolves.toBeUndefined();
 

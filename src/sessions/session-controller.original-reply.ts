@@ -6,7 +6,6 @@ export function noteSteeredReplyInput(operation: ReplyOperation): void {
   steered.add(operation);
 }
 
-/** Human input already joined this turn through native steering. */
 export function hasSteeredReplyInput(operation: ReplyOperation): boolean {
   return steered.has(operation);
 }
