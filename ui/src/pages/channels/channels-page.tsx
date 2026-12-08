@@ -101,7 +101,7 @@ export function ChannelsPage() {
       retireMutation("wizard");
       retireMutation("whatsapp");
     },
-    startWhatsApp,
+    presentWhatsApp,
   });
 
   let schemaLoadStarted = false;
