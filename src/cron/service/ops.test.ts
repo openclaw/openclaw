@@ -406,8 +406,9 @@ describe("cron service operations", () => {
           enabled: true,
           state: { lastRunAtMs: startedAt, lastRunStatus: "error" },
         });
-        expect(restored?.state.nextRunAtMs).toBeGreaterThan(now);
-        expect(restored?.state.startupCatchupAtMs).toBe(restored?.state.nextRunAtMs);
+        expect(restored?.state.nextRunAtMs).toBe(replacementAt);
+        expect(restored?.state.admissionDeferred?.retryAtMs).toBeGreaterThan(now);
+        expect(restored?.state.startupCatchupAtMs).toBeUndefined();
         expect(restored?.state.runningAtMs).toBeUndefined();
         expect(runIsolatedAgentJob).not.toHaveBeenCalled();
         expect(findCronRunForTests(taskRunId)?.status).toBe("failed");

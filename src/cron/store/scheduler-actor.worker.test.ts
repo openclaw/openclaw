@@ -449,27 +449,33 @@ it("persists the five-immediate limit, overflow staggering, and pending requests
   ).toEqual(deferred);
 });
 
-it("retains a one-shot retry deadline while startup overflow waits for its batch", () => {
-  const retryAt = now - minute;
-  const attemptedAt = now - 4 * 60 * minute;
-  const scheduler = storedScheduler("retry-overflow", [
-    job("immediate", now - 2 * minute),
-    job("retry", retryAt, {
-      schedule: { kind: "at", at: new Date(attemptedAt).toISOString() },
-      state: { lastRunAtMs: attemptedAt, lastRunStatus: "error", nextRunAtMs: retryAt },
-    }),
-  ]);
-  const started = scheduler.start(now, immediate(1));
-  expect(jobIds(started.launches)).toEqual(["immediate"]);
-  expect(scheduler.tick(now + 6_000, 6_000).launches).toEqual([]);
-  finishRun(scheduler.storeKey, started.launches[0]!, now + 6_000);
-  expect(scheduler.tick(now + 10_999, 10_999).launches).toEqual([]);
-  const retried = scheduler.tick(now + 11_000, 11_000).launches;
-  expect(jobIds(retried)).toEqual(["retry"]);
-  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
-  finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
-  expect(scheduler.job("retry").enabled).toBe(false);
-});
+it.each([
+  { attemptedAge: 4 * 60 * minute, retryAge: minute },
+  { attemptedAge: 10_000, retryAge: 2_000 },
+])(
+  "retains a one-shot retry deadline while startup overflow waits for its batch ($attemptedAge)",
+  ({ attemptedAge, retryAge }) => {
+    const retryAt = now - retryAge;
+    const attemptedAt = now - attemptedAge;
+    const scheduler = storedScheduler(`retry-overflow-${attemptedAge}`, [
+      job("immediate", now - 2 * minute),
+      job("retry", retryAt, {
+        schedule: { kind: "at", at: new Date(attemptedAt).toISOString() },
+        state: { lastRunAtMs: attemptedAt, lastRunStatus: "error", nextRunAtMs: retryAt },
+      }),
+    ]);
+    const started = scheduler.start(now, immediate(1));
+    expect(jobIds(started.launches)).toEqual(["immediate"]);
+    expect(scheduler.tick(now + 6_000, 6_000).launches).toEqual([]);
+    finishRun(scheduler.storeKey, started.launches[0]!, now + 6_000);
+    expect(scheduler.tick(now + 10_999, 10_999).launches).toEqual([]);
+    const retried = scheduler.tick(now + 11_000, 11_000).launches;
+    expect(jobIds(retried)).toEqual(["retry"]);
+    expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+    finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
+    expect(scheduler.job("retry").enabled).toBe(false);
+  },
+);
 
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
   const scheduler = storedScheduler("agent-startup", [
