@@ -136,6 +136,20 @@ card's worker log and dispatch result. Run `openclaw sessions delete <worker key
 so the next dispatch starts a fresh worker, or restore the session to continue it.
 The diagnostic includes the exact worker key. Dispatch does not change the session.
 
+Other preflight refusals — such as a workspace root or access check failure, an
+unavailable target workspace, or an incompatible restricted target policy (for
+example, an unsandboxed target agent, missing writable workspace-only access, or
+a stale Docker container config hash) — also happen before Workboard claims the
+card, but write no worker-log entry. The card stays `ready` and unclaimed (not
+`blocked`) with its retry budget unchanged, the refusal appears only in that
+pass's `startFailures` output (and the Control UI dispatch summary), and later
+dispatch passes select and retry the card every pass. On the card itself, an
+assigned card eventually shows only the generic `stranded_ready` diagnostic
+after remaining unchanged in `ready` for more than an hour. To recover, fix the
+target agent's sandbox or workspace setup, re-save the card's workspace
+authority to match the target (or rerun with `--admin` for a host-authorized
+card when only the caller is restricted), or move the card off `ready`.
+
 The CLI falls back to data-only dispatch against local Workboard state when both of these are true:
 
 - You give no explicit Gateway target.

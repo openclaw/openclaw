@@ -645,8 +645,10 @@ target worker must use a writable, non-shared Docker sandbox for that exact
 workspace, without elevated execution, persisted host/node exec overrides, or
 unclassified plugin and MCP tools. Workboard enumerates its registered tools
 instead of trusting a `workboard_*` prefix, and dispatch refuses a hot Docker
-container whose live mount/config hash is stale. Dispatch reports the
-incompatible target policy instead of starting a less-confined worker.
+container whose live mount/config hash is stale. Dispatch refuses the card
+before claiming it and reports the incompatible target policy in that pass's
+`startFailures` instead of starting a less-confined worker (the card stays
+`ready` with no worker-log entry; see [Worker selection](#worker-selection)).
 Full-host dispatch may target other local checkouts and keeps normal managed-
 worktree setup.
 
@@ -682,6 +684,21 @@ If a worker cannot be started after a card is claimed, Workboard blocks the
 card, clears the claim, records the run-start failure, and appends a worker
 log line - visible in the Control UI, CLI JSON, agent tools, and card
 diagnostics.
+
+If dispatch refuses a card before claiming it (for example, workspace root or
+access checks fail, the target workspace is unavailable, or a restricted card's
+target agent fails sandbox or confinement policy checks), the card stays `ready`
+and unclaimed rather than moving to `blocked`, its retry budget is unchanged,
+and no worker-log line is written (the archived worker-session check is the only
+pre-claim refusal that appends a worker-log entry). The reason appears only in
+that pass's `startFailures` (CLI/command output and the Control UI dispatch
+summary), and later dispatch passes select and retry the card every pass until
+the mismatch is fixed or the card leaves `ready`. On the card itself, an
+assigned card eventually shows only the generic `stranded_ready` diagnostic
+after remaining unchanged in `ready` for more than an hour. Resolve it by
+configuring a compatible sandbox or workspace on the target agent, re-saving the
+card's workspace authority to match the target (or rerunning with `--admin` when
+the card already holds full-host authority), or moving the card out of `ready`.
 
 ### Entry points
 
