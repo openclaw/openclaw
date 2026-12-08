@@ -122,6 +122,7 @@ function resolveProviderQuery(
     // Deepgram detection overrides language, even when the caller picked a dialect.
     delete query.detect_language;
     delete query.language;
+    delete query.language_hint;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
