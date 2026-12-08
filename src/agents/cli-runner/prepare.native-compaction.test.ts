@@ -1,15 +1,19 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { CliHistoryBoundary } from "../../config/sessions/cli-history-boundary.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
 import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -20,6 +24,7 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
@@ -189,6 +194,51 @@ it("reuses the selected reply's prompt and context window only on its model", as
   } finally {
     await node.preparedBackend.cleanup?.();
   }
+});
+
+it("prepares the selected user entry's saved image for a fresh session fork", async ({
+  onTestFinished,
+}) => {
+  const { dir } = fixture.session;
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  setRuntimeConfigSnapshot({});
+  const manager = SessionManager.inMemory(dir);
+  const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+  const saved = await saveMediaBuffer(png, "image/png");
+  const message = {
+    ...makeUserMessage("", 1),
+    __openclaw: {
+      media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+      mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+    },
+  };
+  await manager.appendMessageAsync(makeUserMessage("Earlier text only.", 0));
+  await manager.appendMessageAsync(message);
+  const sessionId = manager.getSessionId();
+  const prepare = async (cliHistoryBoundary?: CliHistoryBoundary) => {
+    const context = await fixture.prepare({
+      provider: "claude-cli",
+      model: "opus",
+      cliToolAvailability: { native: [], openClaw: [] },
+      sessionManager: manager,
+      cliForkHistorySource: { sessionId, cliHistoryBoundary },
+    });
+    onTestFinished(() => context.preparedBackend.cleanup?.());
+    return context;
+  };
+  const selected = await prepare();
+  expect(selected.forkImages).toEqual([
+    { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+  ]);
+  expect(selected.openClawHistoryPrompt).toMatch(
+    /User: Earlier text only\.[\s\S]*User: \[Image attachment\]/u,
+  );
+  await expect(
+    prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
+  ).rejects.toThrow("The current Claude account cannot read the selected conversation.");
+
+  await fs.promises.unlink(saved.path);
+  expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
 });
 
 it.each([
