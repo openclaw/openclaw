@@ -47,16 +47,7 @@ export type SessionStateWorkerOperations = {
       now: number;
       sessionEntryCurrentSources?: readonly SessionEntryCurrentSource[];
     };
-    output: { registered: boolean; pendingNotice?: SessionStateNotice };
-  };
-  "sessionState.consumeAmbient": {
-    input: {
-      watcherSessionKey: string;
-      watcherStorePath: string | null;
-      cursors: readonly SessionStateWatchAddress[];
-      now: number;
-    };
-    output: SessionStateNotice[];
+    output: boolean;
   };
   "sessionState.acknowledge": {
     input: {
