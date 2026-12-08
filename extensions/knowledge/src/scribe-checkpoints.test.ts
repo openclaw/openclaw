@@ -153,3 +153,36 @@ it("drops an entry after its expiry date and replaces one recorded again", async
   ).toEqual({ removed: 1 });
   expect(await count()).toBe(0);
 });
+
+it("still reports a next page when expired rows end a full page", async () => {
+  const { store } = realStore();
+  const record = (key: string, expiresAt?: string) =>
+    scribeCheckpoint(
+      store,
+      main,
+      {
+        operation: "record",
+        scribe: "slack",
+        entries: [{ key, state: { read: "2026-12-07" }, ...(expiresAt ? { expiresAt } : {}) }],
+      },
+      now,
+    );
+  for (const key of ["a", "b", "c", "d", "e"]) {
+    await record(key, key === "c" || key === "d" ? "2026-12-08" : undefined);
+  }
+  const later = now + 2 * day;
+  const first = await scribeCheckpoint(
+    store,
+    main,
+    { operation: "read", scribe: "slack", limit: 2 },
+    later,
+  );
+  expect([first.entries!.map((e) => e.key), first.next]).toEqual([["a", "b"], "b"]);
+  const second = await scribeCheckpoint(
+    store,
+    main,
+    { operation: "read", scribe: "slack", limit: 2, after: first.next },
+    later,
+  );
+  expect([second.entries!.map((e) => e.key), second.next]).toEqual([["e"], undefined]);
+});

@@ -109,8 +109,9 @@ export async function scribeCheckpoint(
   }
   let skip = after;
   let next: string | undefined;
-  // Expired rows are dropped as they are met, so a page can take more than one range read.
-  while (entries.length < limit) {
+  // Expired rows are dropped as they are met, so a page can take more than one range read. A
+  // full page reads on until one more live row proves a next page, or the range ends.
+  for (;;) {
     const rows = await store.entriesInKeyRange({
       keyStartInclusive: start,
       keyEndExclusive: prefix + END,

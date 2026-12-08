@@ -124,9 +124,10 @@ direct messages and group DMs are included.
    and chatter carry nothing to save. Publish and verify (steps 6 and 7) before
    the channel counts as done.
 9. **Record.** Only after the channel's ingestion is published and verified,
-   `record` its channel entry (today's date, the newest `ts`) and the thread
-   entries read. A channel that failed keeps its old entries, so the next run
-   reads it again. A channel you start, you finish:
+   `record` the thread entries read, then its channel entry (today's date, the
+   newest `ts`) last, so an interrupted run never advances a channel past
+   threads it did not save. A channel that failed keeps its old entries, so
+   the next run reads it again. A channel you start, you finish:
    reading or digesting it is not a stopping point. A scheduled run's message
    sets how many channels with new messages it ingests; without one, ingest
    every channel. That number is a target, not a limit: compaction keeps what

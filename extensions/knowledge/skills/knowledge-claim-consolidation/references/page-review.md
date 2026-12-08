@@ -116,10 +116,10 @@ The scribe keeps its progress in `knowledge_scribe_checkpoint` under scribe
 `claim-consolidation`, not in the vault: one entry `page/<page ID>` per reviewed
 page, `{date, result}` (`YYYY-MM-DD` and the one-line result, in a few words).
 `read` the candidates' entries by `keys` and skip pages reviewed in the last
-30 days. When a `read` with prefix `page/` returns nothing and the vault has the
+30 days. When a `read` with prefix `meta` returns nothing and the vault has the
 note page `Knowledge scribe checkpoint · Knowledge Consolidation`, import it
-once: `record` each listed page as an entry, 100 per call, and leave the page
-unchanged. Choose entity pages in this order:
+once: `record` each listed page as an entry, 100 per call, then `meta`
+(`{imported}`, today's date) last, and leave the page unchanged. Choose entity pages in this order:
 
 1. Pages with sections named for a date or source: `knowledge_grep` with
    `kind: "page"` and `mode: "phrase"` for `Context ·` and `Source context`,
