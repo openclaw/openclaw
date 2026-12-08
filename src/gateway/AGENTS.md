@@ -2,6 +2,7 @@
 
 ## Guardrails
 
+- Apply the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) to Gateway code. Preserve refusal text returned to RPC clients.
 - Plugin-owned Gateway behavior and static descriptors: lightweight artifacts first ([channels](../channels/AGENTS.md), [extensions](../../extensions/AGENTS.md)).
 - Reuse suite servers, authenticated contexts, clients unless proving fresh connect/auth; reset state explicitly. Manual-RPC tests: disable schedulers/pollers/background loops unless proving lifecycle.
 

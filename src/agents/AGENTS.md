@@ -4,6 +4,7 @@ Own agent assembly, run authority, focused tests.
 
 ## Guardrails
 
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) in agent code. Preserve model-facing prompt text and the `// mock-isolation:` annotations read by the mock-export check.
 - Prompts, tools, results: describe available capabilities accurately, with context for next useful action and no unnecessary model round trips. Inject cross-tool references from enabled tool set; drop stale model-facing arguments; give new optional features discovery paths.
 - Test performance work: follow [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
 - Schema, capability, routing, static-discovery tests: lightweight typed artifacts, not cold-loaded plugin/channel/provider runtimes. Keep runtime fallbacks; isolate expensive bootstrap/runners behind injection/narrow helpers.
