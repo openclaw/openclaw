@@ -60,6 +60,10 @@ export async function prepareNodeWorkerFilesystem(params: {
     "/lib64",
     "/etc/ssl",
     "/etc/ca-certificates",
+    // RHEL-family OpenSSL: the config lives under /etc/pki/tls and includes
+    // the crypto-policies backend, so Node needs both roots at startup.
+    "/etc/pki",
+    "/etc/crypto-policies",
     "/etc/resolv.conf",
     "/etc/hosts",
     "/etc/nsswitch.conf",

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { prepareFilesystemRestrictedLaunch } from "@openclaw/proc-safe/filesystem-launch";
@@ -262,6 +263,32 @@ describe.runIf(process.platform === "linux")("node worker writable workspace gra
     async () => {
       const f = fixture();
       await expect(f.prepare("/usr/src")).resolves.toBeDefined();
+    },
+  );
+
+  it.skipIf(!fs.existsSync("/etc/pki/tls/openssl.cnf"))(
+    "lets a confined worker read the system OpenSSL configuration",
+    async () => {
+      const f = fixture();
+      const workspace = path.join(f.root, "workspace");
+      fs.mkdirSync(workspace);
+      // RHEL-family Node builds read /etc/pki/tls/openssl.cnf and its
+      // crypto-policies include during OpenSSL initialization. Landlock must
+      // not turn that read into EACCES inside the worker.
+      const launch = await prepareNodeWorkerFilesystem({
+        workspaceDir: workspace,
+        bundleRoot: f.bundleRoot,
+        entry: path.join(f.entryRoot, "worker.mjs"),
+        homeDir: f.homeDir,
+        env: f.env,
+        args: ["-e", 'require("node:fs").readFileSync("/etc/pki/tls/openssl.cnf")'],
+      });
+      try {
+        const result = spawnSync(launch.command, launch.args, { stdio: "ignore" });
+        expect(result.status).toBe(0);
+      } finally {
+        await launch.cleanup();
+      }
     },
   );
 });
