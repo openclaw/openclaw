@@ -906,3 +906,21 @@ removes the unnecessary input access. The agents-sessions typecheck passed and
 the focused owner row passed 1/1 with the refusal and retry
 (`/tmp/j13a2-tb1-typefix-green.log`). The pre-fix compiler error is in
 `/tmp/j13a2-tsgo-all.log`.
+
+### T-B2 synthetic sweeper callers
+
+After the T-B1 test repair, the scripts typecheck was RED at `be2352db1d`:
+the concurrency and sweep benchmarks still constructed the sweeper without
+the custody-readiness input (`/tmp/j13a2-tsgo-all-green.log`). Both benchmarks
+seed synthetic rows directly, outside registry activation; they now state that
+custody is ready before measuring a sweep. `pnpm tsgo:scripts` and the full
+`pnpm tsgo:all` passed in the same-host clone, including every core test shard,
+extensions, scripts and root test graphs (`/tmp/j13a2-tsgo-all-final.log`).
+The small recovery benchmark removed two superseded rows, retained the current
+row, and recorded zero session effects
+(`/tmp/j13a2-bench-sweep-smoke-green.log`). The sweep measurement ran ten
+seeded rows for one operation with zero external effects
+(`/tmp/j13a2-perf-sweep-smoke-green.log`). Its first invocation used an
+unsupported one-row setup; the concurrency worker's first invocation omitted
+its documented Node module-mocks flag. Neither failed setup is a product
+verdict.

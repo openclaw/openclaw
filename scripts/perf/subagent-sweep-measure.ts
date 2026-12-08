@@ -82,6 +82,7 @@ const unexpected = () => {
 let lifecycleSweeps = 0;
 const sweeper = createSubagentRegistrySweeper({
   runs: subagentRuns,
+  isContinuationCustodyReady: () => true,
   clearPendingLifecycleError: unexpected,
   sweepPendingLifecycle: () => {
     lifecycleSweeps++;

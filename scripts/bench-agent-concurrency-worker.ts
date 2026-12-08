@@ -504,6 +504,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   let retiredObligations = 0;
   const sweeper = createSubagentRegistrySweeper({
     runs,
+    isContinuationCustodyReady: () => true,
     clearPendingLifecycleError: () => {},
     sweepPendingLifecycle: () => {},
     recordAcceptedSubagentSpawnRollback: async () => ({ status: "persisted" }),
