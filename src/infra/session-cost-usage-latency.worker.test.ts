@@ -154,24 +154,52 @@ it("never returns a whole compressed body from a SQL function", async () => {
       }),
     );
     const reply = db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('big', ?, ?, ?, 'assistant')",
+      "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES ('big', ?, ?, ?, ?, 'assistant', ?)",
     );
     for (let seq = 1; seq <= 100; seq += 1) {
       const at = START + seq * 1_000;
+      const event = JSON.stringify({
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "y".repeat(2_000),
+          timestamp: at,
+          durationMs: seq * 1_000,
+        },
+      });
+      const eventBytes = Buffer.byteLength(event);
       reply.run(
         seq,
-        JSON.stringify({ type: "message", message: { role: "assistant", timestamp: at } }),
+        resolveZstdCodec().compress(Buffer.from(event)),
+        eventBytes,
         at,
+        JSON.stringify({
+          version: 1,
+          report: { kind: "canonical" },
+          navigation: {},
+          reset: {},
+          model: {},
+          modelBytes: eventBytes,
+          modelWithoutCheckpointBytes: eventBytes,
+          withoutCustomDataBytes: eventBytes,
+        }),
       );
     }
-    // Node's node:sqlite keeps every function result until the statement step returns, and
-    // this read scans the range in one step: a returned body per reply OOMs the usage worker.
+    // Every reply stores four scalar fields in one compressed body; the SQL payload reader
+    // must decode once per row rather than once for timestamp, duration, and rewrite status.
     const reader = new DatabaseSync(path, { readOnly: true });
     const longest: number[] = [];
+    let payloadFieldCalls = 0;
     const register = reader.function.bind(reader);
     reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
       register(name, { ...options, varargs: true }, (...args: unknown[]) => {
         const value = fn(...args);
+        if (
+          name === "openclaw_transcript_payload_field" ||
+          name === "openclaw_transcript_payload_fields"
+        ) {
+          payloadFieldCalls += 1;
+        }
         longest.push(typeof value === "string" ? value.length : 0);
         return value as never;
       })) as typeof reader.function;
@@ -188,6 +216,9 @@ it("never returns a whole compressed body from a SQL function", async () => {
     } finally {
       reader.close();
     }
+    // Two p95 reads (range + exact session); each sees 100 reply rows and one inherited-cut
+    // check on the compressed question.
+    expect(payloadFieldCalls).toBe(202);
     expect(longest.length).toBeGreaterThan(0);
     expect(Math.max(...longest)).toBeLessThan(1_024);
   });
