@@ -282,7 +282,7 @@ function BrowserSection(props: ConnectionProps) {
         control={
           <div class="connection-session-field">
             <input
-              ref={sessionInput}
+              ref={(input) => (sessionInput = input)}
               class="settings-input"
               aria-label={t("connection.access.sessionKey")}
               value={props.settings.sessionKey}
@@ -381,7 +381,7 @@ export function ConnectionView(props: ConnectionProps) {
             description={t("connection.access.gatewayUrlHint")}
             control={
               <input
-                ref={gatewayUrlInput}
+                ref={(input) => (gatewayUrlInput = input)}
                 class="settings-input"
                 aria-label={t("connection.access.gatewayUrl")}
                 title={props.settings.gatewayUrl}
