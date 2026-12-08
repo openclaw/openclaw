@@ -10,6 +10,7 @@ import {
   controlUiSessionUrl,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { chatEvent } from "./chat-flow-fixtures.test-support.ts";
 import { textContent } from "./chat-flow.test-support.ts";
@@ -24,20 +25,23 @@ suite.define(() => {
       { locale: "en-US", viewport: { width: 1440, height: 900 } },
       async ({ page }) => {
         const now = Date.now();
-        const parents: GatewaySessionRow[] = ["yielded", "idle"].map((state) => ({
-          key: "agent:main:dashboard:" + state,
-          sessionId: state,
-          kind: "direct",
-          label: state === "yielded" ? "Waiting parent" : "Idle parent",
-          hasActiveRun: false,
-          hasActiveSubagentRun: true,
-          yieldWaitReasons: state === "yielded" ? ["children"] : undefined,
-          childSessions: ["agent:main:dashboard:" + state + "-child"],
-          updatedAt: now - 1_000,
-          startedAt: now - 5_000,
-          endedAt: now - 1_000,
-        }));
-        const children: GatewaySessionRow[] = parents.map((parent) => ({
+        const parents = ["yielded", "idle"].map(
+          (state) =>
+            ({
+              key: "agent:main:dashboard:" + state,
+              sessionId: state,
+              kind: "direct",
+              label: state === "yielded" ? "Waiting parent" : "Idle parent",
+              hasActiveRun: false,
+              hasActiveSubagentRun: true,
+              yieldWaitReasons: state === "yielded" ? ["children"] : undefined,
+              childSessions: ["agent:main:dashboard:" + state + "-child"],
+              updatedAt: now - 1_000,
+              startedAt: now - 5_000,
+              endedAt: now - 1_000,
+            }) satisfies ControlUiSessionFixture,
+        );
+        const children: ControlUiSessionFixture[] = parents.map((parent) => ({
           key: parent.childSessions![0]!,
           sessionId: parent.sessionId + "-child",
           kind: "direct",

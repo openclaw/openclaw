@@ -107,12 +107,12 @@ test("projects only an exact requester cohort and wake-armed command as separate
   Object.assign(command, { scopeKey: KEY, agentId: "main" });
   addSession(command);
   subagentRuns.set(child.runId, child);
-  const row = (session = entry, store = storePath) =>
+  const row = (session: SessionEntry = entry, store = storePath) =>
     buildGatewaySessionRow(rowParams(session, { storePath: store }));
   try {
     expect(row()).toMatchObject({ backgroundProcessCount: 1 });
     expect(row()).not.toHaveProperty("yieldWaitReasons");
-    const armedChild = {
+    const armedChild: typeof child = {
       ...child,
       requesterSettleWake: {
         status: "pending" as const,
