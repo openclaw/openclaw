@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { devices, type BrowserContext, type Page } from "playwright";
 import { expect, it } from "vitest";
+import WebSocket from "ws";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
@@ -97,11 +98,13 @@ const suite = createControlUiE2eSuite({
 });
 
 async function observeAudio(context: BrowserContext) {
-  const wsOrigin = new URL(suite.server.baseUrl);
+  const origin = new URL(suite.server.baseUrl);
+  const wsOrigin = new URL(origin);
   wsOrigin.protocol = "ws:";
   const reconnect = createDeferred();
   let connected = 0;
   let acknowledgedAudio = 0;
+  let recoveryEnabled = false;
   let sends = 0;
   let cut: (() => Promise<void>) | undefined;
   await context.routeWebSocket(wsOrigin.origin + "/**", async (socket) => {
@@ -109,9 +112,22 @@ async function observeAudio(context: BrowserContext) {
     if (connection > 1) {
       await reconnect.promise;
     }
-    const server = socket.connectToServer();
+    // Use a real socket for the Gateway endpoint so terminate() cuts the TCP
+    // connection even when Playwright is holding the simulated browser route.
+    const server = new WebSocket(socket.url(), { origin: origin.origin });
+    const opened = createDeferred<boolean>();
+    const closed = createDeferred();
     const appended = new Map<string, number>();
-    socket.onMessage((message) => {
+    let createId: string | undefined;
+    server.once("open", () => opened.resolve(true));
+    server.once("error", () => opened.resolve(false));
+    server.once("close", () => {
+      opened.resolve(false);
+      closed.resolve();
+      void socket.close({ code: 1012, reason: "fixture browser link loss" }).catch(() => {});
+    });
+    socket.onClose(() => server.terminate());
+    socket.onMessage(async (message) => {
       const frame = JSON.parse(message.toString()) as {
         id?: string;
         method?: string;
@@ -120,33 +136,46 @@ async function observeAudio(context: BrowserContext) {
       if (frame.id && frame.method === "talk.session.appendAudio" && frame.params?.audioBase64) {
         appended.set(frame.id, Buffer.from(frame.params.audioBase64, "base64").length);
       }
+      if (frame.method === "talk.session.create") {
+        createId = frame.id;
+      }
       if (frame.method === "chat.send") {
         sends += 1;
       }
-      server.send(message);
+      if ((await opened.promise) && server.readyState === WebSocket.OPEN) {
+        server.send(message);
+      }
     });
-    server.onMessage((message) => {
-      const frame = JSON.parse(message.toString()) as { type?: string; id?: string; ok?: boolean };
-      if (frame.type === "res" && frame.id && appended.has(frame.id)) {
-        if (frame.ok) {
-          acknowledgedAudio += appended.get(frame.id) ?? 0;
+    server.on("message", (message) => {
+      const text = message.toString();
+      const frame = JSON.parse(text) as {
+        type?: string;
+        id?: string;
+        ok?: boolean;
+        payload?: { recoverDraft?: boolean };
+      };
+      if (frame.type === "res" && frame.id) {
+        if (frame.id === createId) {
+          recoveryEnabled = frame.ok === true && frame.payload?.recoverDraft === true;
+        }
+        const bytes = appended.get(frame.id);
+        if (frame.ok && bytes) {
+          acknowledgedAudio += bytes;
         }
         appended.delete(frame.id);
       }
-      socket.send(message);
+      socket.send(text);
     });
     if (connection === 1) {
       cut = async () => {
-        // Playwright routes the browser and Gateway endpoints separately. A
-        // synthetic close on the browser endpoint alone can leave the real
-        // Gateway connection open. Interrupt both sides of the link.
-        const close = { code: 1012, reason: "fixture browser link loss" };
-        await Promise.all([socket.close(close), server.close(close)]);
+        server.terminate();
+        await closed.promise;
       };
     }
   });
   return {
     acknowledgedAudio: () => acknowledgedAudio,
+    recoveryEnabled: () => recoveryEnabled,
     sends: () => sends,
     cut: async () => {
       if (!cut) {
@@ -199,6 +228,7 @@ suite.define(() => {
           try {
             await microphone.tap();
             await expect.poll(transport.acknowledgedAudio).toBeGreaterThan(4_096);
+            expect(transport.recoveryEnabled()).toBe(true);
             const { pane, composer } = chatControls(page);
             await pane.getByRole("button", { name: "Stop and keep text", exact: true }).waitFor();
             expect(await composer.inputValue()).toBe("");
