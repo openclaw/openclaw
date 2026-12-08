@@ -153,6 +153,39 @@ async function getSetupError(): Promise<Error> {
 }
 
 describe("llama.cpp managed setup", () => {
+  it("selects the downloaded embedding model only after accepting first managed setup", async () => {
+    const declined = authContext(false);
+    expect(await runLlamaCppSetup(declined)).toEqual({ profiles: [] });
+    expect(declined.config.memory).toBeUndefined();
+
+    const accepted = authContext(true);
+    const result = await runLlamaCppSetup(accepted);
+    expect(result.configPatch?.memory?.search).toMatchObject({
+      provider: "local",
+      local: { modelPath: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL },
+    });
+    expectConfirmation(accepted, "enable local memory search");
+    expect(accepted.config.memory).toBeUndefined();
+  });
+
+  it.each(["provider", "disabled", "agent", "managed"])(
+    "does not enable local memory over existing %s settings",
+    async (existing) => {
+      const ctx = authContext(true);
+      if (existing === "provider") {
+        ctx.config.memory = { search: { provider: "openai" } };
+      } else if (existing === "disabled") {
+        ctx.config.memory = { search: { enabled: false } };
+      } else if (existing === "agent") {
+        ctx.config.agents = { entries: { main: { memory: { search: { provider: "openai" } } } } };
+      } else {
+        providerFor(ctx.config).localService = localService();
+      }
+      const result = await runLlamaCppSetup(ctx);
+      expect(result.configPatch?.memory?.search?.provider).not.toBe("local");
+      expect(result.configPatch?.memory?.search?.enabled).not.toBe(true);
+    },
+  );
   it("reports embedding download rates before stopping setup progress", async () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(true);

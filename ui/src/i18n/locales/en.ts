@@ -575,13 +575,10 @@ const startupEnglish = {
   },
   communityInvite: {
     title: "Pull up a chair.",
-    body: "There’s a place for you in the AI future. Join the Community on Reddit, Discord, and X.",
-    join: "Join",
-    follow: "Follow",
+    body: "There’s a place for you in the AI future. Join the Community on Discord.",
+    joinDiscord: "Join Discord",
     dismissForever: "Dismiss and don't show again",
     dismissFailed: "Invitation dismissed, but your preference couldn't be saved.",
-    joinPlatform: "Join the OpenClaw community on {platform}",
-    followPlatform: "Follow OpenClaw on {platform}",
   },
   updates: {
     campaign: {

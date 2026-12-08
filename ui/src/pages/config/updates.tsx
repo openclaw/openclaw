@@ -534,7 +534,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   <summary>{t("updates.history.showDetails")}</summary>
                   <div class="updates-disclosure__body">
                     <UpdateSteps run={state.run} />
-                    <UpdateFailureDetails run={state.run} />
+                    <UpdateFailureDetails run={state.run} shownNextAction={failure().next} />
                     <Show when={props.historyClient}>
                       {(client) => <DebugReport client={client()} runId={state.run.runId} />}
                     </Show>
