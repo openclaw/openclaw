@@ -12,10 +12,12 @@ import {
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionInputCompletion } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
+import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import { projectTranscriptPayloadNavigationSql } from "./session-model-context-projection.js";
 import type { PendingInputSourceSnapshot } from "./session-pending-input-operations.types.js";
 import type { Input as PendingInputSourceRequest } from "./session-pending-input-source.types.js";
@@ -81,23 +83,36 @@ export function readPendingInputSourceInDatabase(
   }
   return runSqliteReadSnapshotSync(database.db, () => {
     const db = getSessionKysely(database.db);
-    const session = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_nodes")
-        .innerJoin(
-          "session_windows",
-          "session_windows.session_id",
-          "session_nodes.current_session_id",
-        )
-        .select("current_session_id")
-        .where("session_nodes.session_key", "=", input.sessionKey)
-        .where("session_windows.session_key", "=", input.sessionKey),
-    );
-    const snapshot: PendingInputSourceSnapshot = {
-      kind: "source",
-      current: session?.current_session_id === input.sessionId,
-    };
+    const snapshot: PendingInputSourceSnapshot = { kind: "source", current: false };
+    if (input.registeredRun) {
+      const entry = readExactSessionEntryRow(
+        database,
+        input.sessionKey,
+        "list",
+        "canonical",
+      )?.entry;
+      snapshot.current =
+        entry !== undefined &&
+        isSameSessionOccurrence(entry, {
+          sessionId: input.sessionId,
+          lifecycleRevision: input.registeredRun.lifecycleRevision,
+        });
+    } else {
+      const session = executeSqliteQueryTakeFirstSync(
+        database.db,
+        db
+          .selectFrom("session_nodes")
+          .innerJoin(
+            "session_windows",
+            "session_windows.session_id",
+            "session_nodes.current_session_id",
+          )
+          .select("current_session_id")
+          .where("session_nodes.session_key", "=", input.sessionKey)
+          .where("session_windows.session_key", "=", input.sessionKey),
+      );
+      snapshot.current = session?.current_session_id === input.sessionId;
+    }
     if (!snapshot.current) {
       return snapshot;
     }

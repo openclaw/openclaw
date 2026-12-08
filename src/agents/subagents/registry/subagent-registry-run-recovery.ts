@@ -216,6 +216,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
    */
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
     childSessionKey: string;
+    startedByPluginId?: string;
     childAgentId?: string;
     runId: string;
     task: string;
@@ -261,6 +262,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      startedByPluginId: params.startedByPluginId,
       expected: paused,
       sessionEntry: params.sessionEntry,
       // A paused row is terminal by construction; adoption is exactly the case the
@@ -409,6 +411,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   };
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
+    startedByPluginId?: string;
     previousRunId: string;
     nextRunId: string;
     expected?: SubagentRunRecord;
@@ -627,6 +630,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             execution: {
               ...(absorbed?.execution ?? {
                 status: "running",
+                startedByPluginId: replaceParams.startedByPluginId,
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,

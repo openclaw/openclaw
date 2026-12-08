@@ -125,21 +125,30 @@ it("protects a restored draft run across public and plugin waits", async () => {
         })),
       ],
     });
-    seedSubagentRunForReadTest({
-      createdAt: 2,
-      runId: interrupted,
-      childSessionKey: privateRow.scope.sessionKey,
-      childSessionIdentity: {
-        sessionId: privateRow.scope.sessionId,
-        lifecycleRevision: "original",
-      },
-      label: "plugin:worker-plugin",
-      endedReason: "gateway-restart",
-      execution: { status: "terminal", endedAt: 3, outcome: { status: "error" } },
-    });
+    const seedChild = (startedByPluginId?: string) =>
+      seedSubagentRunForReadTest({
+        createdAt: 2,
+        runId: interrupted,
+        childSessionKey: privateRow.scope.sessionKey,
+        childSessionIdentity: {
+          sessionId: privateRow.scope.sessionId,
+          lifecycleRevision: "original",
+        },
+        label: "plugin:worker-plugin",
+        endedReason: "gateway-restart",
+        execution: {
+          status: "terminal",
+          endedAt: 3,
+          outcome: { status: "error" },
+          startedByPluginId,
+        },
+      });
     cleanup.defer(() => {
       subagentRuns.delete(interrupted);
     });
+    seedChild();
+    expect((await wait(wireId, owner)).status, "label without an execution owner").toBe("timeout");
+    seedChild("worker-plugin");
     expect((await wait(wireId)).status).toBe("timeout");
     expect((await wait(wireId, owner, "other-plugin")).status).toBe("timeout");
     expect((await wait(interrupted, owner)).status).toBe("timeout");

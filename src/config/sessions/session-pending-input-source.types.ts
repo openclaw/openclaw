@@ -4,7 +4,12 @@ import type {
   PendingInputSourceSnapshot,
 } from "./session-pending-input-operations.types.js";
 
-export type RegisteredRunOccurrence = { runId: string; createdAt: number; endedAt: number };
+export type RegisteredRunOccurrence = {
+  runId: string;
+  lifecycleRevision: string;
+  createdAt: number;
+  endedAt: number;
+};
 
 export type Input = {
   kind: "session-pending-input-source";

@@ -100,7 +100,7 @@ export function createAgentWaitReadAccess(
     if (
       !pluginOwnerId ||
       !child ||
-      child.label !== `plugin:${pluginOwnerId}` ||
+      child.execution.startedByPluginId !== pluginOwnerId ||
       child.endedReason !== SUBAGENT_ENDED_REASON_GATEWAY_RESTART
     ) {
       return undefined;
@@ -138,6 +138,7 @@ export function createAgentWaitReadAccess(
       buildRunUserTurnIdempotencyKey(runId),
       {
         runId: child.runId,
+        lifecycleRevision: owner.sessionIdentity.lifecycleRevision,
         createdAt: child.createdAt,
         endedAt,
       },
