@@ -366,8 +366,9 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const instance = await createOpenClawTestInstance({
         name: "postgres-final-receipt-crash",
         signal,
+        // Exercise the product runtime, not the source-host subprocess fixture graph.
         entrypoint: resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli),
+          resolveRuntimeWorkerUrl({ ...cliRecoveryEntrypoints.cli, root: process.cwd() }),
           nodeExecutable,
         ),
         gatewayCommandPrefix: gatewayPrefix,

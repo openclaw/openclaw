@@ -111,14 +111,16 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "",
   },
-  ...["src/entry.memory-json.test.ts", "test/openai-model-discovery-auth-order.test.ts"].map(
-    (file) => ({
-      file,
-      configs: ["test/vitest/vitest.infra.config.ts"],
-      mode: "runtime" as const,
-      dir: "",
-    }),
-  ),
+  ...[
+    "src/entry.memory-json.test.ts",
+    "src/gateway/server-database-engine.postgres.test.ts",
+    "test/openai-model-discovery-auth-order.test.ts",
+  ].map((file) => ({
+    file,
+    configs: ["test/vitest/vitest.infra.config.ts"],
+    mode: "runtime" as const,
+    dir: "",
+  })),
   ...[
     "test/plugin-npm-runtime-build.test.ts",
     "test/scripts/plugin-inventory-module-refs.test.ts",
