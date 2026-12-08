@@ -59,6 +59,14 @@ describe("explainToolAvailability", () => {
     expect(await explainOne(cfg)).toMatchObject({ available: false, block });
   });
 
+  it("explains a denied automation by the alias in the operator's config", async () => {
+    const report = await explainOne({ tools: { deny: ["cron"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: { stage: "deny", source: "tools.deny", detail: expect.stringContaining('"cron"') },
+    });
+  });
+
   it("matches plugin-ID and group:plugins entries only for plugin-owned tools", async () => {
     const allowedByPlugin = { tools: { allow: ["read", "acme-memory"] } };
     expect(await explainOne(allowedByPlugin, "memory_save", "acme-memory")).toMatchObject({

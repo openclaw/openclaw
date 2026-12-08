@@ -82,6 +82,21 @@ describe("tool access diagnostics", () => {
     },
   );
 
+  it("names the configured alias when a deny removes the canonical tool", () => {
+    const result = resolveConfiguredToolAccess({
+      config: { tools: { deny: ["cron"] } },
+      agentId: "main",
+      toolNames: ["automations"],
+    });
+    expect(result.tools).toMatchObject([
+      {
+        id: "automations",
+        status: "excluded",
+        reasons: [{ label: expect.stringContaining('"cron"') }],
+      },
+    ]);
+  });
+
   it("explains local exclusion and repair for a normalized explicit agent key", () => {
     const agents: NonNullable<OpenClawConfig["agents"]> = {
       ownership: "explicit",

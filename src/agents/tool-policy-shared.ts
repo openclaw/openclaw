@@ -76,6 +76,14 @@ export function normalizeToolPolicyName(name: string): string {
   return TOOL_NAME_ALIASES.get(normalized) ?? normalized;
 }
 
+/** Recover the configured spelling for diagnostics, before policy group expansion folds aliases. */
+export function findConfiguredToolAlias(entries: readonly string[] | undefined, name: string) {
+  const canonical = normalizeToolPolicyName(name);
+  return entries?.find(
+    (entry) => TOOL_NAME_ALIASES.get(normalizeLowercaseStringOrEmpty(entry)) === canonical,
+  );
+}
+
 export function couldNormalizeToolNamePrefixToAllowedTool(
   prefix: string,
   allowedToolNames: Set<string>,

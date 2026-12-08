@@ -10,6 +10,7 @@ import {
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyFilterEvent,
 } from "./tool-policy-pipeline.js";
+import { findConfiguredToolAlias } from "./tool-policy-shared.js";
 import {
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
@@ -61,12 +62,13 @@ export function createToolAccessDiagnostics(params: {
       const path = source?.path
         ? `${source.path}${source.kind === "config" ? (denied ? ".deny" : ".allow") : ""}`
         : undefined;
+      const alias = denied && findConfiguredToolAlias(event.step.policy?.deny, id);
       candidate.reasons.push({
         kind,
         label:
           kind === "profile"
             ? `${source?.profile ?? "Selected"} profile`
-            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}`,
+            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}${alias ? ` (alias ${JSON.stringify(alias.trim())})` : ""}`,
         ...(path ? { source: path } : {}),
         ...(source?.profile ? { profile: source.profile } : {}),
       });
