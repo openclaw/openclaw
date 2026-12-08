@@ -177,6 +177,18 @@ describe("codex MCP projection", () => {
     },
   );
 
+  it("records no native MCP alias when two native tools share a Codex name after normalization", async () => {
+    const crm = mcpTool("crm-2__orders_query", "crm", "orders_query");
+    expect(
+      await captureMcp([mcpTool("CRM__orders_query", "CRM", "orders_query"), crm], ["CRM", "crm"]),
+    ).toEqual([
+      { name: "crm__orders_query", pluginId: "bundle-mcp" },
+      { name: "crm-2__orders_query", pluginId: "bundle-mcp" },
+      { name: "read" },
+      { name: "exec", aliasNames: ["exec_command"], execOrigin: "native" },
+    ]);
+  });
+
   it("does not invent native authority when Codex code mode is disabled", async () => {
     const tools: Array<string | { name: string; pluginId?: string }> = [];
     const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};

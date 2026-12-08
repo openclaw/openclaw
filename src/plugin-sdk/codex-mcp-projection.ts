@@ -9,6 +9,7 @@ import {
   type AgentHarnessScheduledToolProjectionFactory,
   type AgentHarnessTtsProvenanceTransfer,
 } from "../agents/harness/host-private-capabilities.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type {
   CronCreatorToolAllowlistEntry,
@@ -108,15 +109,17 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
     await import("../agents/tools/cron-tool.js");
   const available = tools.filter(isAgentToolExecutionAvailable);
   const nativeMcpServerNames = new Set(options.nativeMcpServerNames);
+  const nativeMcpAliases = available.flatMap((tool) => {
+    const mcp = getPluginToolMeta(tool)?.mcp;
+    if (mcp?.operation !== "tool" || !nativeMcpServerNames.has(mcp.serverName)) {
+      return [];
+    }
+    const alias = resolveCodexNativeMcpToolName(tool, nativeMcpServerNames);
+    return [alias ? normalizeToolPolicyName(alias) : ""];
+  });
   if (
-    available.some((tool) => {
-      const mcp = getPluginToolMeta(tool)?.mcp;
-      return (
-        mcp?.operation === "tool" &&
-        nativeMcpServerNames.has(mcp.serverName) &&
-        !resolveCodexNativeMcpToolName(tool, nativeMcpServerNames)
-      );
-    })
+    nativeMcpAliases.some((alias) => !alias) ||
+    new Set(nativeMcpAliases).size !== nativeMcpAliases.length
   ) {
     nativeMcpServerNames.clear();
   }

@@ -14,8 +14,11 @@ import type { CronToolOptions } from "./cron-tool.types.js";
 
 installCronToolTestFixture();
 
-function mcpTool(serverName: string, toolName: string): AnyAgentTool {
-  const name = `${serverName}__${toolName}`;
+function mcpTool(
+  serverName: string,
+  toolName: string,
+  name = `${serverName}__${toolName}`,
+): AnyAgentTool {
   const tool = {
     name,
     label: name,
@@ -132,3 +135,14 @@ it.each([["exec_command"], ["gateway_exec"]])(
     expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["exec"] } });
   },
 );
+
+it("refuses a Codex MCP name that two native servers share after normalization, without saving either", async () => {
+  const creator = await codexCreator([
+    mcpTool("CRM", "orders_query", "CRM__orders_query"),
+    mcpTool("crm", "orders_query", "crm-2__orders_query"),
+  ]);
+  await expect(
+    executeCron({ action: "add", job: job(["mcp__crm__orders_query"]) }, creator),
+  ).rejects.toThrow('"mcp__crm__orders_query" cannot be carried from this creator turn');
+  expect(callGatewayMock.mock.calls.filter(([call]) => call?.method === "cron.add")).toEqual([]);
+});
