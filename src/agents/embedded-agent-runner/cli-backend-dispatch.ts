@@ -161,10 +161,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         cwd: sourceCwd,
       }
     : {
-        cliForkHistorySource:
-          eligibility.provider === "claude-cli"
-            ? params.sessionForkRequest?.cliHistorySource
-            : undefined,
+        cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
         cliToolAvailability: { native: [], openClaw: toolsAllow },
         // No implicit message sends without an explicit target.
         requireExplicitMessageTarget: true,

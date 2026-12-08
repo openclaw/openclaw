@@ -97,12 +97,12 @@ export async function admitCliHistoryAccount(
     /** The prepared backend the CLI child runs from; native logins resolve only from it. */
     preparedBackend?: Parameters<typeof resolveCliChildEnv>[0];
   },
+  forkSource?: PreparedCliRunContext["params"]["cliForkHistorySource"],
 ): Promise<CliHistoryAdmission | undefined> {
   if (!resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)) {
     return undefined;
   }
   const source = params.sessionTarget;
-  const forkSource = params.sessionManager && params.cliForkHistorySource;
   const target =
     !params.sessionManager &&
     source &&
@@ -161,9 +161,7 @@ export async function admitCliHistoryAccount(
   };
   if (!target) {
     const replaysHistory = Boolean(
-      forkSource &&
-      forkSource.sessionId === params.sessionManager?.getSessionId() &&
-      cliHistoryAccountDecision(forkSource, accountFingerprint).replaysHistory,
+      forkSource && cliHistoryAccountDecision(forkSource, accountFingerprint).replaysHistory,
     );
     const anchor = replaysHistory ? params.sessionManager?.getLeafEntry() : undefined;
     return {
