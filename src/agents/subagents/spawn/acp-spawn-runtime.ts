@@ -109,6 +109,7 @@ export function resolveAcpSpawnRuntimeOptions(params: {
   const thinkingPlan = resolveSubagentThinkingOverride({
     cfg: params.cfg,
     targetAgentConfig,
+    model,
     thinkingOverrideRaw: params.thinking,
   });
   if (thinkingPlan.status === "error") {

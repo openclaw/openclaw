@@ -386,6 +386,10 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Optional default skill allowlist inherited by agents that omit agents.entries.*.skills. Omit for unrestricted skills, set [] to give inheriting agents no skills, and remember explicit agents.entries.*.skills replaces this default instead of merging with it.",
   "agents.defaults.subagents.delegationMode":
     'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
+  "agents.defaults.subagents.thinkingByModel":
+    'Per-model sub-agent thinking default keyed by model id, e.g. {"vendor/model": "max", "*": "low"}. Matches an exact provider/model ref first, then a bare model id, then the "*" wildcard, and beats the generic agents.defaults.subagents.thinking default. An explicit sessions_spawn thinking value still wins; an unmapped model falls back to the generic sub-agent default.',
+  "agents.entries.*.subagents.thinkingByModel":
+    'Per-agent per-model sub-agent thinking default keyed by model id (with an optional "*" wildcard). Omit to inherit agents.defaults.subagents.thinkingByModel. Model-scoped entries beat any generic agents.entries.*.subagents.thinking value; an explicit sessions_spawn thinking value always wins.',
   "agents.defaults.subagents.messageTool.enabled":
     "Default for whether hidden native sub-agents get the message tool (default: false). An explicit sessions_spawn allowMessaging value wins; agents.entries.*.subagents.messageTool.enabled of the spawning agent wins over this default. tools.subagents.tools.deny and inherited requester denies still apply, collect=true children never get it, and a sub-agent can only pass it on if its own session has it.",
   "agents.entries.*.subagents.messageTool.enabled":

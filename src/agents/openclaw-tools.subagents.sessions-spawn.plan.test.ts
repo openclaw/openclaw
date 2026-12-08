@@ -130,3 +130,136 @@ it.each([
     });
   },
 );
+
+it.each([
+  ["exact provider/model ref", { "vendor/model": "max" }, "max"],
+  ["bare model id", { model: "max" }, "max"],
+  ["wildcard", { "*": "high" }, "high"],
+  ["exact ref over an object-ordered wildcard", { "*": "low", "vendor/model": "max" }, "max"],
+] as const)("matches a model-scoped subagent default by %s", (_name, thinkingByModel, expected) => {
+  expect(
+    resolveSubagentThinkingOverride({
+      cfg: { agents: { defaults: { subagents: { thinkingByModel: { ...thinkingByModel } } } } },
+      model: "vendor/model",
+    }),
+  ).toEqual({
+    status: "ok",
+    thinkingOverride: expected,
+    initialSessionPatch: { thinkingLevel: expected },
+  });
+});
+
+it("beats the generic subagent default for the selected model", () => {
+  expect(
+    resolveSubagentThinkingOverride({
+      cfg: {
+        agents: {
+          defaults: { subagents: { thinking: "low", thinkingByModel: { "vendor/model": "max" } } },
+        },
+      },
+      requesterAgentConfig: { subagents: { thinking: "minimal" } },
+      model: "vendor/model",
+    }),
+  ).toEqual({
+    status: "ok",
+    thinkingOverride: "max",
+    initialSessionPatch: { thinkingLevel: "max" },
+  });
+});
+
+it("falls back to the generic subagent default for an unmapped model", () => {
+  expect(
+    resolveSubagentThinkingOverride({
+      cfg: {
+        agents: {
+          defaults: { subagents: { thinking: "low", thinkingByModel: { "vendor/model": "max" } } },
+        },
+      },
+      model: "example/model",
+    }),
+  ).toEqual({
+    status: "ok",
+    thinkingOverride: "low",
+    initialSessionPatch: { thinkingLevel: "low" },
+  });
+});
+
+it("keeps an explicit spawn thinking override over a model-scoped default", () => {
+  expect(
+    resolveSubagentThinkingOverride({
+      cfg: {
+        agents: { defaults: { subagents: { thinkingByModel: { "vendor/model": "max" } } } },
+      },
+      model: "vendor/model",
+      thinkingOverrideRaw: "medium",
+    }),
+  ).toEqual({
+    status: "ok",
+    thinkingOverride: "medium",
+    initialSessionPatch: { thinkingLevel: "medium" },
+  });
+});
+
+it.each([
+  [
+    "requester",
+    { subagents: { thinkingByModel: { "vendor/model": "high" } } },
+    { subagents: { thinkingByModel: { "vendor/model": "max" } } },
+    "high",
+  ],
+  ["target", undefined, { subagents: { thinkingByModel: { "vendor/model": "max" } } }, "max"],
+] as const)(
+  "selects the %s agent's model-scoped default",
+  (_name, requesterAgentConfig, targetAgentConfig, expected) => {
+    expect(
+      resolveSubagentThinkingOverride({
+        cfg: { agents: {} },
+        requesterAgentConfig,
+        targetAgentConfig,
+        model: "vendor/model",
+      }),
+    ).toEqual({
+      status: "ok",
+      thinkingOverride: expected,
+      initialSessionPatch: { thinkingLevel: expected },
+    });
+  },
+);
+
+it("applies a model-scoped subagent thinking default to the resolved model", async () => {
+  const plan = await planFor({
+    cfg: configFor(
+      {
+        model: { primary: nativeModel },
+        subagents: { model: "vendor/model", thinkingByModel: { "vendor/model": "max" } },
+      },
+      {},
+    ),
+  });
+  expect(plan).toMatchObject({
+    status: "ok",
+    resolvedModel: "vendor/model",
+    initialSessionPatch: { thinkingLevel: "max" },
+  });
+});
+
+it("falls back to the generic subagent thinking default for an unmapped resolved model", async () => {
+  const plan = await planFor({
+    cfg: configFor(
+      {
+        model: { primary: nativeModel },
+        subagents: {
+          model: "vendor/model",
+          thinking: "low",
+          thinkingByModel: { "example/model": "max" },
+        },
+      },
+      {},
+    ),
+  });
+  expect(plan).toMatchObject({
+    status: "ok",
+    resolvedModel: "vendor/model",
+    initialSessionPatch: { thinkingLevel: "low" },
+  });
+});
