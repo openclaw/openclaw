@@ -114,15 +114,68 @@ it.each([
   },
 );
 
+function startPageVisit(
+  id: string,
+  document: {
+    getElementById(id: string): unknown;
+    querySelectorAll(selector: string): Array<{ checkVisibility(): boolean }>;
+  },
+  { landed = id, scrollPaddingTop = "auto" } = {},
+) {
+  const scenario = createEnginePageScenarios().find((entry) => entry.id === `page-${id}-visit`);
+  assert(scenario, `Missing page visit: ${id}`);
+  const frames: Array<(time: number) => void> = [];
+  let now = 0;
+  const realm = {
+    __name: (callback: unknown) => callback,
+    window: {
+      innerHeight: 844,
+      openclawControlUi: {
+        navigate() {},
+        snapshot: () => ({
+          routeReady: true,
+          route: { status: "success", matches: [{ routeId: landed }], pendingMatches: [] },
+        }),
+      },
+    },
+    document,
+    getComputedStyle: () => ({ scrollPaddingTop }),
+    performance: { now: () => now },
+    requestAnimationFrame: (callback: (time: number) => void) => frames.push(callback),
+  };
+  const evaluate = vi.fn().mockResolvedValue(16);
+  evaluate.mockImplementationOnce((callback: (input: unknown) => unknown, input: unknown) =>
+    runInNewContext(`(${callback.toString()})(input)`, { ...realm, input }),
+  );
+  const locator = {
+    filter: () => locator,
+    first: () => locator,
+    waitFor: async () => {},
+  } as Locator;
+  const pageMethods: Pick<Page, "evaluate" | "waitForFunction" | "locator"> = {
+    evaluate,
+    waitForFunction: vi.fn().mockResolvedValue({ dispose: async () => {} }),
+    locator: () => locator,
+  };
+  const page = pageMethods as Page;
+  const measurement = scenario.run(page, createMockGatewayControls(page, "synthetic", [], {}));
+  const advance = (count: number) => {
+    for (let index = 0; index < count; index++) {
+      now += 16;
+      for (const callback of frames.splice(0)) {
+        callback(now);
+      }
+    }
+  };
+  return { advance, frames, measurement };
+}
+
 it.each([
   { scrollPaddingTop: "64px", intermediateTop: 20, destinationTop: 84 },
   { scrollPaddingTop: "auto", intermediateTop: 180, destinationTop: 20 },
 ])(
   "Config readiness waits for the settled $scrollPaddingTop scroll-padding destination",
   async ({ scrollPaddingTop, intermediateTop, destinationTop }) => {
-    const scenario = createEnginePageScenarios().find((entry) => entry.id === "page-config-visit")!;
-    const frames: Array<(time: number) => void> = [];
-    let now = 0;
     let anchorTop = intermediateTop;
     const scrollport = {
       getBoundingClientRect: () => ({ top: 20 }),
@@ -130,64 +183,40 @@ it.each([
       clientHeight: 800,
       scrollTop: 100,
     };
-    const realm = {
-      __name: (callback: unknown) => callback,
-      window: {
-        innerHeight: 844,
-        openclawControlUi: {
-          navigate() {},
-          snapshot: () => ({
-            routeReady: true,
-            route: { status: "success", matches: [{ routeId: "appearance" }], pendingMatches: [] },
-          }),
-        },
-      },
-      document: {
-        getElementById: (id: string) =>
+    const { advance, frames, measurement } = startPageVisit(
+      "config",
+      {
+        getElementById: (id) =>
           id === "control-ui-main"
             ? scrollport
             : { getBoundingClientRect: () => ({ top: anchorTop }) },
         querySelectorAll: () => [{ checkVisibility: () => true }],
       },
-      getComputedStyle: () => ({ scrollPaddingTop }),
-      performance: { now: () => now },
-      requestAnimationFrame: (callback: (time: number) => void) => frames.push(callback),
-    };
-    const evaluate = vi.fn().mockResolvedValue(16);
-    evaluate.mockImplementationOnce((callback: (input: unknown) => unknown, input: unknown) =>
-      runInNewContext(`(${callback.toString()})(input)`, { ...realm, input }),
+      { landed: "appearance", scrollPaddingTop },
     );
-    const locator = {
-      filter: () => locator,
-      first: () => locator,
-      waitFor: async () => {},
-    } as Locator;
-    const pageMethods: Pick<Page, "evaluate" | "waitForFunction" | "locator"> = {
-      evaluate,
-      waitForFunction: vi.fn().mockResolvedValue({ dispose: async () => {} }),
-      locator: () => locator,
-    };
-    // SAFETY: Run the production readiness callback; later Playwright waits are outside its clock.
-    const page = pageMethods as Page;
-    const measurement = scenario.run(page, createMockGatewayControls(page, "synthetic", [], {}));
-    const advance = () => {
-      now += 16;
-      const callback = frames.shift();
-      expect(callback).toBeDefined();
-      callback!(now);
-    };
 
-    // Even three stationary frames are insufficient at the wrong destination.
-    advance();
-    advance();
-    advance();
+    advance(3);
     expect(frames).toHaveLength(1);
     anchorTop = destinationTop;
-    advance();
-    advance();
+    advance(2);
     expect(frames).toHaveLength(1);
-    advance();
+    advance(1);
     expect(frames).toHaveLength(0);
     expect(await measurement).toMatchObject({ visitReadyMs: 32, contentReadyMs: 96 });
   },
 );
+
+it("waits for the Agents refresh button after recording first visibility", async () => {
+  const mounted = new Set(["openclaw-agents-page .agent-identity-editor"]);
+  const { advance, frames, measurement } = startPageVisit("agents", {
+    getElementById: () => null,
+    querySelectorAll: (selector) =>
+      mounted.has(selector) ? [{ checkVisibility: () => true }] : [],
+  });
+
+  advance(2);
+  mounted.add("openclaw-agents-page .agents-refresh-btn:enabled");
+  advance(2);
+  expect(frames).toHaveLength(0);
+  expect(await measurement).toMatchObject({ visitReadyMs: 32, contentReadyMs: 64 });
+});

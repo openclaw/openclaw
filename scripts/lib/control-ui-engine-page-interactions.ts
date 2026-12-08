@@ -8,7 +8,6 @@ export type EnginePageReadiness = {
   ready: string;
   landed?: RouteId;
   rows?: { selector: string; minimum: number; totalSelector?: string };
-  /** Keep the measurement open through incremental mounting, after first visibility. */
   completion?: { selector: string; minimum: number; maximum?: number }[];
 };
 
