@@ -88,12 +88,14 @@ export function takeStickyRateLimitFallback(
         stickyCandidate && winnerKey === modelKey(stickyCandidate.provider, stickyCandidate.model);
       if (
         !reuseSticky &&
-        !attempts.some(
-          (attempt) =>
+        !attempts.some((attempt) => {
+          const planned = attempt.plannedModel ?? attempt;
+          return (
             attempt !== skippedAttempt &&
             attempt.reason === "rate_limit" &&
-            modelKey(attempt.provider, attempt.model) === requestedKey,
-        )
+            modelKey(planned.provider, planned.model) === requestedKey
+          );
+        })
       ) {
         return;
       }

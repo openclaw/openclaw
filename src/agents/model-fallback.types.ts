@@ -27,6 +27,7 @@ export type ModelFallbackCandidate = ModelCandidate & {
 };
 
 export type FallbackAttempt = ModelCandidate & {
+  plannedModel?: ModelCandidate;
   error: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
