@@ -75,6 +75,16 @@ it("preserves live compat for custom models and routes", () => {
   expectUnchanged(compatMigration, raw);
 });
 
+it("preserves explicit compat on alternate regional endpoints without flagging divergence", () => {
+  const raw = providerConfig({
+    zai: route("openai-completions", "https://api.z.ai/api/coding/paas/v4", "glm-5.3", {
+      codeMode: "capable",
+    }),
+  });
+  expect(findLegacyConfigIssues(raw).map((issue) => issue.path)).not.toContain("models.providers");
+  expectUnchanged(compatMigration, raw);
+});
+
 const allowMigration = migration("agents.defaults.models->agents.defaults.modelPolicy.allow");
 it("defers the entire mixed restriction without opening model access", () => {
   const raw = allowConfig({ bare: {}, "demo/*": {} });

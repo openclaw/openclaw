@@ -1,13 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { materializeRuntimeConfig } from "../../config/materialize.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildManifestModelProviderConfig } from "../../plugin-sdk/provider-catalog-shared.js";
 import { acquireBundledCapabilityRuntimeRegistry } from "../../plugins/bundled-capability-runtime.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { AuthStorage, ModelRegistry } from "../sessions/index.js";
+import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
 import { resolveModelAsync } from "./model.js";
 
 const rootDir = fileURLToPath(new URL("../../../extensions/zai", import.meta.url));
@@ -89,6 +92,138 @@ it.each([
             : {}),
         });
         expect(modelRegistry.find("zai", modelId)?.baseUrl).toBe(generalEndpoint);
+      }
+    },
+  );
+});
+
+it("preserves explicit compat.codeMode on saved Z.AI Coding Plan rows and keeps Tool Search active", async () => {
+  const codingEndpoint = "https://api.z.ai/api/coding/paas/v4";
+  const glm53Catalog = expectDefined(
+    staticProvider.models.find((model) => model.id === "glm-5.3"),
+    "Z.AI glm-5.3 catalog row",
+  );
+  const glm54Catalog = expectDefined(
+    staticProvider.models.find((model) => model.id === "glm-5.4"),
+    "Z.AI glm-5.4 catalog row",
+  );
+  const sourceCfg: OpenClawConfig = {
+    ...config,
+    models: {
+      providers: {
+        zai: {
+          api: "openai-completions",
+          baseUrl: codingEndpoint,
+          models: [
+            { ...glm53Catalog, compat: { codeMode: "capable" } },
+            { ...glm54Catalog, compat: { codeMode: "capable" } },
+          ],
+        },
+      },
+    },
+  };
+  const cfgVariants = [
+    ["source", sourceCfg] as const,
+    [
+      "materialized",
+      materializeRuntimeConfig(sourceCfg, {
+        manifestRegistry: metadataSnapshot.manifestRegistry,
+      }),
+    ] as const,
+  ];
+  await withPluginRuntimeGenerationScope(
+    { metadataSnapshot, pluginRegistry: captured.registry },
+    async () => {
+      for (const [label, cfg] of cfgVariants) {
+        const authStorage = AuthStorage.inMemory({});
+        const modelRegistry = ModelRegistry.fromCapturedSources(
+          authStorage,
+          "/unused/models.json",
+          {
+            modelsJsonContents: null,
+            pluginCatalogs: [],
+            pluginMetadataSnapshot: metadataSnapshot,
+            staticProviderConfigs: { zai: staticProvider },
+          },
+        );
+        const resolved53 = await resolveModelAsync("zai", "glm-5.3", "/unused-zai-agent", cfg, {
+          authStorage,
+          modelRegistry,
+          skipAgentDiscovery: true,
+          authProfileMode: "api_key",
+        });
+        expect(resolved53.error, label).toBeUndefined();
+        expect(resolved53.model, label).toMatchObject({
+          id: "glm-5.3",
+          baseUrl: codingEndpoint,
+          api: "openai-completions",
+        });
+        expect(extractModelCompat(resolved53.model)?.codeMode, label).toBe("capable");
+        const surface = resolveAgentToolSurfacePlan({
+          config: cfg,
+          model: resolved53.model,
+          modelProvider: "zai",
+          modelId: "glm-5.3",
+          toolsEnabled: true,
+          forceDirectMessageTool: false,
+          isRawModelRun: false,
+        });
+        expect(surface, label).toMatchObject({
+          codeModeControlsEnabled: false,
+          toolSearchControlsEnabled: true,
+        });
+
+        // Also prove explicit codeMode wins even when models.json already cached the
+        // Coding Plan row with catalog codeMode: "preferred".
+        const cachedCodingRegistry = ModelRegistry.fromCapturedSources(
+          authStorage,
+          "/unused/models.json",
+          {
+            modelsJsonContents: JSON.stringify({
+              providers: {
+                zai: {
+                  ...staticProvider,
+                  baseUrl: codingEndpoint,
+                  models: [glm53Catalog],
+                },
+              },
+            }),
+            pluginCatalogs: [],
+            pluginMetadataSnapshot: metadataSnapshot,
+            staticProviderConfigs: { zai: staticProvider },
+          },
+        );
+        const resolved53Cached = await resolveModelAsync(
+          "zai",
+          "glm-5.3",
+          "/unused-zai-agent",
+          cfg,
+          {
+            authStorage,
+            modelRegistry: cachedCodingRegistry,
+            skipAgentDiscovery: true,
+            authProfileMode: "api_key",
+          },
+        );
+        expect(resolved53Cached.error, `${label}:cached`).toBeUndefined();
+        expect(extractModelCompat(resolved53Cached.model)?.codeMode, `${label}:cached`).toBe(
+          "capable",
+        );
+
+        // Authored codeMode stays intact while missing catalog compat fields still fill in.
+        const resolved54 = await resolveModelAsync("zai", "glm-5.4", "/unused-zai-agent", cfg, {
+          authStorage,
+          modelRegistry,
+          skipAgentDiscovery: true,
+          authProfileMode: "api_key",
+        });
+        expect(resolved54.error, label).toBeUndefined();
+        expect(extractModelCompat(resolved54.model), label).toMatchObject({
+          codeMode: "capable",
+          supportsReasoningEffort: true,
+          supportedReasoningEfforts: ["medium", "high", "max"],
+          defaultThinkingLevel: "max",
+        });
       }
     },
   );

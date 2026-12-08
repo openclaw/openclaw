@@ -72,18 +72,30 @@ describe("models-config merge", () => {
     }
   });
 
-  it("keeps catalog family and compat across declared alternate catalog baseUrls", () => {
+  it("fills missing catalog compat on alternate baseUrls while preserving authored overrides", () => {
     const regionalUrl = "https://regional.example/v1";
     const catalog = provider({ models: [model({ family: "meta", compat: catalogCompat })] });
-    const mergedRegional = merge.mergeProviderModels(
+    const mergedRegionalInherited = merge.mergeProviderModels(
       catalog,
-      provider({ baseUrl: regionalUrl, models: [model({ compat: configuredCompat })] }),
+      provider({ baseUrl: regionalUrl, models: [model()] }),
       { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
     );
-    expect([mergedRegional.models[0]?.family, mergedRegional.models[0]?.compat]).toEqual([
-      "meta",
-      catalogCompat,
-    ]);
+    expect([
+      mergedRegionalInherited.models[0]?.family,
+      mergedRegionalInherited.models[0]?.compat,
+    ]).toEqual(["meta", catalogCompat]);
+    const mergedRegionalOverride = merge.mergeProviderModels(
+      catalog,
+      provider({
+        baseUrl: regionalUrl,
+        models: [model({ compat: { supportsTools: false } })],
+      }),
+      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
+    );
+    expect([
+      mergedRegionalOverride.models[0]?.family,
+      mergedRegionalOverride.models[0]?.compat,
+    ]).toEqual(["meta", { supportsTools: false, supportsTemperature: false }]);
     const mergedCustom = merge.mergeProviderModels(
       catalog,
       provider({

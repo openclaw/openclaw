@@ -3,8 +3,11 @@ import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/norma
 export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
+  primaryBaseUrl?: string;
   alternateBaseUrls?: readonly string[];
 };
+
+type ModelTransportRouteMatch = "none" | "exact" | "alternate";
 
 export function isVllmQwenThinkingCompat(
   providerId: string,
@@ -38,26 +41,44 @@ function normalizeBaseUrl(value: unknown, api: string): string {
     : "";
 }
 
+export function classifyModelTransportRouteMatch(
+  catalogRoute: ModelTransportRoute,
+  configuredRoute: ModelTransportRoute,
+): ModelTransportRouteMatch {
+  const catalogApi = normalizeApi(catalogRoute.api);
+  const configuredApi = normalizeApi(configuredRoute.api) || catalogApi;
+  if (configuredApi !== catalogApi) {
+    return "none";
+  }
+  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, catalogApi);
+  const primaryBaseUrl =
+    normalizeBaseUrl(catalogRoute.primaryBaseUrl, catalogApi) || catalogBaseUrl;
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, configuredApi);
+  if (!configuredBaseUrl) {
+    return catalogBaseUrl && primaryBaseUrl && catalogBaseUrl !== primaryBaseUrl
+      ? "alternate"
+      : "exact";
+  }
+  if (configuredBaseUrl === primaryBaseUrl) {
+    return "exact";
+  }
+  if (
+    primaryBaseUrl &&
+    (configuredBaseUrl === catalogBaseUrl ||
+      catalogRoute.alternateBaseUrls?.some(
+        (alternate) => normalizeBaseUrl(alternate, catalogApi) === configuredBaseUrl,
+      ))
+  ) {
+    return "alternate";
+  }
+  return "none";
+}
+
 export function modelTransportRoutesMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
 ): boolean {
-  const catalogApi = normalizeApi(catalogRoute.api);
-  const configuredApi = normalizeApi(configuredRoute.api) || catalogApi;
-  if (configuredApi !== catalogApi) {
-    return false;
-  }
-  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, catalogApi);
-  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, configuredApi);
-  if (!configuredBaseUrl || configuredBaseUrl === catalogBaseUrl) {
-    return true;
-  }
-  return Boolean(
-    catalogBaseUrl &&
-    catalogRoute.alternateBaseUrls?.some(
-      (alternate) => normalizeBaseUrl(alternate, catalogApi) === configuredBaseUrl,
-    ),
-  );
+  return classifyModelTransportRouteMatch(catalogRoute, configuredRoute) !== "none";
 }
 
 /**
@@ -67,16 +88,16 @@ export function modelTransportRoutesMatch(
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T,
   declaredBaseUrls: readonly string[] | undefined,
-): T & { alternateBaseUrls?: readonly string[] };
+): T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] };
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T | undefined,
   declaredBaseUrls: readonly string[] | undefined,
-): (T & { alternateBaseUrls?: readonly string[] }) | undefined;
+): (T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] }) | undefined;
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T | undefined,
   declaredBaseUrls: readonly string[] | undefined,
-): (T & { alternateBaseUrls?: readonly string[] }) | undefined {
-  if (!route || !declaredBaseUrls?.length) {
+): (T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] }) | undefined {
+  if (!route || !declaredBaseUrls || declaredBaseUrls.length < 2) {
     return route;
   }
   const api = normalizeApi(route.api);
@@ -87,20 +108,21 @@ export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   ) {
     return route;
   }
+  const [primaryBaseUrl, ...declaredAlternates] = declaredBaseUrls;
   const alternateBaseUrls = route.alternateBaseUrls?.length
-    ? [...route.alternateBaseUrls, ...declaredBaseUrls]
-    : declaredBaseUrls;
-  return { ...route, alternateBaseUrls };
+    ? [...new Set([...route.alternateBaseUrls, ...declaredAlternates])]
+    : declaredAlternates;
+  return { ...route, primaryBaseUrl, alternateBaseUrls };
 }
 
-/** Returns one unambiguous physical catalog route for destructive config cleanup. */
+/** Returns one unambiguous physical primary catalog route for destructive config cleanup. */
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   catalogRoutes: readonly T[] | undefined,
   configuredRoute: ModelTransportRoute,
 ): T | undefined {
   let match: T | undefined;
   for (const route of catalogRoutes ?? []) {
-    if (!modelTransportRoutesMatch(route, configuredRoute)) {
+    if (classifyModelTransportRouteMatch(route, configuredRoute) !== "exact") {
       continue;
     }
     if (match) {
