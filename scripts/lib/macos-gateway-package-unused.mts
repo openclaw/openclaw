@@ -1,5 +1,3 @@
-// The Git installer may remove the previous npm tree only after saved and registered
-// Gateway commands have moved away from it, including other profiles.
 import { access, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isPotentialGatewayServiceName } from "../../src/daemon/inspect-files.ts";
@@ -24,7 +22,6 @@ import { runCommandBuffered } from "../../src/process/exec.ts";
 
 async function packageIsUnused(root: string) {
   const physicalRoot = await realpath(root);
-  // Other accounts can have saved LaunchAgents outside this user's inventory.
   if (!isPathInside(await realpath(resolveDaemonHomeDir(process.env)), physicalRoot)) {
     return false;
   }
@@ -81,7 +78,6 @@ async function packageIsUnused(root: string) {
       }
     }
   }
-  // Read registered commands as well as labels: an operator-named job can outlive its plist.
   const dump = await runCommandBuffered(["launchctl", "dumpstate"], {
     baseEnv: resolveServiceManagerEnv(),
     timeoutMs: 5000,
@@ -135,7 +131,6 @@ async function packageIsUnused(root: string) {
         return false;
       }
       const source = native.fields.get("path");
-      // A missing definition can hide the identity of a custom wrapper or CLI alias.
       if (
         source &&
         registrationDirs.has(path.dirname(source)) &&

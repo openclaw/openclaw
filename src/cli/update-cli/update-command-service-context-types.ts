@@ -133,7 +133,6 @@ export type ManagedServiceStopParams = {
   shouldRestart: boolean;
   jsonMode: boolean;
   phase?: "inspect" | "prepare" | "refresh";
-  /** Plugin finalization parks all idle jobs. Before Doctor owns state, also park jobs with native triggers. */
   parkIfIdle?: true | "scheduled";
   /** Package/helper root can differ from the inspected service during a rebind. */
   handoffRoot?: string;

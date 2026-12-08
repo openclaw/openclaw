@@ -186,7 +186,6 @@ export async function installLaunchAgent(
           if (captured.kind === "local") {
             captured.files.hooks.preservePolicy = keys;
           }
-          // Registering a passive schedule resumes its triggers without replaying login or a respawn.
           resumeTriggers = Boolean(
             args.parkIdleLaunchAgent &&
             probe.state === "stopped" &&

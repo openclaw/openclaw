@@ -1,6 +1,5 @@
 import { DOMParser } from "linkedom";
 
-/** Required policy must still exist. Optional plist fields also preserve absence. */
 export function preserveServicePolicyXml(
   destinationXml: string,
   sourceXml: string,
@@ -41,7 +40,6 @@ export function preserveServicePolicyXml(
   return `${destinationXml.slice(0, destinationXml.indexOf(`<${format}`))}${candidate.documentElement.outerHTML}\n`;
 }
 
-/** Change the parked job's launch command while retaining its native policy, including custom triggers. */
 export function rebindLaunchAgentCommandXml(previous: string, generated: string): string {
   return preserveServicePolicyXml(
     previous,

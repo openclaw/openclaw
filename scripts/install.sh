@@ -3412,7 +3412,6 @@ try {
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   const before = process.argv[1];
-  // Older CLIs can parse --stage-only but only implement it for systemd.
   const stageLaunchAgent = typeof service?.manualLaunchAgent === "boolean" && service.installationDrift;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
@@ -3488,7 +3487,6 @@ refresh_gateway_service_if_loaded() {
     fi
     ui_success "Gateway service metadata refreshed"
 
-    # Wait for readiness on the restart path. Finalization applies Doctor and plugin changes.
     if [[ "$mode" == restart || "$mode" == resume ]]; then
         run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
     fi
@@ -4240,7 +4238,6 @@ main() {
         ensure_node || return $?
     fi
     if [[ "$OS" == macos ]]; then
-        # Read from the installation being replaced, even if PATH shadows its launcher.
         local installed_claw
         installed_claw="$(resolve_installed_openclaw_bin || true)"
         old_claw="${installed_claw:-$old_claw}"
@@ -4294,7 +4291,6 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    # A Git launcher can run with its own Node before the shell has one to parse its JSON.
     local gateway_before_install=""
     if [[ -s "$previous_status_file" ]] && gateway_was_running_before_install < "$previous_status_file"; then
         gateway_before_install=running
@@ -4370,7 +4366,6 @@ main() {
         elif [[ "$mode" == restart || "$mode" == resume ]]; then
             local user_claw
             local -a restart_args=(daemon restart)
-            # Resume the saved service, including a port selected independently of the caller's config.
             if [[ "$mode" == resume ]]; then restart_args+=(--preserve-definition); fi
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"

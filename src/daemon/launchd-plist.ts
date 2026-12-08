@@ -391,7 +391,6 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
-/** Undefined uses install defaults. An empty list preserves an existing job's omitted flags. */
 export function launchAgentStartupPolicyKeys(
   plist: Record<string, unknown> | undefined,
 ): string[] | undefined {

@@ -41,7 +41,6 @@ export type GatewayService = {
 };
 
 export type GatewayServiceInstallArgs = {
-  /** Rebind an idle LaunchAgent for its next start without triggering login startup now. */
   parkIdleLaunchAgent?: true;
   /** Required by managed writers when explicit runtime intent is already stored. */
   runtimePinUpdate?: DaemonRuntimePinUpdate;
@@ -230,7 +229,6 @@ export type GatewayServiceReadOptions = {
   onCommandInspection?: (inspection: GatewayServiceCommandInspection) => void;
   /** Same-read native executable; separate from persisted argv and command fingerprints. */
   onEffectiveExecutable?: (executable: string) => void;
-  /** Status-only fact from the saved plist, outside the command used for rebind receipts. */
   onManualLaunchAgent?: (manual: boolean) => void;
   /** Command inspection must not load an unloaded native unit. */
   requireLoaded?: boolean;

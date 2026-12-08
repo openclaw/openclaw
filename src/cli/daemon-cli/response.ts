@@ -156,16 +156,9 @@ export async function installDaemonServiceAndEmit(params: {
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
   fail: (message: string, hints?: string[]) => void;
   install: () => Promise<void>;
-  /** A staged LaunchAgent is installed on disk and intentionally unloaded until its next start. */
   verifyStaged?: () => Promise<boolean>;
   /** Distinguishes successful registration from application readiness. */
   successMessage?: string;
-  /**
-   * Runs only after the service has been written and verified, but
-   * before the success payload is emitted. Use this for post-success
-   * diagnostics (e.g. linger warnings) so they never accompany a failed
-   * install or a verification failure. Throwing here surfaces as a failure.
-   */
   onVerified?: () => Promise<void>;
 }) {
   let loaded: boolean;

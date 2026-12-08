@@ -438,7 +438,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         assertExecutor();
       },
     });
-  // A pre-Doctor caller can also park timed jobs before the state lock excludes new launches.
   const subState = serviceState.runtime?.subState;
   const shouldParkRegistration =
     params.shouldRestart &&

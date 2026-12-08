@@ -291,7 +291,6 @@ async function prepareLaunchAgentPlist(
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
-  // An empty reconciliation audit also occurs when no native policy could be read.
   const preservePolicy =
     params.preservePolicy?.length === 0 ? installedPolicy : params.preservePolicy;
   if (!preservePolicy && !params.parkIdleLaunchAgent) {

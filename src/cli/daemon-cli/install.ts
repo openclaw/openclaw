@@ -671,7 +671,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       );
       return;
     }
-    // Run the saved CLI invocation from its original directory using the new installation.
     const invocation = parkedCommand.programArguments.slice(previous + 1);
     if (portOverride !== null && portOverride !== savedPort) {
       const index = invocation.findLastIndex(

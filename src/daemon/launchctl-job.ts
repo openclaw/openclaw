@@ -40,7 +40,6 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     if (header[1] === "arguments") {
       argumentsBlock = body;
     } else if (header[1] === "event triggers") {
-      // PathState implements conditional KeepAlive even when launchctl prints keepalive = 0.
       demandEvents = body
         .split(/(?=^\t\t[^\t\n]+ => \{$)/m)
         .every(
@@ -62,7 +61,6 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     runtime.pid = pid;
   }
   const properties = fields.get("properties")?.split(/[\s|]+/u);
-  // Timers and incoming events wait for demand. KeepAlive and its semaphores can respawn a job.
   if (
     state === "not running" &&
     pid === undefined &&
