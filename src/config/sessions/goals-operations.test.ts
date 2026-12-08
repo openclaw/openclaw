@@ -34,7 +34,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
-import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionGoal } from "./types.js";
 
 // These tests exercise the durable owner, including rollback and process reopen; existing
 // textual Goal tests protect the shared policy but cannot catch a split Goal/turn commit.
@@ -286,10 +286,11 @@ describe("typed Goal operation persistence", () => {
   });
 
   const seedCompletedGoal = async () => {
-    const goal = {
+    const goal: SessionGoal = {
+      schemaVersion: 1,
       id: "completed-goal",
       objective: "Previous objective",
-      status: "complete" as const,
+      status: "complete",
       createdAt: now - 100,
       updatedAt: now - 10,
       completedAt: now - 10,
@@ -330,7 +331,7 @@ describe("typed Goal operation persistence", () => {
     expect(fresh?.completedAt).toBeUndefined();
     expect(fresh?.tokenBudget).toBeUndefined();
     const events = await loadTranscriptEvents(scope());
-    expect(events.filter((event) => event.type === "message")).toHaveLength(1);
+    expect(events.filter((event) => isRecord(event) && event.type === "message")).toHaveLength(1);
     expect(await lookupReceipt(operation)).toMatchObject({ goal: fresh, runId: "run-1" });
     const replay = await admit(operation);
     expect(replay.sessionTurnMutationResult).toMatchObject({

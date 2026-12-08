@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionGoal } from "../../api/types.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   createModalDialogTestFixture,
@@ -11,6 +13,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { chatGoalCreationObjective, chatGoalRecovery } from "./chat-goals.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
 
 let dialogs: ReturnType<typeof createModalDialogTestFixture>;
 beforeEach(() => {
@@ -67,6 +70,67 @@ async function answer(label: string) {
   expect(control).toBeDefined();
   control!.click();
 }
+const selectionQuote = {
+  text: "Selected line",
+  comment: "Keep this comment",
+  sessionKey: "agent:main:main",
+  messageId: "assistant-1",
+  start: 0,
+  end: 13,
+};
+it("sends goal-looking widget text literally while a completed goal is visible", async () => {
+  const { host, row } = fixture();
+  row.goal.status = "complete";
+  const draft = host.chatMessage;
+  const message = "/goal start Write rollout notes";
+  const pending = dialogs.track(handleSendChat(host, message, { widgetPrompt: true }));
+  await vi.dynamicImportSettled();
+  expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+  await pending;
+  const sends = requestCalls(host.request, "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toMatchObject({ message, widgetPrompt: true });
+  expect(sends[0]?.[1]).not.toHaveProperty("intent");
+  expect(host.chatMessage).toBe(draft);
+});
+it.each(["pasted", "structured"])(
+  "refuses %s goal starts without consuming a pasted card or selection comment",
+  async (mode) => {
+    const { host, row } = fixture();
+    row.goal.status = "complete";
+    const annotation = expectDefined(
+      createChatSelectionAttachment(selectionQuote, { selectionContextOnly: true }, 0),
+      "selection comment",
+    );
+    const pasted: ChatAttachment = {
+      id: "pasted-goal",
+      origin: "paste",
+      mimeType: "text/plain",
+      fileName: "pasted-text-1.txt",
+      dataUrl: "data:text/plain," + encodeURIComponent("/goal start Write rollout notes"),
+    };
+    host.chatMessage = mode === "pasted" ? "" : "Write rollout notes";
+    host.chatAttachments = mode === "pasted" ? [pasted, annotation] : [annotation];
+    const pending = dialogs.track(
+      handleSendChat(
+        host,
+        undefined,
+        mode === "structured"
+          ? {
+              intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+            }
+          : undefined,
+      ),
+    );
+    await vi.dynamicImportSettled();
+    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+    await pending;
+    expect(host.chatError).toContain("Send or remove annotations first");
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expect(host.chatMessage).toBe(mode === "pasted" ? "" : "Write rollout notes");
+    expect(host.chatAttachments).toEqual(mode === "pasted" ? [pasted, annotation] : [annotation]);
+  },
+);
 it.each(["edit", "replace", "structured"] as const)(
   "confirms an existing goal through %s",
   async (mode) => {
@@ -90,6 +154,13 @@ it.each(["edit", "replace", "structured"] as const)(
     if (mode === "structured") {
       host.chatMessage = "Write rollout notes";
     }
+    const annotation = expectDefined(
+      createChatSelectionAttachment(selectionQuote, { selectionContextOnly: true }, 0),
+      "selection comment",
+    );
+    if (mode !== "structured") {
+      host.chatAttachments = [annotation];
+    }
     const pending = dialogs.track(
       handleSendChat(
         host,
@@ -110,6 +181,9 @@ it.each(["edit", "replace", "structured"] as const)(
     });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expect(requestCalls(host.request, "sessions.goal.clear")).toHaveLength(0);
+    if (mode !== "structured") {
+      expect(host.chatAttachments).toEqual([annotation]);
+    }
     if (running) {
       expect(host.chatRunId).toBe("resumed-turn");
     } else {

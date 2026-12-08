@@ -26,7 +26,11 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { chatGoalCreationObjective, replaceExistingChatGoal } from "./chat-goals.ts";
+import {
+  chatGoalCreationObjective,
+  currentChatGoalSession,
+  replaceExistingChatGoal,
+} from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -184,13 +188,6 @@ export async function handleSendChat(
       setChatError(host, t("chat.goals.offline"));
       return undefined;
     }
-    if (draft.attachments.some((item) => item.browserAnnotation || item.selectionAnnotation)) {
-      setChatError(host, t("chat.goals.annotationUnsupported"));
-      return undefined;
-    }
-    if (!userMessage.trim()) {
-      return undefined;
-    }
   }
   const requestedEditId = opts?.resumeQueuedMessageEditId;
   const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
@@ -218,7 +215,21 @@ export async function handleSendChat(
     return undefined;
   }
 
-  const goalObjective = intent ? userMessage : chatGoalCreationObjective(userMessage);
+  const goalObjective = opts?.widgetPrompt
+    ? undefined
+    : intent
+      ? userMessage
+      : chatGoalCreationObjective(userMessage);
+  if (
+    (intent || (goalObjective && currentChatGoalSession(host)?.goal?.status === "complete")) &&
+    draft.attachments.some((item) => item.browserAnnotation || item.selectionAnnotation)
+  ) {
+    setChatError(host, t("chat.goals.annotationUnsupported"));
+    return undefined;
+  }
+  if (intent && !userMessage.trim()) {
+    return undefined;
+  }
   if (goalObjective) {
     const replaced = await replaceExistingChatGoal(host, goalObjective);
     if (typeof replaced === "object") {
