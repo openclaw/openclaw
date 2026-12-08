@@ -376,7 +376,9 @@ it("shows the read-access denial without calling logs.tail", async () => {
   const page = mountPage({ gateway: Object.assign(gateway, { publish }) });
   await settle();
   await poll();
-  expect(page.text()).toContain("Couldn’t view logs. Ask an admin to grant read access.");
+  expect(page.text()).toContain(
+    "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+  );
   expect(request).not.toHaveBeenCalled();
 });
 

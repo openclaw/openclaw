@@ -311,7 +311,7 @@ describe("selected automation runtime refresh", () => {
         pending.reject(new Error("Reconciliation unavailable"));
         expect(await mutation).toBe(true);
         await queued;
-        expect(state.cronError).toBe("Reconciliation unavailable");
+        expect(state.cronStatusError).toBe("Reconciliation unavailable");
         return;
       }
       const activeRead = read ?? refresh();
