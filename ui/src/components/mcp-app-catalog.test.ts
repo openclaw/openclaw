@@ -163,9 +163,10 @@ describe("app launch catalog", () => {
     const sessionKey = "agent:main:one";
     const target = { sessionKey, agentId: "main" };
     const request = vi.fn(async () => result);
+    const prepared = createDeferred<null>();
     const createResult = vi
       .fn()
-      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(prepared.promise)
       .mockResolvedValueOnce({ key: sessionKey });
     const { context } = discoveryContext(request);
     // SAFETY: The fixture supplies the capabilities exercised by Apps discovery.
@@ -185,8 +186,15 @@ describe("app launch catalog", () => {
       ? mountSolid(() => createComponent(AppsPage, { appSearch: "?server=parts&tool=" + tool }), {
           wrapper: createSolidApplicationContextProvider(application).wrapper,
         }).container
-      : mountCatalog(application).element;
+      : mountCatalog(application, { sessionKey }).element;
 
+    if (tool !== "tray") {
+      await waitForSolid(() => {
+        expect(createResult).toHaveBeenCalledOnce();
+        expect(element.querySelector('[role="status"]')?.textContent).toBe(t("mcpApp.loading"));
+      });
+      prepared.resolve(null);
+    }
     await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
     expect(element.querySelector('[role="alert"]')?.textContent).toBe(expected);
     if (tool) {
