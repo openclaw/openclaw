@@ -72,6 +72,20 @@ automatically takes over once the heartbeat is more than 90 seconds old. A
 restart of the same container with its default hostname can take over
 immediately. See [Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
 
+## CLI invocations against the Gateway
+
+CLI jobs can be expensive against a busy Gateway, and the cost depends on the command: several commands start plugin runtimes and open their own database connection, while others (for example `config file`) only resolve configuration and exit. Running them inside the Gateway container (`docker compose exec openclaw-gateway openclaw <command>`) and in the one-shot `openclaw-cli` service (`docker compose run --rm openclaw-cli <command>`) both consume the same host CPU and the same state directory, and the Compose file reserves neither CPU nor memory for them, so several overlapping jobs — scheduled status or list polls — can stall Gateway turns and drop channel connections. Avoid overlapping CLI jobs regardless of how they are invoked, and use the Gateway's [HTTP probes](/install/docker#health-checks) for routine health polling instead of repeated CLI calls.
+
+## Stop grace period
+
+A committed stop marks running root sessions and aborts active work promptly instead of letting it drain, then bounds persistence and cleanup to the service manager's stop deadline; the generated managed unit sets `TimeoutStopSec=330`, which covers the Gateway's five-minute cooperative drain plus teardown reserve ([systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines)). Docker's own stop timeout plays that role for a Compose stop, and the defaults are much tighter — 10 s from Docker, or the 90 s many Compose files use: if it expires, Docker kills the container mid-cleanup, the agent database gets no clean-close seal, and the next start repeats the full session validation. Cover the full cleanup budget:
+
+```yaml
+services:
+  openclaw-gateway:
+    stop_grace_period: 340s
+```
+
 Token setup belongs to the [Docker setup flow](/install/docker#containerized-gateway).
 If you need the Control UI token, read `OPENCLAW_GATEWAY_TOKEN` privately from the
 project `.env`. [`config get <path>`](/cli/config) redacts sensitive values; it
