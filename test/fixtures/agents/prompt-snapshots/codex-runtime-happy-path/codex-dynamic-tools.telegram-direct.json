@@ -2317,13 +2317,13 @@
       },
       {
         "deferLoading": true,
-        "description": "List native subagents, wait for selected runIds, or cancel a runId and its descendants. A wait timeout never cancels execution or consumes completion delivery. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
+        "description": "List native subagents, or cancel a runId and its descendants. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
         "inputSchema": {
           "properties": {
             "action": {
+              "description": "Default list. There is no wait action: wait for collector children with agents_wait and their run ids in ids, or end the turn with sessions_yield.",
               "enum": [
                 "list",
-                "wait",
                 "cancel"
               ],
               "type": "string"
@@ -2334,21 +2334,6 @@
             },
             "runId": {
               "type": "string"
-            },
-            "runIds": {
-              "items": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "maxItems": 32,
-              "minItems": 1,
-              "type": "array"
-            },
-            "timeoutSeconds": {
-              "description": "Wait duration in integer seconds, 0–60 (default: 30). Use 0 for a snapshot.",
-              "maximum": 60,
-              "minimum": 0,
-              "type": "integer"
             }
           },
           "type": "object"

@@ -117,6 +117,7 @@ test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async ()
 test.skipIf(process.platform === "win32").each([
   { term: "xterm-256color", mode: "", cursorBytes: "1b5b411b5b481b5b46" },
   { term: "screen-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
+  { term: "tmux-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
 ])(
   "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a $term PTY",
   async ({ term, mode, cursorBytes }) => {

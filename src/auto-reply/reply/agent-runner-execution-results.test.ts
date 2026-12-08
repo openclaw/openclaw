@@ -19,6 +19,7 @@ import type { GetReplyOptions } from "../types.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
 import {
   createRunAgentTurnParams,
+  createCliFollowupRun,
   getRawExecuteAgentTurnForTest,
   createFollowupRun,
   initialFallbackAttemptOptions,
@@ -33,10 +34,18 @@ import type {
 } from "./agent-runner-execution.test-support.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createTurn } from "./followup-delivery.test-helpers.js";
+import {
+  createAccounting,
+  createSettledExecution,
+  createTurn,
+} from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import {
+  bindSourceReplyDeliveryRuntime,
+  createSourceReplyDeliveryRuntime,
+} from "./source-reply-delivery-runtime.js";
 import { createMockReplyOperation } from "./test-helpers.js";
-const { state, runTurn } = await setupExecutionSuite();
+const { state, runTurn, runRawTurn } = await setupExecutionSuite();
 
 function primaryRun() {
   const followupRun = createFollowupRun();
@@ -89,6 +98,39 @@ it.each([
       getReplyPayloadMetadata(result.terminalFailurePayload)?.deliverDespiteSourceReplySuppression,
     ).toBe(true);
   }
+});
+
+it("keeps a backup's unsent final private on a stranded recovery", async () => {
+  const queued = createCliFollowupRun("claude-cli", "claude-opus-5");
+  queued.strandedReplyRetry = true;
+  queued.toolsAllow = ["message"];
+  queued.originatingChannel = "whatsapp";
+  queued.originatingTo = "user";
+  queued.run.sourceReplyDeliveryMode = "message_tool_only";
+  queued.run.terminalReplyExpectation = "required";
+  bindSourceReplyDeliveryRuntime(
+    queued.run,
+    createSourceReplyDeliveryRuntime({
+      origin: "runtime_default",
+      initialMode: "message_tool_only",
+      projections: [queued.run],
+      promptComponentByMode: { automatic: "", message_tool_only: "" },
+      promptComponentOffset: undefined,
+    }),
+  );
+  const result = createSettledExecution("Private backup answer").outcome.result;
+  state.runCliAgentMock.mockResolvedValueOnce(result);
+  const execution = await runRawTurn({ followupRun: queued });
+  assert(execution.outcome.kind === "settled" && execution.outcome.status === "ok");
+  const decision = await resolveFollowupDeliveryDecision({
+    turn: createTurn({ queued }),
+    execution,
+    accounting: createAccounting(result.payloads),
+  });
+  expect(decision).toMatchObject({
+    kind: "deliver",
+    payloads: [{ text: MISSING_REPLY_NOTICE_TEXT }],
+  });
 });
 
 it.each([

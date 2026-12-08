@@ -10,12 +10,16 @@ if [[ ${1:-} == --vm ]]; then
     echo 'Refusing to reuse an existing openclaw-e2e account.' >&2
     exit 1
   fi
-  uid=
+  uid="" registry_pid=""
   # shellcheck disable=SC2329 # Called by the EXIT trap.
   cleanup() {
     local status=$? cleanup_status=0
     trap - EXIT
     cd /
+    if [[ -n "$registry_pid" ]]; then
+      kill "$registry_pid" >/dev/null 2>&1 || true
+      wait "$registry_pid" >/dev/null 2>&1 || true
+    fi
     if [[ -n "$uid" ]]; then
       loginctl disable-linger openclaw-e2e || cleanup_status=1
       # Wait for the user manager and its sessions to stop before userdel.
@@ -26,7 +30,7 @@ if [[ ${1:-} == --vm ]]; then
     exit "$status"
   }
   trap 'cleanup' EXIT
-  useradd --create-home --shell /bin/bash openclaw-e2e
+  useradd --create-home --shell /bin/bash --groups systemd-journal openclaw-e2e
   uid="$(id -u openclaw-e2e)"
   # The test user may not be able to traverse the runner's workspace or TMPDIR.
   payload=/home/openclaw-e2e/installer-payload
@@ -34,12 +38,19 @@ if [[ ${1:-} == --vm ]]; then
   install -m 644 "$0" "$payload/test.sh"
   install -m 644 "$1" "$payload/candidate.tgz"
   install -m 644 "$2" "$payload/install.sh"
+  registry_env=()
+  if [[ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]]; then
+    source "$(dirname "$0")/lib/prepublish-plugin-registry.sh"
+    OPENCLAW_NPM_REGISTRY_DIST_TAGS="" OPENCLAW_NPM_REGISTRY_MERGE_UPSTREAM=1 \
+      openclaw_prepublish_plugin_registry_start_mounted "$payload/registry" registry_pid '["@openclaw/ai"]'
+    registry_env=(npm_config_registry="$npm_config_registry")
+  fi
   loginctl enable-linger openclaw-e2e
   systemctl start "user@$uid.service"
   cd /home/openclaw-e2e
   runuser -u openclaw-e2e -- env -i HOME="$PWD" USER=openclaw-e2e LOGNAME=openclaw-e2e PATH="$PATH" \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-    bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" </dev/null
+    "${registry_env[@]}" bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" </dev/null
   exit
 fi
 pkg="$(realpath "${1:?expected a packed candidate}")"
@@ -74,10 +85,8 @@ candidate_cli() {
 }
 
 npm install --global --no-audit --no-fund openclaw@2026.10.34
-mkdir -p "$HOME/.openclaw"
-jq -n --argjson port "$port" --arg token "$token" \
-  '{gateway: {mode: "local", bind: "loopback", port: $port, auth: {mode: "token", token: $token}}}' \
-  > "$HOME/.openclaw/openclaw.json"
+"$claw" config set gateway "$(jq -nc --argjson port "$port" --arg token "$token" \
+  '{mode: "local", bind: "loopback", port: $port, auth: {mode: "token", token: $token}}')" --strict-json
 "$claw" gateway install --force --runtime node --port "$port" --token "$token"
 systemctl --user start "$unit"
 ready
@@ -87,16 +96,22 @@ cp -a --reflink=auto "$HOME/.local" "$HOME/.openclaw" "$HOME/.config" "$seed/"
 
 stopped() {
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
-  local last_start
+  local last_start cursor reinstall_status=0
+  cursor="$(journalctl --user -u "$unit" -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')"
+  test -n "$cursor"
+  journalctl --user -u "$unit" -o json | jq -se 'any(.[]; .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")' >/dev/null
   last_start="$(field ExecMainStartTimestampMonotonic)"
   sed -i 's/^Description=.*/Description=Stale test description/' "$(field FragmentPath)"
   systemctl --user daemon-reload
   test "$(field Description)" = 'Stale test description'
-  reinstall
+  reinstall || reinstall_status=$?
   candidate_cli
+  journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
+    jq -se 'all(.[]; .MESSAGE_ID != "39f53479d3a045ac8e11786248231fbf" and .MESSAGE_ID != "7d4958e842da4a758f6c1cdc7b36dcc5")' >/dev/null
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
   test "$(field ExecMainStartTimestampMonotonic)" = "$last_start"
   test "$(field Description)" != 'Stale test description'
+  test "$reinstall_status" -eq 0
   echo "Stopped: stayed inactive and enabled with candidate $build."
 }
 running() {

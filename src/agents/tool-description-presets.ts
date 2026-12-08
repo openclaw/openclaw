@@ -35,7 +35,7 @@ export function describeAgentsWaitTool(sessionsSpawnAvailable: boolean): string 
   const targets = sessionsSpawnAvailable
     ? "collector subagents started by sessions_spawn collect=true"
     : "collector subagent runs";
-  return `Wait for ${targets}. Accepts many run ids; returns once any completes (completed results incl. structured output, plus pending ids), or on timeoutSeconds.`;
+  return `Wait for ${targets}. Pass their runId values in ids. Returns once any completes (completed results incl. structured output, plus pending ids) or on timeoutSeconds; with awaitResults=true, once all complete or on timeoutSeconds when given.`;
 }
 
 // Mirrors plugin-sdk SessionToolsVisibility; kept local because importing that
