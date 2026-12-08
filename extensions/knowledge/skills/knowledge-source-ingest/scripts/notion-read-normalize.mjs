@@ -48,36 +48,21 @@ const USAGE =
   "(edited only: Notion dropped a filter or ran no search, because the workspace's plan can't filter by\n" +
   "editor or edit date) or filter-dropped (created only: Notion dropped a filter or ran no search).\n";
 
-// Notion's date filters are inclusive on both ends (spike S6: a window whose two dates are the same
-// returns that date's pages). So windows tile the dates without sharing a day, and the smallest
-// window is one date.
 const WINDOW_DATES = 30;
-// notion-search returns at most this many results and says nothing when there were more.
 const SEARCH_CAP = 50;
-// Searches one listing may use: every saved window file counts one.
 const SEARCH_BUDGET = 40;
-// A sanitized body is cut at this many bytes.
 const MAX_BODY_BYTES = 400_000;
-// A page read less than this long after its last edit is read again next run. Search times are to
-// the minute, so a second edit in the same minute could not be told apart from the one that was read.
 const RECHECK_MS = 600_000;
 const DAY_MS = 86_400_000;
 
-// The filters a listing sends. A notice that names one means Notion dropped it.
 const FILTER_NAMES =
   /\b(?:edited_by_user_ids|last_edited_date_range|created_by_user_ids|created_date_range)\b/;
 const NO_SEARCH = /no search was run|non-empty query or a supported filter/i;
 
-// Signed or expiring URLs (S3 presigned file and cover links, Notion file proxies, Google signed
-// URLs). They are credentials in a URL and are never written.
-// A URL is found whole first (it may hold parentheses, as in file(1).png) and then tested, so
-// its query is never left behind.
 const URL_TOKEN = /\bhttps?:\/\/[^\s<>"'`\\\]]+/gi;
-// The separator may be written &amp; inside an XML attribute, or %3F / %26 inside a proxy URL.
 const SIGNED =
   /(?:[?&;]|%3F|%26)(?:X-Amz-[A-Za-z-]+|Signature|Expires|expirationTimestamp|exp|sig|token|X-Goog-Signature|X-Goog-Credential|Key-Pair-Id|Policy)(?:=|%3D)|prod-files-secure|notionusercontent\.com|secure\.notion-static\.com|file\.notion\.so\/f\/|\/signed\//i;
 const SIGNED_PLACEHOLDER = "[signed URL removed]";
-// The ?pvs= parameter Notion adds to page links; other parameters are kept.
 const PVS = /(https:\/\/app\.notion\.com\/p\/[0-9a-f]{32})\?pvs=\d+(&?)/g;
 const FETCH_HEADER = /^Here is the result of "fetch" for the .* as of .*:$/;
 
@@ -99,7 +84,6 @@ const withoutUrls = (text) =>
     .replace(/\s+/g, " ")
     .trim();
 
-// --- dates and times ---------------------------------------------------
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME =
@@ -112,13 +96,11 @@ const realDate = (year, month, day) =>
   day <= new Date(Date.UTC(year, month, 0)).getUTCDate() &&
   year >= 1;
 
-/** A YYYY-MM-DD date that exists, or null. */
 function parseDate(value) {
   const match = typeof value === "string" ? DATE.exec(value) : null;
   return match && realDate(Number(match[1]), Number(match[2]), Number(match[3])) ? value : null;
 }
 
-/** Milliseconds of an RFC 3339 time with an offset (seconds optional), or null. */
 function parseTime(value) {
   const match = typeof value === "string" ? TIME.exec(value) : null;
   if (!match) {
@@ -143,11 +125,9 @@ const addDays = (date, days) =>
   new Date(Date.parse(date + "T00:00:00Z") + days * DAY_MS).toISOString().slice(0, 10);
 const daysBetween = (a, b) =>
   Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY_MS);
-/** YYYY-MM-DDTHH:MMZ in UTC, the minute the time falls in. */
 const minuteOf = (ms) =>
   new Date(Math.floor(ms / 60_000) * 60_000).toISOString().slice(0, 16) + "Z";
 
-// --- Notion IDs and links ------------------------------------------------
 
 const DASHED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const dashed = (hex) =>
@@ -161,7 +141,6 @@ const dashed = (hex) =>
   "-" +
   hex.slice(20);
 
-/** The lowercase dashed page ID of a dashed UUID, 32 hex digits or a Notion page URL, or null. */
 function pageId(value) {
   if (typeof value !== "string") {
     return null;
@@ -195,8 +174,6 @@ const stableUrl = (id) => "https://app.notion.com/p/" + id.replaceAll("-", "");
 function stripSignedUrls(text) {
   let removed = 0;
   const cleaned = text.replace(URL_TOKEN, (token) => {
-    // Trailing punctuation, and a closing parenthesis without its opening one (the end of a
-    // Markdown link), belong to the text around the URL.
     let url = token;
     for (;;) {
       if (/[.,;:!?]$/.test(url)) {
@@ -216,12 +193,7 @@ function stripSignedUrls(text) {
   return { text: cleaned, removed };
 }
 
-// --- saved results -------------------------------------------------------
 
-/**
- * Reads one saved result. Returns null for a file that does not exist when missingOk; otherwise
- * the result object and whether its MCP envelope marked it an error.
- */
 async function readResult(file, { missingOk = false } = {}) {
   const name = path.basename(file);
   let bytes;
@@ -271,7 +243,6 @@ async function readResult(file, { missingOk = false } = {}) {
   }
   const firstBreak = text.indexOf("\n");
   const firstLine = (firstBreak === -1 ? text : text.slice(0, firstBreak)).replace(/\r$/, "");
-  // Parse errors quote the input, so their messages are never passed on.
   const parse = (json) => {
     try {
       return JSON.parse(json);
@@ -306,7 +277,6 @@ async function readResult(file, { missingOk = false } = {}) {
       errorText: mcpErrorText(value),
     };
   }
-  // An MCP error result carries only text content: it is an error whatever the text says.
   return {
     result: value,
     isError: Array.isArray(value.content) && value.isError === true,
@@ -314,7 +284,6 @@ async function readResult(file, { missingOk = false } = {}) {
   };
 }
 
-/** The text content of an MCP error result (Code Mode saves it as it came), or "" for any other. */
 function mcpErrorText(value) {
   if (value.isError !== true || !Array.isArray(value.content)) {
     return "";
@@ -325,8 +294,6 @@ function mcpErrorText(value) {
     .join("\n");
 }
 
-// Without Code Mode a failed call is saved as the text the model saw: a short message that is
-// neither JSON nor a page. A copy of a result that went wrong is still JSON-shaped or holds <page.
 const ERROR_TEXT_MAX_BYTES = 4096;
 const TEMPORARY_TEXT =
   /\b(?:429|50[0-4]|rate[ _-]?limit(?:ed)?|too many requests|service[ _]unavailable|gateway[ _]time-?out|internal[ _]server[ _]error)\b/i;
@@ -335,7 +302,6 @@ const ERROR_TEXT_DETAIL = {
   "notion-error": "Notion answered with an error, saved as text",
 };
 
-/** The problem a saved plain-text answer stands for, or null when it is no error answer. */
 function errorAnswer(text) {
   const trimmed = text.trim();
   if (
@@ -357,7 +323,6 @@ const TEMPORARY_CODES = new Set([
 ]);
 const GONE_CODES = new Set(["object_not_found", "restricted_resource"]);
 
-/** Throws the problem a Notion error result stands for; returns when the result is no error. */
 function checkNotionError({ result, isError, errorText = "" }, file, { goneAllowed }) {
   const nested = isJsonObject(result.error) && typeof result.error.code === "string";
   const api =
@@ -370,7 +335,6 @@ function checkNotionError({ result, isError, errorText = "" }, file, { goneAllow
   const code = typeof source.code === "string" ? source.code : "";
   const status = Number(source.status ?? result.status) || 0;
   const retry = source.retry_after_seconds ?? result.retry_after_seconds;
-  // Notion's message can quote page content, so only the error code and status are passed on.
   const detail =
     "Notion answered " +
     (/^[a-z_]{1,64}$/.test(code) ? code : "with an error") +
@@ -386,8 +350,6 @@ function checkNotionError({ result, isError, errorText = "" }, file, { goneAllow
   if (goneAllowed && GONE_CODES.has(code)) {
     throw new ReadProblem("gone", detail, { file: name });
   }
-  // An MCP error result with neither code nor status answers only in its text: read that text the
-  // way an answer saved as plain text is read, so a rate limit is retried there too.
   if (!code && !status && TEMPORARY_TEXT.test(errorText)) {
     throw new ReadProblem("temporary", "Notion answered with a temporary error, as text", {
       file: name,
@@ -396,7 +358,6 @@ function checkNotionError({ result, isError, errorText = "" }, file, { goneAllow
   throw new ReadProblem("notion-error", detail, { file: name });
 }
 
-// --- arguments -----------------------------------------------------------
 
 function parseArgs(argv, allowed) {
   const options = new Map();
@@ -438,7 +399,6 @@ function timeOption(options, name, fallback) {
   return ms;
 }
 
-// --- candidates ----------------------------------------------------------
 
 function searchArgs(coverage, start, end) {
   const range = { start_date: start, end_date: end };
@@ -480,7 +440,6 @@ async function candidates(argv) {
   }
 
   const edited = coverage === "edited";
-  // Windows in priority order: edited oldest first, created newest first.
   const ordered = (windows) => (edited ? windows : windows.toReversed());
   const tiles = [];
   for (let start = from; start <= through;) {
@@ -490,8 +449,6 @@ async function candidates(argv) {
     start = addDays(end, 1);
   }
 
-  // Depth first: a split window's halves come before every later window. Every saved file is read
-  // and counts one search, whether or not it would fit the budget now.
   const queue = ordered(tiles);
   const missing = [];
   const read = [];
@@ -509,9 +466,7 @@ async function candidates(argv) {
     searches += 1;
     checkNotionError(saved, file, { goneAllowed: false });
     const { result } = saved;
-    // A notice that is not a string is read as its JSON text, so a filter it names still counts.
     const noticeText = (notice) => (typeof notice === "string" ? notice : JSON.stringify(notice));
-    // Notion also sends `warnings` (seen on Business searches); a dropped filter there counts too.
     const listOf = (value) =>
       Array.isArray(value)
         ? value.map(noticeText)
@@ -549,7 +504,6 @@ async function candidates(argv) {
     read.push({ ...window, results: result.results });
   }
 
-  // The unbroken run of read windows from --from (edited) or up to --through (created).
   const inCovered = [];
   if (edited) {
     const byStart = new Map(read.map((window) => [window.start, window]));
@@ -617,8 +571,6 @@ async function candidates(argv) {
     }
   }
   const since = minuteOf(changedAfter);
-  // In a cut edited listing, a hit timed after the dates read must not move the watermark past
-  // dates that were not listed. Two days allow for the unmeasured time zone of Notion's dates.
   const latest =
     edited && !complete && covered ? Date.parse(addDays(covered.end, 2) + "T00:00:00Z") : null;
   const list = [];
@@ -637,14 +589,11 @@ async function candidates(argv) {
       a.last_edited_at.localeCompare(b.last_edited_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 
-  // Edits are settled up to a day before now. An edited listing also never settles past the day
-  // before its last covered date, complete or not, so the watermark cannot pass unlisted dates.
   let listedThrough = null;
   if (covered) {
     const dayAgo = minuteOf(now - DAY_MS);
     const coveredBound = addDays(covered.end, -1) + "T00:00Z";
     const bound = edited && coveredBound < dayAgo ? coveredBound : dayAgo;
-    // Edits before --changed-after were settled by an earlier listing; never go back past them.
     listedThrough = bound < since ? since : bound;
   }
   return {
@@ -661,9 +610,7 @@ async function candidates(argv) {
   };
 }
 
-// --- page ------------------------------------------------------------------
 
-/** Cuts UTF-8 bytes to at most max bytes without splitting a character. */
 function cutUtf8(text, max) {
   const bytes = Buffer.from(text, "utf8");
   if (bytes.length <= max) {
@@ -703,7 +650,6 @@ async function readRows(file) {
     });
 }
 
-/** Writes a new private file beside the destination, then renames it over the destination. */
 async function writePrivate(file, content) {
   const temporary = file + ".tmp-" + process.pid + "-" + Date.now();
   try {
@@ -733,14 +679,11 @@ async function page(argv) {
   }
   const id = pageId(fetched.url);
   const skip = (reason) => ({ ok: true, id, key: id ? "notion:" + id : null, skip: reason });
-  // A database or data source has its own closing tag; it is skipped before the page checks.
   const type = fetched.metadata?.type ?? "page";
   if (type !== "page") {
     return skip("not-a-page");
   }
 
-  // A database row's text goes on after </page> with the parent database's table definition and
-  // instructions for an agent. That is not page content: drop it, closed or cut short.
   let text = fetched.text;
   let schemaRemoved = false;
   const lines = text.split("\n");
@@ -772,7 +715,6 @@ async function page(argv) {
     throw bad("The fetch result has no Notion page URL");
   }
   let editedAt = editedFallback;
-  // --edited is a search time, floored to the minute: the edit may lie up to a minute later.
   let editedSlack = editedFallback === null ? 0 : 60_000;
   if (fetched.page_last_edited_at !== undefined && fetched.page_last_edited_at !== null) {
     editedAt = parseTime(fetched.page_last_edited_at);
@@ -785,8 +727,6 @@ async function page(argv) {
     throw bad("The fetch result has no last-edited time; pass --edited");
   }
 
-  // Sanitize: the fetch header, the icon inside the text, ?pvs= and signed links. The cover and
-  // icon fields and the "as of" time never reach the document.
   let bodyLines = text.split("\n");
   if (FETCH_HEADER.test(bodyLines[0])) {
     bodyLines = bodyLines.slice(1);
@@ -794,7 +734,6 @@ async function page(argv) {
   if (bodyLines[0]?.startsWith("<page ")) {
     bodyLines[0] = bodyLines[0].replace(/ icon="[^"]*"/, "");
   }
-  // The <iconMetadata> element before the content, on one line or several.
   const contentAt = bodyLines.indexOf("<content>");
   const beforeContent = (index) => contentAt === -1 || index < contentAt;
   const iconAt = bodyLines.findIndex(
@@ -847,7 +786,6 @@ async function page(argv) {
   const sha256 = createHash("sha256").update(document).digest("hex");
   const lastEditedAt = new Date(editedAt).toISOString();
 
-  // Read the rows file before writing anything, so a bad one leaves both files as they were.
   const rows = rowsFile ? await readRows(rowsFile) : null;
   await writePrivate(output, document);
   if (rowsFile) {
@@ -873,7 +811,6 @@ async function page(argv) {
   };
 }
 
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   const [command, ...rest] = argv;
   if (!command || argv.includes("--help") || argv.includes("-h")) {

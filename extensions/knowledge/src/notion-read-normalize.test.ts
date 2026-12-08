@@ -7,8 +7,6 @@ import { boundToolResult } from "../../../src/agents/embedded-agent-runner/tool-
 import { renderToolSearchControlText } from "../../../src/agents/tool-search-control-result.js";
 import { useTestTempDirs } from "./test-support.js";
 
-// Every fixture is synthetic: invented IDs, titles, paths, URLs and text, in the shapes the
-// read-only spike recorded. The notice strings are Notion's own.
 
 const tempDirs = useTestTempDirs();
 const scripts = fileURLToPath(
@@ -18,7 +16,6 @@ const script = path.join(scripts, "notion-read-normalize.mjs");
 
 type Answer = { code: number; stdout: string; stderr: string; json: Record<string, any> };
 
-// Titles, paths and text of the fixtures. No output of the script may hold any of them.
 const PRIVATE = [
   "Fixture page alpha",
   "Fixture row beta",
@@ -42,7 +39,6 @@ const expectPrivate = (text: string) => {
   }
 };
 
-/** Runs the script; every answer is checked for page content on the way. */
 async function cli(args: string[]): Promise<Answer> {
   const answer = await new Promise<Answer>((resolve) => {
     execFile(process.execPath, [script, ...args], { encoding: "utf8" }, (error, stdout, stderr) => {
@@ -51,7 +47,6 @@ async function cli(args: string[]): Promise<Answer> {
       try {
         json = JSON.parse(stdout);
       } catch {
-        // help text or nothing
       }
       resolve({ code, stdout, stderr, json });
     });
@@ -74,7 +69,6 @@ const saveSearch = (dir: string, start: string, end: string, result: object) =>
   writeFile(searchFile(dir, start, end), asText(result));
 
 let counter = 0;
-/** A search hit for an ordinary page, last edited at `timestamp`. */
 const hit = (timestamp: string, id = uuid(++counter), extra: object = {}) => ({
   highlight: "",
   id,
@@ -86,7 +80,6 @@ const hit = (timestamp: string, id = uuid(++counter), extra: object = {}) => ({
   verification: { state: "unverified" },
   ...extra,
 });
-/** `count` page hits spread over the window's dates. */
 const hits = (start: string, end: string, count: number) =>
   Array.from({ length: count }, (_, i) =>
     hit(`${addDays(start, i % days(start, end))}T10:${String(i % 60).padStart(2, "0")}:00.000Z`),
@@ -121,7 +114,6 @@ const candidates = (
     ...more,
   ]);
 
-// Notion's notices (spike §4); the upsell link's IDs are invented.
 const OMITTED =
   "These Business-plan options were omitted: filters.edited_by_user_ids, filters.last_edited_date_range. Results may be broader and use relevance sorting. Multi-teamspace options are removed from both teamspace fields. These search options require a Business or Enterprise plan. https://app.notion.com/notion-mcp?source=mcp_tool_upsell&tool=search&product=business&mcpRequestId=00000000-0000-4000-8000-000000000001&mcpUpsellOpportunityId=00000000-0000-4000-8000-000000000002&mcpClickSource=markdown_link&spaceId=00000000-0000-4000-8000-000000000003&notionAccountId=00000000-0000-4000-8000-000000000004";
 const NO_SEARCH =
@@ -129,7 +121,6 @@ const NO_SEARCH =
 const NO_RESULTS =
   "No results matched. Search matches keywords, so try 1–3 distinctive terms or fewer filters. If a simpler query also finds nothing, the content is probably not available to this search; stop searching for it.";
 
-// notion-fetch results (spike §4).
 const PAGE_TEXT = [
   'Here is the result of "fetch" for the Page with URL https://app.notion.com/p/a1111111222243338444555555555555 as of 2026-03-14T09:26:41.512Z:',
   '<page url="https://app.notion.com/p/a1111111222243338444555555555555" icon="🧪">',
@@ -291,7 +282,6 @@ it("1: plans windows that tile the dates, with the exact search input, in each m
 });
 
 it("2: splits a window with 50 results into halves, and a two-date window into its dates", async () => {
-  // A listing as a run starts it: through two days after today.
   const dir = tempDirs.make("notion-split-");
   await saveSearch(
     dir,
@@ -325,7 +315,6 @@ it("2: splits a window with 50 results into halves, and a two-date window into i
     listed_through: "2026-04-09T09:00Z",
     pending: [],
   });
-  // The split window's 50 hits are not used; its halves list the pages again.
   expect(done.json.counts).toMatchObject({ searches: 3, results: 5, pages: 5 });
   expect(done.json.candidates).toHaveLength(5);
 
@@ -348,7 +337,6 @@ it("2: splits a window with 50 results into halves, and a two-date window into i
     ["2026-01-02", "2026-01-02"],
     ["2026-01-01", "2026-01-01"],
   ]);
-  // A complete edited listing of past dates settles edits only up to the day before its last date.
   await saveSearch(two, "2026-01-01", "2026-01-01", workspaceSearch([]));
   await saveSearch(two, "2026-01-02", "2026-01-02", workspaceSearch([]));
   const [past, pastCreated] = await Promise.all([
@@ -358,7 +346,6 @@ it("2: splits a window with 50 results into halves, and a two-date window into i
   expect(past.json).toMatchObject({ complete: true, listed_through: "2026-01-01T00:00Z" });
   expect(pastCreated.json).toMatchObject({ complete: true, listed_through: "2026-04-09T09:00Z" });
 
-  // A cut edited listing never settles less than --changed-after already did.
   const cut = tempDirs.make("notion-split-cut-");
   await saveSearch(cut, "2026-01-01", "2026-01-30", workspaceSearch([]));
   const listing = (after: string) =>
@@ -421,7 +408,6 @@ it("4: stops on notices that drop a filter or run no search, and goes on past th
     ),
   );
   await saveSearch(emptyDir, ...window, workspaceSearch([], [NO_RESULTS]));
-  // A notice in another shape still stops the listing when it names a filter.
   await saveSearch(objectDir, ...window, {
     notices: [{ message: OMITTED }],
     results: [],
@@ -485,9 +471,7 @@ it("5: keeps ordinary pages once each, oldest first, and counts what it leaves o
     "Fixture no id",
     hit("2026-03-14T08:00:00+01:00", offset),
   ];
-  // 31 dates: the windows are [02-13, 03-14] and [03-15, 03-15].
   await saveSearch(dir, "2026-02-13", "2026-03-14", workspaceSearch(results));
-  // The same page again in the next window, edited later: the newer time wins.
   await saveSearch(
     dir,
     "2026-03-15",
@@ -551,8 +535,6 @@ it("6: keeps a hit from the minute of --changed-after on, in either time form", 
 });
 
 it("7: keeps a listing within 40 searches and uses only the covered run of read windows", async () => {
-  // 94 dates. Windows of more than 4 dates hold 50 results, smaller ones 3. Each result of a window
-  // that gets split carries a marker page that must never become a candidate.
   const from = "2026-01-01";
   const through = "2026-04-04";
   const markers = new Set<string>();
@@ -575,7 +557,6 @@ it("7: keeps a listing within 40 searches and uses only the covered run of read 
     }
   };
 
-  // The run ticket 06 describes: search pending in order, and stop at the first result of 50.
   const depthFirst = async (coverage: string) => {
     const dir = tempDirs.make(`notion-budget-${coverage}-`);
     for (;;) {
@@ -594,14 +575,12 @@ it("7: keeps a listing within 40 searches and uses only the covered run of read 
       }
     }
   };
-  // A run that searches every pending window at once still stays within the budget.
   const wholeLevels = async (coverage: string) => {
     const dir = tempDirs.make(`notion-levels-${coverage}-`);
     for (let pass = 0; ; pass++) {
       const answer = await candidates(coverage, from, through, dir);
       noMarkers(answer);
       if (pass === 1 && coverage === "edited") {
-        // The 4-date window is read, but the windows before it are not: none of its hits count.
         expect(answer.json.covered).toBeNull();
         expect(answer.json.candidates).toStrictEqual([]);
         expect(answer.json.counts.results).toBe(0);
@@ -617,7 +596,6 @@ it("7: keeps a listing within 40 searches and uses only the covered run of read 
     }
   };
 
-  // Created: an older window read while the newest one is split and unread is not covered.
   const gap = tempDirs.make("notion-created-gap-");
   const gapMarker = uuid(700_001);
   await saveSearch(gap, "2026-01-31", "2026-02-14", resultFor("2026-01-31", "2026-02-14"));
@@ -658,8 +636,6 @@ it("7: keeps a listing within 40 searches and uses only the covered run of read 
   expect(created.answer.json.covered.end).toBe(through);
   expect(created.answer.json.listed_through).toBe("2026-04-09T09:00Z");
 
-  // Edited, cut short: a hit timed three days after the covered dates is left out, one a day
-  // after is kept.
   const end = edited.answer.json.covered.end;
   const late = uuid(600_001);
   const soon = uuid(600_002);
@@ -678,7 +654,6 @@ it("7: keeps a listing within 40 searches and uses only the covered run of read 
   const ids = again.json.candidates.map((entry: any) => entry.id);
   expect(ids).toContain(soon);
   expect(ids).not.toContain(late);
-  // A complete listing has no unlisted dates, so the rule does not apply.
   const whole = tempDirs.make("notion-complete-late-");
   await saveSearch(
     whole,
@@ -782,7 +757,6 @@ it("10: removes signed links, the fetch header, ?pvs=, the cover and every trace
     `https://prod-files-secure.s3.us-west-2.amazonaws.com/fixture/${n}/image(1).png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=${n}abc`;
   const withIcon = (n: number) => {
     const icon = `https://images.example.invalid/icon-${n}.png?exp=1&sig=icon${n}`;
-    // The second copy writes the icon element over several lines.
     const iconMetadata =
       n === 1
         ? `<iconMetadata>{"type":"external","external":{"url":"${icon}"}}</iconMetadata>`
@@ -803,7 +777,6 @@ it("10: removes signed links, the fetch header, ?pvs=, the cover and every trace
         ),
     });
   };
-  // An earlier copy readable by others is replaced by a private file.
   await writeFile(path.join(dir, "first.md"), "old");
   await chmod(path.join(dir, "first.md"), 0o644);
   const [first, second] = await Promise.all([
@@ -826,7 +799,6 @@ it("10: removes signed links, the fetch header, ?pvs=, the cover and every trace
   expect(second.json.sha256).toBe(first.json.sha256);
   const document = first.document ?? "";
   expect(document.match(/\[signed URL removed\]/g)).toHaveLength(7);
-  // A link inside escaped JSON keeps the escape after it.
   expect(document).toContain('{\\"cover\\":\\"[signed URL removed]\\"}');
   expect(document).toContain("![]([signed URL removed]) (see [signed URL removed]).");
   for (const gone of [
@@ -956,7 +928,6 @@ it("12: truncates a long body, marks a page Notion cut, skips what it does not r
   expect(gone.code).toBe(2);
   expect(gone.json).toMatchObject({ ok: false, problem: "gone", file: "gone.json" });
   expect(down.json).toMatchObject({ ok: false, problem: "temporary", file: "down.json" });
-  // An MCP error with text content only is a Notion error, not a copy that can't be read.
   expect(failed.json).toStrictEqual({
     ok: false,
     problem: "notion-error",
@@ -986,7 +957,6 @@ it("13: keeps one manifest row per page and flags a page read within ten minutes
   ]);
   expect(third.json.sha256).not.toBe(first.json.sha256);
 
-  // The "as of" time is the last edit, not the fetch time: changing it changes nothing.
   const asOf = pageResult({
     text: PAGE_TEXT.replace("as of 2026-03-14T09:26:41.512Z", "as of 2026-03-20T00:00:00.000Z"),
   });
@@ -995,7 +965,6 @@ it("13: keeps one manifest row per page and flags a page read within ten minutes
     readPage(dir, "e", asOf, ["--now", at(900)]),
   ]);
   expect(moved.json).toMatchObject({ sha256: first.json.sha256, recheck: true });
-  // The rows are the input of the manifest snapshot.
   const summary = path.join(dir, "snapshot.json");
   const snapshot = await new Promise<number>((resolve) => {
     execFile(
@@ -1026,8 +995,6 @@ it("13: keeps one manifest row per page and flags a page read within ten minutes
   expect(snapshot).toBe(0);
   expect(JSON.parse(await readFile(summary, "utf8"))).toMatchObject({ item_count: 2 });
   expect(moved900.json.recheck).toBe(false);
-  // The margin is exactly 600 seconds. A time from --edited is a search time floored to the minute,
-  // so the edit may be up to a minute later.
   const undated = pageResult({ page_last_edited_at: undefined });
   const edge = await Promise.all([
     readPage(dir, "g", pageResult(), ["--now", at(599)]),
@@ -1036,7 +1003,6 @@ it("13: keeps one manifest row per page and flags a page read within ten minutes
     readPage(dir, "j", undated, ["--edited", "2026-03-14T17:42Z", "--now", "2026-03-14T17:53:00Z"]),
   ]);
   expect(edge.map((answer) => answer.json.recheck)).toStrictEqual([true, false, true, false]);
-  // A skipped page adds no row.
   const notes = pageResult({
     text: PAGE_TEXT.replace("Fixture paragraph one.", "<meeting-notes/>"),
   });
@@ -1110,8 +1076,6 @@ it("14: prints usage and refuses incomplete arguments", async () => {
 });
 
 it("15: never prints a title, path or page text", async () => {
-  // Every other test checks its own answers through cli(); this one also reads the files a run
-  // keeps besides the document: the rows file and the saved results' names.
   const dir = tempDirs.make("notion-private-");
   await saveSearch(
     dir,
@@ -1130,14 +1094,12 @@ it("15: never prints a title, path or page text", async () => {
   expect(row.json.ok).toBe(true);
   expectPrivate(await readFile(rows, "utf8"));
   expectPrivate(await readFile(path.join(dir, "rows-page.jsonl"), "utf8"));
-  // The document itself holds the page, as it should.
   expect(page.document).toContain("Fixture paragraph one.");
 });
 
 it("16: reads an error answer saved as plain text as a Notion error, not as a bad copy", async () => {
   const dir = tempDirs.make("notion-text-errors-");
   const limitedDir = tempDirs.make("notion-text-errors-limited-");
-  // Without Code Mode a failed call is saved as the text the model saw, which is not JSON.
   await writeFile(
     searchFile(limitedDir, "2026-03-14", "2026-03-14"),
     "Error: Notion API error 429 rate_limited: Too many requests for Fixture secret title",
@@ -1164,7 +1126,6 @@ it("16: reads an error answer saved as plain text as a Notion error, not as a ba
   for (const answer of [limited, down, failed]) {
     expect(answer.stdout).not.toContain("Fixture secret title");
   }
-  // An empty file is a copy that went wrong, not an answer from Notion.
   expect(empty.json).toMatchObject({ ok: false, problem: "bad-result", file: "empty.json" });
 });
 
@@ -1177,7 +1138,6 @@ it("17: stops on a dropped filter named in the search warnings, and goes on past
     type: "workspace_search",
     warnings: [OMITTED],
   });
-  // The warning Notion adds on Business searches (live proof, row 15) names no filter.
   await saveSearch(otherDir, ...window, {
     results: [],
     type: "workspace_search",
@@ -1201,7 +1161,6 @@ it("18: reads a rate limit in an MCP error result's text as temporary, as the sa
   const limitedDir = tempDirs.make("notion-mcp-text-errors-limited-");
   const plainDir = tempDirs.make("notion-mcp-text-errors-plain-");
   const text = "Rate limit exceeded (429); retry later. Fixture secret title";
-  // With Code Mode a failed call is saved as the MCP result: no code or status, only its text.
   await writeFile(
     searchFile(limitedDir, "2026-03-14", "2026-03-14"),
     JSON.stringify({ isError: true, content: [{ type: "text", text }] }),
@@ -1227,7 +1186,6 @@ it("18: reads a rate limit in an MCP error result's text as temporary, as the sa
       "failed",
       JSON.stringify({ isError: true, content: [{ type: "text", text: "Could not fetch 4290" }] }),
     ),
-    // A code or status decides: the text is read only when the error has neither.
     readPage(
       dir,
       "coded",
@@ -1248,7 +1206,6 @@ it("18: reads a rate limit in an MCP error result's text as temporary, as the sa
     file,
   });
   expect(down.json).toMatchObject({ ok: false, problem: "temporary", file: "down.json" });
-  // Text without a rate limit or server error stays a Notion error.
   expect(failed.json).toMatchObject({ ok: false, problem: "notion-error", file: "failed.json" });
   expect(coded.json).toStrictEqual({
     ok: false,

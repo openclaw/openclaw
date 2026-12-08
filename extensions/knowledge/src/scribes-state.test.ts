@@ -209,8 +209,6 @@ describe("scribes catalog", () => {
     const generated = runPrompt(
       scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
     );
-    // An owner may point a scribe at another Notion server by editing the connection line; the
-    // page must never offer to update such a message back to `notion`.
     const named = "the MCP server named notion (the Notion plugin's account)";
     expect(generated).toContain(named);
     for (const replacement of [
@@ -710,9 +708,6 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, Composio is installed and on (its sign-in
-  // is checked by runs), and Notion is installed and on with no MCP sign-in in this stub, so only
-  // Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {

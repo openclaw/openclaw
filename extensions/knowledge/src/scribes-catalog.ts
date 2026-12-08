@@ -16,7 +16,6 @@ export type MemorySource = "memory-md" | "daily-notes" | "dreams";
 /** Granola meetings to learn from: the owner's own, or every meeting the account can read. */
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
-/** Notion pages to learn from: those the owner edited (Business or Enterprise), or those they created. */
 export type NotionCoverage = "edited" | "created";
 export type NotionSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
@@ -31,10 +30,6 @@ export type ScribeOptions = {
   /** `sent` also lists threads with mail the owner sent, not only mail they received. */
   mail: { since: MailSince; sent: boolean; schedule?: string };
   memory: { sources: MemorySource[] };
-  /**
-   * `created` is the owner's opt-in for Notion plans without editor filters: it reads the pages
-   * they created instead of the pages they edited.
-   */
   notion: { coverage: NotionCoverage; since: NotionSince; schedule?: string };
   /**
    * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
@@ -93,7 +88,6 @@ export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
 /** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
 export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
-/** Schedule an ongoing Notion scribe uses: daily at 6:00 AM. */
 export const NOTION_SCHEDULE = "0 6 * * *";
 /** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
@@ -228,8 +222,7 @@ export const setupIdempotencyKey = (id: ScribeId, sessionKey: string, attempt: s
 /**
  * Default dialog choices: conservative (weekly review; active conversations, last 30 days; the
  * owner's Granola meetings, last 7 days; Gmail from the last 7 days with the owner's sent mail;
- * the Notion pages the owner edited, last 7 days; Slack channels the bot is in, last 7 days,
- * without the user token or direct messages).
+ * Slack channels the bot is in, last 7 days, without the user token or direct messages).
  */
 export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
   const defaults: ScribeOptions = {
@@ -354,12 +347,7 @@ const SLACK_CHANNELS_PER_RUN = 6;
  */
 const MAIL_THREADS_PER_RUN = 10;
 const MAIL_TRIAGE_PER_RUN = 80;
-/**
- * The Notion connection a Learn from Notion run reads: an MCP server name. The Notion plugin
- * declares one server, `notion`; the run uses only that server's tools.
- */
 const NOTION_CONNECTION = "notion";
-/** Pages one scheduled Learn from Notion run ingests, and the most it fetches to find them. */
 const NOTION_PAGES_PER_RUN = 8;
 const NOTION_FETCHES_PER_RUN = 40;
 /** How a settings line naming a scheduled run's amount begins. */

@@ -1,4 +1,3 @@
-/** The Notion scribe's start dialog choices: how often, which pages, and how far back. */
 import { t } from "./i18n/index.js";
 import { choice, el } from "./page-dom.js";
 import {
@@ -11,10 +10,6 @@ import {
 
 const NOTION_SINCE: readonly NotionSince[] = ["7d", "30d", "today"];
 
-/**
- * How often, which pages and the start date for the Notion scribe, from `initial` options when
- * given (pages the owner edited by default).
- */
 export function notionFields(changed: () => void, initial = defaultOptions("notion")) {
   const state: { mode: ScribeMode; coverage: NotionCoverage; since: NotionSince } = {
     mode: "ongoing",
