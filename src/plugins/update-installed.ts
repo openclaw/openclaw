@@ -35,6 +35,7 @@ import {
   resolvePluginInstallDir,
 } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
+import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import type { PackageManifest } from "./manifest.js";
 import {
@@ -46,6 +47,10 @@ import {
   auditDeclaredOpenClawHostDependency,
   repairInstalledOpenClawHostLinks,
 } from "./plugin-peer-link.js";
+import {
+  buildManagedPluginDependencyStatus,
+  normalizePluginDependencySpecs,
+} from "./status-dependencies-core.js";
 import {
   buildClawHubTrustSkippedOutcome,
   buildDryRunPluginUpdateOutcome,
@@ -455,7 +460,13 @@ async function runInstalledPluginUpdate(
             currentVersion,
             record,
             metadata: metadataResult.metadata,
-          })
+          }) &&
+          buildManagedPluginDependencyStatus({
+            rootDir: installPath,
+            dependencyRootDir:
+              resolveRetainedManagedNpmInstallPackageInfo(installPath)?.projectRoot ?? installPath,
+            ...normalizePluginDependencySpecs(installedManifest ?? {}),
+          }).requiredInstalled
         ) {
           const unchanged = await reconcileUnchangedUpdate({
             config: next,
