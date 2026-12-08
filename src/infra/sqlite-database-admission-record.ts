@@ -280,6 +280,7 @@ const EMPTY_WRITE_SCOPE_BUCKETS = Array.from(
 );
 type WriteScopeBuckets = typeof EMPTY_WRITE_SCOPE_BUCKETS;
 type PublishedAdmission = {
+  owner: Admission;
   writeScopes: WriteScopeBuckets;
   snapshot: AdmissionSnapshot;
 };
@@ -338,7 +339,7 @@ function snapshotWriteScopes(
 
 export type SqliteDatabaseAdmissionCursor = {
   revision: number;
-  records: WeakMap<SharedArrayBuffer, PublishedAdmission>;
+  records: WeakMap<Admission, PublishedAdmission>;
 };
 
 export function createSqliteDatabaseAdmissionCursor(): SqliteDatabaseAdmissionCursor {
@@ -616,8 +617,7 @@ export class SqliteDatabaseAdmissionRegistry {
       }
       current.references = liveReferences ?? current.references;
       const published = this.published.get(current.identity);
-      const previous =
-        published?.snapshot.generation === current.generation ? published : undefined;
+      const previous = published?.owner === current ? published : undefined;
       const scopeRevision = Atomics.load(
         generation,
         SqliteDatabaseGenerationSlot.writeScopeRevision,
@@ -663,7 +663,7 @@ export class SqliteDatabaseAdmissionRegistry {
             ? previous.snapshot.writeScopes
             : writeScopes.filter((bucket) => bucket.size > 0),
       };
-      this.published.set(current.identity, { writeScopes, snapshot });
+      this.published.set(current.identity, { owner: current, writeScopes, snapshot });
       changed = true;
     }
     if (changed || this.bootstrap.length !== this.published.size) {
@@ -676,7 +676,7 @@ export class SqliteDatabaseAdmissionRegistry {
   capture(
     cursor?: SqliteDatabaseAdmissionCursor,
     scope?: { location?: string; admissions?: readonly Pick<Admission, "identity">[] },
-    notifyReferences?: SharedArrayBuffer,
+    notifyReferences?: Admission,
   ): SqliteDatabaseAdmissions {
     const identities = scope
       ? new Set([
@@ -706,12 +706,12 @@ export class SqliteDatabaseAdmissionRegistry {
       cursor.revision = this.revision;
     }
     return records.flatMap((record) => {
-      const { snapshot } = record;
-      const previous = cursor.records.get(snapshot.generation);
-      if (previous === record && notifyReferences !== snapshot.generation) {
+      const { owner, snapshot } = record;
+      const previous = cursor.records.get(owner);
+      if (previous === record && notifyReferences !== owner) {
         return [];
       }
-      cursor.records.set(snapshot.generation, record);
+      cursor.records.set(owner, record);
       // One cursor follows one ordered receiver. Shared cells already carry revocation;
       // resend only replaced entries, not every session's buffer after each publication.
       return [
@@ -740,7 +740,7 @@ export class SqliteDatabaseAdmissionRegistry {
       : this.capture(
           this.exchangeCursor,
           scope,
-          notifyReferences && typeof target === "object" ? target.generation : undefined,
+          notifyReferences && typeof target === "object" ? target : undefined,
         );
   }
 
