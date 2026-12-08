@@ -464,15 +464,15 @@ export async function dispatchPostCompactionDelegates(
   }
 
   const sourceEntry = params.sessionEntry ?? params.sessionStore?.[params.sessionKey];
-  if (!sourceEntry?.sessionId) {
+  if (releasedCompactionDelegates.length > 0 && !sourceEntry?.sessionId) {
     throw new Error("Post-compaction delegate source session owner is unavailable.");
   }
   const enqueueResults = await Promise.allSettled(
     releasedCompactionDelegates.map(async (delegate, sequence) => {
       const enqueueParams: PostCompactionDelegateEnqueueParams = {
         sessionKey: params.sessionKey,
-        sourceSessionId: sourceEntry.sessionId,
-        ...(sourceEntry.lifecycleRevision
+        sourceSessionId: sourceEntry?.sessionId,
+        ...(sourceEntry?.lifecycleRevision
           ? { sourceLifecycleRevision: sourceEntry.lifecycleRevision }
           : {}),
         delegate,
