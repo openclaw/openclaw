@@ -1,10 +1,18 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ElementHandle, Page } from "playwright";
 import { buildWidgetDocument } from "../../src/canvas/wrap.ts";
-import type { ConfigSchemaResponse, CronJob, GatewaySessionRow } from "../../ui/src/api/types.ts";
+import type {
+  ConfigSchemaResponse,
+  CronJob,
+  GatewaySessionRow,
+  SessionsListResult,
+} from "../../ui/src/api/types.ts";
 import { pathForAgentPanel, pathForRoute } from "../../ui/src/app-route-paths.ts";
 import { createSkill } from "../../ui/src/pages/skills/view.test-support.ts";
-import { evaluateControlUiContext } from "../../ui/src/test-helpers/control-ui-e2e-context.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../../ui/src/test-helpers/control-ui-e2e-context.ts";
 import type {
   MockGatewayControls,
   MockGatewayWindow,
@@ -56,6 +64,10 @@ import {
 
 const sessionKeys = ["agent:main:interaction-a", "agent:main:interaction-b"] as const;
 const expandedSidebarParentKey = "agent:main:background-parent";
+const liveLineageOwners: NonNullable<SessionsListResult["owners"]> = [
+  { type: "human", id: "interaction-viewer", label: "Benchmark owner" },
+  { type: "human", id: "interaction-other", label: "Other owner" },
+];
 const sessionQuery = "Interaction 0999";
 const modelQuery = "Warm model 0999";
 const cronQuery = "Warm automation 0499";
@@ -101,7 +113,8 @@ type InteractionFixtureOptions = {
     | "distributed"
     | "off-page-parent"
     | "archived-parent-events"
-    | "sidebar-parent-events";
+    | "sidebar-parent-events"
+    | "live-lineage";
   workboardResources?: boolean;
   heavyContent?: boolean;
   runningSessions?: boolean;
@@ -136,6 +149,7 @@ export type InteractionScenario = {
   /** Run only when its ID is explicitly named in --steps. */
   explicitOnly?: boolean;
   fixture?: InteractionFixtureOptions;
+  sessionOwners?: SessionsListResult["owners"];
   /** Large-data campaigns replace only their domain's synthetic Gateway responses. */
   fixtureOverrides?: (
     sandbox: InteractionSandbox | undefined,
@@ -354,16 +368,27 @@ export function createInteractionFixture(
             : keyForIndex(2 + ((worker - 4_208) % 98))
         : keyForIndex(worker % 100)
       : undefined;
+    const recentRoot = index < 2 ? index : index >= 12 && index < 18 ? index - 10 : undefined;
+    const order =
+      options.expandedSidebarSubagents === "live-lineage" && index < 5_000
+        ? (recentRoot ?? (hiddenChild ? index - 92 : index < 12 ? 4_906 + index : 4_900 + index))
+        : index;
     return {
       key: keyForIndex(index),
       sessionId: `interaction-session-${index}`,
       agentId: "main",
       kind: "direct" as const,
-      ...(options.expandedSidebarSubagents === "sidebar-parent-events" && index < 5_000
+      ...(options.expandedSidebarSubagents === "live-lineage"
+        ? { owner: { actor: liveLineageOwners[0]! } }
+        : {}),
+      ...((options.expandedSidebarSubagents === "sidebar-parent-events" ||
+        options.expandedSidebarSubagents === "live-lineage") &&
+      index < 5_000
         ? { rowMode: "sidebar" as const }
         : {}),
       ...((options.expandedSidebarSubagents === "archived-parent-events" ||
-        options.expandedSidebarSubagents === "sidebar-parent-events") &&
+        options.expandedSidebarSubagents === "sidebar-parent-events" ||
+        options.expandedSidebarSubagents === "live-lineage") &&
       index === 5_000
         ? { archived: true }
         : {}),
@@ -377,7 +402,7 @@ export function createInteractionFixture(
         (options.longSessionLabels
           ? " — investigate the synthetic deployment and review the complete verification record"
           : ""),
-      updatedAt: 1_800_000_000_000 - index * 1_000,
+      updatedAt: 1_800_000_000_000 - order * 1_000,
       childOwnerSessionKeys: hiddenParent ? [hiddenParent] : runningChild ? [sessionKeys[0]] : [],
       ...(hiddenParent
         ? {
@@ -421,6 +446,18 @@ export function createInteractionFixture(
     for (const row of sessions) {
       row.childSessions = children.get(row.key);
     }
+  }
+  if (options.expandedSidebarSubagents === "live-lineage") {
+    sessions.push({
+      ...sessions[0]!,
+      key: "agent:main:archived-other-owner",
+      sessionId: "archived-other-owner",
+      label: "Archived other owner",
+      archived: true,
+      childSessions: undefined,
+      childOwnerSessionKeys: [],
+      owner: { actor: liveLineageOwners[1]! },
+    });
   }
   const jobs: CronJob[] = Array.from({ length: 500 }, (_, index) => ({
     id: `interaction-job-${index}`,
@@ -1400,6 +1437,100 @@ async function prepareExpandedSessionSwitch(page: Page, offPagePin?: string, sid
   );
   await prepareSessionSwitch(page);
   await settleSidebarBackgroundWork(page);
+}
+
+async function prepareLiveLineageSwitch(page: Page) {
+  await prepareChat(page);
+  await evaluateControlUiContext(
+    page,
+    ({ navigation: nav }, entries) => nav.update({ sidebarEntries: entries }),
+    Array.from(
+      { length: 12 },
+      (_, index) =>
+        `session:${index === 11 ? expandedSidebarParentKey : (sessionKeys[index] ?? `agent:main:interaction-${index}`)}`,
+    ),
+  );
+  if ((await page.locator(".shell--mobile-nav").count()) > 0) {
+    await openNavigationDrawer(page);
+  }
+  await page.locator("#sidebar-session-owner-title").click();
+  await page.locator('[role="option"][data-value="owner:interaction-viewer"]').click();
+  const context = await getControlUiContextHandle(page);
+  const capture = await context.evaluateHandle(({ sessions }) => {
+    const original = sessions.refreshList;
+    const state: { query?: Parameters<typeof original>[0]; reads: number } = { reads: 0 };
+    sessions.refreshList = (options) => {
+      if (options?.append && !options.spawnedBy) {
+        state.query = options;
+        state.reads += 1;
+      }
+      return original(options);
+    };
+    return {
+      sessions,
+      state,
+      restore: () => {
+        sessions.refreshList = original;
+      },
+    };
+  });
+  let scope: Awaited<ReturnType<typeof capture.jsonValue>>["state"];
+  try {
+    await page
+      .locator("openclaw-app-sidebar")
+      .getByRole("button", { name: "Show more", exact: true })
+      .click();
+    await page.waitForFunction(
+      ({ sessions, state }) =>
+        state.query && sessions.listSnapshot(state.query).result?.hasMore === false,
+      capture,
+    );
+    scope = await capture.evaluate(({ state }) => state);
+  } finally {
+    await capture.evaluate(({ restore }) => restore());
+    await capture.dispose();
+    await context.dispose();
+  }
+  if (!scope.query?.ownerId || scope.reads < 24) {
+    throw new Error("Expected native Show more to page through the hidden workers");
+  }
+  await prepareSessionSwitch(page);
+  await settleSidebarBackgroundWork(page);
+  const facts = await evaluateControlUiContext(
+    page,
+    ({ sessions }, input) => {
+      const primary = sessions.state.result?.sessions ?? [];
+      const managed = sessions.listSnapshot(input.query).result?.sessions ?? [];
+      return {
+        primary: primary.length,
+        managed: managed.length,
+        workers: managed.filter((row) => row.key.includes(":subagent:")).length,
+        rootsReady: input.keys.every((key) => {
+          const left = primary.find((row) => row.key === key);
+          const right = managed.find((row) => row.key === key);
+          return Boolean(
+            left?.sessionId &&
+            right?.sessionId === left.sessionId &&
+            [left, right].every(
+              (row) =>
+                row && !row.spawnedBy && !row.parentSessionKey && !row.controlOwnerSessionKey,
+            ),
+          );
+        }),
+      };
+    },
+    { query: scope.query, keys: sessionKeys },
+  );
+  if (
+    facts.primary !== 200 ||
+    facts.managed !== 5_000 ||
+    facts.workers !== 4_900 ||
+    !facts.rootsReady
+  ) {
+    throw new Error(
+      `Expected owner-filtered primary/sidebar windows and admitted roots: ${JSON.stringify(facts)}`,
+    );
+  }
 }
 
 async function prepareSidebarInventory(page: Page, gateway: MockGatewayControls) {
@@ -2984,6 +3115,21 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       }
     },
   })),
+  {
+    id: "session-switch-live-lineage",
+    explicitOnly: true,
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
+    fixture: { expandedSidebarPins: true, expandedSidebarSubagents: "live-lineage" },
+    sessionOwners: liveLineageOwners,
+    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+    prepare: prepareLiveLineageSwitch,
+    run: async (page: Page) => {
+      await switchSession(page, 1);
+      await switchSession(page, 0);
+    },
+  },
   {
     id: "transcript-scroll-top",
     route: controlUiSessionPath(sessionKeys[0]),
