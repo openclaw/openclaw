@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { emitContinuationCompactionReleasedSpan } from "../../infra/continuation-tracer.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -31,6 +32,7 @@ import {
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
 } from "./pending-final-delivery.js";
+import { dispatchPostCompactionDelegates } from "./post-compaction-delegate-dispatch.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
@@ -447,6 +449,25 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
+  if (completedAccounting.autoCompactionCount > 0 && context.sessionKey) {
+    const { queuedDelegates } = await dispatchPostCompactionDelegates({
+      cfg: context.cfg,
+      compactionCount: completedAccounting.compactionCount,
+      continuationSignalKind: completedAccounting.effectiveContinuationSignal?.kind,
+      followupRun: context.followupRun,
+      postCompactionDelegatesToPreserve: context.continuation.postCompactionDelegatesToPreserve,
+      releaseTraceparent: context.execution.compactionTraceparent,
+      sessionEntry: completedAccounting.activeSessionEntry,
+      sessionKey: context.sessionKey,
+      sessionStore: context.activeSessionStore,
+      storePath: context.storePath,
+    });
+    emitContinuationCompactionReleasedSpan({
+      releasedCount: queuedDelegates,
+      compactionId: completedAccounting.compactionCount,
+      traceparent: context.execution.compactionTraceparent,
+    });
+  }
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
