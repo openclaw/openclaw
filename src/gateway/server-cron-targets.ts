@@ -23,6 +23,7 @@ import {
   resolveAgentMainSessionKey,
   resolveSystemMainSessionTarget,
 } from "../config/sessions.js";
+import type { ChatLease } from "../config/sessions/session-delivery-generation.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -70,6 +71,39 @@ type Notice = {
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
 type Defer = NonNullable<CronServiceDeps["deferSessionEvent"]>;
+
+async function createCronNoticeSession(
+  target: SessionEventTarget,
+  lease: Pick<ChatLease, "assertCurrent" | "bindCreation">,
+  assertCurrent: () => void,
+  requester: AdmittedRunOperatorAuthority | "system",
+) {
+  const { createGatewaySession } = await import("./session-create-service.js");
+  let assertCreationCurrent = lease.assertCurrent;
+  const created = await createGatewaySession({
+    cfg: getRuntimeConfig(),
+    getCurrentConfig: getRuntimeConfig,
+    key: target.sessionKey,
+    agentId: target.agentId,
+    commandSource: "cron",
+    ...(requester === "system"
+      ? { operatorRoleActor: { kind: "system" as const } }
+      : { operatorAuthority: Promise.resolve({ authority: requester }) }),
+    creation: { via: "cron" },
+    commitGuard: () => {
+      assertCurrent();
+      assertCreationCurrent();
+    },
+    bindSharingCreation: (operation) => {
+      assertCreationCurrent = lease.bindCreation(operation);
+    },
+  });
+  if (!created.ok) {
+    throw new Error(created.error.message);
+  }
+  target.sessionId = created.entry.sessionId;
+  target.lifecycleRevision = created.entry.lifecycleRevision;
+}
 
 /** Resolve and admit scheduler events against the current roster and canonical session owner. */
 export function createGatewayCronTargetResolver(
@@ -283,14 +317,24 @@ export function createGatewayCronTargetResolver(
       if (target.agentId !== agentId || target.sessionKey !== sessionKey) {
         throw new Error("Deferred automation target does not match its scheduled receiver");
       }
-      if (incoming && !target.sessionId && !incoming.createIfMissing) {
+      const creator =
+        !target.sessionId &&
+        job.sessionTarget === "main" &&
+        incoming?.notice.custody?.kind === "manual"
+          ? readSessionEventTargetOperatorAuthority(target)
+          : undefined;
+      const createIfMissing = creator ? true : incoming?.createIfMissing;
+      if (incoming && !target.sessionId && !createIfMissing) {
         throw new Error("Deferred session event origin no longer exists");
       }
       const prepared = await prepareSessionEventTargetForHost(target, {
-        createIfMissing: incoming?.createIfMissing,
+        createIfMissing,
         assertAcceptanceCurrent: incoming?.assertCurrent,
       });
       try {
+        if (creator && incoming) {
+          await createCronNoticeSession(target, prepared, incoming.assertCurrent, creator);
+        }
         prepared.assertCurrent();
         incoming?.assertCurrent();
         // Compaction can change the transcript without replacing the conversation.
@@ -766,39 +810,17 @@ export function createGatewayCronTargetResolver(
         assertSessionEventTargetCurrent(target);
       };
       if (!target.sessionId) {
-        const [{ prepareChatLease }, { chatRef }, { createGatewaySession }] = await Promise.all([
+        const [{ prepareChatLease }, { chatRef }] = await Promise.all([
           import("../config/sessions/session-delivery-generation.js"),
           import("../sessions/chat-ref.js"),
-          import("./session-create-service.js"),
         ]);
         assertNoticeCurrent();
         const lease = await prepareChatLease(chatRef({ agentId, sessionKey, storePath }), {
           env,
           absent: true,
         });
-        let assertCreationCurrent = lease.assertCurrent;
         try {
-          const created = await createGatewaySession({
-            cfg: getRuntimeConfig(),
-            getCurrentConfig: getRuntimeConfig,
-            key: sessionKey,
-            agentId,
-            commandSource: "cron",
-            operatorRoleActor: { kind: "system" },
-            creation: { via: "cron" },
-            commitGuard: () => {
-              assertNoticeCurrent();
-              assertCreationCurrent();
-            },
-            bindSharingCreation: (operation) => {
-              assertCreationCurrent = lease.bindCreation(operation);
-            },
-          });
-          if (!created.ok) {
-            throw new Error(created.error.message);
-          }
-          target.sessionId = created.entry.sessionId;
-          target.lifecycleRevision = created.entry.lifecycleRevision;
+          await createCronNoticeSession(target, lease, assertNoticeCurrent, "system");
         } finally {
           lease.release();
         }

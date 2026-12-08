@@ -355,6 +355,21 @@ describe("gateway server cron", () => {
     await setupCronTestRun();
   });
 
+  test("accepts a deferred event for the first main conversation", async () => {
+    testState.cronEnabled = true;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    const { request } = await startCronClient();
+    await request("cron.add", makeCronJob("First reminder"));
+    expect(
+      await request("wake", { mode: "next-heartbeat", text: "Deploy finished" }),
+    ).toMatchObject({
+      payload: { ok: true },
+    });
+    expect(await request("sessions.resolve", { key: "main" })).toMatchObject({
+      payload: { key: "agent:main:main" },
+    });
+  });
+
   test("saves one job after correcting a rejected schedule in its original plan", async ({
     onTestFinished,
   }) => {
