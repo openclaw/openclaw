@@ -40,31 +40,34 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
+  editedEntry?: GroupHistoryEntry,
 ) {
-  const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
-  if (!entries?.length) {
+  const pending = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
+  const entries = editedEntry ? pending?.filter((entry) => entry !== editedEntry) : pending;
+  if (!entries?.length && !editedEntry) {
     return undefined;
   }
+  const tracked = editedEntry ? [...(entries ?? []), editedEntry] : (entries ?? []);
   if (reserve) {
-    for (const entry of entries) {
+    for (const entry of tracked) {
       inFlightHistory.add(entry);
     }
   }
   let consumed = false;
   return {
-    entries,
+    entries: entries ?? [],
     markConsumed: () => {
       consumed = true;
     },
     [Symbol.dispose]() {
       if (reserve) {
-        for (const entry of entries) {
+        for (const entry of tracked) {
           inFlightHistory.delete(entry);
         }
       }
       const current = histories.get(key);
       if (consumed && current) {
-        const read = new Set(entries);
+        const read = new Set(tracked);
         histories.set(
           key,
           current.filter((entry) => !read.has(entry)),
@@ -72,6 +75,14 @@ export function snapshotGroupHistory(
       }
     },
   };
+}
+
+export function findUnreadGroupHistoryEntry(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  id: string,
+): GroupHistoryEntry | undefined {
+  return histories.get(key)?.find((entry) => entry.id === id && !inFlightHistory.has(entry));
 }
 
 type ContextVisibilityMode = "all" | "allowlist" | "allowlist_quote";

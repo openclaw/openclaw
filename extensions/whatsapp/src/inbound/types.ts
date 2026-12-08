@@ -60,6 +60,8 @@ export type WebInboundCallbackMessage = {
     id?: string;
     timestamp?: number;
     isBatched?: boolean;
+    editTargetId?: string;
+    batch?: Array<{ id?: string; body: string; timestamp?: number }>;
   };
   payload: {
     body: string;

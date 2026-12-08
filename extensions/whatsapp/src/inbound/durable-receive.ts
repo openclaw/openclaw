@@ -29,6 +29,7 @@ type WhatsAppDurableInboundPayload = {
   skipRecentOutboundEcho?: boolean;
   receivedAt: number;
   receiveOrder?: number;
+  editTargetId?: string;
 };
 
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {

@@ -105,6 +105,7 @@ export async function processMessage(params: {
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
   groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
+  editedHistoryEntry?: GroupHistoryEntry;
   groupHistoryLimit?: number;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
@@ -213,6 +214,7 @@ export async function processMessage(params: {
           params.groupHistories,
           params.groupHistoryKey,
           admission.ingress.admission === "dispatch",
+          params.editedHistoryEntry,
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;

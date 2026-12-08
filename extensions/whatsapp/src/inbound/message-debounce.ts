@@ -38,7 +38,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return `${admission.accountId}:${admission.conversation.id}`;
   };
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    options.shouldDebounce?.(msg) ?? true;
+    !msg.event.editTargetId && (options.shouldDebounce?.(msg) ?? true);
 
   const debouncer = createInboundDebouncer<WhatsAppQueuedInboundMessage & { debounceMs: number }>({
     debounceMs: options.resolveDebounceMs(),
@@ -114,7 +114,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                   last.group || combinedMentions
                     ? { ...last.group, mentions: combinedMentions }
                     : undefined,
-                event: { ...last.event, isBatched: true },
+                event: {
+                  ...last.event,
+                  isBatched: true,
+                  batch: orderedEntries.map((entry) => ({
+                    id: entry.event.id,
+                    body: entry.payload.body,
+                    timestamp: entry.event.timestamp,
+                  })),
+                },
               };
             }
             await options.onMessage(attachWhatsAppIngressLifecycle(message, admissionLifecycle));

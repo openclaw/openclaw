@@ -1,5 +1,4 @@
-import type { proto } from "baileys";
-import { extractMessageContent, getContentType, normalizeMessageContent } from "baileys";
+import { extractMessageContent, getContentType, normalizeMessageContent, proto } from "baileys";
 import {
   formatLocationText,
   type ChannelInboundMediaInput,
@@ -423,6 +422,22 @@ export function describeReplyContext(
     media,
     sender,
   };
+}
+
+export function extractWhatsAppGroupEdit(
+  message: proto.IMessage | undefined,
+): { targetId: string; message: proto.IMessage } | undefined {
+  const protocol = unwrapMessage(message)?.protocolMessage;
+  const targetId = protocol?.key?.id;
+  if (
+    protocol?.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||
+    !targetId ||
+    !protocol.editedMessage
+  ) {
+    return undefined;
+  }
+  const edited = normalizeMessageContent(protocol.editedMessage);
+  return edited ? { targetId, message: edited } : undefined;
 }
 
 /**

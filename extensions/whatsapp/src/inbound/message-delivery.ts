@@ -31,6 +31,7 @@ import {
   type WhatsAppIngressLifecycle,
   type WhatsAppReadReceiptTarget,
 } from "./durable-receive.js";
+import { extractWhatsAppGroupEdit } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import {
   createWhatsAppInboundMessageDebouncer,
@@ -42,6 +43,7 @@ import {
   type WhatsAppNormalizedInboundMessage,
 } from "./message-normalization.js";
 import { addWhatsAppOutboundMentionsToContent } from "./outbound-mentions.js";
+import { isJidGroup } from "./runtime-api.js";
 import { normalizeWhatsAppSendResult } from "./send-result.js";
 import type { WhatsAppAttachedSocketSession } from "./socket-session.js";
 import type { WebInboundCallbackMessage } from "./types.js";
@@ -390,6 +392,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       event: {
         id: inbound.id,
         timestamp,
+        ...(context.editTargetId ? { editTargetId: context.editTargetId } : {}),
       },
       payload: {
         body: enriched.body,
@@ -479,12 +482,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (upsert.type !== "notify" && upsert.type !== "append") {
       return;
     }
-    for (const msg of upsert.messages ?? []) {
-      if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
+    for (const rawMsg of upsert.messages ?? []) {
+      if (!rawMsg.message && rawMsg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         // Baileys re-emits the decrypted copy under the same key after a
         // placeholder resend; admitting the stub would complete that key first.
         continue;
       }
+      const groupEdit =
+        rawMsg.key?.remoteJid && isJidGroup(rawMsg.key.remoteJid) && !rawMsg.key.fromMe
+          ? extractWhatsAppGroupEdit(rawMsg.message ?? undefined)
+          : undefined;
+      const msg = groupEdit ? { ...rawMsg, message: groupEdit.message } : rawMsg;
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
@@ -539,6 +547,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
             skipRecentOutboundEcho,
             receivedAt,
             receiveOrder,
+            ...(groupEdit ? { editTargetId: groupEdit.targetId } : {}),
           },
           { receivedAt },
         );

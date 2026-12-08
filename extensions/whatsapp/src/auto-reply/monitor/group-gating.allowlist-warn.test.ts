@@ -1,10 +1,12 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createWhatsAppInboundMessageDebouncer } from "../../inbound/message-debounce.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { createGroupGatingTestHandler } from "./group-gating.test-harness.js";
+import { snapshotGroupHistory } from "./inbound-context.js";
 
 vi.mock("./group-activation.js", () => ({
   resolveGroupActivationFor: vi.fn(async () => "mention"),
@@ -191,6 +193,104 @@ describe("WhatsApp group admission", () => {
             media: [{ ...media, url: media.path }],
           },
         ]);
+      }
+    },
+  );
+
+  it.each([
+    { state: "unread", editBody: "@openclaw help", dispatch: true, bodies: ["@openclaw help"] },
+    { state: "unread", editBody: "still thinking", dispatch: false, bodies: ["still thinking"] },
+    { state: "in-flight", editBody: "@openclaw help", dispatch: false, bodies: ["first unread"] },
+    { state: "consumed", editBody: "@openclaw help", dispatch: false, bodies: [] as string[] },
+    { state: "absent", editBody: "@openclaw help", dispatch: false, bodies: [] as string[] },
+  ])(
+    "group edit of $state original dispatches=$dispatch",
+    async ({ state, editBody, dispatch, bodies }) => {
+      const fixture = createGroupGatingTestHandler({ cfg: openConfig });
+      const original = message("1203630@g.us", "default", "first unread");
+      if (state !== "absent") {
+        await fixture.handler(original);
+      }
+      const reserved =
+        state === "in-flight" || state === "consumed"
+          ? snapshotGroupHistory(fixture.groupHistories, historyKey, true)
+          : undefined;
+      if (state === "consumed") {
+        reserved?.markConsumed();
+        reserved?.[Symbol.dispose]();
+      }
+      const edit = message("1203630@g.us", "default", editBody);
+      edit.event = { id: "edit-1", timestamp: 1700000001, editTargetId: original.event.id };
+      await fixture.handler(edit);
+      expect(fixture.processMock).toHaveBeenCalledTimes(dispatch ? 1 : 0);
+      const entries = fixture.groupHistories.get(historyKey) ?? [];
+      expect(entries.map(({ body }) => body)).toEqual(bodies);
+      expect(entries.map(({ id }) => id)).toEqual(bodies.map(() => original.event.id));
+      if (state === "in-flight") {
+        reserved?.[Symbol.dispose]();
+      }
+      if (dispatch) {
+        const entry = entries[0];
+        if (!entry) {
+          throw new Error("expected the corrected pending row");
+        }
+        const rejected = snapshotGroupHistory(fixture.groupHistories, historyKey, true, entry)!;
+        rejected[Symbol.dispose]();
+        expect(fixture.groupHistories.get(historyKey)?.map(({ body }) => body)).toEqual(bodies);
+        await fixture.handler(edit);
+        expect(fixture.processMock).toHaveBeenCalledTimes(2);
+        const consumed = snapshotGroupHistory(fixture.groupHistories, historyKey, true, entry)!;
+        consumed.markConsumed();
+        consumed[Symbol.dispose]();
+        expect(fixture.groupHistories.get(historyKey) ?? []).toEqual([]);
+        await fixture.handler(edit);
+        expect(fixture.processMock).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+
+  it.each([
+    { editBody: "meet at one @openclaw", dispatch: true },
+    { editBody: "meet at one", dispatch: false },
+  ])(
+    "edit of a batched member keeps its unread neighbor (dispatch=$dispatch)",
+    async ({ editBody, dispatch }) => {
+      const fixture = createGroupGatingTestHandler({ cfg: openConfig });
+      const onError = vi.fn();
+      const debouncer = createWhatsAppInboundMessageDebouncer({
+        resolveDebounceMs: () => 60_000,
+        onMessage: fixture.handler,
+        markRead: async () => {},
+        onPendingWorkChanged: () => {},
+        onError,
+      });
+      const first = message("1203630@g.us", "default", "budget is $500");
+      first.event = { id: "batch-m1", timestamp: 1700000000 };
+      const second = message("1203630@g.us", "default", "meet at noon");
+      second.event = { id: "batch-m2", timestamp: 1700000001 };
+      await debouncer.enqueue(first);
+      await debouncer.enqueue(second);
+      await debouncer.drain();
+      expect(onError).not.toHaveBeenCalled();
+      expect(fixture.processMock).not.toHaveBeenCalled();
+      const edit = message("1203630@g.us", "default", editBody);
+      edit.event = { id: "edit-1", timestamp: 1700000002, editTargetId: "batch-m2" };
+      await fixture.handler(edit);
+      expect(fixture.processMock).toHaveBeenCalledTimes(dispatch ? 1 : 0);
+      const entries = fixture.groupHistories.get(historyKey) ?? [];
+      expect(entries.map(({ id, body }) => ({ id, body }))).toEqual([
+        { id: "batch-m1", body: "budget is $500" },
+        { id: "batch-m2", body: editBody },
+      ]);
+      if (dispatch) {
+        const snapshot = snapshotGroupHistory(
+          fixture.groupHistories,
+          historyKey,
+          true,
+          entries[1]!,
+        )!;
+        expect(snapshot.entries.map(({ body }) => body)).toEqual(["budget is $500"]);
+        snapshot[Symbol.dispose]();
       }
     },
   );

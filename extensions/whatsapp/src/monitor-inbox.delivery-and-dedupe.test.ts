@@ -1,4 +1,4 @@
-import { WAMessageStubType } from "baileys";
+import { proto, WAMessageStubType } from "baileys";
 import { observeChannelIngressQueueWrite } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
@@ -799,6 +799,173 @@ describe("web monitor inbox delivery and dedupe", () => {
       }
     }),
   );
+
+  it.each([
+    { label: "group", remoteJid: "120363000000000002@g.us", fromMe: false, delivered: true },
+    { label: "DM", remoteJid: "999@s.whatsapp.net", fromMe: false, delivered: false },
+    { label: "own group", remoteJid: "120363000000000002@g.us", fromMe: true, delivered: false },
+  ])(
+    "MESSAGE_EDIT unwrap admits only peer group edits ($label)",
+    async ({ remoteJid, fromMe, delivered }) => {
+      const onMessage = vi.fn(async () => undefined);
+      const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+      const editUpsert = {
+        type: "notify",
+        messages: [
+          {
+            key: { id: "edit-event-1", remoteJid, fromMe, participant: "555@s.whatsapp.net" },
+            message: {
+              protocolMessage: {
+                key: { id: "orig-1", remoteJid },
+                type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+                editedMessage: { conversation: "hey @openclaw please help" },
+              },
+            },
+            messageTimestamp: 1_700_000_000,
+          },
+        ],
+      };
+      try {
+        sock.ev.emit("messages.upsert", editUpsert);
+        if (!delivered) {
+          await waitForInboundWorkDrained();
+          expect(onMessage).not.toHaveBeenCalled();
+          return;
+        }
+        await waitForMessageCalls(onMessage, 1);
+        const admitted = inboundMessage(onMessage);
+        expect(admitted.payload.body).toBe("hey @openclaw please help");
+        expect(admitted.event.id).toBe("edit-event-1");
+        expect(admitted.event.editTargetId).toBe("orig-1");
+        sock.ev.emit("messages.upsert", editUpsert);
+        await settleInboundWork();
+        expect(onMessage).toHaveBeenCalledTimes(1);
+      } finally {
+        await listener.close();
+      }
+    },
+  );
+
+  it("delivery coordinator keeps a pending batch intact when an edit arrives", async () => {
+    const onMessage = vi.fn(async () => undefined);
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage, {
+      debounceMs: 60_000,
+    });
+    const groupJid = "120363000000000002@g.us";
+    try {
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "batch-new-1",
+          remoteJid: groupJid,
+          text: "plain group note",
+          timestamp: 1_700_000_000,
+          participant: "555@s.whatsapp.net",
+        }),
+      );
+      await settleInboundWork();
+      expect(onMessage).not.toHaveBeenCalled();
+
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            key: {
+              id: "batch-edit-1",
+              remoteJid: groupJid,
+              fromMe: false,
+              participant: "555@s.whatsapp.net",
+            },
+            message: {
+              protocolMessage: {
+                key: { id: "batch-new-1", remoteJid: groupJid },
+                type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+                editedMessage: { conversation: "hey @openclaw please help" },
+              },
+            },
+            messageTimestamp: 1_700_000_001,
+          },
+        ],
+      });
+      await waitForMessageCalls(onMessage, 2);
+      const batched = inboundMessage(onMessage, 0);
+      expect(batched.payload.body).toBe("plain group note");
+      expect(batched.event.id).toBe("batch-new-1");
+      expect(batched.event.editTargetId).toBeUndefined();
+      const edit = inboundMessage(onMessage, 1);
+      expect(edit.payload.body).toBe("hey @openclaw please help");
+      expect(edit.event.editTargetId).toBe("batch-new-1");
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("delivery coordinator keeps a pending batch intact when an edit targets an already-delivered message", async () => {
+    const onMessage = vi.fn(async () => undefined);
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage, {
+      debounceMs: 60_000,
+    });
+    const groupJid = "120363000000000002@g.us";
+    try {
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "seen-1",
+          remoteJid: groupJid,
+          text: "@openclaw already answered",
+          timestamp: 1_700_000_000,
+          participant: "555@s.whatsapp.net",
+        }),
+      );
+      await settleInboundWork();
+      expect(onMessage).not.toHaveBeenCalled();
+
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "batch-new-2",
+          remoteJid: groupJid,
+          text: "@openclaw fresh request",
+          timestamp: 1_700_000_001,
+          participant: "666@s.whatsapp.net",
+        }),
+      );
+      await waitForMessageCalls(onMessage, 1);
+      expect(inboundMessage(onMessage, 0).event.id).toBe("seen-1");
+
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            key: {
+              id: "batch-edit-2",
+              remoteJid: groupJid,
+              fromMe: false,
+              participant: "555@s.whatsapp.net",
+            },
+            message: {
+              protocolMessage: {
+                key: { id: "seen-1", remoteJid: groupJid },
+                type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+                editedMessage: { conversation: "@openclaw revised old message" },
+              },
+            },
+            messageTimestamp: 1_700_000_002,
+          },
+        ],
+      });
+      await waitForMessageCalls(onMessage, 3);
+      const batched = inboundMessage(onMessage, 1);
+      expect(batched.payload.body).toBe("@openclaw fresh request");
+      expect(batched.event.id).toBe("batch-new-2");
+      expect(batched.event.editTargetId).toBeUndefined();
+      const edit = inboundMessage(onMessage, 2);
+      expect(edit.payload.body).toBe("@openclaw revised old message");
+      expect(edit.event.editTargetId).toBe("seen-1");
+    } finally {
+      await listener.close();
+    }
+  });
 
   it("delivery coordinator admits same-lane follow-up without settling the first deferred claim", async () => {
     let adoptFirst: (() => void | Promise<void>) | undefined;

@@ -51,7 +51,11 @@ import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-pr
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
-import { snapshotGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
+import {
+  findUnreadGroupHistoryEntry,
+  snapshotGroupHistory,
+  type GroupHistoryEntry,
+} from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -131,6 +135,7 @@ export function createWebOnMessageHandler(params: {
     groupHistoryKey: string,
     opts?: {
       groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
+      editedHistoryEntry?: GroupHistoryEntry;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -207,6 +212,7 @@ export function createWebOnMessageHandler(params: {
     let ackReaction: AckReactionHandle | null = null;
     let statusReactionController: StatusReactionController | null = null;
     let recordAcceptedConfiguredGroupRoute: (() => void) | null = null;
+    let admittedEditEntry: GroupHistoryEntry | undefined;
     const clearPreDispatchReaction = async () => {
       try {
         if (statusReactionController) {
@@ -305,8 +311,16 @@ export function createWebOnMessageHandler(params: {
       // message first; configured ACP routes also wait for backend readiness.
       recordAcceptedConfiguredGroupRoute = recordGroupRoute;
 
-      function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
+      function skipGroupMessageAndStoreHistory(
+        verboseMessage: string,
+        body?: string,
+        editedEntry?: GroupHistoryEntry,
+      ) {
         logVerbose(verboseMessage);
+        if (editedEntry) {
+          editedEntry.body = body ?? msg.payload.body;
+          return { shouldProcess: false } as const;
+        }
         const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
@@ -315,31 +329,42 @@ export function createWebOnMessageHandler(params: {
               senderIdentity.e164 ??
               getPrimaryIdentityId(senderIdentity) ??
               "Unknown");
-        createChannelHistoryWindow({ historyMap: params.groupHistories }).record({
-          historyKey: groupHistoryKey,
-          limit: params.groupHistoryLimit,
-          entry: {
-            sender,
-            body: body ?? msg.payload.body,
-            timestamp: msg.event.timestamp,
-            id: msg.event.id,
-            senderJid: senderIdentity.jid ?? msg.platform.senderJid,
-            ...(senderIdentity.lid && senderIdentity.e164
-              ? { senderE164: senderIdentity.e164 }
-              : {}),
-            ...(msg.payload.media
-              ? {
-                  media: [
-                    {
-                      path: msg.payload.media.path,
-                      url: msg.payload.media.url ?? msg.payload.media.path,
-                      contentType: msg.payload.media.type,
-                      kind: msg.payload.media.kind ?? undefined,
-                    },
-                  ],
-                }
-              : {}),
-          },
+        const members = msg.event.batch?.length
+          ? msg.event.batch
+          : [{ id: msg.event.id, body: msg.payload.body, timestamp: msg.event.timestamp }];
+        const historyWindow = createChannelHistoryWindow({ historyMap: params.groupHistories });
+        members.forEach((member, index) => {
+          const isLast = index === members.length - 1;
+          const memberBody = isLast ? (body ?? member.body) : member.body;
+          if (!isLast && !memberBody) {
+            return;
+          }
+          historyWindow.record({
+            historyKey: groupHistoryKey,
+            limit: params.groupHistoryLimit,
+            entry: {
+              sender,
+              body: memberBody,
+              timestamp: member.timestamp ?? msg.event.timestamp,
+              id: member.id,
+              senderJid: senderIdentity.jid ?? msg.platform.senderJid,
+              ...(senderIdentity.lid && senderIdentity.e164
+                ? { senderE164: senderIdentity.e164 }
+                : {}),
+              ...(isLast && msg.payload.media
+                ? {
+                    media: [
+                      {
+                        path: msg.payload.media.path,
+                        url: msg.payload.media.url ?? msg.payload.media.path,
+                        contentType: msg.payload.media.type,
+                        kind: msg.payload.media.kind ?? undefined,
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          });
         });
         return { shouldProcess: false } as const;
       }
@@ -373,6 +398,17 @@ export function createWebOnMessageHandler(params: {
           sender.e164 ?? undefined,
           sender.name ?? undefined,
         );
+
+        const editTargetId = msg.event.editTargetId;
+        const editedHistoryEntry = editTargetId
+          ? findUnreadGroupHistoryEntry(params.groupHistories, groupHistoryKey, editTargetId)
+          : undefined;
+        if (editTargetId && !editedHistoryEntry) {
+          logVerbose(
+            `Ignoring WhatsApp group edit for already-seen message ${editTargetId} in ${conversationId}`,
+          );
+          return { shouldProcess: false };
+        }
 
         const ownerMentionConfig = {
           ...baseMentionConfig,
@@ -421,6 +457,8 @@ export function createWebOnMessageHandler(params: {
         if (activationCommand.hasCommand && !owner) {
           return skipGroupMessageAndStoreHistory(
             `Ignoring /activation from non-owner in group ${conversationId}`,
+            undefined,
+            editedHistoryEntry,
           );
         }
 
@@ -480,9 +518,14 @@ export function createWebOnMessageHandler(params: {
           return skipGroupMessageAndStoreHistory(
             `Group message stored for context (no mention detected) in ${conversationId}`,
             pendingHistoryBody,
+            editedHistoryEntry,
           );
         }
 
+        if (editedHistoryEntry) {
+          editedHistoryEntry.body = msg.payload.body;
+          admittedEditEntry = editedHistoryEntry;
+        }
         return { shouldProcess: true };
       };
       let gating = await applyGroupGating(
@@ -549,6 +592,7 @@ export function createWebOnMessageHandler(params: {
             params.groupHistories,
             groupHistoryKey,
             admission.ingress.admission === "dispatch",
+            admittedEditEntry,
           )
         : undefined;
 
@@ -593,6 +637,7 @@ export function createWebOnMessageHandler(params: {
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
             groupHistory: turn.round === 1 ? (snapshot ?? null) : null,
+            ...(admittedEditEntry ? { editedHistoryEntry: admittedEditEntry } : {}),
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -608,6 +653,7 @@ export function createWebOnMessageHandler(params: {
     recordAcceptedConfiguredGroupRoute?.();
 
     await processForRoute(cfg, msg, route, groupHistoryKey, {
+      ...(admittedEditEntry ? { editedHistoryEntry: admittedEditEntry } : {}),
       ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
       ...(ackAlreadySent ? { ackAlreadySent: true } : {}),
       ...(ackReaction ? { ackReaction } : {}),
