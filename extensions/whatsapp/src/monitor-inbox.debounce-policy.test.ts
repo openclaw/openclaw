@@ -13,6 +13,7 @@ import {
   installWebMonitorInboxUnitTestHooks,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
@@ -83,7 +84,7 @@ it("uses the latest text and native mention for edits to buffered group messages
         edit("keep-edit", "403", "keep", tagged("corrected @123")),
       ],
     });
-    await settleInboundWork();
+    await waitForInboundWorkDrained();
   } finally {
     await listener.close();
     await Promise.allSettled(backgroundTasks);
