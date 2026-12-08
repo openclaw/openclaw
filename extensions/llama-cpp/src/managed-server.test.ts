@@ -58,9 +58,10 @@ async function createReloadServer(
   port = 0,
   onReload?: (response: http.ServerResponse) => void,
 ) {
-  const state = { reloads: 0, status: 200 };
+  const state = { reloads: 0, unloads: 0, status: 200 };
   const server = http.createServer((req, res) => {
     state.reloads += Number(req.url === "/models?reload=1");
+    state.unloads += Number(req.url === "/models/unload");
     res.statusCode = state.status;
     if (req.url === "/models?reload=1" && onReload) {
       onReload(res);
@@ -87,13 +88,14 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = (port: number, reconcileBaseUrl?: string) =>
+const prepareEmbedding = (port: number, reconcileBaseUrl?: string, embeddingSha256?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: "/models/embedding.gguf",
     port,
     reconcileBaseUrl,
+    embeddingSha256,
   });
 
 function chatModel(id: string, modelPath: string, contextSize: number, maxTokens: number) {
@@ -363,6 +365,20 @@ it("retains a failed reload revision for the next reconciliation", async () => {
   state.status = 200;
   await reconcileManagedLlamaServer({ baseUrl });
   expect(state.reloads).toBe(2);
+});
+
+it("unloads replaced embedding weights once and rejects a retired selection", async () => {
+  await createPresetFixture("embedding-refill");
+  const origin = await createReloadServer();
+  const prepare = async (digest: string) =>
+    (await prepareEmbedding(origin.port, origin.baseUrl, digest)).embeddingWeightsChanged;
+  const old = await prepare("A");
+  await reconcileManagedLlamaServer(origin, old);
+  const next = await prepare("B");
+  await expect(reconcileManagedLlamaServer(origin, old)).rejects.toThrow();
+  await reconcileManagedLlamaServer(origin, next);
+  await reconcileManagedLlamaServer(origin, await prepare("B"));
+  expect(origin.state.unloads).toBe(2);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {

@@ -262,7 +262,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return [];
       }
       const recoveringEmbeddingProvider = this.embeddingBootstrapFailure !== undefined;
-      if (recoveringEmbeddingProvider || (fuseRecallMetadata && !this.providerInitialized)) {
+      if (
+        recoveringEmbeddingProvider ||
+        this.provider?.weightsChanged?.aborted ||
+        (fuseRecallMetadata && !this.providerInitialized)
+      ) {
         await releaseReadGeneration();
       }
       const embeddingBootstrapKeywordOnly = await this.ensureEmbeddingProviderForSearch(

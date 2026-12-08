@@ -408,7 +408,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.embeddingBootstrapFailure !== undefined &&
         !this.provider &&
         this.getCachedEmbeddingAvailability() === null;
-      if (!bootstrapRetryDue) {
+      if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
         return;
       }
