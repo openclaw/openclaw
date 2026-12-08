@@ -51,18 +51,23 @@ function pdf() {
 }
 
 it.each([
-  ["control", 5, 100, true],
-  ["configured cap", 7, 100, true],
-  ["default cap", 7, undefined, true],
-  ["account cap exceeded", 7, 6, false],
-] as const)("retains the caption and PDF (%s)", async (_name, gifMb, mediaMaxMb, attachGif) => {
+  ["control", 5, 100, true, 20],
+  ["configured cap", 7, 100, true, undefined],
+  ["default cap", 7, undefined, true, undefined],
+  ["account cap exceeded", 7, 6, false, 20],
+  ["interaction cap exceeded", 21, undefined, false, 20],
+] as const)("retains the caption and PDF (%s)", async (_, gifMb, mediaMaxMb, attachGif, capMb) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "discord-slash-media-"));
   const loopback = await createDiscordLoopbackRest();
   const client = new Client({ clientId: "app1", token: "fixture-token" }, { commands: [] });
   client.rest = loopback.rest;
   const interaction = createInteraction(
     client,
-    createInternalInteractionPayload({ id: "slash", token: "fixture" }),
+    createInternalInteractionPayload({
+      id: "slash",
+      token: "fixture",
+      attachment_size_limit: capMb === undefined ? undefined : capMb * 1024 * 1024,
+    }),
   );
   const gifFile = path.join(dir, "animation.gif");
   const pdfFile = path.join(dir, "report.pdf");
