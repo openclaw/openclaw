@@ -133,6 +133,22 @@ function fixture(
   };
 }
 
+it.each([true, false])("moves jump focus to the final transcript row (live: %s)", (isLatest) => {
+  const f = fixture({ isLatest });
+  const jump = f.document.querySelector<HTMLButtonElement>("[data-public-latest]")!;
+  const last = f.document.querySelector(".transcript")!.lastElementChild!;
+  jump.hidden = false;
+  jump.focus();
+  expect(f.document.activeElement).toBe(jump);
+
+  jump.click();
+
+  expect(jump.hidden).toBe(true);
+  expect(f.document.activeElement).toBe(last);
+  expect(last.getAttribute("tabindex")).toBe("-1");
+  expect(f.window.scrollTo).toHaveBeenCalledOnce();
+});
+
 it("keeps unchanged widget frames, their state, and measured height on the first refresh", async () => {
   const f = fixture({
     messages: [
