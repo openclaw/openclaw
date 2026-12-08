@@ -272,6 +272,13 @@ suite.define(() => {
             expect(Math.abs(panel.left - geometry.contentInnerLeft)).toBeLessThanOrEqual(1);
             expect(Math.abs(panel.right - geometry.contentInnerRight)).toBeLessThanOrEqual(1);
           }
+          await page.getByRole("button", { name: `Expand ${second.title}`, exact: true }).click();
+          const expandedTitle = page.locator(".portals-preview__title");
+          await expandedTitle.waitFor();
+          expect(await expandedTitle.textContent()).toBe(second.title);
+          expect(await expandedTitle.evaluate(endingFitsOnOneLine)).toBe(true);
+          await page.keyboard.press("Escape");
+          await page.locator(".portals-rail").waitFor();
           await page.addInitScript(
             (key) => localStorage.setItem(key, JSON.stringify({ textScale: 140 })),
             controlUiBundledSettingsStorageKey(suite.server.baseUrl),

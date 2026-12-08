@@ -82,6 +82,7 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
 }
 
 .portals-rail__title,
+.portals-preview__title,
 .portals-page--embedded[data-mobile] .portals-embedded__name {
   min-width: 0;
   overflow: hidden;
@@ -188,15 +189,11 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
 }
 
 .portals-preview__title {
-  min-width: 0;
   max-width: 45%;
   flex: 0 1 auto;
-  overflow: hidden;
   color: var(--text-strong);
   font-size: var(--control-ui-text-md);
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .portals-preview__pin--pinned {
