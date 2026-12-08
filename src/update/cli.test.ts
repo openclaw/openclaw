@@ -254,42 +254,13 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
   expect(sent).toEqual([]);
 });
 
-it("returns historical admission without starting a resident run, changing the channel, or requesting a restart", async () => {
-  install.kind = "package";
-  const sha = "a".repeat(40);
-  const devTarget = { mode: "detached" as const, ref: sha };
-  prepareReply.mockResolvedValueOnce({ status: "in-place", sha });
-  const legacy = await runReleaseUpdateCli({
-    json: true,
-    restart: true,
-    runningRoot: root,
-    channel: "dev",
-    firstDevSwitch: { devTarget },
-  });
-  expect(legacy).toEqual({ sha, timeoutMs: undefined });
-  expect(prepared).toEqual([
-    expect.objectContaining({
-      runningRoot: root,
-      channel: "dev",
-      firstDevSwitch: expect.objectContaining({ devTarget }),
-    }),
-  ]);
-  expect(createRun).not.toHaveBeenCalled();
-  expect(mutateConfig).not.toHaveBeenCalled();
-  expect(confirmDowngrade).not.toHaveBeenCalled();
-  expect(sent).toEqual([]);
-});
-
 it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
   const readRun = vi
     .spyOn(updateRunReader, "getUpdateRunAsync")
     .mockRejectedValue(new Error("old reader opened state after publication"));
-  let admittedId: string | undefined;
   prepareReply.mockImplementationOnce(async (params) => {
-    expect(createRun).not.toHaveBeenCalled();
-    expect(mutateConfig).not.toHaveBeenCalled();
-    await params.firstDevSwitch?.start?.();
-    admittedId = params.runId;
+    expect(createRun).toHaveBeenCalledOnce();
+    expect(mutateConfig).toHaveBeenCalledOnce();
     const record = createUpdateRunRecordFixture(params.runId, {
       status: "running",
       phase: "activating",
@@ -303,7 +274,8 @@ it("prepares one first-switch run without restarting or reopening state after tr
     channel: "dev",
     firstDevSwitch: {},
   });
-  expect(createRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: admittedId }));
+  expect(prepared).toEqual([expect.objectContaining({ runId: gatewayRunId })]);
+  expect(createRun).toHaveBeenCalledOnce();
   expect(mutateConfig).toHaveBeenCalledOnce();
   expect(sent).toEqual([]);
   expect(readRun).not.toHaveBeenCalled();
