@@ -464,7 +464,21 @@ final class NodeAppModel {
     var connectedGatewayID: String?
     /// Whether the app may reconnect on its own. Written by user connect/disconnect, fixtures,
     /// and target review or ingress retirement; pauses live in the session phases.
-    private var reconnectAllowed: Bool = true
+    private enum GatewayReconnectDisposition {
+        case allowed
+        case suspended
+        case explicitlyDisconnected
+    }
+
+    private var reconnectDisposition: GatewayReconnectDisposition = .allowed
+
+    private var reconnectAllowed: Bool {
+        self.reconnectDisposition == .allowed
+    }
+
+    var shouldRescheduleBackgroundWakeRefresh: Bool {
+        self.reconnectDisposition != .explicitlyDisconnected
+    }
 
     /// Rate limits and rejected credentials are per device, so either session's pause stops both
     /// reconnect loops and every automatic reconnect.
@@ -3694,6 +3708,9 @@ extension NodeAppModel {
     }
 
     func beginGatewayConnectAttempt() -> UInt64 {
+        if self.reconnectDisposition == .explicitlyDisconnected {
+            self.reconnectDisposition = .suspended
+        }
         self.gatewayConnectGeneration &+= 1
         return self.gatewayConnectGeneration
     }
@@ -3838,10 +3855,10 @@ extension NodeAppModel {
         self.isAppleReviewDemoModeEnabled = false
         self.isScreenshotFixtureModeEnabled = false
         if disablePersistedAutoConnect {
-            self.disableGatewayAutoReconnect()
+            self.disableGatewayAutoReconnect(explicitDisconnect: true)
         } else if self.activeGatewayConnectConfig != nil {
             // Suspend only a live route. With nothing to suspend, resume would have nothing to undo.
-            self.reconnectAllowed = false
+            self.reconnectDisposition = .suspended
         }
         self.lastGatewayProblem = nil
         self.gatewayPreconnectProblem = nil
@@ -3865,10 +3882,14 @@ extension NodeAppModel {
         ShareGatewayRelaySettings.clearConfig()
     }
 
-    private func disableGatewayAutoReconnect() {
+    private func disableGatewayAutoReconnect(explicitDisconnect: Bool = false) {
         // Runtime teardown and persisted startup routing must move together. Otherwise a relaunch
         // during target review silently reconnects the gateway the user just left.
-        self.reconnectAllowed = false
+        if explicitDisconnect {
+            self.reconnectDisposition = .explicitlyDisconnected
+        } else if self.reconnectAllowed {
+            self.reconnectDisposition = .suspended
+        }
         UserDefaults.standard.set(false, forKey: "gateway.autoconnect")
     }
 }
@@ -3898,7 +3919,7 @@ extension NodeAppModel {
         self.chatSessionRoutingRestoreTask?.cancel()
         self.isAppleReviewDemoModeEnabled = false
         self.isScreenshotFixtureModeEnabled = false
-        self.reconnectAllowed = true
+        self.reconnectDisposition = .allowed
         // A new connect leaves any pause. A retained error is presentation history, not live control.
         self.connection = connection
         if !preservingGatewayProblem {
@@ -5287,7 +5308,7 @@ extension NodeAppModel {
         self.invalidateGatewayConnectAttempts()
         self.isAppleReviewDemoModeEnabled = !screenshot
         self.isScreenshotFixtureModeEnabled = screenshot
-        self.reconnectAllowed = false
+        self.reconnectDisposition = .suspended
         self.lastGatewayProblem = nil
         self.nodeGatewayTask?.cancel()
         self.nodeGatewayTask = nil
