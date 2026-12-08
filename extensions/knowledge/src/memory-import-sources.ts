@@ -218,6 +218,22 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
+/** Resolve a listed row using the fingerprint held by this Scribe run. Workspace references already carry their hash. */
+export async function resolveMemoryImportReference<T extends { path: string }>(
+  reference: T | string,
+  observe: unknown,
+) {
+  if (typeof reference !== "string") {
+    return reference;
+  }
+  const sha256: unknown =
+    typeof observe === "function" ? await observe({ hashForListedRow: reference }) : undefined;
+  if (typeof sha256 !== "string") {
+    throw new Error("List this agent’s saved memories before saving the row.");
+  }
+  return { path: reference, sha256 };
+}
+
 export async function verifyMemoryImportSource(
   tool: OpenClawPluginToolContext,
   file: { path: string; sha256?: string },

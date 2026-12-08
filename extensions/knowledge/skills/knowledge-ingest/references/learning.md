@@ -126,8 +126,10 @@ completed path with the same hash is already covered. Leave all originals intact
    the importer date the claim from the row’s creation time.
    Never open the database with file or shell tools.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, and
-   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
+   `operation: "complete"` and `result: {excerpt, items}`. For a workspace
+   file, pass `file: {path, sha256}`. For a saved database row, pass its
+   returned `lancedb:<uuid>` string as `file` for both save and complete.
+   The Scribe tracks the version it showed you. Quote a verbatim passage from **that source** as
    the excerpt. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,

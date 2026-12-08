@@ -357,18 +357,25 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
+function importCheckpoints(f: Awaited<ReturnType<typeof memoryFixture>>) {
+  const checkpoints = new Map<string, string>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: checkpoints.set.bind(checkpoints),
+    }),
+  });
+  return checkpoints;
+}
+
 it("keeps workspace checkpoints usable while LanceDB is pending or unavailable", async ({
   signal,
 }) => {
   const f = await memoryFixture(tempDirs);
   const digest = "a".repeat(64);
-  const legacyKey = JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]);
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: key === legacyKey ? digest : undefined })),
-    }),
-  });
+  importCheckpoints(f).set(JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]), digest);
   const started = Promise.withResolvers<void>(),
     release = Promise.withResolvers<never>();
   const stop = () => release.reject(new Error("LanceDB unavailable"));
@@ -413,15 +420,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await mkdir(path.join(workspace, "memory"));
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = new Map<string, string>();
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-      register: checkpoints.set.bind(checkpoints),
-    }),
-  });
+  const checkpoints = importCheckpoints(f);
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
@@ -474,19 +473,46 @@ it("keeps a saved decision’s original date and category alongside its explicit
   const f = await memoryFixture(tempDirs);
   const text = "The committee chose Orchard on March 2.";
   const row = { id: randomUUID(), text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
-  Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
+  const rowRef = `lancedb:${row.id}`;
+  const checkpoints = importCheckpoints(f);
+  let listedHash: string | undefined;
   f.tool.tool.toolBindings = {
     knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
     knowledge_memory_import_lancedb: () => ({ entries: [row] }),
-  };
-  await f.service.memory_import_progress(
-    {
-      operation: "save",
-      file: { path: `lancedb:${row.id}` },
-      result: { excerpt: text, items: [{ kind: "fact", text, occurred_at: "2022-03-02" }] },
+    knowledge_memory_import_progress: (event: {
+      hashForListedRow?: string;
+      files?: { sha256?: string }[];
+    }) => {
+      if (event.hashForListedRow === rowRef) {
+        return listedHash;
+      }
+      if (event.files) {
+        listedHash = event.files[0]?.sha256;
+      }
+      return undefined;
     },
-    f.tool,
+  };
+  const complete = {
+    operation: "complete" as const,
+    file: rowRef,
+    result: { excerpt: text, items: [{ kind: "fact" as const, text, occurred_at: "2022-03-02" }] },
+  };
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /List this agent/,
   );
+  const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
+  expect(page.files?.[0]).not.toHaveProperty("sha256");
+  row.category = "other";
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /source has changed/,
+  );
+  expect(checkpoints.size).toBe(0);
+  row.category = "decision";
+  await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
+    completed: [rowRef],
+    saved: 1,
+  });
+  expect([...checkpoints.values()]).toEqual([listedHash]);
   const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
   const { record } = await f.service.record_detail(
     { id: hits[0]!.record.id, metadataView: "full" },

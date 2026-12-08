@@ -28,6 +28,7 @@ import {
   listDailyMemoryPaths,
   listLanceDbImportSources,
   resolveMemoryImportFile,
+  resolveMemoryImportReference,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
 } from "./memory-import-sources.js";
@@ -376,9 +377,11 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const finishing =
-          input.operation === "complete" || input.operation === "save" ? input : undefined;
-        const decision = finishing?.result;
+        const reference = "file" in input ? input.file : undefined;
+        const sourcePath = typeof reference === "string" ? reference : reference?.path;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        let completedFile: { path: string; sha256: string } | undefined;
+        const decision = "result" in input ? input.result : undefined;
         const learning = decision && "items" in decision ? decision : undefined;
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
@@ -390,8 +393,8 @@ export function createKnowledgeService(
           selection,
           check
             ? (requestedFiles ?? []).map((file) => file.path)
-            : finishing
-              ? [finishing.file.path]
+            : sourcePath
+              ? [sourcePath]
               : ["lancedb:"],
         );
         const result = await withStore(
@@ -411,22 +414,22 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
+            completedFile =
+              input.operation === "complete"
+                ? await resolveMemoryImportReference(input.file, observe)
+                : undefined;
+            const file =
+              input.operation === "save"
+                ? await resolveMemoryImportReference(input.file, observe)
+                : completedFile;
             let row: Required<CheckedMemorySource> | undefined;
-            if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
+            if (file && decision) {
+              if (!hasMemorySourceSelection(selection) || (learning && file.path === "DREAMS.md")) {
                 throw new Error(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              row = await verifyMemoryImportSource(
-                tool,
-                finishing.file,
-                learning?.excerpt,
-                context.signal,
-              );
+              row = await verifyMemoryImportSource(tool, file, learning?.excerpt, context.signal);
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
@@ -435,8 +438,8 @@ export function createKnowledgeService(
               );
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-              if (finishing) {
-                const { path, sha256 } = finishing.file;
+              if (file) {
+                const { path, sha256 } = file;
                 const sourceKey = key(path);
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
@@ -454,7 +457,7 @@ export function createKnowledgeService(
                 let counts;
                 if (learning) {
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, row?.sha256 ?? sha256, learning]),
+                    canonical(["memory-import", sourceKey, sha256, learning]),
                   );
                   let { items } = learning;
                   let attribution = path;
@@ -485,10 +488,10 @@ export function createKnowledgeService(
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
-                if (finishing.operation === "save") {
+                if (!completedFile) {
                   return { completed: [], ...counts };
                 }
-                await progress.register(sourceKey, finishing.file.sha256);
+                await progress.register(sourceKey, completedFile.sha256);
                 return {
                   completed: [path],
                   ...counts,
@@ -526,21 +529,23 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        let nextAction: unknown;
         if (typeof observe === "function") {
-          const nextAction: unknown = await observe(
+          nextAction = await observe(
             input.operation === "lancedb"
               ? { ...result, lanceDbPageCursor: input.cursor ?? null }
               : result,
-            input.operation === "complete" ? input.file : undefined,
+            completedFile,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );
-          if (typeof nextAction === "string") {
-            return { ...result, nextAction };
+        }
+        if (input.operation === "lancedb" && "files" in result) {
+          for (const file of result.files ?? []) {
+            delete file.sha256;
           }
         }
-        return result;
+        return typeof nextAction === "string" ? { ...result, nextAction } : result;
       },
       relink: (input, context) =>
         input.dryRun

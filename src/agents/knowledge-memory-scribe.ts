@@ -47,11 +47,14 @@ export class MemoryScribeWork {
   }
 
   observe = async (
-    progress: ImportProgress,
+    progress: ImportProgress | { hashForListedRow: string },
     completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
+    if ("hashForListedRow" in progress) {
+      return this.files.get(progress.hashForListedRow)?.sha256;
+    }
     const pageCursor = progress.lanceDbPageCursor;
     if (
       pageCursor === null ||
@@ -125,10 +128,11 @@ export class MemoryScribeWork {
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      const read = path.startsWith("lancedb:")
+      const isRow = path.startsWith("lancedb:");
+      const read = isRow
         ? `Use the saved text returned for ${JSON.stringify(path)}.`
         : `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      const fileArg = JSON.stringify(isRow ? path : { path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
       }

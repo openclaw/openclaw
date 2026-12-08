@@ -5,7 +5,8 @@ const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
 });
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
-const source = Type.Union([MemoryImportPath, Type.String({ pattern: `^lancedb:${uuid}$` })]);
+const rowPath = Type.String({ pattern: `^lancedb:${uuid}$` });
+const source = Type.Union([MemoryImportPath, rowPath]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String({ pattern: `^${uuid}$` });
@@ -59,7 +60,7 @@ const lanceDb = Type.Object(
 const complete = Type.Object(
   {
     operation: Type.Literal("complete"),
-    file: Type.Object({ path: source, sha256: hash }, { additionalProperties: false }),
+    file: Type.Union([Type.Required(file), rowPath]),
     result: Type.Optional(Type.Union([learning, reviewed])),
   },
   { additionalProperties: false },
@@ -67,10 +68,7 @@ const complete = Type.Object(
 const save = Type.Object(
   {
     operation: Type.Literal("save"),
-    file: Type.Object(
-      { path: source, sha256: Type.Optional(hash) },
-      { additionalProperties: false },
-    ),
+    file: Type.Union([file, rowPath]),
     result: learning,
   },
   { additionalProperties: false },

@@ -48,6 +48,8 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
     nextCursor: "one",
     lanceDbPageCursor: null,
   });
+  expect(await work.observe({ hashForListedRow: row.path })).toBe(row.sha256);
+  expect(await work.observe({ hashForListedRow: "lancedb:unlisted" })).toBeUndefined();
   await work.observe({ files: [], completed: [], lanceDbPageCursor: "wrong" });
   expect(work.report()).toMatch(/needs attention.*More LanceDB memories/);
   await work.observe({ files: [], completed: [], lanceDbPageCursor: "one" });
