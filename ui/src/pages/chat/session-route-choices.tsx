@@ -38,6 +38,11 @@ export function SessionRouteChoices(props: {
             <a
               href={candidate.href}
               title={props.focusDocument ? candidate.displayName : undefined}
+              aria-label={
+                "catalogLabel" in candidate
+                  ? `${candidate.displayName} · ${candidate.catalogLabel} · ${candidate.idPrefix}`
+                  : undefined
+              }
             >
               {candidate.displayName}
             </a>
