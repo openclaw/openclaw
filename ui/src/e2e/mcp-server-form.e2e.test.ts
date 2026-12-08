@@ -10,6 +10,74 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "MCP server settings" });
 const existing = "production_documentation_search_index_for_customer_support_knowledge_base";
 suite.define(() => {
+  it("shows the distinguishing suffix of each MCP server name beside its switch on phones", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      },
+      async ({ page }) => {
+        const names = [existing + "_north", existing + "_south"];
+        const url = "https://docs.example.invalid/mcp";
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": configSnapshot(
+              { mcp: { servers: Object.fromEntries(names.map((name) => [name, { url }])) } },
+              "saved",
+            ),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/mcp");
+        const card = page.locator("openclaw-mcp-servers-card");
+        const summaries = names.map((name) =>
+          card.getByRole("button", { name: name + " " + url, exact: true }),
+        );
+        const suffixStarts = ["_north", "_south"];
+        for (const [index, summary] of summaries.entries()) {
+          await summary.waitFor();
+          const suffixStart = suffixStarts[index]!;
+          const label = summary.locator(".mcp-server-row__name");
+          await expect
+            .poll(() =>
+              label.evaluate((element, suffix) => {
+                const text = element.firstChild!;
+                const value = text.textContent!;
+                const range = document.createRange();
+                range.setStart(text, value.lastIndexOf(suffix));
+                range.setEnd(text, value.length);
+                const bounds = element.getBoundingClientRect();
+                const glyphs = [...range.getClientRects()];
+                return (
+                  glyphs.length > 0 &&
+                  glyphs.every(
+                    (rect) =>
+                      rect.left >= bounds.left - 1 &&
+                      rect.right <= bounds.right + 1 &&
+                      rect.bottom <= bounds.bottom + 1,
+                  )
+                );
+              }, suffixStart),
+            )
+            .toBe(true);
+          const toggle = card.getByRole("switch", { name: names[index], exact: true });
+          await expect.poll(() => toggle.isEnabled()).toBe(true);
+        }
+        await summaries[0]!.tap();
+        expect(await summaries[0]!.getAttribute("aria-expanded")).toBe("true");
+        expect(await summaries[1]!.getAttribute("aria-expanded")).toBe("false");
+        await summaries[1]!.press("Enter");
+        expect(await summaries[0]!.getAttribute("aria-expanded")).toBe("false");
+        expect(await summaries[1]!.getAttribute("aria-expanded")).toBe("true");
+        const secondDetail = card.locator(
+          "#" + (await summaries[1]!.getAttribute("aria-controls")),
+        );
+        expect(await secondDetail.getByRole("button", { name: "Remove " + names[1] }).count()).toBe(
+          1,
+        );
+      },
+    );
+  });
   it("previews the requested switch without enabling sign-in before the save", async () => {
     await suite.withPage({}, async ({ page }) => {
       const server = { url: "https://docs.example.invalid/mcp", auth: "oauth" };
