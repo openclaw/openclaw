@@ -736,8 +736,7 @@ it("keeps a restricted operator's agent-RPC continue_work custody through its wa
         return (
           rows.length === (scenario.chained ? 2 : 1) &&
           rows.every((row) => row.status !== "queued" && row.status !== "running") &&
-          ((scenario.gate !== "retained" && scenario.gate !== "narrowed") ||
-            scenario.spawnResult !== undefined)
+          (scenario.gate !== "retained" || scenario.spawnResult !== undefined)
         );
       };
       await waitFor(settled, WAKE_TURN_BOUND_MS);
@@ -828,23 +827,18 @@ it("keeps a restricted operator's agent-RPC continue_work custody through its wa
           result.settledRows.map((row) => ({ flowId: row.recordId, ...restricted })),
         );
       } else if (result.gate === "narrowed") {
-        // The wake's start admitted the narrowed role: its real turn holds only the read scope,
-        // and its spawn on the admitted agent cannot use the write scope the role lost.
+        // A wake starts a new turn. Losing the start grant refuses it before model execution.
         expect(result).toMatchObject({
-          order: ["run-ended", "wake-prepared"],
-          hopTwoTurns: 1,
-          wakes: [
-            {
-              preparedRunStarted: true,
-              operatorAuthority: { ...restricted, scopes: ["operator.read"] },
-            },
-          ],
-          spawnResult: {
-            status: "error",
-            error: expect.stringContaining("missing scope: operator.write"),
-          },
+          order: ["run-ended"],
+          hopTwoTurns: 0,
+          wakes: [],
         });
-        expect(result.settledRows).toEqual([expect.objectContaining({ status: "succeeded" })]);
+        expect(result.settledRows).toEqual([
+          expect.objectContaining({
+            status: "failed",
+            failureReason: expect.stringContaining("Retained operator authority revoked"),
+          }),
+        ]);
       } else if (result.gate === "retained") {
         // The wake ran under the operator's own role, which refused the forbidden agent.
         expect(result).toMatchObject({

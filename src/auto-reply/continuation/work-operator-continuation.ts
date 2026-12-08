@@ -95,11 +95,15 @@ async function runWithWorkOperatorContinuation<T>(
     // A wake starts a new turn. Operator authority stays fixed for the arming request (#201334),
     // so the wake admits the retained source against current policy once, for the session's agent,
     // as queued and returned starts do (#202513).
-    return await custody.runWithRequester(() => {
-      started = true;
-      // Continuation (karmaterminal): the retained scope still carries the arming turn's registry.
-      return runOnCurrentPluginGeneration(run);
-    }, parseAgentSessionKey(work.sessionKey)?.agentId);
+    return await custody.runWithRequester(
+      () => {
+        started = true;
+        // Continuation (karmaterminal): the retained scope still carries the arming turn's registry.
+        return runOnCurrentPluginGeneration(run);
+      },
+      parseAgentSessionKey(work.sessionKey)?.agentId,
+      { queuedStart: true },
+    );
   } catch (error) {
     if (!work.operatorAuthorityRequired) {
       throw error;

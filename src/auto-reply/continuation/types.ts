@@ -237,7 +237,11 @@ export type ContinueWorkRequest = {
     /** Present for a host-issued operator source, which each wake re-admits once. */
     operatorAuthority?: object;
     assertCurrent: () => void;
-    runWithRequester: <T>(run: () => Promise<T>, agentId?: string) => Promise<T>;
+    runWithRequester: <T>(
+      run: () => Promise<T>,
+      agentId?: string,
+      options?: { queuedStart?: true },
+    ) => Promise<T>;
     release: () => void;
   };
 };

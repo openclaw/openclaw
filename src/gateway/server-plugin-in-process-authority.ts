@@ -225,13 +225,20 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         release,
         run: runInScope,
         /** Re-enter only the requester selected before transfer, under this retained source. */
-        async runWithRequester<T>(run: () => Promise<T>, agentId?: string): Promise<T> {
+        async runWithRequester<T>(
+          run: () => Promise<T>,
+          agentId?: string,
+          options?: { queuedStart?: true },
+        ): Promise<T> {
           assertCurrent();
-          const admitted = await captureGatewayOperatorContinuation({
-            agentId: agentId ?? target?.agentId,
-            client: continuationScope.client ?? null,
-            context: resolved.context,
-          });
+          const admitted = await captureGatewayOperatorContinuation(
+            {
+              agentId: agentId ?? target?.agentId,
+              client: continuationScope.client ?? null,
+              context: resolved.context,
+            },
+            options,
+          );
           try {
             return await runInScope(() =>
               withPluginRuntimeGatewayRequestScope(

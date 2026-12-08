@@ -25,6 +25,7 @@ import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
+import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createCronJob } from "./server-methods/cron.validation.test-support.js";
@@ -123,6 +124,33 @@ function withFixture(
     async ({ stateDir }) => run(await fixture(stateDir, tools), stateDir),
   );
 }
+
+it("requires a write start grant for a participant's new work wake", async () => {
+  await withFixture(async (f) => {
+    const source = expectDefined(await f.prepare(), "participant source");
+    try {
+      const input = {
+        client: {
+          ...f.client,
+          internal: { ...f.client.internal, operatorRunAuthority: source.authority },
+        },
+        context: f.context,
+        agentId: f.child.agentId,
+      };
+      const inRun = expectDefined(
+        await captureGatewayOperatorContinuation(input),
+        "in-run participant continuation",
+      );
+      expect(inRun.authority.scopes).toEqual(["operator.sessions.read"]);
+      inRun.release();
+      await expect(
+        captureGatewayOperatorContinuation(input, { queuedStart: true }),
+      ).rejects.toThrow("I did not run your queued request");
+    } finally {
+      source.release();
+    }
+  });
+});
 
 it("restores every child turn from its original invitation and accepts reinvitation", async () => {
   await withFixture(async (f) => {
