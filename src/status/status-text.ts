@@ -60,8 +60,6 @@ import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-pro
 import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import { normalizeAccountId } from "../routing/account-id.js";
-import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import { formatTokenCount } from "../utils/token-format.js";

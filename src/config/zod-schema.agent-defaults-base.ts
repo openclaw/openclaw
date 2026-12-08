@@ -150,6 +150,8 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       keepRecentTokens: z.number().int().positive().optional(),
       /** Post-compaction session memory index sync mode. */
       postIndexSync: z.enum(["off", "async", "await"]).optional(),
+      /** H2/H3 section names from AGENTS.md to inject into continuation delegate returns. */
+      postCompactionSections: z.array(z.string()).optional(),
       /** Safety window in seconds for each built-in compaction model request (default: 180). */
       timeoutSeconds: z.number().int().positive().optional(),
       /** Pre-compaction memory flush (agentic turn). Default: enabled. */

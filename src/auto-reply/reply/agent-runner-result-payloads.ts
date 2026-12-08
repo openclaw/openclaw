@@ -22,7 +22,6 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
-import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveLiveContinuationRuntimeConfig } from "../continuation/config.js";
 import { resolveQueuedDelegateCounts } from "../continuation/delegate-store.js";
 import {

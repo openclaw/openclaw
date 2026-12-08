@@ -32,9 +32,6 @@ const COMPACTION_TEXT_REASONS: ReadonlyArray<
   ["timeout", ["timed out", "timeout"]],
 ];
 
-export const DEFERRED_CONTEXT_ENGINE_COMPACTION_REASON =
-  "deferred to background context-engine maintenance";
-
 /**
  * Closed union of compaction-attempt outcomes returned by
  * {@link classifyCompactionReason}. Replaces the prior bare `string` return,
@@ -125,30 +122,6 @@ export function describeCompactionFailure(
     };
   }
   return describeFailoverError(error);
-}
-
-/**
- * Only an actual summary timeout qualifies: the summary watchdog fired (the caller is still
- * live, so its composed signal aborted on the deadline), or the provider answered 408/504.
- * Failover's broader "timeout" class also covers fast 5xx, 410, and DNS failures, which keep
- * their owners' outcomes.
- */
-export function isSummaryTimeoutFailure(params: {
-  error: unknown;
-  summarySignal?: AbortSignal;
-  safeguardCancellation?: CompactionSafeguardCancellation | null;
-  abortSignal?: AbortSignal;
-}): boolean {
-  // Terminal failures (model-fallback stop) rethrow before any timeout verdict.
-  const failure = resolveCompactionFailure(params).error;
-  if (params.summarySignal?.aborted) {
-    return true;
-  }
-  const providerFailure = findSummaryProviderError(failure);
-  const status = providerFailure
-    ? extractErrorHttpStatus(providerFailure.response.errorMessage?.trim() ?? "")?.code
-    : undefined;
-  return status === 408 || status === 504;
 }
 
 /** `status` is the provider HTTP status kept on the failure; the reason text only wraps it. */

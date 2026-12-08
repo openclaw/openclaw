@@ -4,10 +4,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtim
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
-import {
-  retireSessionControllerInput,
-  type SessionControllerInput,
-} from "../../../sessions/session-controller.mailbox.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { waitForSessionRunEnd } from "../../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
@@ -40,6 +37,7 @@ import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import { summarizeDeliveryError } from "./subagent-announce-delivery-retry.js";
 import {
   deliverSubagentAnnouncement,
+  loadRequesterSessionEntry,
   loadSessionEntryByKey,
 } from "./subagent-announce-delivery.js";
 import {
@@ -47,11 +45,13 @@ import {
   withSubagentRequesterSource,
 } from "./subagent-announce-delivery.runtime.js";
 import { runDescendantWake } from "./subagent-announce-descendant-wake.js";
+import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 import { createSubagentAnnounceObligation } from "./subagent-announce-obligation-lifecycle.js";
 import type { SubagentAnnounceFlowOutcome } from "./subagent-announce-obligation.js";
 import {
   resolveAnnounceOrigin,
   resolveSubagentCompletionOrigin,
+  type DeliveryContext,
 } from "./subagent-announce-origin.js";
 import {
   readChildCompletionFindings,

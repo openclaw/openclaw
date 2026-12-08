@@ -540,6 +540,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   return {
     activeSessionEntry,
     autoCompactionCount,
+    compactionCount,
     compactionNotice,
     expectedSession,
     configuredFallbackModel,

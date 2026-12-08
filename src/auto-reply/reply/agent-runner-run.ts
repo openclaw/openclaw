@@ -596,7 +596,6 @@ export async function runReplyAgent(
           returnWithQueuedFollowupDrain,
           runFollowupTurn,
           preflightCompactionApplied: turn.preflightCompactionApplied,
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           setActiveSessionEntry: (entry) => {
             activeSessionEntry = entry;
           },

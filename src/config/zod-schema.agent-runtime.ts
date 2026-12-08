@@ -44,6 +44,8 @@ export const AgentContextLimitsSchema = z
   .strictObject({
     /** Default max chars returned by memory_get before truncation metadata/notice (default: 12000). */
     memoryGetMaxChars: z.number().int().min(1).max(250_000).optional(),
+    /** Max chars retained from AGENTS.md for a post-compaction delegate return. */
+    postCompactionMaxChars: z.number().int().min(1).max(50_000).optional(),
   })
   .optional();
 

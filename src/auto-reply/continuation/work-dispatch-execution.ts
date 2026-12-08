@@ -304,7 +304,7 @@ async function driveContinuationTurn(
     return { status: "skipped", reason: CONTINUATION_TURN_LIFECYCLE_CHANGED_REASON };
   }
   let replyRunId: string | undefined;
-  let replyRunTerminalOutcome: "completed" | "failed" | undefined;
+  let replyRunTerminalOutcome: "completed" | "failed" | "aborted" | undefined;
   let admissionRefused = false;
   let reply: Awaited<ReturnType<typeof getReplyFromConfig>>;
   try {

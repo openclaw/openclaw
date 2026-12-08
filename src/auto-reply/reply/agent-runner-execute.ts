@@ -175,11 +175,14 @@ type ExecutePreparedReplyAgentRunInput = Omit<
 /** The built-in runtime reports its compaction trigger; others keep window ratios. */
 function resolveBuiltInContextPressure(params: {
   cfg: OpenClawConfig;
+  defaultModel: string;
   followupRun: FollowupRun;
   sessionEntry: SessionEntry;
   sessionKey: string;
 }) {
   const { cfg, followupRun, sessionEntry, sessionKey } = params;
+  const provider = followupRun.run.provider;
+  const model = followupRun.run.model ?? params.defaultModel;
   const runtimeId = resolveFollowupAgentRuntimeId(params);
   if (!followupRunsBuiltInCompaction(params, runtimeId)) {
     return undefined;
@@ -317,6 +320,7 @@ async function executePreparedReplyAgentRunWithCompletion(
       ...(enabled
         ? resolveBuiltInContextPressure({
             cfg,
+            defaultModel,
             followupRun,
             sessionEntry: activeSessionEntry,
             sessionKey,

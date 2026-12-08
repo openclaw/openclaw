@@ -92,7 +92,6 @@ export async function finalizeReplyAgentRun(
         activeSessionStore,
         cfg,
         continuation,
-        execution,
         followupRun,
         getActiveSessionEntry,
         opts,

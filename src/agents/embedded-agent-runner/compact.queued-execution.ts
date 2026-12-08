@@ -351,21 +351,12 @@ export async function executeQueuedContextEngineCompaction(input: {
             currentTokenCount: params.currentTokenCount,
             compactionTarget: params.trigger === "manual" ? "threshold" : "budget",
             customInstructions: params.customInstructions,
-            force:
-              params.force === true ||
-              params.forcePreflight === true ||
-              params.preflightRequired === true ||
-              params.trigger === "manual",
-            ...(params.forcePreflight === true || params.preflightRequired === true
-              ? { reason: "preflight" as const }
-              : // Continuation (karmaterminal): an agent-requested compaction has no host reason.
-                params.trigger && params.trigger !== "volitional"
-                ? { reason: params.trigger }
-                : {}),
-            runtimeContext: {
-              ...runtimeContext,
-              preflightCompactionTrigger,
-            },
+            force: params.force === true || params.trigger === "manual",
+            // An agent-requested compaction has no host-owned reason.
+            ...(params.trigger && params.trigger !== "volitional"
+              ? { reason: params.trigger }
+              : {}),
+            runtimeContext,
             runtimeSettings: contextEngineRuntimeSettings,
           },
           resolveCompactionTimeoutMs(params.config),

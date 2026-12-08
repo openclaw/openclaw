@@ -200,7 +200,6 @@ it.each(["direct", "queued"] as const)(
       provider: "summary",
       model: "compact-model",
       trigger: "budget" as const,
-      forcePreflight: true,
       config: {
         agents: {
           defaults: {
