@@ -297,7 +297,15 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
-      inputTokens: activeTurn && estimateVariableRequestTokens(activeTurn, ""),
+      // A projecting tool loop budgets history and its folded exchange together.
+      inputTokens:
+        activeTurn &&
+        !(
+          activeContextEngine?.info.ownsCompaction &&
+          activeContextEngine.info.activeTurnProjection === "tool-results"
+        )
+          ? estimateVariableRequestTokens(activeTurn, "")
+          : undefined,
       prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
     },
     ...(activeContextEngine
