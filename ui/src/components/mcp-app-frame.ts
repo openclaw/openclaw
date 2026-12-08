@@ -55,13 +55,20 @@ export function loadMcpAppSandbox(
   url: string,
   addCleanup: AddCleanup,
   sandboxShellHtml?: string,
+  onProxyReload?: () => void,
 ): Promise<void> {
   const sandboxOrigin = new URL(url).origin;
-  const ready = new Promise<void>((resolve, reject) => {
+  let ready = false;
+  let loads = 0;
+  let loadsAtReady = 0;
+  const boot = new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       cleanup();
       reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
     }, 15_000);
+    const onLoad = () => {
+      loads += 1;
+    };
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow || event.origin !== sandboxOrigin) {
         return;
@@ -82,18 +89,32 @@ export function loadMcpAppSandbox(
         return;
       }
       if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {
-        cleanup();
-        resolve();
+        window.clearTimeout(timeout);
+        if (!ready) {
+          ready = true;
+          loadsAtReady = loads;
+          resolve();
+          return;
+        }
+        // A browser recreates the frame's browsing context when the transcript moves
+        // its row. Only a document that loaded again can ask for the App a second
+        // time, so ignore duplicate readiness from the already-bound document.
+        if (loads > loadsAtReady) {
+          loadsAtReady = loads;
+          onProxyReload?.();
+        }
       }
     };
-    const stop = listen(window, "message", onMessage);
+    const stopMessage = listen(window, "message", onMessage);
+    const stopLoad = listen(iframe, "load", onLoad);
     const cleanup = addCleanup(() => {
       window.clearTimeout(timeout);
-      stop();
+      stopMessage();
+      stopLoad();
     });
   });
   iframe.src = url;
-  return ready;
+  return boot;
 }
 
 export async function waitForMcpAppInitialization(

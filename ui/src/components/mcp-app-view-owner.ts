@@ -468,6 +468,18 @@ export function createMcpAppView(
         ),
         addCleanup,
         payload.sandboxShellHtml,
+        () => {
+          // A moved transcript row recreates the frame's browsing context, so the sandbox
+          // host boots again without the App document. Rebuild the frame resources instead
+          // of leaving the replacement frame on about:blank.
+          if (
+            activeResources === createdResources &&
+            !createdResources.disposed &&
+            !signal.aborted
+          ) {
+            void setup(currentBinding());
+          }
+        },
       );
       signal.throwIfAborted();
       if (!iframe.contentWindow) {
