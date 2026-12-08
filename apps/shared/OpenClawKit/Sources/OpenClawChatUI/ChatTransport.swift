@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
@@ -1033,7 +1034,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
@@ -1064,7 +1065,7 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
 

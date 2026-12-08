@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
@@ -25,7 +26,7 @@ actor IOSSourceResourceLoader {
         await self.loader(ifCurrentRoute: route)?.loadContext()
     }
 
-    func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
+    func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> CGImage? {
         await self.loader(ifCurrentRoute: route)?.loadFavicon(host: host)
     }
 

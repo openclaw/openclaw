@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import OpenClawChatUI
@@ -101,14 +102,16 @@ struct ChatSourceResourceTests {
     }
 
     @Test(arguments: [
+        SourceResourceFixture.Response(data: SourceResourceFixture.png, statusCode: 200, mimeType: "image/png"),
+        .init(data: SourceResourceFixture.ico, statusCode: 200, mimeType: "image/x-icon"),
         SourceResourceFixture.Response(data: Data([1, 2, 3]), statusCode: 200, mimeType: "image/png"),
         .init(data: Data([1]), statusCode: 200, mimeType: "image/x-icon"),
         .init(data: Data([1]), statusCode: 200, mimeType: "text/html"),
         .init(data: Data([1]), statusCode: 302, mimeType: "image/png"),
         .init(data: Data([1]), statusCode: 401, mimeType: "image/png"),
         .init(data: Data(), statusCode: 200, mimeType: "image/png"),
-        .init(data: Data(repeating: 1, count: 65536), statusCode: 200, mimeType: "image/png"),
-        .init(data: Data(repeating: 1, count: 65537), statusCode: 200, mimeType: "image/png"),
+        .init(data: SourceResourceFixture.paddedPNG(count: 65536), statusCode: 200, mimeType: "image/png"),
+        .init(data: SourceResourceFixture.paddedPNG(count: 65537), statusCode: 200, mimeType: "image/png"),
     ])
     fileprivate func `favicon downloads stay mounted bounded and image typed`(
         response: SourceResourceFixture.Response) async throws
@@ -116,8 +119,12 @@ struct ChatSourceResourceTests {
         let fixture = SourceResourceFixture(config: Self.enabledConfig, response: response)
         let result = try await (self.loader(fixture)).loadFavicon(host: "DOCS.example.com")
         let accepted = response.statusCode == 200 && response.mimeType.hasPrefix("image/") &&
-            !response.data.isEmpty && response.data.count <= 65536
-        #expect(result == (accepted ? response.data : nil))
+            response.data.count <= 65536 &&
+            (response.data.starts(with: SourceResourceFixture.png) || response.data == SourceResourceFixture.ico)
+        #expect((result != nil) == accepted)
+        if let result {
+            #expect(result.width == 32 && result.height == 16)
+        }
         let request = try #require(await fixture.requests.first)
         #expect(request.url.absoluteString ==
             "https://gateway.example.com/control/__openclaw__/link-favicon/docs.example.com")
@@ -135,15 +142,15 @@ struct ChatSourceResourceTests {
     func `concurrent and repeated hosts share successful and missing favicon results`(available: Bool) async throws {
         let fixture = SourceResourceFixture(
             config: Self.enabledConfig,
-            response: .init(data: Data([1]), statusCode: available ? 200 : 404, mimeType: "image/png"),
+            response: .init(data: SourceResourceFixture.png, statusCode: available ? 200 : 404, mimeType: "image/png"),
             blocksRequest: true)
         let loader = try self.loader(fixture)
         let downloads = Task {
-            await withTaskGroup(of: Data?.self, returning: [Data?].self) { group in
+            await withTaskGroup(of: CGImage?.self, returning: [CGImage?].self) { group in
                 for _ in 0..<12 {
                     group.addTask { await loader.loadFavicon(host: "docs.example.com") }
                 }
-                var results: [Data?] = []
+                var results: [CGImage?] = []
                 for await result in group {
                     results.append(result)
                 }
@@ -152,9 +159,54 @@ struct ChatSourceResourceTests {
         }
         await fixture.waitUntilBlocked()
         await fixture.finishRequest()
-        let expected = available ? Data([1]) : nil
-        #expect(await downloads.value == Array(repeating: expected, count: 12))
-        #expect(await loader.loadFavicon(host: "DOCS.example.com") == expected)
+        let results = await downloads.value
+        #expect(results.count == 12)
+        let cached = await loader.loadFavicon(host: "DOCS.example.com")
+        if available {
+            let first = try #require(results.first)
+            let image = try #require(first)
+            #expect(results.allSatisfy { $0 === image })
+            #expect(cached === image)
+            #expect(image.width == 32 && image.height == 16)
+        } else {
+            #expect(results.allSatisfy { $0 == nil })
+            #expect(cached == nil)
+        }
+        #expect(await fixture.requests.count == 1)
+    }
+
+    @Test func `prepared favicons remain host and route scoped within the existing budget`() async throws {
+        let fixture = SourceResourceFixture(config: Self.enabledConfig)
+        let loader = try self.loader(fixture)
+        let first = try #require(await loader.loadFavicon(host: "one.example.com"))
+        let other = try #require(await loader.loadFavicon(host: "two.example.com"))
+        #expect(other !== first)
+        #expect(await loader.loadFavicon(host: "ONE.example.com") === first)
+        let otherRoute = try self.loader(fixture)
+        let otherRouteImage = try #require(await otherRoute.loadFavicon(host: "one.example.com"))
+        #expect(otherRouteImage !== first)
+        await loader.invalidate()
+        let refreshed = try #require(await loader.loadFavicon(host: "one.example.com"))
+        #expect(refreshed !== first)
+        for index in 0..<32 {
+            _ = await loader.loadFavicon(host: "host-\(index).example.com")
+        }
+        let reloaded = try #require(await loader.loadFavicon(host: "one.example.com"))
+        #expect(reloaded !== refreshed)
+        #expect(await fixture.requests.count == 37)
+    }
+
+    @Test func `cancelling one favicon consumer preserves the shared preparation`() async throws {
+        let fixture = SourceResourceFixture(config: Self.enabledConfig, blocksRequest: true)
+        let loader = try self.loader(fixture)
+        let cancelled = Task { await loader.loadFavicon(host: "docs.example.com") }
+        await fixture.waitUntilBlocked()
+        let surviving = Task { await loader.loadFavicon(host: "docs.example.com") }
+        cancelled.cancel()
+        await fixture.finishRequest()
+        #expect(await cancelled.value == nil)
+        let image = try #require(await surviving.value)
+        #expect(await loader.loadFavicon(host: "docs.example.com") === image)
         #expect(await fixture.requests.count == 1)
     }
 
@@ -269,6 +321,22 @@ struct ChatSourceResourceTests {
 }
 
 private actor SourceResourceFixture {
+    static let png = Data([
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 64,
+        0, 0, 0, 32, 8, 6, 0, 0, 0, 162, 157, 126, 132, 0, 0, 0, 92, 73, 68, 65,
+        84, 120, 156, 237, 208, 49, 17, 0, 32, 16, 192, 176, 87, 130, 68, 20, 227, 5, 100, 100,
+        160, 67, 246, 94, 103, 237, 115, 127, 54, 58, 64, 107, 128, 14, 208, 26, 160, 3, 180, 6,
+        232, 0, 173, 1, 58, 64, 107, 128, 14, 208, 26, 160, 3, 180, 6, 232, 0, 173, 1, 58,
+        64, 107, 128, 14, 208, 26, 160, 3, 180, 6, 232, 0, 173, 1, 58, 64, 107, 128, 14, 208,
+        26, 160, 3, 180, 6, 232, 0, 237, 1, 114, 247, 57, 30, 27, 184, 217, 181, 0, 0, 0,
+        0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ])
+    static let ico = Data([0, 0, 1, 0, 1, 0, 64, 32, 0, 0, 1, 0, 32, 0, 149, 0, 0, 0, 22, 0, 0, 0]) + png
+
+    static func paddedPNG(count: Int) -> Data {
+        self.png + Data(repeating: 0, count: count - self.png.count)
+    }
+
     struct Response: Sendable {
         let data: Data
         let statusCode: Int
@@ -296,7 +364,7 @@ private actor SourceResourceFixture {
 
     init(
         config: String?,
-        response: Response = .init(data: Data([1]), statusCode: 200, mimeType: "image/png"),
+        response: Response = .init(data: SourceResourceFixture.png, statusCode: 200, mimeType: "image/png"),
         blocksRequest: Bool = false,
         blocksConfig: Bool = false)
     {

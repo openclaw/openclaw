@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
@@ -764,7 +765,7 @@ ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadContext(ifCurrentRoute: route)
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
     }

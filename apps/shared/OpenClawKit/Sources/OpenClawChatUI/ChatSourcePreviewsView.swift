@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 
 @MainActor
@@ -166,16 +165,9 @@ private struct ChatSourceFavicon: View {
         .accessibilityHidden(true)
         .task(id: RequestIdentity(host: self.host, context: context)) {
             self.image = nil
-            guard context != nil, let data = await self.gateway?.loadFavicon(self.host), !Task.isCancelled,
-                  data.count <= 256 * 1024,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil)
+            guard context != nil, let image = await self.gateway?.loadFavicon(self.host), !Task.isCancelled
             else { return }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 32,
-            ]
-            self.image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            self.image = image
         }
     }
 }
