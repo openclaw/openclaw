@@ -7,6 +7,7 @@ import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
+import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
@@ -91,6 +92,7 @@ const woken = (
 async function exitAfterRestart(
   exec: RecoveryFixture,
   operatorSource?: QueuedOperatorRecoverySource,
+  startedByRunId?: string,
 ) {
   const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
   Object.assign(process, {
@@ -101,6 +103,7 @@ async function exitAfterRestart(
     exited: true,
     exitCode: 0,
     operatorSource,
+    startedByRunId,
   });
   await prepareAdoptedDurableProcessNotification(process);
   addSession(process);
@@ -211,13 +214,17 @@ describe("restored process exit after a restart", () => {
         delegatedOperatorSource: source,
         createdActor: { type: "human", source: "profile", id: requester.id },
       });
-      await owe({
-        id: "exec:invited-child",
-        to: chatRef(child),
-        kind: "exec",
-        text: "Exec completed.",
-        originFacts: { operatorSource: source },
+      seedSubagentRunForReadTest({
+        runId: "launch-A",
+        childSessionKey: child.sessionKey,
+        childSessionIdentity: { sessionId: child.sessionId },
+        requesterSessionKey: exec.target.sessionKey,
+        requesterDisplayKey: exec.target.sessionKey,
+        task: "Wait for the background command",
+        cleanup: "keep",
+        pauseReason: "sessions_yield",
       });
+      await exitAfterRestart({ ...exec, target: child }, source, "launch-A");
       let admittedCompletion: ReturnType<typeof admitReplyTurn> | undefined;
       using wake = vi
         .spyOn(execNotify, "wakeOwedExec")
@@ -247,6 +254,7 @@ describe("restored process exit after a restart", () => {
         assertCurrent() {},
       });
       expect(wake).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls[0]?.[0].originFacts).toHaveProperty("sourceRunId", "launch-A");
       await wake.mock.results[0]?.value;
       expect((await admittedCompletion)?.status).toBe("owned");
       const wakeTarget = wake.mock.calls[0]?.[1]?.expectedTarget;

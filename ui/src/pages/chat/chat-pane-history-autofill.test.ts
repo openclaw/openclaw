@@ -171,11 +171,15 @@ it.each([
     sessionId: state.currentSessionId ?? undefined,
   });
   setHeight(height);
+  const geometryReads = vi.spyOn(thread, "scrollHeight", "get");
   vi.useFakeTimers();
   try {
     await evaluate();
     expect(request).not.toHaveBeenCalled();
     expect(state.chatHistoryPagination).toEqual(pagination);
+    if (cold) {
+      expect(geometryReads).not.toHaveBeenCalled();
+    }
     thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
     expect(request).not.toHaveBeenCalled();

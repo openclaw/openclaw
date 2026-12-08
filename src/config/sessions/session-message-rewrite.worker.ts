@@ -26,9 +26,10 @@ import {
 import {
   findTranscriptEventInDatabase,
   readTranscriptIdentityByEventId,
-  readTranscriptEventRows,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
   readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
+  type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -307,13 +308,13 @@ function commitLockedTranscript(
           projectionNeedsReconcile = true;
         },
       };
-      const snapshotRows = input.snapshot?.kind === "current" ? input.snapshot.rows : undefined;
+      const snapshotDigest = input.snapshot?.kind === "current" ? input.snapshot.digest : undefined;
       const snapshotCurrent =
-        snapshotRows !== undefined &&
-        isDeepStrictEqual(snapshotRows, readTranscriptEventRows(database, input.scope.sessionId));
+        snapshotDigest !== undefined &&
+        isSqliteTranscriptDigestUnchanged(database, input.scope.sessionId, snapshotDigest);
       let result: TranscriptMessageAppendResult<unknown> | undefined;
       let messageSeq: number | undefined;
-      let replacementRows: SqliteTranscriptSnapshotRow[] | undefined;
+      let replacementDigest: SqliteTranscriptSnapshotDigest | undefined;
       if (input.kind === "message") {
         const preparation = input.preparation;
         const preparedMessage =
@@ -369,11 +370,12 @@ function commitLockedTranscript(
         if (input.snapshot && !snapshotCurrent) {
           throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
         }
-        replacementRows = [];
-        replaceSqliteTranscriptEventsInTransaction(database, input.scope, input.events, {
-          ...projection,
-          writtenRows: replacementRows,
-        });
+        replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+          database,
+          input.scope,
+          input.events,
+          { ...projection, captureSnapshotDigest: true },
+        );
       }
       assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
       const candidate: LockedTranscriptCommitted = {
@@ -390,19 +392,16 @@ function commitLockedTranscript(
             )
           : undefined,
         projectionNeedsReconcile,
-        snapshot: replacementRows
-          ? { kind: "current", rows: replacementRows }
+        snapshot: replacementDigest
+          ? { kind: "current", digest: replacementDigest }
           : input.snapshot
-            ? snapshotCurrent && snapshotRows
+            ? snapshotCurrent
               ? {
                   kind: "current",
-                  // The checked prefix cannot change during this prepared append.
-                  rows: snapshotRows.concat(
-                    readTranscriptEventRows(
-                      database,
-                      input.scope.sessionId,
-                      snapshotRows.at(-1)?.seq,
-                    ),
+                  digest: extendSqliteTranscriptDigest(
+                    database,
+                    input.scope.sessionId,
+                    snapshotDigest,
                   ),
                 }
               : { kind: "stale" }

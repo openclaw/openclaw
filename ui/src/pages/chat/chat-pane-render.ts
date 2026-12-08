@@ -26,6 +26,7 @@ import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
   resolveUiConfiguredMainKey,
+  scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
@@ -88,6 +89,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     }
     const selectionConnectionGeneration = this.connectionGeneration;
     const selectedSession = selectedChatSessionRow(state);
+    const prTarget = this.repository.target;
+    const worktreePrs =
+      selectedSession?.worktree &&
+      prTarget?.key === scopedSessionArtifactKey(selectedSession.key, selectedSession.agentId)
+        ? prTarget.store.get(prTarget.key)
+        : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
     const workflowRun = state.workflowSkillRun;
     const onMoveToBackground =
@@ -605,7 +612,13 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      githubPublication: this.publication.binding?.view(),
+      githubPublication: this.publication.binding?.view(
+        worktreePrs?.status === "ready" &&
+          Boolean(worktreePrs.repository) &&
+          worktreePrs.branchRead !== false &&
+          !worktreePrs.branch &&
+          worktreePrs.pullRequests.length === 0,
+      ),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),

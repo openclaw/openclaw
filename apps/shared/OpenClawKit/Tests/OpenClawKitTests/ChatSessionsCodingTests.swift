@@ -551,9 +551,9 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
         #expect(ChatCompletedWorkSummary.label(work: work) == "Read files, ran commands")
-        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == raw)
+        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(
-            raw, runWorking: false, activeRunIDs: ["nested-run"]) == raw)
+            raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false) ==
             Array(raw.dropLast()))
     }

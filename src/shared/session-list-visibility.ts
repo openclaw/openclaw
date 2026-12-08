@@ -57,7 +57,8 @@ export function isSystemCreatedSessionRow(row: {
   }
   // Recall rows predate creation provenance. Their producer-owned suffix also
   // identifies existing rows while the recall is running or awaiting cleanup.
-  if (/^agent:[^:]+:(?:.+:)?active-memory:[a-f0-9]{12}$/iu.test(row.key.trim())) {
+  const key = row.key.trim();
+  if (key.at(-13) === ":" && /^agent:[^:]+:(?:.+:)?active-memory:[a-f0-9]{12}$/iu.test(key)) {
     return true;
   }
   // Isolated heartbeat lanes are Gateway-owned background work surfaced with a

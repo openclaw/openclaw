@@ -27,6 +27,7 @@ export type DelegatedToolPolicyContext = {
 export type DelegatedToolDenyFloor = {
   policyAgentId: string;
   deny: string[];
+  completionBlocksGrant?: boolean;
   continuation?: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId">;
 };
 
@@ -105,6 +106,11 @@ export function selectDelegatedToolPolicy(params: {
   if (params.floor.policyAgentId !== params.requesterAgentId) {
     throw new Error(
       "Delegated tool policy owner differs from the executing requester; borrowed restrictions cannot be waived.",
+    );
+  }
+  if (params.floor.completionBlocksGrant) {
+    throw new Error(
+      "The next agent couldn't start with the requested tools. Send a new message in this chat to continue.",
     );
   }
   return {

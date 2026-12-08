@@ -757,7 +757,7 @@ var External = [
     /(^agentId$|^path$)/u,
     /(^provider$|^apiKey$|^agentId$)/u,
     /\S/u,
-    /(^provider$|^profileId$|^warning$)/u,
+    /(^provider$|^profileId$|^warning$|^billingRouteWarnings$)/u,
     /(^provider$|^profileIds$|^credentialType$|^revoke$|^agentId$)/u,
     /(^provider$|^profileIds$|^agentId$)/u,
     /(^agentId$|^profileId$|^displayName$)/u,
@@ -987,7 +987,7 @@ var External = [
     /(^server$|^tool$)/u,
     /\S/u,
     /(^id$|^decision$|^reviewer$)/u,
-    /(^channel$|^accountId$|^senderId$)/u,
+    /(^channel$|^accountId$|^senderId$|^conversationId$)/u,
     /(^projection$)/u,
     /(^pluginId$)/u,
     /(^source$|^packageName$|^version$)/u,
@@ -4528,7 +4528,10 @@ var External = [
     ) &&
     check_6(value.provider) &&
     check_6(value.profileId) &&
-    (value.warning === void 0 || !("warning" in value) || check_276(value.warning)),
+    (value.warning === void 0 || !("warning" in value) || check_276(value.warning)) &&
+    (value.billingRouteWarnings === void 0 ||
+      !("billingRouteWarnings" in value) ||
+      check_278(value.billingRouteWarnings)),
   check_500 = (value) => check_501(value),
   check_501 = (value) =>
     typeof value == "object" &&
@@ -8187,7 +8190,10 @@ var External = [
     ) &&
     check_6(value.channel) &&
     check_6(value.accountId) &&
-    check_6(value.senderId),
+    check_6(value.senderId) &&
+    (value.conversationId === void 0 ||
+      !("conversationId" in value) ||
+      check_65(value.conversationId)),
   check_1147 = (value) => check_1148(value),
   check_1148 = (value) =>
     typeof value == "object" &&

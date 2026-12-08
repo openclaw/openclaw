@@ -236,7 +236,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {
       for (const part of rendered) {
-        part.clip = entry.clip ?? part.clip;
+        part.clip = part.clip ?? entry.clip;
       }
       return rendered;
     }
