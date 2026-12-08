@@ -44,6 +44,7 @@ import {
   matchesWorkerPlacementTarget,
   type WorkerPlacementCancellationTarget,
 } from "./placement-target.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result-owner.js";
 import type {
   WorkerPlacementDispatchRequest,
   WorkerPlacementAuthorization,
@@ -558,10 +559,44 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         );
       }
     };
-    const initial = await placements.getAsync(request.sessionId);
+    let initial = await placements.getAsync(request.sessionId);
     authorize?.();
     beforeDrain?.();
     assertGatewayRecoverySource(initial);
+    // Preparation waits on the turn claim. First let its existing recovery owner
+    // settle a handed-off result without entering the serialized Stop cleanup.
+    if (
+      (initial?.state === "active" || initial?.state === "draining") &&
+      initial.sessionKey === request.sessionKey &&
+      initial.agentId === request.agentId &&
+      initial.turnClaim
+    ) {
+      const facts = await placements.readProjection([request.sessionId], { current: true });
+      const current = facts.placements.get(request.sessionId);
+      const pending = facts.pendingResults.get(request.sessionId);
+      if (
+        pending &&
+        pending.recoveryRequestedAtMs !== null &&
+        current?.turnClaim?.claimId === initial.turnClaim.claimId &&
+        isCurrentWorkerWorkspacePendingResultOwner(current, pending)
+      ) {
+        authorize?.();
+        beforeDrain?.();
+        await recovery.reconcileActive(current.environmentId, async (sessionIds, run) => {
+          if (!sessionIds.includes(request.sessionId)) {
+            return false;
+          }
+          await run("results-only");
+          return true;
+        });
+        initial = await placements.getAsync(request.sessionId);
+        if (initial?.turnClaim?.claimId === pending.claimId) {
+          throw new Error(
+            "Workspace recovery is still blocked. Resolve the recovery error in the conversation, then retry Stop.",
+          );
+        }
+      }
+    }
     if (initial) {
       reportPlacementTransition(onTransition, initial);
     }

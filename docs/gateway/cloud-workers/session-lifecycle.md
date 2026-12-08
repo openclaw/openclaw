@@ -61,6 +61,11 @@ Restart recovery may interrupt only placement turn claims captured before startu
 newly admitted or replaced claims keep their live execution ownership. Gateway
 shutdown drains accepted recovery work before stopping the environment service.
 Gateway readiness does not imply that every retained worker is ready to execute.
+If a node disconnects during final workspace verification, the Gateway drains
+outstanding work and releases the old workspace lock before recovery verifies
+the result again. The interrupted turn is not replayed. Stop retries an already
+handed-off result before waiting for its turn to end. If recovery is blocked,
+Stop reports the block and preserves the saved result for retry.
 
 ## Dispatch a session
 
