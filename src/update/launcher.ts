@@ -1,12 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "./store.js";
 
 const LAUNCHER_FORMAT = 4;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
@@ -327,9 +331,37 @@ if (!gatewayRun) {
 }
 `;
 
+const publishedLauncherDigests = Object.values({
+  "2026.12.1-beta.1": "f7ebf0b1c3e2c10fa39ab3330b087be685e1a89aafa77b66ce231fe2e0c9a5c1",
+  "2026.12.1-beta.3": "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a",
+  "2026.12.1": "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd",
+  "2026.12.6-beta.2": "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7",
+});
+
+export async function isManagedReleaseLauncher(
+  entry: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (
+    entry !== path.resolve(resolvePrefix(env), GIT_RELEASE_LAUNCHER) ||
+    !(await hasReleaseUpdateOwner(env))
+  ) {
+    return false;
+  }
+  const file = await readRegularFile({
+    filePath: entry,
+    maxBytes: Math.max(Buffer.byteLength(LAUNCHER_SOURCE), 128 * 1024),
+  }).catch(() => null);
+  return (
+    file !== null &&
+    (file.buffer.equals(Buffer.from(LAUNCHER_SOURCE)) ||
+      publishedLauncherDigests.includes(sha256Hex(file.buffer)))
+  );
+}
+
 export async function writeLauncher(prefix: string): Promise<string> {
   await fs.mkdir(prefix, { recursive: true });
-  const launcher = path.resolve(prefix, "openclaw-launcher.mjs");
+  const launcher = path.resolve(prefix, GIT_RELEASE_LAUNCHER);
   const current = await fs.readFile(launcher, "utf8").catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
