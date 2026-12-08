@@ -16,7 +16,7 @@ beforeEach(() => {
   for (const color of ["success", "warn", "muted", "error"] as const) {
     vi.spyOn(theme, color).mockImplementation(String);
   }
-  vi.spyOn(terminalTable, "renderTable").mockImplementation(
+  vi.spyOn(terminalTable, "renderTerminalSafeTable").mockImplementation(
     ({ columns, rows }) =>
       `table:${columns.map((column) => column.header).join("+")}:${rows.length} \n\t`,
   );

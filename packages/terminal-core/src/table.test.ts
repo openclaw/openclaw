@@ -7,7 +7,7 @@ import {
 } from "../../../src/infra/runtime-worker-url.js";
 import { sanitizeForLog, stripAnsi, visibleWidth } from "./ansi.js";
 import { tableStackEntrypoint } from "./table-runtime.test-support.js";
-import { renderTable, type TableColumn } from "./table.js";
+import { renderTable, renderTerminalSafeTable, type TableColumn } from "./table.js";
 
 const linkOpen = "\x1b]8;;https://openclaw.ai\x07";
 const linkClose = "\x1b]8;;\x07";
@@ -223,4 +223,15 @@ describe("renderTable", () => {
     expect(out).not.toContain("\x1b[39m");
     expectWidth(linesOf(out), 24);
   });
+});
+
+it("renderTerminalSafeTable neutralizes untrusted headers and cells", () => {
+  const out = renderTerminalSafeTable({
+    columns: [column("A", { header: "A\x1b]0;PWNED\x07" })],
+    rows: [{ A: "acme\x1b[31mRED\x1b]0;PWNED\x07heartbeat" }],
+  });
+
+  expect(out).toContain("acmeREDheartbeat");
+  expect(out).not.toContain("\u001b");
+  expect(out).not.toContain("\u0007");
 });

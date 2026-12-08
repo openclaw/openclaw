@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { buildStatusChannelsTableRows } from "./channels-table.js";
 import { buildStatusAgentTableRows, buildStatusChannelDetailSections } from "./report-tables.js";
+import { appendStatusReportTable } from "./text-report.js";
 
 type Agent = Parameters<typeof buildStatusAgentTableRows>[0]["agentStatus"]["agents"][number];
 const agent = (id: string, overrides: Partial<Agent>): Agent => ({
@@ -150,4 +151,32 @@ it("builds colored detail table sections", () => {
     ],
     rows: [{ Channel: "quietchat", Status: "warn(WARN)", Notes: "setup" }],
   });
+});
+
+const tableColumns = [{ key: "Detail", header: "Detail", minWidth: 12 }];
+const renderDetail = (detail: string) => {
+  const lines: string[] = [];
+  appendStatusReportTable(
+    { lines, heading: (text: string) => text, width: 120 },
+    "Warnings",
+    tableColumns,
+    [{ Detail: detail }],
+  );
+  return lines.join("\n");
+};
+
+it("neutralizes control sequences from status table cells in the report adapter", () => {
+  const out = renderDetail("oops \u001b[35mMAGENTA\u001b]0;PWNED\u0007 tail");
+
+  expect(out).toContain("oops MAGENTA tail");
+  expect(out).not.toContain("\u001b");
+  expect(out).not.toContain("\u0007");
+});
+
+it("keeps authored line breaks inside a status table cell", () => {
+  const out = renderDetail("/tmp/cleaner.json\nWrong owner\nQuarantine copy");
+
+  expect(out).not.toContain("\\n");
+  expect(out.split("\n").filter((line) => line.includes("Wrong owner"))).toHaveLength(1);
+  expect(out.split("\n").filter((line) => line.includes("Quarantine copy"))).toHaveLength(1);
 });

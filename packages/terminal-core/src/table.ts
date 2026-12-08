@@ -364,18 +364,25 @@ export function getTerminalTableWidth(): number {
   return Math.max(60, process.stdout.columns ?? 120);
 }
 
-/** Render untrusted single-line values without changing renderTable's trusted ANSI contract. */
-export function renderTerminalSafeTable(opts: RenderTableOptions): string {
+/** Render untrusted values without changing renderTable's trusted ANSI contract. */
+export function renderTerminalSafeTable(
+  opts: RenderTableOptions & { preserveLineBreaks?: boolean },
+): string {
+  const encode = (text: string) =>
+    opts.preserveLineBreaks
+      ? text
+          .split("\n")
+          .map((line) => sanitizeTerminalText(line))
+          .join("\n")
+      : sanitizeTerminalText(text);
   return renderTable({
     ...opts,
     columns: opts.columns.map((column) => ({
       ...column,
-      header: sanitizeTerminalText(column.header),
+      header: encode(column.header),
     })),
     rows: opts.rows.map((row) =>
-      Object.fromEntries(
-        Object.entries(row).map(([key, value]) => [key, sanitizeTerminalText(value)]),
-      ),
+      Object.fromEntries(Object.entries(row).map(([key, value]) => [key, encode(value)])),
     ),
   });
 }

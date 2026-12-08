@@ -1,4 +1,7 @@
-import { renderTable, type TableColumn } from "../../../packages/terminal-core/src/table.js";
+import {
+  renderTerminalSafeTable,
+  type TableColumn,
+} from "../../../packages/terminal-core/src/table.js";
 import type { HealthSummary } from "../../gateway/health/types.js";
 import { formatDeliveryQueueHealthLine, formatDeliveryQueueHistoryLine } from "../health-format.js";
 import { redactStatusSecrets } from "../status-redaction.js";
@@ -49,7 +52,14 @@ export function appendStatusReportTable(
   trailer?: string | null,
 ) {
   appendStatusReportHeading(context, title);
-  context.lines.push(renderTable({ width: context.width, columns, rows }).trimEnd());
+  context.lines.push(
+    renderTerminalSafeTable({
+      width: context.width,
+      columns,
+      rows,
+      preserveLineBreaks: true,
+    }).trimEnd(),
+  );
   if (trailer) {
     context.lines.push(trailer);
   }

@@ -81,6 +81,7 @@ vi.mock("../status.node-mode.js", () => ({
 vi.mock("../../../packages/terminal-core/src/table.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../packages/terminal-core/src/table.js")>()),
   renderTable: mocks.renderTable,
+  renderTerminalSafeTable: mocks.renderTable,
 }));
 
 vi.mock("../../agents/exec-defaults.js", async (importOriginal) => ({
