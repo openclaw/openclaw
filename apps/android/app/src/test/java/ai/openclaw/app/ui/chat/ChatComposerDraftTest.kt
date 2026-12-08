@@ -126,10 +126,11 @@ class ChatComposerDraftTest {
     val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("image/png", "Yg==")))
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("application/pdf", "Yg==", "report.pdf")))
 
     val restored = requireNotNull(state.attachments.value[owner]).single()
-    assertEquals("image/png", restored.mimeType)
+    assertEquals("application/pdf", restored.mimeType)
+    assertEquals("report.pdf", restored.fileName)
     assertEquals("Yg==", restored.base64)
   }
 

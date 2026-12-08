@@ -22,6 +22,8 @@ to fork the current transcript. Thread-bound spawns follow
 Use `fork` sparingly. It is for context-sensitive delegation, not a
 replacement for writing a clear task prompt.
 
+<a id="tool-sessions-spawn" />
+
 ## Tool: `sessions_spawn`
 
 Pass optional `user` (an admitted participant's verified `requester_profile.id`)

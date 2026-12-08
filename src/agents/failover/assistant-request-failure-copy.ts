@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
@@ -429,6 +430,7 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
 ): string | undefined {
@@ -495,6 +497,17 @@ export function renderRecordedAssistantFailureCopy(
       : undefined;
   if (formatCopy) {
     return formatCopy;
+  }
+  const observed = message.observedFailure;
+  const observedCopy = observed
+    ? renderAssistantRequestFailureCopy({
+        storageFailure,
+        code: typeof observed.code === "string" ? observed.code : undefined,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+      })
+    : undefined;
+  if (observedCopy) {
+    return observedCopy;
   }
   const classifiedCopy = renderAssistantRequestFailureCopy({
     storageFailure,

@@ -18,8 +18,11 @@ Session sharing distinguishes owners, members, and viewers. A read-only session 
 
 A goal belongs to a session. Saving an edited goal does not start a reply. Replacing
 its objective during a reply interrupts that reply, updates the objective, and
-resumes the goal. If you switch sessions while entering a goal, cancel the entry
-and select **Goal** again in the session you want to use.
+resumes the goal. Starting a new goal after the current goal is complete asks you
+to confirm the replacement. Confirming starts a fresh goal with new usage accounting;
+canceling keeps the completed goal and your draft. A completed goal remains read-only
+when editing its objective. If you switch sessions while entering a goal, cancel the
+entry and select **Goal** again in the session you want to use.
 
 If an answer cannot be sent, its draft stays saved so you can retry. If browser
 storage fails, keep the tab open or copy the draft before reloading. A goal update
@@ -174,10 +177,11 @@ the agent speaking: it appears as ordinary assistant text at the end of that
 reply, with Markdown, and stays there after the agent resumes. Put answers in
 normal assistant text; the acknowledgment is meant as a brief waiting status.
 
-While a confirmed handoff waits on child sessions, its status reads **Wait for
-subagents**. This status belongs to the turn that actually handed off; it has no
-parent-idle elapsed clock. Child activity by itself does not create a waiting
-status on a completed parent turn.
+While a confirmed handoff waits on child sessions, chat shows **Waiting for
+subagents** and the parent keeps its sidebar activity ring, whether its children
+are visible sessions or hidden runs. The chat status belongs to the turn that
+handed off; it has no parent-idle elapsed clock. A busy child by itself does not
+make a completed parent turn a wait.
 
 When the parent resumes, the handoff records a **Resumed** rule with the duration
 of that completed handoff. Its duration stays the same after reload. Expanding
@@ -198,9 +202,11 @@ after reload.
 
 The parent’s own working indicator remains visible while the parent is actively
 working. There is no additional waiting-status line above the composer. Tool rows
-you opened stay open through the handoff. A `sessions_yield` waiting for an
-incoming message without an acknowledgment shows the centered status **Waiting
-for a message** until it resumes. Private continuation context stays hidden.
+you opened stay open through the handoff. A session that yielded to wait for a
+background command keeps its sidebar ring and shows **Waiting for a background
+command** in chat. A child task waiting for an incoming continuation instead
+shows **Waiting for a message** with a static sidebar pause indicator. Private
+continuation context stays hidden.
 Turns with only tool calls use the usual activity rows; entries with nothing
 displayable do not leave an empty assistant reply.
 
@@ -1070,7 +1076,7 @@ Native Codex Code Mode calls show **run JavaScript** when no purpose is availabl
 
 Filesystem paths and credential-shaped values remain readable in tool activity and conversation text. Logs and diagnostic exports retain secret masking. Compact tool labels shorten macOS, Linux, and Windows home-directory prefixes to `~` while retaining the directory and filename.
 
-Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** exposes the safe failure diagnostic without starting another request.
+Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
 
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 

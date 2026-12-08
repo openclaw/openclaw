@@ -17,6 +17,7 @@ const enChatGoalsOptional = {
         "This request expired after 24 hours. Review the current goal before changing it.",
       recoveryInvalid: "Couldn’t recover this request. Review the current goal before retrying.",
       replaceTitle: "Replace goal objective?",
+      replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",
       replaceMessage: "Update the objective without changing the goal’s status.",
       replaceRunningMessage: "Interrupt this reply, replace the objective, and resume the goal.",
       goalChanged: "The goal changed. Review it and try again. Your draft is unchanged.",
