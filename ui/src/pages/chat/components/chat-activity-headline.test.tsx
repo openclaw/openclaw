@@ -654,6 +654,12 @@ it("shows a fast mode change as a note without taking over the activity headline
     [createToolCall("first", "read", { path: "/repo/first.ts" })],
     { runId: "active-run", activity: [prepared("first", "completed"), fast] },
   );
+  // Between tool calls the run is still live, and the never-completed status item
+  // used to become the only running operation, so the header read "Fast".
+  await renderActivityFixture([entryGroup("current", done)], liveOptions);
+  advanceTimersByTime(200);
+  expect(label()).toBe("Read first.ts");
+
   await renderActivityFixture([entryGroup("current", done)], { ...liveOptions, runActive: false });
   expect(label()).toBe("Read files");
 });
