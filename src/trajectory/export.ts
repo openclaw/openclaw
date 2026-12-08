@@ -903,10 +903,36 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
     })(),
     "prompts.json": ((): JsonRecord | undefined => {
       const runtimeMetadata = resolveLatestRuntimeEventData(runtimeEvents, "trace.metadata");
-      const submittedPrompts = runtimeEvents
-        .filter((event) => event.type === "prompt.submitted")
-        .map((event) => event.data?.prompt)
-        .filter((prompt): prompt is string => typeof prompt === "string");
+      const submitted = runtimeEvents.flatMap((event) => {
+        const prompt = event.data?.prompt;
+        return event.type === "prompt.submitted" && typeof prompt === "string"
+          ? [{ prompt, prefixChars: event.data?.runtimeContextPrefixChars }]
+          : [];
+      });
+      const submittedPrompts = submitted.map(({ prompt }) => prompt);
+      // Keep prompt text whole so contextual redaction patterns still match across
+      // boundaries. These offsets describe captured text, before export redaction.
+      const submittedPromptProvenance = submitted.map(({ prompt, prefixChars }) => {
+        if (
+          typeof prefixChars !== "number" ||
+          !Number.isSafeInteger(prefixChars) ||
+          prefixChars < 0 ||
+          prefixChars > prompt.length
+        ) {
+          return [{ source: "unknown", originalStart: 0, originalEnd: prompt.length }];
+        }
+        const input = {
+          source: "assembled-input",
+          originalStart: prefixChars,
+          originalEnd: prompt.length,
+        };
+        return prefixChars
+          ? [
+              { source: "openclaw-runtime-context", originalStart: 0, originalEnd: prefixChars },
+              input,
+            ]
+          : [input];
+      });
       const prompting =
         runtimeMetadata?.prompting && typeof runtimeMetadata.prompting === "object"
           ? (runtimeMetadata.prompting as JsonRecord)
@@ -933,6 +959,7 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
         ...captureHeader(),
         system: systemPrompt,
         submittedPrompts,
+        submittedPromptProvenance,
         latestSubmittedPrompt: submittedPrompts.at(-1),
         skillsPrompt,
         userPromptPrefixText,

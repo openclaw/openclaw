@@ -674,7 +674,13 @@ describe("exportTrajectoryBundle", () => {
             },
           },
         ],
-        ["prompt.submitted", { prompt: `submitted ${rawSecrets[1]}` }],
+        [
+          "prompt.submitted",
+          {
+            prompt: `runtime ${rawSecrets[1]}\n\nsubmitted ${rawSecrets[1]}`,
+            runtimeContextPrefixChars: `runtime ${rawSecrets[1]}`.length,
+          },
+        ],
         [
           "trace.artifacts",
           {
@@ -700,6 +706,20 @@ describe("exportTrajectoryBundle", () => {
         })
         .join("\n");
       readEvents(outputDir);
+      expect(readJson(outputDir, "prompts.json").submittedPromptProvenance).toEqual([
+        [
+          {
+            source: "openclaw-runtime-context",
+            originalStart: 0,
+            originalEnd: `runtime ${rawSecrets[1]}`.length,
+          },
+          {
+            source: "assembled-input",
+            originalStart: `runtime ${rawSecrets[1]}`.length,
+            originalEnd: `runtime ${rawSecrets[1]}\n\nsubmitted ${rawSecrets[1]}`.length,
+          },
+        ],
+      ]);
       expect(exportedBundleText).toContain("keep-visible-marker");
       expect(exportedBundleText).toContain("deploy target");
       expect(exportedBundleText).not.toContain("quoted-secret");
@@ -1186,6 +1206,9 @@ describe("exportTrajectoryBundle", () => {
       skills?: { entries?: Array<{ id?: string; invoked?: boolean }> };
     };
     expect(metadata.skills?.entries?.[0]).toMatchObject({ id: "weather", invoked: true });
+    expect(readJson(outputDir, "prompts.json").submittedPromptProvenance).toEqual([
+      [{ source: "unknown", originalStart: 0, originalEnd: 29 }],
+    ]);
     expect(readJson(outputDir, "artifacts.json")).toMatchObject({
       finalPromptTextOriginalLength: 12_345,
       stopReason: "stop_sequence",

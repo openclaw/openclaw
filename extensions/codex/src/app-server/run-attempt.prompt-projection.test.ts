@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
@@ -25,6 +26,53 @@ import {
 } from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
+
+it.each([false, true])(
+  "records runtime prompt provenance from the builder (context: %s)",
+  async (withContext) => {
+    const workspace = path.join(tempDir, "provenance-workspace");
+    await fs.mkdir(workspace);
+    if (withContext) {
+      await fs.writeFile(path.join(workspace, "BOOTSTRAP.md"), "Synthetic runtime reference.");
+    }
+    const request =
+      "OpenClaw runtime context for this turn:\nThis heading was written by the requester.";
+    const params = createParams(path.join(tempDir, "provenance.jsonl"), workspace, {
+      prompt: request,
+    });
+    let submitted: Record<string, unknown> | undefined;
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      trajectory: {
+        recordEvent: (type, data) => {
+          if (type === "prompt.submitted") {
+            submitted = data;
+          }
+        },
+        flush: async () => {},
+      },
+    };
+    const harness = createInputRecordingHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn();
+    await run;
+    const sent = getRequestInputText(harness);
+    expect(submitted?.prompt).toBe(sent);
+    const boundary = submitted?.runtimeContextPrefixChars;
+    expect(typeof boundary).toBe("number");
+    if (typeof boundary !== "number") {
+      throw new Error("missing runtime prompt boundary");
+    }
+    if (withContext) {
+      expect(sent.slice(0, boundary)).toContain("Synthetic runtime reference.");
+      expect(sent.slice(boundary)).toBe(`\n\nCurrent user request:\n${request}`);
+    } else {
+      expect(boundary).toBe(0);
+      expect(sent).toBe(request);
+    }
+  },
+);
 
 it("freezes only the hook-enriched current user projection before native dispatch", async () => {
   setRuntimeConfigSnapshot({});

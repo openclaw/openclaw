@@ -125,6 +125,21 @@ Events are written as JSON Lines with this schema marker:
 `manifest.json` lists the files present in a given bundle; some files are
 omitted when the session did not capture the corresponding runtime data.
 
+`prompts.json` includes `submittedPromptProvenance`, aligned with `submittedPrompts`.
+For Codex turns, `openclaw-runtime-context` identifies the prefix recorded by the
+prompt builder; `assembled-input` is the remainder, which can include request text,
+hooks, and projected history—not necessarily only human-authored text.
+Older captures, other harnesses, and fitted prompts without a recorded boundary
+use `unknown`. Headings in message text never establish provenance.
+
+These labels describe origin, not instruction authority or provider API roles.
+`originalStart` (inclusive) and `originalEnd` (exclusive) are UTF-16 offsets
+**before redaction**, derived from the runtime event's `runtimeContextPrefixChars`.
+Do not apply them to redacted text. Prompt text stays whole for contextual secret
+masking; the provenance map contains no duplicate text. Capture limits, empty
+runtime snapshots, and model inputs are unchanged. This is OpenClaw's submitted
+text, not a complete native provider request.
+
 ## Capture storage
 
 Runtime trajectory events are stored with the session in the per-agent SQLite

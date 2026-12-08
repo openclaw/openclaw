@@ -393,14 +393,16 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       continuity: (reportedContinuity = resolveContinuity()),
     });
   const applyFrozenPrompt = bindCodexFrozenPrompt(params);
+  let runtimeContextPrefixChars: number | undefined;
   const decorateCodexTurnPromptText = (
     promptBuild: Parameters<typeof applyFrozenPrompt>[1],
     includeWorkspaceReferences = true,
   ) => {
     const promptBuildResult = applyFrozenPrompt(promptState.promptText, promptBuild);
+    const runtimeContext = buildOpenClawPromptContext(includeWorkspaceReferences)?.trim();
     const turnPromptText = prependCodexOpenClawPromptContext(
       promptBuildResult.prompt,
-      buildOpenClawPromptContext(includeWorkspaceReferences),
+      runtimeContext,
       {
         preservePromptWithoutContext:
           params.bootstrapContextMode === "lightweight" &&
@@ -451,6 +453,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
             })),
     });
     turnContextImageGroups = fitted.imageGroups ?? [];
+    // Diagnostic provenance comes from the builder, never headings supplied in the request.
+    // Fitted prompts have different offsets; leave their boundary unknown.
+    runtimeContextPrefixChars = !runtimeContext
+      ? 0
+      : fitted.promptText === turnPromptText
+        ? runtimeContext.length
+        : undefined;
     return attachmentNote ? `${fitted.promptText}\n\n${attachmentNote}` : fitted.promptText;
   };
   const firstPromptBuild = await buildPromptFromCurrentInputs();
@@ -689,6 +698,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     },
     nativeHistoryProvenancePrefix,
     turnState,
+    get runtimeContextPrefixChars() {
+      return runtimeContextPrefixChars;
+    },
     refreshWorkspaceReferences: (include: boolean) => {
       turnState.codexTurnPromptText = decorateCodexTurnPromptText(turnState.promptBuild, include);
       if (include !== workspaceReferencesIncluded) {

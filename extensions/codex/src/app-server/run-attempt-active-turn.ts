@@ -607,6 +607,7 @@ export function activateCodexAttemptTurn(
         threadId: resourceState.thread.threadId,
         turnId: activeTurnId,
         prompt: turnState.codexTurnPromptText,
+        runtimeContextPrefixChars: prompt.runtimeContextPrefixChars,
         imagesCount: params.images?.length ?? 0,
       });
       if (isTerminalTurnStatus(turn.turn.status)) {
