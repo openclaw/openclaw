@@ -288,6 +288,7 @@ export const ApprovalChannelReviewerSchema = closedObject({
   channel: NonEmptyString,
   accountId: NonEmptyString,
   senderId: NonEmptyString,
+  conversationId: Type.Optional(NonEmptyString),
 });
 
 export const ApprovalResolveParamsSchema = closedObject({

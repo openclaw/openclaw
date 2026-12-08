@@ -262,7 +262,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return [];
       }
       const recoveringEmbeddingProvider = this.embeddingBootstrapFailure !== undefined;
-      if (recoveringEmbeddingProvider || (fuseRecallMetadata && !this.providerInitialized)) {
+      if (
+        recoveringEmbeddingProvider ||
+        this.provider?.weightsChanged?.aborted ||
+        (fuseRecallMetadata && !this.providerInitialized)
+      ) {
         await releaseReadGeneration();
       }
       const embeddingBootstrapKeywordOnly = await this.ensureEmbeddingProviderForSearch(
@@ -310,7 +314,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           refreshSearchIdentity();
         }
       }
-      const indexIdentity = refreshSearchIdentity();
+      let indexIdentity = refreshSearchIdentity();
+      if (indexIdentity.status === "mismatched" && !embeddingBootstrapKeywordOnly) {
+        await this.adoptPublishedFallbackProviderIfMatched(indexState, releaseReadGeneration);
+        if (!releaseGeneration) {
+          indexState = await readIndexState();
+          indexIdentity = refreshSearchIdentity();
+        }
+      }
       const shouldRepairConfiguredScope =
         searchSyncEnabled &&
         indexIdentity.status === "mismatched" &&
@@ -323,7 +334,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
-            indexIdentity.versionOrder === "older"));
+            indexIdentity.versionOrder === "older" &&
+            !(opts?.lexicalOnly && indexIdentity.code === "embedding_weights")));
       const shouldUpgradeProviderKey =
         indexIdentity.status === "valid" &&
         this.provider &&
@@ -348,15 +360,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         });
         indexState = await readIndexState();
       }
-      let repairedIndexIdentity =
+      const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      if (
-        repairedIndexIdentity.status === "mismatched" &&
-        !embeddingBootstrapKeywordOnly &&
-        (await this.adoptPublishedFallbackProviderIfMatched(indexState))
-      ) {
-        repairedIndexIdentity = refreshSearchIdentity();
-      }
       // Format upgrades retain keyword rows only when the identity owner confirms
       // that every corpus constraint still matches; source/scope changes fail closed.
       const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>

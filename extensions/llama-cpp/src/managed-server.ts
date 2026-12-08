@@ -63,7 +63,10 @@ export type ManagedLlamaServer = {
   healthUrl: string;
   args: string[];
   embeddingModelId?: string;
+  embeddingWeightsChanged?: AbortSignal;
 };
+
+type EmbeddingRoute = Pick<ManagedLlamaServer, "embeddingModelId" | "embeddingWeightsChanged">;
 
 type ModelFile = { file: string; sha256?: string; sourceDirectory?: string };
 const modelPromises = new Map<string, Promise<ModelFile>>();
@@ -74,7 +77,10 @@ const resolvedModelArtifacts = new Map<string, ModelArtifact>(); // Presets rema
 type PresetRevision = {
   preset: string;
   applied?: string;
-  weights: Map<string, { digest: string; pending: boolean }>;
+  weights: Map<
+    string,
+    { file: string; digest: string; changed: AbortController; pending: boolean }
+  >;
 };
 const presetRevisions = new Map<string, PresetRevision>();
 const runPresetTransition = createAsyncLock();
@@ -548,18 +554,19 @@ async function updatePreset(
     initialContents?: string;
     embeddingSha256?: string;
   },
-): Promise<string> {
-  async function update(locked: boolean): Promise<string> {
+): Promise<EmbeddingRoute> {
+  async function update(locked: boolean): Promise<EmbeddingRoute> {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
         return undefined;
       }
       throw error;
     });
-    const { contents: next, embeddingModelId } = buildLlamaServerPreset(
-      existing ?? params.initialContents,
-      params,
-    );
+    const {
+      contents: next,
+      embeddingModelId,
+      retiredEmbeddingRoutes,
+    } = buildLlamaServerPreset(existing ?? params.initialContents, params);
     if (next !== existing) {
       if (!locked) {
         await fsp.mkdir(path.dirname(presetPath), { recursive: true });
@@ -573,15 +580,29 @@ async function updatePreset(
         weights: new Map(),
       };
       revision.preset = `${presetPath}\0${next}`;
-      if (
-        params.embeddingSha256 &&
-        revision.weights.get(embeddingModelId)?.digest !== params.embeddingSha256
-      ) {
-        revision.weights.set(embeddingModelId, { digest: params.embeddingSha256, pending: true });
+      for (const retired of retiredEmbeddingRoutes) {
+        revision.weights.get(retired)?.changed.abort();
+        revision.weights.delete(retired);
+      }
+      const file = params.embeddingModelPath;
+      const digest = params.embeddingSha256;
+      let weights = revision.weights.get(embeddingModelId);
+      if (file && (weights?.file !== file || (digest && weights?.digest !== digest))) {
+        weights?.changed.abort();
+        if (digest) {
+          weights = { file, digest, changed: new AbortController(), pending: true };
+          revision.weights.set(embeddingModelId, weights);
+        } else {
+          revision.weights.delete(embeddingModelId);
+        }
       }
       presetRevisions.set(params.reconcileOrigin, revision);
+      return {
+        embeddingModelId,
+        embeddingWeightsChanged: digest ? weights?.changed.signal : undefined,
+      };
     }
-    return embeddingModelId;
+    return { embeddingModelId };
   }
   return runPresetTransition(() => update(false));
 }
@@ -592,8 +613,10 @@ export async function reconcileManagedLlamaServer(
     signal?: AbortSignal;
   },
   modelId?: string,
+  embeddingWeightsChanged?: AbortSignal,
 ): Promise<void> {
   await runPresetTransition(async () => {
+    embeddingWeightsChanged?.throwIfAborted();
     const origin = new URL(params.baseUrl).origin;
     const revision = presetRevisions.get(origin);
     const weights = modelId ? revision?.weights.get(modelId) : undefined;
@@ -773,6 +796,9 @@ export async function prepareManagedLlamaServer(params: {
   // Keep that public localService contract; only setup creates a new router.
   if (params.localService && !configuredPreset && !params.isolated) {
     await runPresetTransition(async () => {
+      for (const weights of presetRevisions.get(reconcileOrigin)?.weights.values() ?? []) {
+        weights.changed.abort();
+      }
       presetRevisions.delete(reconcileOrigin);
     });
     return { ...endpoint, args: params.localService.args ?? [] };
@@ -803,9 +829,9 @@ export async function prepareManagedLlamaServer(params: {
       : undefined;
 
   params.signal?.throwIfAborted();
-  let embeddingModelId: string;
+  let embedding: EmbeddingRoute;
   try {
-    embeddingModelId = await updatePreset(presetPath, {
+    embedding = await updatePreset(presetPath, {
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
@@ -834,7 +860,7 @@ export async function prepareManagedLlamaServer(params: {
   }
   return {
     ...endpoint,
-    embeddingModelId,
+    ...embedding,
     args:
       params.localService && !params.isolated
         ? (params.localService.args ?? [])

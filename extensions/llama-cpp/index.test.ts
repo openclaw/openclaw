@@ -356,7 +356,11 @@ describe("llama.cpp provider plugin", () => {
     >;
     const target = { providerId: PROVIDER_ID, baseUrl: "http://127.0.0.1:19432/v1" };
     await forwarded.acquireLocalService?.(target);
-    expect(mocks.reconcileServer).toHaveBeenCalledWith({ baseUrl: target.baseUrl }, "route-a");
+    expect(mocks.reconcileServer).toHaveBeenCalledWith(
+      { baseUrl: target.baseUrl },
+      "route-a",
+      undefined,
+    );
   });
 
   it("prepares chat before transport independently of an active custom embedding model", async () => {

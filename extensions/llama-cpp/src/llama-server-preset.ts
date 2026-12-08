@@ -235,7 +235,7 @@ function presetModelPath(section: string | undefined, cwd?: string) {
 export function buildLlamaServerPreset(
   existing: string | undefined,
   params: LlamaServerPresetOptions,
-): { contents: string; embeddingModelId: string } {
+): { contents: string; embeddingModelId: string; retiredEmbeddingRoutes: string[] } {
   const newline = existing?.match(/\r\n|\n|\r/u)?.[0] ?? "\n";
   const { header, sections } = readModelSections(existing ?? "version = 1\n\n");
   const configuredIds = params.configuredChatModelIds
@@ -266,6 +266,7 @@ export function buildLlamaServerPreset(
   const bound = params.preserveEmbeddingBinding && retainedPath(sections.get(embeddingSectionId));
   const primary = (params.embeddingModelPath && bound) || params.embeddingModelPath;
   const otherFiles = new Set<string>();
+  const retiredEmbeddingRoutes: string[] = [];
   if (params.embeddingModelPath && params.embeddingModelPath !== primary) {
     otherFiles.add(params.embeddingModelPath);
   }
@@ -285,6 +286,7 @@ export function buildLlamaServerPreset(
       if (file && file !== primary) {
         otherFiles.add(file);
       } else {
+        retiredEmbeddingRoutes.push(id);
         sections.delete(id);
       }
     }
@@ -406,6 +408,7 @@ export function buildLlamaServerPreset(
   ];
   return {
     embeddingModelId,
+    retiredEmbeddingRoutes,
     contents:
       header +
       (header && !/[\r\n]$/u.test(header) ? newline : "") +

@@ -71,7 +71,11 @@ async function prepareEmbeddingServer(
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
+  return {
+    modelId: server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+    sha256: artifact.sha256,
+    changed: server.embeddingWeightsChanged,
+  };
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -85,7 +89,7 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  const modelId = await prepareEmbeddingServer(options, embeddingSource);
+  const weights = await prepareEmbeddingServer(options, embeddingSource);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
@@ -94,7 +98,7 @@ export async function createLlamaCppEmbeddingProvider(
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
-    model: modelId,
+    model: weights.modelId,
     remote: undefined,
     // The local wrapper owns projection; llama-server always returns native vectors.
     dimensions: undefined,
@@ -104,7 +108,10 @@ export async function createLlamaCppEmbeddingProvider(
             ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
           ) =>
             acquireLocalService(
-              { ...target, reconcile: (ctx) => reconcileLocalService(ctx, modelId) },
+              {
+                ...target,
+                reconcile: (ctx) => reconcileLocalService(ctx, weights.modelId, weights.changed),
+              },
               signal,
             ),
         }
@@ -139,24 +146,29 @@ export async function createLlamaCppEmbeddingProvider(
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
       baseUrl,
-      modelId,
+      modelId: weights.modelId,
       loadError,
     });
   };
   const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
+    weights.changed?.throwIfAborted();
+    let value: T;
     try {
-      const value = await operation();
+      value = await operation();
       await refreshFacts();
-      return value;
     } catch (error) {
       const failure = formatLlamaServerRuntimeError(error);
       await refreshFacts(failure.message);
       throw failure;
     }
+    weights.changed?.throwIfAborted();
+    return value;
   };
   const wrapped: EmbeddingProvider = {
     id: "local",
     model: canonicalModel,
+    weightsSha256: weights.sha256,
+    weightsChanged: weights.changed,
     dimensions,
     // Reserve BOS/EOS, a possible SentencePiece prefix, and the causal context boundary.
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,

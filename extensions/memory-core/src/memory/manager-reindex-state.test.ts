@@ -59,6 +59,28 @@ const scope = (
 ) => resolveConfiguredScopeHash({ workspaceDir: "/tmp/workspace", extraPaths, multimodal });
 
 describe("memory reindex state", () => {
+  it("rebuilds an index only for a changed or previously unknown weight digest in the same settings", () => {
+    const provider = { id: "local", model: "https://models.example/model.gguf" };
+    const key = (weightsSha256?: string, dimensions = 768) =>
+      resolveMemoryIndexProviderIdentities({
+        provider: { ...provider, weightsSha256 },
+        cacheKeyData: { dimensions },
+      })[0]!.providerKey;
+    const first = "a".repeat(64);
+    const second = "b".repeat(64);
+    const compare = (published: string) =>
+      identity({
+        provider,
+        providerKey: key(second),
+        meta: createMeta({ provider: provider.id, model: provider.model, providerKey: published }),
+      });
+    for (const old of [key(), key(first)]) {
+      expect(compare(old)).toMatchObject({ status: "mismatched", code: "embedding_weights" });
+    }
+    expect(compare(key(second))).toEqual({ status: "valid" });
+    expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
+  });
+
   it.each<[string, Partial<MemoryIndexMeta>, boolean]>([
     ["valid", {}, true],
     ["older chunking", { chunkingVersion: MEMORY_CHUNKING_VERSION - 1 }, true],

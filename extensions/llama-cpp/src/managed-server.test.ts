@@ -416,6 +416,21 @@ it("retains a failed reload revision for the next reconciliation", async () => {
   expect([state.reloads, state.unloads]).toEqual([2, 3]);
 });
 
+it("unloads replaced embedding weights once and rejects a retired selection", async () => {
+  await createPresetFixture("embedding-refill");
+  const origin = await createReloadServer();
+  const prepare = (digest: string) => prepareEmbedding(origin.port, origin.baseUrl, digest);
+  const acquire = (route: Awaited<ReturnType<typeof prepare>>) =>
+    reconcileManagedLlamaServer(origin, route.embeddingModelId, route.embeddingWeightsChanged);
+  const old = await prepare("A");
+  await acquire(old);
+  const next = await prepare("B");
+  await expect(acquire(old)).rejects.toThrow();
+  await acquire(next);
+  await acquire(await prepare("B"));
+  expect(origin.state.unloads).toBe(2);
+});
+
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {
   await createPresetFixture("reload-shutdown-window");
   const requested = createDeferred<http.ServerResponse>();
