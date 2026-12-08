@@ -285,15 +285,15 @@ it("disposes once after retained turn work rejects", async () => {
   raw.dispose = dispose;
   raw.maintain = async () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
   const value = await lease();
-  const engine = value.begin().engine;
-  const maintain = () => engine.maintain?.({ ...session, sessionFile: "session" });
+  const retained = value.begin().engine;
+  const maintain = () => retained.maintain?.({ ...session, sessionFile: "session" });
   value.deferDisposalUntil(hold.promise);
   await value.dispose();
   await value.dispose();
   expect(dispose).not.toHaveBeenCalled();
   expect(() => value.begin()).toThrow("already disposed");
   await expect(maintain()).resolves.toMatchObject({ changed: false });
-  await expect(engine.assemble({ ...session, messages: [] })).rejects.toMatchObject({
+  await expect(retained.assemble({ ...session, messages: [] })).rejects.toMatchObject({
     name: "AbortError",
   });
   hold.reject(new Error("pending turn work failed"));
