@@ -113,6 +113,11 @@ async function settleOwnerlessContinuationChildren(): Promise<SubagentRunRecord[
         const completion = ensureCompletionState(entry);
         completion.resultText = null;
         completion.capturedAt = endedAt;
+        if (entry.continuationResetRetention?.state === "adopted") {
+          // The reset replaced the requester turn that owned this settle wake. On restart the
+          // interrupted child owes its own continuation return to the successor instead.
+          entry.requesterSettleWake = undefined;
+        }
         // A requester's stop closes delivery; otherwise the outcome is owed to the requester:
         // pending, unless the row expects no completion.
         entry.suppressCompletionDelivery ||= stoppedByRequester;

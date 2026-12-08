@@ -37,10 +37,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { resolveContinuationResetRetentions } from "../../../auto-reply/continuation/session-reset-retention-resolve.js";
+import { enqueueContinuationReturnDeliveries } from "../../../auto-reply/continuation/targeting.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import {
   loadExactSessionEntry,
   loadTranscriptEvents,
+  patchSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { prepareSessionMaintenancePreservation } from "../../../config/sessions/store-maintenance-preserve.js";
 import { buildGatewayRestartResumeText } from "../../../gateway/session-restart-resume-prompt.js";
@@ -49,8 +52,12 @@ import {
   rotateAgentEventLifecycleGeneration,
 } from "../../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { loadPendingSessionDeliveries } from "../../../infra/session-delivery-queue-storage.js";
 import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
+import { resolveSystemEventQueueKey } from "../../../infra/system-event-ownership.js";
+import { peekSystemEventEntries } from "../../../infra/system-events.js";
 import { formatContinuationChildRunId } from "../../../shared/continuation-run-key.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
 import { deriveContinuationDelegateChildSessionKey } from "../../subagent-continuation-ids.js";
@@ -694,11 +701,12 @@ function productionDelegate(name: string) {
 }
 
 it("a committed reset mark survives a crash before its child resume and returns once on boot", async () => {
-  await writeParentSession();
+  const storePath = await writeParentSession();
   const delegate = productionDelegate("reset-mark-crash");
-  const child = await addRunningChild(delegate.runId, {
+  await addRunningChild(delegate.runId, {
     childSessionKey: delegate.childSessionKey,
     continuationRecipientAuthorityBinding: { version: 1, selection: "pending", fanoutMode: "all" },
+    requesterSettleWake: { status: "pending", attemptCount: 0 },
   });
   const [marked] = await markContinuationRunsRetainedByReset({
     cfg: getRuntimeConfig(),
@@ -707,35 +715,71 @@ it("a committed reset mark survives a crash before its child resume and returns 
     toRevision: "after-reset",
   });
   expect(marked).toBe(delegate.runId);
-  await shutDownGracefully([child]);
-  const terminal = subagentRuns.get(delegate.runId)!;
-  expectGracefullyStopped(terminal);
-  expect(terminal.continuationResetRetention?.state).toBe("pending");
+  await patchSessionEntryCore({ storePath, sessionKey: parent }, (entry) => ({
+    ...entry,
+    lifecycleRevision: "after-reset",
+  }));
+  const markedRun = subagentRuns.get(delegate.runId)!;
   expect(
     await settleContinuationResetRetentions(
-      new Map([[delegate.runId, { expected: terminal, state: "adopted" }]]),
+      new Map([[delegate.runId, { expected: markedRun, state: "adopted" }]]),
     ),
   ).toEqual([delegate.runId]);
-  // The process dies after the mark commits, before resolveContinuationResetRetentions can call
-  // resumeSubagentRun. The next activation and sweeps must recover the owed return themselves.
+  const running = loadSubagentRegistryFromSqlite().get(delegate.runId);
+  expect(running?.execution.status).toBe("running");
+  expect(running?.continuationResetRetention?.state).toBe("adopted");
+  expect(running?.requesterSettleWake?.status).toBe("pending");
+  expect(running?.delivery?.status).toBe("pending");
+  // The process ends after mark settlement and before resumeSubagentRun, with no terminal row.
   const messages = recordRequesterMessages();
+  const realTarget = await vi.importActual<
+    typeof import("../../../auto-reply/continuation/targeting.js")
+  >("../../../auto-reply/continuation/targeting.js");
+  vi.mocked(enqueueContinuationReturnDeliveries).mockImplementation(
+    realTarget.enqueueContinuationReturnDeliveries,
+  );
+  const returnRows = async () =>
+    (await loadPendingSessionDeliveries(captureOpenClawStateWorkerContext())).filter(
+      (row) => row.kind === "systemEvent" && row.continuationSourceRunId === delegate.runId,
+    );
+  const queuedReturns = () =>
+    peekSystemEventEntries(resolveSystemEventQueueKey(parent, "main")).filter((event) =>
+      event.text.includes(delegate.runId),
+    );
   await restartGateway();
   await resumeRoots();
+  const rows = await returnRows();
+  expect(rows).toHaveLength(1);
+  const [held] = rows;
+  expect(held).toMatchObject({
+    sessionKey: parent,
+    continuationSourceRunId: delegate.runId,
+    text: expect.stringContaining(restartInterruptedStatus(delegate.runId)),
+  });
+  expect(messages.filter((message) => message.source.startsWith("outcome:"))).toEqual([]);
+  await resolveContinuationResetRetentions({
+    cfg: getRuntimeConfig(),
+    markedBefore: running!.continuationResetRetention!.markedAt + 1,
+  });
+  await fixture.settle();
+  expect(
+    loadSubagentRegistryFromSqlite().get(delegate.runId)?.continuationResetRetention?.state,
+  ).toBe("adopted");
   await restartGateway();
   await resumeRoots();
-
-  expect(messages).toMatchObject([
+  expect((await returnRows()).map((row) => row.id)).toEqual([held!.id]);
+  expect(queuedReturns()).toEqual([expect.objectContaining({ sessionDeliveryAckId: held!.id })]);
+  expect(messages).toEqual([
     {
       sessionKey: parent,
-      source: `return:${delegate.runId}`,
-      text: expect.stringContaining(gracefulStopStatus(delegate.runId)),
+      source: `wake:${delegate.runId}`,
+      reason: "delegate-return",
     },
   ]);
-  expect(messages[0]).toMatchObject({
-    text: expect.not.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
-  });
   expect(loadSubagentRegistryFromSqlite().get(delegate.runId)?.delivery?.status).toBe("delivered");
+  expect(loadSubagentRegistryFromSqlite().get(delegate.runId)?.requesterSettleWake).toBeUndefined();
   expect(buildGatewayRestartResumeText()).not.toContain(delegate.runId);
+  expect(fixture.gateway).not.toHaveBeenCalled();
 });
 
 const gracefulStopCause = (runId: string) =>
