@@ -660,7 +660,10 @@ extension TalkModeRuntime {
                 await self.resumeListeningIfNeeded()
                 return
             }
-            guard !self.isPaused else { return }
+            guard !self.isPaused else {
+                await self.resumeListeningIfNeeded()
+                return
+            }
 
             let spoke = await self.playAssistant(text: assistantText)
             guard self.isCurrent(gen), !Task.isCancelled else { return }
@@ -679,8 +682,11 @@ extension TalkModeRuntime {
             self.lastTranscript = ""
             self.lastHeard = nil
             self.lastSpeechEnergyAt = nil
+            // Unpause restarts recognition only from idle, so a turn that ends while paused settles there.
+            self.phase = .idle
             await MainActor.run {
                 self.controller()?.updateLevel(0)
+                self.controller()?.updatePhase(.idle)
             }
             return
         }
