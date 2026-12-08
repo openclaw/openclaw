@@ -377,7 +377,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           OPENCLAW_GATEWAY_RESTART_TRACE: "0",
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
           OPENCLAW_NO_RESPAWN: "1",
-          NODE_DISABLE_COMPILE_CACHE: "1",
+          NODE_DISABLE_COMPILE_CACHE: undefined,
         },
         config: {
           database: {
