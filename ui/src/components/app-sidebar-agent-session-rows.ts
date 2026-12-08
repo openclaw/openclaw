@@ -35,7 +35,10 @@ import {
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+} from "./sidebar-projection-cache.ts";
 
 type AgentSessionRowsHost = {
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
@@ -268,7 +271,7 @@ export function projectSidebarAgentSessionRows({
     roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
     rowsByKey: visibleRowsByKey,
     childKeysByParent,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible,
     compareSessions,
     resolveAttention,
@@ -428,7 +431,7 @@ export function projectSidebarSessionReference({
     mainSessionKeys,
     rowsByKey,
     childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible: (parent, key, child) =>
       key !== row.key &&
       (!involvedKeys || involvedKeys.has(key)) &&

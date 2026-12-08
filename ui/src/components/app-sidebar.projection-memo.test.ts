@@ -30,6 +30,7 @@ import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
+import { sidebarInitialChildLoading } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -42,6 +43,28 @@ let projectRows: MockInstance<typeof sidebarAgentSessionRows.projectSidebarAgent
 
 beforeEach(() => {
   projectRows = vi.spyOn(sidebarAgentSessionRows, "projectSidebarAgentSessionRows");
+});
+
+it("retains independent initial-loading projections across interleaved readers", () => {
+  const loading = new Set(["parent-a", "parent-b"]);
+  const loadedA = new Set(["parent-a"]);
+  const loadedB = new Set(["parent-b"]);
+  const read = (loaded: ReadonlySet<string>) =>
+    sidebarInitialChildLoading({
+      loadingChildSessionKeys: loading,
+      loadedChildSessionKeys: loaded,
+    });
+  const iterations = vi.spyOn(loading, Symbol.iterator);
+  const first = read(loadedA);
+  const second = read(loadedB);
+  expect([...first]).toEqual(["parent-b"]);
+  expect([...second]).toEqual(["parent-a"]);
+  iterations.mockClear();
+  expect(read(loadedA)).toBe(first);
+  expect(read(loadedB)).toBe(second);
+  expect(iterations).not.toHaveBeenCalled();
+  expect([...read(new Set(["parent-a", "parent-b"]))]).toEqual([]);
+  expect([...read(new Set())]).toEqual(["parent-a", "parent-b"]);
 });
 
 const session = (name: string, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
