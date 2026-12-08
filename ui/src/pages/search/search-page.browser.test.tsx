@@ -139,7 +139,7 @@ describe("Search settings", () => {
     const page = await mount({ scopes: ["operator.sessions.read"], waitReady: false });
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t view web search settings. Ask an admin to grant read access.",
+        "This connection doesn’t have read access to web search settings. Ask the person who manages your access to grant it.",
       ),
     );
     expect(page.calls("webSearch.status")).toEqual([]);

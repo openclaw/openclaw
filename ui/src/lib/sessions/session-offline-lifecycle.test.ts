@@ -438,7 +438,7 @@ it.each(["archive", "delete"])(
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: undefined,
       placement: "top-right",
-      message: "Offline changes discarded: 1",
+      message: "OpenClaw discarded unsent changes (1).",
     });
     expect(h.writes()).toHaveLength(0);
   },
