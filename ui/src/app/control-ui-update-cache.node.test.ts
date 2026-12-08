@@ -184,3 +184,51 @@ it("builds hoisted installs that nest one package version under several dependen
     );
   }
 });
+
+it("builds isolated installs that link two versions of one package", async () => {
+  // pnpm links each dependent to its own virtual-store instance of the dependency.
+  const root = tempDirs.make("control-ui-update-cache-isolated-");
+  const files: Record<string, string> = {
+    "index.html": '<script type="module" src="./entry.js"></script>',
+    "entry.js": 'import "a"; import "b";',
+  };
+  const links: Record<string, string> = {};
+  for (const [dependent, version] of [
+    ["a", "1.0.0"],
+    ["b", "2.0.0"],
+  ] as const) {
+    files[`node_modules/.pnpm/${dependent}@1.0.0/node_modules/${dependent}/index.js`] =
+      'import "dup";';
+    files[`node_modules/.pnpm/dup@${version}/node_modules/dup/index.js`] =
+      `globalThis.dup${dependent} = "${version}";`;
+    links[`node_modules/${dependent}`] = `.pnpm/${dependent}@1.0.0/node_modules/${dependent}`;
+    links[`node_modules/.pnpm/${dependent}@1.0.0/node_modules/dup`] =
+      `../../dup@${version}/node_modules/dup`;
+  }
+  for (const [name, source] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), source);
+  }
+  for (const [name, target] of Object.entries(links)) {
+    await fs.symlink(target, path.join(root, name), "dir");
+  }
+  async function bundle() {
+    const result = await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      plugins: controlUiUpdateCachePlugins(),
+      build: { write: false },
+    });
+    return Array.isArray(result) || !("output" in result) ? [] : result.output;
+  }
+  const output = await bundle();
+  const moduleIds = output.flatMap((item) => (item.type === "chunk" ? item.moduleIds : []));
+  for (const version of ["1.0.0", "2.0.0"]) {
+    expect(moduleIds).toContain(
+      path.join(root, `node_modules/.pnpm/dup@${version}/node_modules/dup/index.js`),
+    );
+  }
+  const names = (items: typeof output) => items.map((item) => item.fileName).toSorted();
+  expect(names(await bundle())).toEqual(names(output));
+});
