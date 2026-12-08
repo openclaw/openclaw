@@ -227,8 +227,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     selector: { onSelect?: (item: SelectItem) => void; onCancel?: () => void },
     onSelect: (value: string) => Promise<void>,
     request: { overlay?: OverlayHandle },
+    isCurrent = captureTuiSessionIncarnation(state).isCurrent,
   ) => {
-    const { isCurrent } = captureTuiSessionIncarnation(state);
     selector.onSelect = (item) => {
       if (pickerRequest !== request) {
         return;
@@ -334,10 +334,21 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
-    const { selection, isCurrent } = captureTuiSessionIncarnation(state);
+    const {
+      selection,
+      sessionId,
+      isCurrent: isCurrentSession,
+    } = captureTuiSessionIncarnation(state);
+    const generation = state.sessionGeneration ?? 0;
+    const isCurrent =
+      sessionId === null && !state.isConnected && !state.historyLoaded
+        ? () =>
+            state.currentAgentId === selection.agentId &&
+            (state.sessionGeneration ?? 0) === generation
+        : isCurrentSession;
     const selector = new FilterableSelectList(9, filterableSelectListTheme);
     const isCurrentPicker = () => request === pickerRequest && isCurrent();
-    openSelector(selector, setSession, request);
+    openSelector(selector, setSession, request, isCurrent);
     try {
       const sessions = await loadRecentSessions(client, { agentId: selection.agentId });
       if (isCurrentPicker()) {
