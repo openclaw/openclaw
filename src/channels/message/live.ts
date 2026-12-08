@@ -387,7 +387,7 @@ export type LivePreviewLifecycle<TPayload, TId> = {
   ) => Promise<void>;
   observeFailure: (result?: LivePreviewDeliveryResult) => void;
   observeSuppression: () => void;
-  cleanup: (options?: { failed?: boolean; clearFailed?: boolean }) => Promise<void>;
+  cleanup: (options?: { failed?: boolean }) => Promise<void>;
   retainPreview: () => void;
   reset: () => void;
 };
@@ -398,8 +398,6 @@ export function createLivePreviewLifecycle<TPayload, TId>(
     draft?: LivePreviewDraft<TId>;
     retainOnError?: boolean;
     cleanupUndelivered?: boolean;
-    /** Transient progress placeholders are removed even when the turn failed later. */
-    clearFailedPreview?: boolean;
     onFinalStarted?: () => void;
     onFinalDelivered?: () => void;
     onCleanupFailure?: (error: unknown) => void;
@@ -421,29 +419,22 @@ export function createLivePreviewLifecycle<TPayload, TId>(
       options.onFinalStarted?.();
     }
   };
-  const cleanup = async (
-    current: PreviewGeneration<TPayload>,
-    failed = false,
-    clearFailed = false,
-  ) => {
+  const cleanup = async (current: PreviewGeneration<TPayload>, failed = false) => {
     if (current !== generation) {
       return;
     }
-    // The channel opts into transient progress previews; the caller can narrow it to
-    // failures where the answer already reached the chat through another delivery path.
-    const clearFailedPreview = clearFailed && Boolean(options.clearFailedPreview);
     await runBestEffortCleanup({
       cleanup: async () => {
         await options.draft?.discardPending?.();
         if (
           current !== generation ||
           current.state.phase === "finalized" ||
-          (current.outcome === "failed" && !clearFailedPreview) ||
+          current.outcome === "failed" ||
           current.outcome === "sending" ||
           current.outcome === "accepted" ||
           current.outcome === "partial" ||
           (current.outcome === "error" && options.retainOnError) ||
-          (!hasAccepted(current) && (failed ? !clearFailedPreview : !options.cleanupUndelivered))
+          (!hasAccepted(current) && (failed || !options.cleanupUndelivered))
         ) {
           return;
         }
@@ -561,7 +552,7 @@ export function createLivePreviewLifecycle<TPayload, TId>(
       }
     },
     async cleanup(params) {
-      await cleanup(generation, params?.failed, params?.clearFailed);
+      await cleanup(generation, params?.failed);
     },
     retainPreview() {
       generation.state = { ...generation.state, phase: "finalized", canFinalizeInPlace: false };

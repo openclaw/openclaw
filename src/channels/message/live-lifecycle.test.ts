@@ -66,24 +66,6 @@ function setup(options: Parameters<typeof createLivePreviewLifecycle<Payload, st
 }
 
 describe("live preview delivery ownership", () => {
-  it.each([
-    [true, true, true],
-    [true, false, false],
-    [false, true, false],
-  ] as const)(
-    "clears a failed transient preview only for opted-in, already-delivered failures (%s/%s)",
-    async (clearFailedPreview, clearFailed, clears) => {
-      const { posts, draft, lifecycle } = setup({
-        cleanupUndelivered: true,
-        clearFailedPreview,
-      });
-      lifecycle.observeFailure();
-      await lifecycle.cleanup({ failed: true, clearFailed });
-      expect(posts.has("preview")).toBe(!clears);
-      expect(draft.clear).toHaveBeenCalledTimes(clears ? 1 : 0);
-    },
-  );
-
   it("protects a promoted answer when the published adapter receives a later final", async () => {
     const { posts, draft, publish } = setup();
     const first = await publish("answer");

@@ -136,8 +136,6 @@ export function createProgressState(
         }
       : undefined,
     cleanupUndelivered: true,
-    // The progress placeholder is transient: a later failure must not strand "working".
-    clearFailedPreview: config.streamMode === "progress",
     onFinalStarted: () => progressCompositor.markFinalReplyStarted(),
     onFinalDelivered: () => progressCompositor.markFinalReplyDelivered(),
     onCleanupFailure: (error) =>

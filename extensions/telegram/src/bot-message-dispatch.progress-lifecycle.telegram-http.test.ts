@@ -364,6 +364,49 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
+  it.each(["reported", "none"] as const)(
+    "settles a failed message_tool_only turn's progress card by what reached the chat (%s answer)",
+    async (answer) => {
+      const answerText = "Answer sent with the message tool.";
+      const errorText = "Model request failed.";
+      // Telegram refuses every failure notice, as in the bot's P1 on the cleanup gate.
+      http.respondToCall = (call) =>
+        call.method === "sendMessage" &&
+        (call.fields.text === errorText ||
+          call.fields.text === DELIVERY_WARNING ||
+          String(call.fields.text).startsWith("Something went wrong"))
+          ? reject("Bad Request: fixture refuses the failure notice")
+          : undefined;
+      let progressMessageId: number | undefined;
+      await dispatch(
+        async (options, channelOptions) => {
+          await startTool(options, "message-tool-only");
+          progressMessageId = [...visibleMessages.keys()][0];
+          if (answer === "reported") {
+            await http.bot.api.sendMessage(123, answerText);
+            await channelOptions?.onObservedReplyDelivery?.();
+          }
+          options?.onAgentRunTerminalOutcome?.("failed");
+        },
+        {
+          cfg: { messages: { visibleReplies: "message_tool" } },
+          finalReply: { text: errorText, isError: true },
+          allowErrors: true,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(4_100);
+      if (answer === "reported") {
+        // The answer reached the chat, so the card is stale even though the run failed.
+        expect(deletedIds()).toEqual([progressMessageId]);
+        expect(texts()).toEqual([answerText]);
+        return;
+      }
+      // Nothing reached the chat: the card is the turn's only trace, so it must not be deleted.
+      expect(deletedIds()).toEqual([]);
+      expect([...visibleMessages.keys()]).toEqual([progressMessageId]);
+    },
+  );
+
   it("gives a queued turn its own progress card while the adopted card stays retained", async () => {
     const { draft, parentCallbacks } = await retainProgress();
     const [retained] = [...visibleMessages.entries()];

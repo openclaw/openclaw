@@ -526,6 +526,12 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
     if (!lane.stream) {
       continue;
     }
+    if (lane === turn.answerLane && turn.activeAnswerDraftIsToolProgressOnly && !lane.finalized) {
+      // A progress-only card belongs to the turn that just ended; retire it once
+      // the follow-up's own message or cleanup lands instead of stranding it.
+      repositionLaneForNewMessage(turn, lane);
+      continue;
+    }
     lane.stream.forceNewMessage();
     resetLaneState(turn, lane);
   }
@@ -534,7 +540,5 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
 export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<void> {
   await turn.previewLifecycle.cleanup({
     failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
-    // A message-tool answer is already in the chat; the progress placeholder is stale.
-    clearFailed: turn.suppressSilentReplyFallback,
   });
 }
