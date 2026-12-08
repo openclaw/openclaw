@@ -23,9 +23,9 @@ useRestartCustodyWorld();
 
 it("re-arms continuation custody readiness for every registry activation", async () => {
   expect(captured.ready).toBeTypeOf("function");
-  for (const _cycle of [1, 2]) {
+  for (const cycle of [1, 2]) {
     const activation = activateSubagentRegistry(resolveGateway);
-    expect(captured.ready?.()).toBe(false);
+    expect(captured.ready?.(), `activation ${cycle} must close the gate`).toBe(false);
     await activation;
     expect(captured.ready?.()).toBe(true);
   }

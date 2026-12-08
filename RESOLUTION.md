@@ -924,3 +924,15 @@ seeded rows for one operation with zero external effects
 unsupported one-row setup; the concurrency worker's first invocation omitted
 its documented Node module-mocks flag. Neither failed setup is a product
 verdict.
+
+### Registry activation diagnostic lint repair
+
+Full `pnpm lint` on `8e648d0766` was RED in the new activation test because
+`_cycle` violated `no-underscore-dangle` (`/tmp/j13a2-lint-clone.log`). The
+loop now names and uses the cycle in the gate-closure assertion, improving the
+failure diagnostic without changing the two-activation proof. Focused oxlint
+passed, the activation composition row passed 1/1
+(`/tmp/j13a2-fence-lintfix-green.log`), and the subsequent full lint scan
+reports only the exact 22 max-lines errors also present on upstream
+`d31aefeac1a121ecabce3f1304ad7efb039c7c80`
+(`/tmp/j13a2-lint-final.log`, `/tmp/j13a2-lint-upstream.log`).
