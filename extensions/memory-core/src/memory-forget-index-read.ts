@@ -1,4 +1,3 @@
-import type { SQLInputValue } from "node:sqlite";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   isPostgresSqlConnection,
@@ -7,6 +6,7 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   openNodeSqliteDatabase,
   tableExists,
   tableHasColumn,
@@ -61,7 +61,6 @@ export async function readMemoryForgetIndexInWorker(
       originClass?: ForgetDatabase["memory_index_chunk_provenance"]["origin_class"] | null;
       sessionKind?: ForgetDatabase["memory_index_chunk_provenance"]["session_kind"] | null;
     };
-    type IndexedChunkWithText = IndexedChunk & { text: string };
     const indexedChunksQuery = indexedChunksBase.select((eb) =>
       eb.case("chunk.source").when("sessions").then("").else(eb.ref("chunk.text")).end().as("text"),
     );
@@ -74,65 +73,47 @@ export async function readMemoryForgetIndexInWorker(
         (chunk.originClass === "system" ||
           !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
           referencesSession(chunk.path, params.agentId, params.excludedSessionIds)));
-    let chunks: IndexedChunk[];
     // Another workspace agent may already have scrubbed the shared file.
     // Its remaining indexed snapshot still owns evidence for this agent's purge.
-    if (postgres) {
-      const indexedChunks = executeSqliteQuerySync(db, indexedChunksQuery).rows;
-      for (const chunk of indexedChunks) {
-        if (
-          chunk.source === "memory" &&
-          scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
-        ) {
-          changedPaths.add(chunk.path);
-        }
+    // A later chunk can mark its file changed; order by path so only that file's metadata buffers.
+    const chunks: IndexedChunk[] = [];
+    let currentPath: string | undefined;
+    let pathChunks: IndexedChunk[] = [];
+    let selectedChunks: IndexedChunk[] = [];
+    const flushPath = () => {
+      if (currentPath === undefined) {
+        return;
       }
-      chunks = indexedChunks.filter(matchesChunk);
-    } else {
-      // A later chunk can mark its file changed; order by path so only that file's metadata buffers.
-      const compiled = indexedChunksQuery.orderBy("chunk.path").compile();
-      const rows = db.prepare(compiled.sql).iterate(
-        ...(compiled.parameters as SQLInputValue[]), // SAFETY: Kysely emits node:sqlite-compatible bindings.
-      ) as Iterable<IndexedChunkWithText>; // SAFETY: The SELECT defines these row fields and aliases.
-      chunks = [];
-      let path: string | undefined;
-      let pathChunks: IndexedChunk[] = [];
-      let selectedChunks: IndexedChunk[] = [];
-      const flushPath = () => {
-        if (path === undefined) {
-          return;
-        }
-        for (const chunk of changedPaths.has(path) ? pathChunks : selectedChunks) {
-          chunks.push(chunk);
-        }
-        pathChunks = [];
-        selectedChunks = [];
+      for (const chunk of changedPaths.has(currentPath) ? pathChunks : selectedChunks) {
+        chunks.push(chunk);
+      }
+      pathChunks = [];
+      selectedChunks = [];
+    };
+    for (const chunk of iterateSqliteQuerySync(db, indexedChunksQuery.orderBy("chunk.path"))) {
+      if (currentPath !== undefined && chunk.path !== currentPath) {
+        flushPath();
+      }
+      currentPath = chunk.path;
+      const metadata: IndexedChunk = {
+        id: chunk.id,
+        path: chunk.path,
+        source: chunk.source,
+        originClass: chunk.originClass,
+        sessionKind: chunk.sessionKind,
       };
-      for (const chunk of rows) {
-        if (path !== undefined && chunk.path !== path) {
-          flushPath();
-        }
-        path = chunk.path;
-        const metadata: IndexedChunk = {
-          id: chunk.id,
-          path: chunk.path,
-          source: chunk.source,
-          originClass: chunk.originClass,
-          sessionKind: chunk.sessionKind,
-        };
-        pathChunks.push(metadata);
-        if (
-          chunk.source === "memory" &&
-          scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
-        ) {
-          changedPaths.add(chunk.path);
-        }
-        if (matchesChunk(metadata)) {
-          selectedChunks.push(metadata);
-        }
+      pathChunks.push(metadata);
+      if (
+        chunk.source === "memory" &&
+        scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
+      ) {
+        changedPaths.add(chunk.path);
       }
-      flushPath();
+      if (matchesChunk(metadata)) {
+        selectedChunks.push(metadata);
+      }
     }
+    flushPath();
     const removedSessionPaths = new Set(
       chunks.filter((chunk) => chunk.source === "sessions").map((chunk) => chunk.path),
     );
