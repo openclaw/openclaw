@@ -949,10 +949,17 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it("replaces a successful check when the next check request fails", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
-    page.view.props.onProbe("openai", ["openai"]);
+    publishRouteData(page, createApiKeyProviderData());
+    const row = await expandProvider(page, "openai");
+    const testAccess = () =>
+      Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+    testAccess().click();
     await waitForSolid(() => expect(page.view.props.probeResults.openai?.status).toBe("ok"));
     const originalRequest = request.getMockImplementation()!;
     request.mockImplementation(async (method) => {
@@ -961,13 +968,22 @@ describe("ModelProvidersPage agent scope", () => {
       }
       return originalRequest(method);
     });
-    page.view.props.onProbe("openai", ["openai"]);
+    testAccess().click();
     await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
     expect(page.view.props.probeResults.openai).toMatchObject({
       status: "unknown",
       error: expect.stringContaining("Connection interrupted"),
       results: [],
     });
+    await waitForSolid(() =>
+      expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+        "Could not verify access to OpenAI.",
+      ),
+    );
+    expect(toast.querySelector("details")).toBeNull();
+    expect(row.textContent).toContain("Access failed");
+    expect(row.textContent).not.toContain("Connection interrupted");
+    expect(row.textContent).not.toContain("Could not verify access to OpenAI.");
   });
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {

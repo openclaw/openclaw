@@ -163,7 +163,6 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
       <div class="model-providers__probe-summary">
         <SettingsStatus {...probeStatus(result)} />
       </div>
-      {result.error ? <div>{formatUiExternalText(result.error)}</div> : undefined}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">

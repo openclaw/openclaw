@@ -12,6 +12,7 @@ import type {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
@@ -434,6 +435,18 @@ export function createModelProviderProfileActions(options: {
       const { agentId, isCurrent } = captureScope(client);
       const isLatest = beginProbe(cardId);
       const ownsProbe = () => isCurrent() && isLatest();
+      const publishResult = (result: ModelsProbeResult) => {
+        if (!ownsProbe()) {
+          return;
+        }
+        options.setProbeResult(cardId, result);
+        if (result.error && result.status !== "ok") {
+          showToast({
+            severity: "error",
+            message: t("modelProviders.probe.failed", { provider: providerDisplayLabel(cardId) }),
+          });
+        }
+      };
       options.setBusy(key, true);
       options.clearMessage(cardId);
       try {
@@ -446,14 +459,9 @@ export function createModelProviderProfileActions(options: {
             await client.request<ModelsProbeResult>("models.probe", { provider, agentId }),
           );
         }
-        if (ownsProbe()) {
-          options.setProbeResult(cardId, mergeProbeResults(cardId, results));
-        }
+        publishResult(mergeProbeResults(cardId, results));
       } catch (error) {
-        if (!ownsProbe()) {
-          return;
-        }
-        options.setProbeResult(cardId, {
+        publishResult({
           provider: cardId,
           status: "unknown",
           error: modelProviderErrorMessage(error),
