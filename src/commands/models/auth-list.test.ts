@@ -322,6 +322,190 @@ describe("modelsAuthListCommand", () => {
       "Profiles: (none)",
     ]);
   });
+
+  it("resolves endpoint-gated provider auth aliases from config while keeping stored credential realms", async () => {
+    const cfg = {
+      models: {
+        providers: {
+          arcee: {
+            baseUrl: "https://openrouter.ai/api/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "arcee",
+          origin: "bundled",
+          providers: ["arcee"],
+          providerAuthAliases: {
+            arcee: {
+              provider: "openrouter",
+              baseUrls: ["https://openrouter.ai/api/v1", "https://openrouter.ai/v1"],
+            },
+          },
+        },
+      ],
+    });
+    mocks.loadModelsConfig.mockResolvedValue(cfg);
+    mocks.ensureAuthProfileStore.mockReturnValue(
+      createAuthProfileStoreFixture({
+        "openrouter:default": createApiKeyCredential("openrouter", "sk-or-test"),
+        "arcee:default": createApiKeyCredential("arcee", "sk-arcee-direct"),
+      }),
+    );
+
+    const { filtered, unfiltered } = await withPluginMetadataSnapshotScope(
+      snapshot,
+      async () => ({
+        filtered: await list({ provider: "arcee", json: true }),
+        unfiltered: await list({ json: true }),
+      }),
+      { trustConfigIdentity: true },
+    );
+
+    expect(mocks.externalCliDiscoveryForProviderAuth).toHaveBeenCalledWith({
+      cfg,
+      provider: "openrouter",
+    });
+    expect(filtered.jsonPayloads[0]).toMatchObject({
+      provider: "openrouter",
+      profiles: [summary("openrouter:default", "api_key")],
+    });
+    expect(unfiltered.jsonPayloads[0]).toMatchObject({
+      provider: null,
+      profiles: [summary("arcee:default", "api_key"), summary("openrouter:default", "api_key")],
+    });
+  });
+
+  it("keeps direct endpoint provider filtering scoped when baseUrl does not match an endpoint alias", async () => {
+    const cfg = {
+      models: {
+        providers: {
+          arcee: {
+            baseUrl: "https://models.arcee.ai/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "arcee",
+          origin: "bundled",
+          providers: ["arcee"],
+          providerAuthAliases: {
+            arcee: {
+              provider: "openrouter",
+              baseUrls: ["https://openrouter.ai/api/v1", "https://openrouter.ai/v1"],
+            },
+          },
+        },
+      ],
+    });
+    mocks.loadModelsConfig.mockResolvedValue(cfg);
+    mocks.ensureAuthProfileStore.mockReturnValue(
+      createAuthProfileStoreFixture({
+        "openrouter:default": createApiKeyCredential("openrouter", "sk-or-test"),
+        "arcee:default": createApiKeyCredential("arcee", "sk-arcee-direct"),
+      }),
+    );
+
+    const filtered = await withPluginMetadataSnapshotScope(
+      snapshot,
+      async () => await list({ provider: "arcee", json: true }),
+      { trustConfigIdentity: true },
+    );
+
+    expect(filtered.jsonPayloads[0]).toMatchObject({
+      provider: "arcee",
+      profiles: [summary("arcee:default", "api_key")],
+    });
+  });
+
+  it("honors config-trusted workspace plugin auth aliases for filtering and stored profiles", async () => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "acme-alias-fixture",
+          origin: "workspace",
+          providers: ["acme-cloud"],
+          providerAuthAliases: {
+            "acme-legacy": "acme-cloud",
+          },
+        },
+      ],
+    });
+    mocks.ensureAuthProfileStore.mockReturnValue(
+      createAuthProfileStoreFixture({
+        "acme-legacy:saved": createApiKeyCredential("acme-legacy", "sk-legacy"),
+        "acme-cloud:primary": createApiKeyCredential("acme-cloud", "sk-primary"),
+      }),
+    );
+
+    const trustedCfg = { plugins: { allow: ["acme-alias-fixture"] } } as OpenClawConfig;
+    mocks.loadModelsConfig.mockResolvedValue(trustedCfg);
+    const trusted = await withPluginMetadataSnapshotScope(
+      snapshot,
+      async () => ({
+        filtered: await list({ provider: "acme-legacy", json: true }),
+        unfiltered: await list({ json: true }),
+      }),
+      { trustConfigIdentity: true },
+    );
+
+    expect(mocks.externalCliDiscoveryForProviderAuth).toHaveBeenCalledWith({
+      cfg: trustedCfg,
+      provider: "acme-cloud",
+    });
+    expect(trusted.filtered.jsonPayloads[0]).toMatchObject({
+      provider: "acme-cloud",
+      profiles: [
+        {
+          id: "acme-cloud:primary",
+          label: "acme-cloud:primary",
+          provider: "acme-cloud",
+          type: "api_key",
+        },
+        {
+          id: "acme-legacy:saved",
+          label: "acme-legacy:saved",
+          provider: "acme-cloud",
+          type: "api_key",
+        },
+      ],
+    });
+    expect(trusted.unfiltered.jsonPayloads[0]).toMatchObject({
+      profiles: [
+        {
+          id: "acme-cloud:primary",
+          label: "acme-cloud:primary",
+          provider: "acme-cloud",
+          type: "api_key",
+        },
+        {
+          id: "acme-legacy:saved",
+          label: "acme-legacy:saved",
+          provider: "acme-cloud",
+          type: "api_key",
+        },
+      ],
+    });
+
+    mocks.loadModelsConfig.mockResolvedValue({} as OpenClawConfig);
+    const untrusted = await withPluginMetadataSnapshotScope(
+      snapshot,
+      async () => await list({ provider: "acme-legacy", json: true }),
+      { trustConfigIdentity: true },
+    );
+    expect(untrusted.jsonPayloads[0]).toMatchObject({
+      provider: "acme-legacy",
+      profiles: [summary("acme-legacy:saved", "api_key")],
+    });
+  });
 });
 
 describe("models auth order", () => {
