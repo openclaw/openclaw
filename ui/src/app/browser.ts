@@ -61,32 +61,101 @@ export function canGoBackInNativeEmbed(): boolean {
   return nativeEmbedHistoryDepth() > 0;
 }
 
-export function createBrowserHistory(): RouterHistory {
+type EntryScroll = {
+  capture(): number | undefined;
+  restore(top?: number): void;
+};
+
+export type BrowserHistory = RouterHistory & {
+  trackEntryScroll(scroll: EntryScroll): () => void;
+};
+
+function browserScrollEntry(): string | undefined {
+  const state: unknown = window.history.state;
+  if (state && typeof state === "object" && "openclawScrollEntry" in state) {
+    const entry = state.openclawScrollEntry;
+    return typeof entry === "string" ? entry : undefined;
+  }
+  return undefined;
+}
+
+export function createBrowserHistory(): BrowserHistory {
   const embedded = isNativeEmbedHost();
   const listeners = new Set<(location: RouteLocation) => void>();
   let stopPopState: (() => void) | undefined;
+  let scroll: EntryScroll | undefined;
+  let serial = 0;
+  const nextEntry = () => `${window.performance.timeOrigin}:${++serial}`;
+  let currentEntry: string | undefined;
+  const offsets = new Map<string, number>();
+  function saveScroll(entry: string | undefined) {
+    const top = entry === undefined ? undefined : scroll?.capture();
+    if (entry !== undefined && top !== undefined) {
+      offsets.set(entry, top);
+    }
+  }
 
   return {
     location: readLocation,
     // Only app-owned pushes establish a usable back target. history.length also
     // counts a WebView's initial blank document and cannot prove that boundary.
-    push: (location) =>
-      window.history.pushState(
-        embedded ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + 1 } : {},
-        "",
-        writeLocation(location),
-      ),
+    push: (location) => {
+      if (embedded) {
+        window.history.pushState(
+          { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + 1 },
+          "",
+          writeLocation(location),
+        );
+        return;
+      }
+      saveScroll(browserScrollEntry());
+      const next = nextEntry();
+      window.history.pushState({ openclawScrollEntry: next }, "", writeLocation(location));
+      currentEntry = next;
+      scroll?.restore(0);
+    },
     replace: (location) =>
       window.history.replaceState(
-        embedded ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() } : {},
+        embedded
+          ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() }
+          : { openclawScrollEntry: browserScrollEntry() },
         "",
         writeLocation(location),
       ),
+    trackEntryScroll: (owner) => {
+      if (embedded) {
+        return () => {};
+      }
+      scroll = owner;
+      currentEntry = browserScrollEntry();
+      if (currentEntry === undefined) {
+        currentEntry = nextEntry();
+        const state: unknown = window.history.state;
+        window.history.replaceState(
+          {
+            ...(state && typeof state === "object" ? state : {}),
+            openclawScrollEntry: currentEntry,
+          },
+          "",
+        );
+      }
+      return () => {
+        scroll = undefined;
+      };
+    },
     listen: (listener) => {
       listeners.add(listener);
       if (!stopPopState) {
         stopPopState = listen(window, "popstate", () => {
           const location = readLocation();
+          if (!embedded) {
+            const entry = browserScrollEntry();
+            if (currentEntry !== entry) {
+              saveScroll(currentEntry);
+              currentEntry = entry;
+              scroll?.restore(entry === undefined ? undefined : offsets.get(entry));
+            }
+          }
           listeners.forEach((subscriber) => subscriber(location));
         });
       }

@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, Loading, Show } from "solid-js";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   SettingsLoadingSkeleton,
@@ -17,10 +18,12 @@ export function ConfigReadLoading(props: { message: string; embedded?: boolean; 
     <Show
       when={props.embedded}
       fallback={
-        <div class="config-loading" aria-busy="true">
-          <span class="btn__spinner config-loading__spinner" aria-hidden="true" />
-          <span>{props.message}</span>
-        </div>
+        <ShellLayoutBoundary traits={{ mainPaneLayoutPending: true }}>
+          <div class="config-loading" aria-busy="true">
+            <span class="btn__spinner config-loading__spinner" aria-hidden="true" />
+            <span>{props.message}</span>
+          </div>
+        </ShellLayoutBoundary>
       }
     >
       <SettingsPage>

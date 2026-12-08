@@ -21,6 +21,7 @@ import {
   isReportableUpdateRun,
 } from "../../../../src/shared/update-outcome-classification.ts";
 import type { UpdateFailureReportNotice } from "../../app/overlays-types.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import {
   formatUpdateCampaignLabel,
@@ -838,9 +839,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               >
                 <Loading
                   fallback={
-                    <li class="updates-more muted" data-loading>
-                      {t("updates.page.checking")}
-                    </li>
+                    <ShellLayoutBoundary traits={{ mainPaneLayoutPending: true }}>
+                      <li class="updates-more muted" data-loading>
+                        {t("updates.page.checking")}
+                      </li>
+                    </ShellLayoutBoundary>
                   }
                 >
                   <PastUpdates

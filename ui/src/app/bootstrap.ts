@@ -542,6 +542,7 @@ export function bootstrapApplication(
   return {
     context,
     router,
+    history,
     documentMode,
     navigateAppLink: (url) => navigateApplicationLink(context, url),
     get readOnlyConfig() {
