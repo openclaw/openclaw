@@ -66,6 +66,7 @@ struct ChatPickerAttachmentFocus: ViewModifier {
 struct ChatComposerAddSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let isAttachmentInputEnabled: Bool
+    let onCloseButton: () -> Void
     let onAttachPhotos: ([PHAsset]) -> Void
     let onClose: (ChatComposerAddFollowUp?) -> Void
 
@@ -238,7 +239,7 @@ struct ChatComposerAddSheet: View {
                     }
                 }
                 if Self.showsCloseButton(for: self.path) {
-                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close", action: self.onCloseButton)
                 }
             }
             .navigationDestination(for: Route.self) { route in
