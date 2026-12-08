@@ -258,13 +258,18 @@ export async function executePreparedCliRun(
   prompt = imagePayload.prompt;
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const isolatedSystemPromptFileArg = params.isolatedCompletion
+    ? context.backendResolved.isolatedCompletionSystemPromptFileArg
+    : undefined;
   const invocationBackend = manualCompaction
     ? {
         ...backend,
         input: manualCompaction.input,
         systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
       }
-    : backend;
+    : isolatedSystemPromptFileArg
+      ? { ...backend, systemPromptFileArg: isolatedSystemPromptFileArg }
+      : backend;
   const { argsPrompt, stdin } = resolvePromptInput({ backend: invocationBackend, prompt });
   const baseArgs = useResume ? (backend.resumeArgs ?? backend.args ?? []) : (backend.args ?? []);
   const resolvedArgs = useResume
