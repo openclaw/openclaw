@@ -29,6 +29,7 @@ import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import type { ActivityPaneScroll } from "./activity-pane-scroll.ts";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { renderSessionActivityPulse as SessionActivityPulse } from "./session-activity-pulse.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
@@ -43,6 +44,7 @@ import {
 registerEnglishCatalog(registerActivityEnglish);
 
 export type SessionActivityViewProps = {
+  paneScroll?: ActivityPaneScroll;
   expandedAutomationDays: ReadonlySet<string>;
   filters: SessionActivityFilters;
   searchInputValue: string;
@@ -323,11 +325,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       }
     };
     scroll();
+    const stopPane = props.paneScroll?.present("sessions", main, () => props.result !== undefined);
     const stopFeed = listen(main, "scroll", scroll, { passive: true });
     const stopPage = page && listen(page, "scroll", scroll, { passive: true });
     return () => {
       stopFeed();
       stopPage?.();
+      stopPane?.();
     };
   });
   type ReadingList = { scope: string; days: ReturnType<typeof projectSessionActivity>["days"] };

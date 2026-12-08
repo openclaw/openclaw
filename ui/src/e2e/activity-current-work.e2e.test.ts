@@ -62,6 +62,73 @@ async function openCurrentWork(page: Page, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
+  it("restores each desktop Activity history entry's own scroll position", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1440, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const now = Date.now();
+        const active = Array.from({ length: 36 }, (_, index) => ({
+          ...running,
+          key: `agent:main:release-${index}`,
+          sessionId: `session-release-${index}`,
+          activeRunIds: [`run-release-${index}`],
+          label: `Review release notes ${index}`,
+          updatedAt: now - index * 60_000,
+        }));
+        const gateway = await installMockGateway(page, {
+          sessions: active,
+          methodResponses: { "sessions.list": listing(active) },
+        });
+        await page.goto(suite.server.baseUrl + "activity");
+        await gateway.waitForRequest("sessions.list", { match: { includePeople: true } });
+        const sessionsTab = page.getByRole("tab", { name: "Sessions", exact: true });
+        const currentTab = page.getByRole("tab", { name: "Current work", exact: true });
+        const sessionsPane = page.locator(".activity-feed__main");
+        const currentPane = page.locator(".activity-current-work__rows");
+        const sessionsRows = sessionsPane.locator("[data-activity-session]");
+        const currentRows = currentPane.locator(".activity-current-work__row");
+        const position = (pane: typeof sessionsPane) => pane.evaluate((node) => node.scrollTop);
+        const scroll = async (pane: typeof sessionsPane, top: number) => {
+          await pane.evaluate((node, offset) => node.scrollTo(0, offset), top);
+          await expect.poll(() => position(pane)).toBe(top);
+        };
+
+        await expectCount(sessionsRows).toBe(active.length);
+        await scroll(sessionsPane, 680);
+        await currentTab.click();
+        await waitForControlUiRoute(page, { routeId: "activity", search: "?view=live" });
+        await expectCount(currentRows).toBe(active.length);
+        await scroll(currentPane, 410);
+        await page.goBack();
+        await expectCount(sessionsRows).toBe(active.length);
+        await expect.poll(() => position(sessionsPane)).toBe(680);
+        await page.goForward();
+        await expectCount(currentRows).toBe(active.length);
+        await expect.poll(() => position(currentPane)).toBe(410);
+
+        await sessionsTab.click();
+        await waitForControlUiRoute(page, { routeId: "activity", search: "" });
+        await expectCount(sessionsRows).toBe(active.length);
+        expect(await position(sessionsPane)).toBe(0);
+        await scroll(sessionsPane, 270);
+        await page.goBack();
+        await expectCount(currentRows).toBe(active.length);
+        await expect.poll(() => position(currentPane)).toBe(410);
+        await page.goBack();
+        await expectCount(sessionsRows).toBe(active.length);
+        await expect.poll(() => position(sessionsPane)).toBe(680);
+        await page.goForward();
+        await expectCount(currentRows).toBe(active.length);
+        await page.goForward();
+        await expectCount(sessionsRows).toBe(active.length);
+        await expect.poll(() => position(sessionsPane)).toBe(270);
+        expect(await page.locator("main#control-ui-main").evaluate((node) => node.scrollTop)).toBe(
+          0,
+        );
+      },
+    );
+  });
+
   it("opens the exact active session when agent names are shared or missing", async () => {
     await suite.withPage(
       { locale: "en-US", viewport: { width: 1000, height: 720 }, serviceWorkers: "block" },
