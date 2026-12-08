@@ -51,6 +51,29 @@ describe("configuration approval evidence", () => {
     },
   );
 
+  it.each(["mcp", "nodeHost.mcp"])(
+    "declines partial %s argv without bound credential context",
+    (root) => {
+      for (const [path, value] of [
+        [`${root}.servers.docs.args[0]`, "--token=synthetic-argv-secret"],
+        [`${root}.servers.docs.args[1]`, "synthetic-argv-secret"],
+        [`${root}.servers["docs.with.dots"].args.1`, "visible-looking-value"],
+      ]) {
+        expect(configSet(path, value)).toEqual({ unavailable: true });
+        expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+      }
+      expect(
+        configSet(`${root}.servers.docs.args`, [
+          "--token",
+          "synthetic-argv-secret",
+          "visible-argument",
+        ]),
+      ).toEqual({
+        description: `set config ${root}.servers.docs.args to ["--token","<redacted>","visible-argument"]`,
+      });
+    },
+  );
+
   it("shows safe reference identity without resolving it", () => {
     for (const source of ["env", "store"] as const) {
       const ref = { source, provider: "default", id: "SYNTHETIC_API_KEY" };

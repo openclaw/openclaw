@@ -107,6 +107,9 @@ keep their source, provider, and entry name visible. If an exact file or exec
 reference could itself contain credentials, OpenClaw declines that delegated
 change. An admin with access to the computer running OpenClaw can inspect and
 apply it through the existing [config CLI](/cli/config#config-set-modes).
+For MCP server arguments, submit the complete `args` list for delegated review.
+OpenClaw declines individual indexed argument changes because the proposal does
+not include the surrounding arguments needed to identify credential values.
 
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to

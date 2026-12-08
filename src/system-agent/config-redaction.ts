@@ -280,11 +280,27 @@ function matchesHintPath(pattern: readonly string[], path: readonly string[]): b
   );
 }
 
+function mcpArgsConfigPathKind(path: readonly string[]): "array" | "entry" | undefined {
+  const start = path[0] === "nodeHost" ? 1 : 0;
+  if (path[start] !== "mcp" || path[start + 1] !== "servers" || path[start + 3] !== "args") {
+    return undefined;
+  }
+  return path.length === start + 4 ? "array" : "entry";
+}
+
 function hasSensitiveConfigValue(
   path: string[],
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
 ): boolean {
+  const argvPath = mcpArgsConfigPathKind(path);
+  if (argvPath === "entry") {
+    // A scalar write does not carry the preceding credential flag.
+    return true;
+  }
+  if (argvPath === "array" && Array.isArray(value) && value.every((v) => typeof v === "string")) {
+    return redactSensitiveArgv(value).some((entry, index) => entry !== value[index]);
+  }
   if (isUnknownDynamicOwnerPath(path, metadata)) {
     return true;
   }
@@ -424,6 +440,12 @@ export function describeSystemAgentConfigApproval(
   try {
     parts = parseConfigSetPath(operation.path);
   } catch {
+    return { unavailable: true };
+  }
+  // Only a complete argv binds the context needed to distinguish a positional
+  // argument from a credential value. The existing manual-approval owner gives
+  // partial writes actionable local-CLI guidance; automatic authority is unchanged.
+  if (mcpArgsConfigPathKind(parts) === "entry") {
     return { unavailable: true };
   }
   if (isSystemAgentSensitiveConfigPathEmbedding(operation.path)) {
