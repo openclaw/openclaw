@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
@@ -486,12 +486,16 @@ it("keeps a saved decision’s original date and category alongside its explicit
     },
     f.tool,
   );
-  const dir = path.join(f.root, "private", "claims");
-  const [claim] = await readdir(dir);
-  const saved = await readFile(path.join(dir, claim!), "utf8");
-  expect(saved).toContain(`lancedb:${row.id} (decision, saved 2023-01-01T00:00:00.000Z)`);
-  expect(saved).toContain("claim_kind: decision");
-  expect(saved).toMatch(/occurred_at: ["']?2022-03-02/);
+  const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
+  const { record } = await f.service.record_detail(
+    { id: hits[0]!.record.id, metadataView: "full" },
+    f.tool,
+  );
+  expect(record?.metadata).toMatchObject({
+    attribution: `lancedb:${row.id} (decision, saved 2023-01-01T00:00:00.000Z)`,
+    claim_kind: "decision",
+    occurred_at: "2022-03-02",
+  });
 });
 
 it("continues a selected directory after the last returned filename", async () => {
