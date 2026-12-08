@@ -8,6 +8,10 @@ title: "Talk realtime sessions and delegation"
 sidebarTitle: "Realtime sessions"
 ---
 
+In the browser Control UI, select **Tap to talk** in the empty **New Session**
+composer to create a session with the selected settings and start Talk. You do
+not need to send a text message first.
+
 ## Split speech in the browser
 
 With `talk.realtime.mode: "stt-tts"`, browser Talk uses separate transcription,

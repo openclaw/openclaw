@@ -11,6 +11,7 @@ import {
 } from "../../lib/session-method-access.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { SessionPlacementRecovery } from "../../lib/sessions/session-placement-recovery.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { assertUploadsEnabled, uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { chatComposerDraftStorageError } from "../chat/composer-persistence-feedback.ts";
 import type { buildLocalUserMessage } from "../chat/user-message-content.ts";
@@ -312,6 +313,10 @@ export class DraftSubmissionFlow {
 
   canSubmit = (): boolean => this.submitBlock() === undefined;
 
+  canStartTalk(): boolean {
+    return !this.pendingPlacement.sessionKey && this.submitBlock()?.gate === "empty-draft";
+  }
+
   /** Single owner for submit state, tooltips, and blocked-Enter notices. */
   submitBlock(): NewSessionSubmitBlock | undefined {
     if (
@@ -399,7 +404,14 @@ export class DraftSubmissionFlow {
     this.applyRecoveryDraft(this.pendingPlacement.restore(gatewayUrl, recoveryScope));
   }
 
-  async submit(startup?: DraftStartupResumption, backgroundRequested = false) {
+  async submit(
+    startup?: DraftStartupResumption,
+    backgroundRequested = false,
+    talkPlayback?: GatewaySpeechPlayback,
+  ) {
+    if (talkPlayback && !this.canStartTalk()) {
+      return;
+    }
     if (!startup && catalog.isTarget(this.read().data)) {
       return this.startInTerminal();
     }
@@ -407,7 +419,7 @@ export class DraftSubmissionFlow {
     const background =
       startup?.background ?? (backgroundRequested && this.visibilityValue !== "draft");
     const context = this.read().context;
-    if (!context || (!startup && !this.canSubmit())) {
+    if (!context || (!startup && !talkPlayback && !this.canSubmit())) {
       this.noteBlockedSubmitAttempt();
       return;
     }
@@ -460,6 +472,7 @@ export class DraftSubmissionFlow {
       this.startedSession.current = null;
       if (
         !background &&
+        !talkPlayback &&
         this.callbacks.retainForHandoff &&
         (!this.creationComposer || this.creationComposer.acceptedSessionKey)
       ) {
@@ -507,7 +520,7 @@ export class DraftSubmissionFlow {
         context,
         params: createParams,
         resumed: Boolean(startup),
-        enabled: !background && !placementTarget,
+        enabled: !background && !placementTarget && !talkPlayback,
         agentId: input.agentId,
         retainDraft: this.callbacks.retainForHandoff,
         message: this.pendingMessage,
@@ -564,7 +577,7 @@ export class DraftSubmissionFlow {
           input.pendingPlacement && pending.phase !== "creating" ? pending.sessionKey : undefined,
         resumedParams: placementCreateParams ?? startup?.params,
         background,
-        allowPrepared: !placementTarget,
+        allowPrepared: !placementTarget && !talkPlayback,
         signal: requestSignal,
       });
       promptNewSessionNotifications(context, input, !startup, background, createRequest);
@@ -635,6 +648,7 @@ export class DraftSubmissionFlow {
               ...result,
               client: input.client,
               agentId: input.agentId,
+              talkPlayback,
             }),
         });
         return;
@@ -648,6 +662,7 @@ export class DraftSubmissionFlow {
         instant,
         composer: this.creationComposer,
         navigation: this.startedSession,
+        talkPlayback,
         isCurrent: () => !requestSignal.aborted,
         clearDraft: (release, keepPending) => {
           if (keepPending !== false) {

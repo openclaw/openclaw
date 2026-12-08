@@ -138,6 +138,81 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it("creates an empty session before starting Talk from the new composer", async () => {
+    await suite.withPage(
+      {
+        locale: "en-US",
+        viewport: { width: 430, height: 820 },
+        reducedMotion: "reduce",
+        permissions: ["microphone"],
+      },
+      async ({ page }) => {
+        const sessionKey = "agent:main:new-voice-chat";
+        const relaySessionId = "new-voice-chat-relay";
+        const gateway = await installTalkGateway(page, relaySession(relaySessionId), {
+          historyMessages: [],
+          deferredMethods: ["sessions.create"],
+        });
+        await installTalkBrowserFixtures(page);
+        await page.goto(`${suite.server.baseUrl}new`);
+
+        const talk = page.getByRole("button", { name: "Tap to talk", exact: true });
+        const draft = page.locator(".new-session-page__message");
+        const start = page.getByRole("button", { name: "Start session", exact: true });
+        await talk.waitFor();
+        const talkBox = await talk.boundingBox();
+        await draft.fill("A typed first message");
+        await expect.poll(() => start.isEnabled()).toBe(true);
+        expect(await talk.count()).toBe(0);
+        expect(await start.boundingBox()).toEqual(talkBox);
+        await draft.clear();
+        await talk.click();
+
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          agentId: "main",
+          message: "",
+        });
+        expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+        await gateway.resolveDeferred("sessions.create", {
+          key: sessionKey,
+          sessionId: "new-voice",
+        });
+        expect((await gateway.waitForRequest("talk.client.create")).params).toMatchObject({
+          sessionKey,
+        });
+        await expect.poll(() => inputReady(page)).toBe(true);
+        await gateway.emitGatewayEvent("talk.event", { relaySessionId, type: "ready" });
+        await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
+        expect(new URL(page.url()).pathname).toContain("new-voice-chat");
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await captureComposerProof(suite, page, "new-session-connected.png");
+        await page.getByRole("button", { name: "Stop voice input" }).click();
+        await gateway.waitForRequest("talk.session.close");
+      },
+    );
+  });
+
+  it("keeps the new composer available when voice session creation fails", async () => {
+    await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("unused"), {
+        deferredMethods: ["sessions.create"],
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      const talk = page.getByRole("button", { name: "Tap to talk", exact: true });
+      await talk.click();
+      await gateway.waitForRequest("sessions.create");
+      await gateway.rejectDeferred("sessions.create", {
+        code: "UNAVAILABLE",
+        message: "Could not create the voice session",
+      });
+      await page.getByText("Could not create the voice session", { exact: true }).waitFor();
+      await expect.poll(() => talk.isEnabled()).toBe(true);
+      expect(new URL(page.url()).pathname).toBe("/new");
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+    });
+  });
+
   it("shares the filled composer primary action between idle Talk and Send", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installTalkGateway(page, relaySession("voice-slot"));
