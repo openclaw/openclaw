@@ -114,7 +114,6 @@ suite.define(() => {
             });
           }
           if (scenario === "clear stale") {
-            // Confirmed Standard keeps a stale Daybreak choice on screen so it can be turned off.
             await expect.poll(() => toggle.isChecked()).toBe(true);
             await trigger.click();
             await sendAndReceive();

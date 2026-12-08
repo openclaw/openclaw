@@ -14,8 +14,6 @@ export const SessionBackgroundLayoutContext = createContext<{
 
 /** Each draft owns the geometry used by its background. */
 export function SessionBackgroundLayoutScope(props: { children: JSX.Element }) {
-  // Geometry consumers read immutable registrations outside reactive computations. A draft's
-  // teardown releases its registration from an owned cleanup.
   const [targets, setTargets] = createSignal<readonly SessionBackgroundLayoutTarget[]>([], {
     ownedWrite: true,
   });

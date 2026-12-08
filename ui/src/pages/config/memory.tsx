@@ -242,7 +242,6 @@ function EngineSection(props: MemoryViewProps) {
               : undefined
           }
           control={
-            // Keep the same select while the catalog refreshes after a write.
             <Show
               when={available()}
               fallback={

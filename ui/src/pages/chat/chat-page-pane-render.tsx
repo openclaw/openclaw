@@ -104,8 +104,6 @@ type SplitRenderOptions = {
   onResizeColumns: (columnIndex: number, ratio: number) => void;
   onResizeEnd: () => void;
 };
-// Each rendered row reads its own entry, so a row retiring with an older layout never
-// looks itself up in the replacement snapshot.
 export function createChatPageSnapshot(layout: ChatSplitLayout, options: SplitRenderOptions) {
   const columns = layout.columns.map((column, columnIndex) => ({
     id: column.id,

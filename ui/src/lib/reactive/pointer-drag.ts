@@ -40,8 +40,6 @@ export function createPointerDrag(options?: { cancelOnEscape: boolean }) {
     disposed = true;
     finish();
   };
-  // Cancelling notifies callers, which may publish their own state: a settled drag retires in its
-  // returned cleanup. The owned cleanup only covers a drag owner that never settled.
   onSettled(() => dispose);
   onCleanup(dispose);
 

@@ -132,7 +132,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     result?: SessionsDiffResult;
   } | null>(null);
   const [computing, setComputing] = createSignal(false);
-  // The checkout can commit immediately; only this panel waits for its diff.
   const request = createMemo(() => {
     const initialRequest = { target: requestTarget(), reload: reload(), deferred: false };
     let active = true;

@@ -3,8 +3,6 @@ import { render } from "@solidjs/web";
 import { createMemo, isPending, latest, Loading } from "solid-js";
 import { expect, it } from "vitest";
 
-// Solid rc.18 never settled this shape: after `other` landed, every flush re-derived the
-// reader into a fresh verdict lane and scheduled the next flush, pinning the page.
 it("settles a reader that asks latest and isPending of one flight while awaiting another", async () => {
   let runs = 0;
   let resolveOther!: () => void;

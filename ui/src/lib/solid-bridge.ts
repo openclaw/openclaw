@@ -330,8 +330,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
         true,
       );
       host.#mount(() => props.children);
-      // Removing rendered content can move focus and run handlers that publish state: a settled
-      // host disposes in its returned cleanup. The owned cleanup only covers a host that never settled.
       onSettled(() => () => host.#disposeRoot());
       onCleanup(() => host.#disposeRoot());
       return host;

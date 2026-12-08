@@ -609,7 +609,6 @@ export function renderAppSidebarPluginEntry(
     const cached = readTab();
     return cached && !host.pluginNavigation().some((item) => item.key === key) ? cached : undefined;
   };
-  // Keep the tab subtree across updates, but hold a valid tab for its teardown.
   const tabEntry = createMemo(tab, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Show

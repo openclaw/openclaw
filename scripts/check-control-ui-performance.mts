@@ -101,8 +101,6 @@ const controlUiPerformanceBudgets = {
   // Same popover cache hit rate: measured +408 B over its merge base plus 64 B.
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
-  // Josh-approved Solid 2.0.5 store runtime (2026-12-07): measured 825,134 B at the
-  // main merge 78f44ee9 plus 64 B headroom.
   newBootJsGzipBytes: 825_198,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.

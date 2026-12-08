@@ -53,7 +53,6 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
         const pending = {};
         request = pending;
         const isCurrent = () => active && request === pending && !context.signal.aborted;
-        // A refresh or probe keeps the accepted cards; other reads show the waking state.
         setRead((previous) =>
           revalidate && previous.kind === "ready"
             ? { kind: "ready", payload: previous.payload, revalidate }

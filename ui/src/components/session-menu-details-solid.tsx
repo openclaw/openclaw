@@ -53,7 +53,6 @@ function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
   );
 }
 
-// Store rows are matched by owner key: the self field and its list row are separate proxies.
 function isSelfOwner(
   owner: { type: string; id: string },
   self: { type: string; id: string } | undefined | null,

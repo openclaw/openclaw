@@ -17,8 +17,6 @@ export function useGatewayPage(options: GatewayPageBindingOptions) {
       binding.connect(gateway ?? null);
     }
   });
-  // Retirement runs callers' invalidation, which may publish their own state: a settled page
-  // disposes in its returned cleanup. The owned cleanup only covers a page that never settled.
   onSettled(() => () => binding.dispose());
   onCleanup(() => binding.dispose());
   return {

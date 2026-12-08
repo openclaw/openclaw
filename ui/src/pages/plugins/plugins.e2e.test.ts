@@ -781,7 +781,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const held = await headingTops();
     const shifts = await observeLayoutShifts(page);
     const stages = [];
-    // Shown cards keep their slots (Zulip stays third); arrivals fill the rest in rank order.
     const refilled = {
       channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
       models,

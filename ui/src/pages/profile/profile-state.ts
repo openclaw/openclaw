@@ -140,7 +140,6 @@ export class ProfileState {
       this.retirePresentation();
       this.identityRequestId += 1;
       this.identityScope = {};
-      // An already visible profile must not suspend on an empty receipt.
       this.identityReceipt = { result: this.ownProfile ? undefined : Promise.resolve() };
       this.identityLoading = false;
       this.identityBusy = null;

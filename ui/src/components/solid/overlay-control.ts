@@ -42,8 +42,6 @@ export function useOverlayControl(
       }
     },
   );
-  // A connected overlay retires in its settled teardown, where subscribers may publish the
-  // closed state; this owned cleanup only covers an overlay that never connected.
   onCleanup(() => overlay.dispose());
   const connect = (onConnect: () => void, onOpen?: (open: boolean) => void) => {
     mounted = true;

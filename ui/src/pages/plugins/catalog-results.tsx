@@ -509,8 +509,6 @@ function GroupedCatalog(
     }
     for (const [slug, shelf] of shelves) {
       shelf.sort((left, right) => comparePluginCatalogEntries(left, right, slug));
-      // Refills and newer entry state never move a preview card already on screen: shown
-      // cards keep their slots, and later arrivals fill vacated slots, then the rest in rank.
       const shown = previous?.get(slug)?.slice(0, PLUGIN_PREVIEW_SIZE);
       if (shown?.length) {
         const current = new Map(shelf.map((item) => [item.id, item]));

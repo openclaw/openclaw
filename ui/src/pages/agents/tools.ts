@@ -224,7 +224,6 @@ function createAgentEffectiveTools(
       return;
     }
     const previous = target ?? accepted;
-    // Same-query refreshes retain informational rows, not verified permission facts.
     if (previous?.client !== client || previous.generation !== generation || previous.key !== key) {
       cached = null;
     }

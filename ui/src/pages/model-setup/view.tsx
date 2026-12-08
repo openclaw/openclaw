@@ -326,7 +326,6 @@ function SetupLoading() {
 
 function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) {
   const ready = () => (props.page.phase === "ready" ? props.page.result : undefined);
-  // Keep the ready subtree across rescans, but hold a valid result for its teardown.
   const readyEntry = createMemo(ready, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Switch>
@@ -439,7 +438,6 @@ function FirstRunSummary(props: ModelSetupViewProps) {
   const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
   // A configured model is verified on request; once it answers, first run hands off to onboarding.
   // Verification names the model that actually answered, which can differ from the scan.
-  // Keep the candidate rows across rescans, but hold a valid result for their teardown.
   const candidatesEntry = createMemo(
     () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
     { equals: (a, b) => Boolean(a) === Boolean(b) },

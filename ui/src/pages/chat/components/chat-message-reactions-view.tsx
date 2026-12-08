@@ -285,7 +285,6 @@ export function MessageReactionPicker(props: {
                     <EmojiSearchPanel
                       inputRef={(input) => {
                         searchInput = input;
-                        // Refs are unowned; focusPicker checks the live overlay and input.
                         queueMicrotask(focusPicker);
                       }}
                       query={query()}

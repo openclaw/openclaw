@@ -219,8 +219,6 @@ export function createPositionRail(props: PositionRailParams) {
             restoringFocus = false;
           }
         }
-        // The browser can recenter a retained focused marker when the keyed window
-        // commits. Apply the explicit reader destination to the committed window.
         if (viewportOffset === revealOffset) {
           scroller.scrollTop = revealOffset;
         }

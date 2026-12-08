@@ -47,8 +47,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
   const context = useApplication();
   const [actionRead, setActionRead] = createSignal<{ promise: Promise<void> } | null>(null);
   let lifetime = new AbortController();
-  // A target change that nets back to the committed value (hide then show in one turn)
-  // still retires the lifetime, so actions re-derive from this revision, not the props.
   const [lifetimeRevision, setLifetimeRevision] = createSignal(0, { ownedWrite: true });
   const actionLifetimes = new Map<
     AbortSignal,
