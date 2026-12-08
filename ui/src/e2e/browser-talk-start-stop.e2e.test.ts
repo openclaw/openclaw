@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createStandardCloudProfile } from "../test-helpers/session-placement.ts";
 import {
   captureComposerProof,
   captureMicrophoneLossProof,
@@ -205,6 +206,59 @@ suite.define(() => {
         await gateway.waitForRequest("talk.session.close");
       },
     );
+  });
+
+  it("requires a first message for New Session placement even when Talk is ready", async () => {
+    await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("unused"), {
+        workspaceGit: true,
+        methodResponses: {
+          "environments.list": {
+            environments: ["paired-runner", "second-runner"].map((id) => ({
+              id: `node:${id}`,
+              type: "node",
+              label: id,
+              status: "available",
+              sessionHost: true,
+              workerSlots: { total: 1, available: 1 },
+            })),
+            profiles: [createStandardCloudProfile()],
+          },
+          "worktrees.branches": {
+            branches: [{ kind: "local", name: "main" }],
+            defaultBranch: "main",
+            repositoryStatus: "git",
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      const talk = page.getByRole("button", { name: "Tap to talk", exact: true });
+      const start = page.getByRole("button", { name: "Start session", exact: true });
+      const draft = page.locator(".new-session-page__message");
+      const where = page.locator("#new-session-where-trigger");
+      const picker = page.locator("#new-session-where-popover");
+      await talk.waitFor();
+
+      for (const [target, attribute, value] of [
+        ["cloud:aws", "data-cloud-profile", "aws"],
+        ["device:paired-runner", "data-device-id", "paired-runner"],
+        ["auto-device", "data-auto-device", "true"],
+      ] as const) {
+        await where.click();
+        await picker.locator(`[data-value="${target}"]`).click();
+        await expect.poll(() => where.getAttribute(attribute)).toBe(value);
+        if (await picker.isVisible()) {
+          await page.keyboard.press("Escape");
+        }
+        await draft.fill("Start on this destination");
+        await expect.poll(() => start.isEnabled()).toBe(true);
+        await draft.clear();
+        expect(await talk.count(), target).toBe(0);
+        expect(await start.isDisabled(), target).toBe(true);
+      }
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+    });
   });
 
   it("keeps the new composer available when voice session creation fails", async () => {

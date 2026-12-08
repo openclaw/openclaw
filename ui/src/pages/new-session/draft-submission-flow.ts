@@ -314,7 +314,12 @@ export class DraftSubmissionFlow {
   canSubmit = (): boolean => this.submitBlock() === undefined;
 
   canStartTalk(): boolean {
-    return !this.pendingPlacement.sessionKey && this.submitBlock()?.gate === "empty-draft";
+    return (
+      !this.pendingPlacement.sessionKey &&
+      this.submitBlock()?.gate === "empty-draft" &&
+      // Placement recovery needs a first message or attachment.
+      !resolveDraftSessionPlacement(this.pendingPlacement, this.place)
+    );
   }
 
   /** Single owner for submit state, tooltips, and blocked-Enter notices. */
