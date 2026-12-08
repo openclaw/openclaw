@@ -124,9 +124,17 @@ test("projects only an exact requester cohort and wake-armed command as separate
     };
     subagentRuns.set(child.runId, armedChild);
     expect(row().yieldWaitReasons).toEqual(["children"]);
-    expect(row({ ...entry, lifecycleRunId: "new-turn" })).not.toHaveProperty("yieldWaitReasons");
-    expect(row({ ...entry, lifecycleRevision: "replaced" })).not.toHaveProperty("yieldWaitReasons");
-    expect(row(entry, "another-store")).not.toHaveProperty("yieldWaitReasons");
+    const reYield = { ...entry, lifecycleRunId: "later-yield" };
+    expect(row(reYield).yieldWaitReasons).toEqual(["children"]);
+    expect(row({ ...reYield, status: "done" })).not.toHaveProperty("yieldWaitReasons");
+    expect(row({ ...reYield, sessionId: "replaced" })).not.toHaveProperty("yieldWaitReasons");
+    expect(row({ ...reYield, lifecycleRevision: "replaced" })).not.toHaveProperty(
+      "yieldWaitReasons",
+    );
+    expect(row(reYield, "another-store")).not.toHaveProperty("yieldWaitReasons");
+    subagentRuns.set(child.runId, { ...armedChild, completionRequesterSessionId: undefined });
+    expect(row(reYield)).not.toHaveProperty("yieldWaitReasons");
+    subagentRuns.set(child.runId, armedChild);
     command.resumesYieldedRun = true;
     expect(row()).toMatchObject({
       waitingForBackgroundProcess: true,

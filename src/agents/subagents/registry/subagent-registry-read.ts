@@ -320,7 +320,7 @@ export function readLiveSessionSubagentYieldWait({
     const wake = child.requesterSettleWake;
     if (
       wake?.requesterYieldBatch === true &&
-      wake.requesterRunId === runId &&
+      wake.requesterRunId &&
       wake.batchRunIds?.includes(child.runId) &&
       resolveRecordedRequester(child) === agentId &&
       (!child.requesterStorePath || child.requesterStorePath === storePath) &&
@@ -331,7 +331,16 @@ export function readLiveSessionSubagentYieldWait({
       owesRequesterCompletion(child) &&
       !subagentRuns.isCompletionAuthorityRetired(child)
     ) {
-      return "children";
+      // A later explicit yield can keep waiting on an earlier armed cohort
+      // without taking its wake. Crossing turns requires the exact requester.
+      if (
+        wake.requesterRunId === runId ||
+        (child.requesterStorePath === storePath &&
+          child.completionRequesterSessionId === entry.sessionId &&
+          child.completionRequesterLifecycleRevision === entry.lifecycleRevision)
+      ) {
+        return "children";
+      }
     }
   }
   return undefined;
