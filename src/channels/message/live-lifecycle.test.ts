@@ -298,6 +298,13 @@ describe("live preview delivery ownership", () => {
     },
   );
 
+  it("clears an undelivered working preview when the turn ends in failure", async () => {
+    const { posts, draft, lifecycle } = setup({ cleanupUndelivered: true });
+    await lifecycle.cleanup({ failed: true });
+    expect(posts.has("preview")).toBe(false);
+    expect(draft.clear).toHaveBeenCalledOnce();
+  });
+
   it("does not infer final delivery when preview custody is transferred", async () => {
     const { posts, draft, lifecycle } = setup({ cleanupUndelivered: true });
     lifecycle.retainPreview();

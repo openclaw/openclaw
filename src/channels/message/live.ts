@@ -434,7 +434,7 @@ export function createLivePreviewLifecycle<TPayload, TId>(
           current.outcome === "accepted" ||
           current.outcome === "partial" ||
           (current.outcome === "error" && options.retainOnError) ||
-          (!hasAccepted(current) && (failed || !options.cleanupUndelivered))
+          (!hasAccepted(current) && !options.cleanupUndelivered)
         ) {
           return;
         }
