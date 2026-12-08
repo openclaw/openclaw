@@ -414,23 +414,51 @@ const PHASES = ["/api/tags", "/api/show", "/api/chat"];
 
 describe("Ollama node inference deadline", () => {
   it.each([
-    ["stalled tags", [900], 250, 1, true],
-    ["stalled show", [undefined, 900], 250, 2, true],
-    ["stalled chat", [undefined, undefined, 900], 250, 3, true],
-    ["shared preflight", [160, 160, 160], 400, 2, false],
-  ] as const)(
-    "bounds %s by one inference deadline",
-    async (_name, delayMs, timeout, phases, exact) => {
+    ["stalled tags", [900], 250, 1],
+    ["stalled show", [undefined, 900], 250, 2],
+    ["stalled chat", [undefined, undefined, 900], 250, 3],
+    ["shared preflight", [160, 160, 160], 400, 3],
+  ] as const)("bounds %s by one inference deadline", async (_name, delayMs, timeout, phases) => {
+    const realNow = performance.now.bind(performance);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
       await withOllamaServer(
         async (baseUrl, _chats, requestedPaths) => {
           const startedAtMs = performance.now();
-          await expect(
-            chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
-          ).rejects.toThrow(/timed out|unavailable/);
-          expect(performance.now() - startedAtMs).toBeLessThan(2_000);
-          expect(exact ? requestedPaths : requestedPaths.slice(0, phases)).toEqual(
-            PHASES.slice(0, phases),
+          let settledAtMs: number | undefined;
+          const inference = chat(baseUrl, {
+            model: CHAT_MODEL,
+            prompt: "deadline",
+            timeoutMs: timeout,
+          }).finally(() => {
+            settledAtMs = performance.now();
+          });
+          const rejected = inference.then(
+            () => undefined,
+            (error: unknown) => error,
           );
+          // Network setup runs on real I/O; only the inference budget advances here.
+          for (const [index, phase] of PHASES.slice(0, phases).entries()) {
+            const waitingAt = realNow();
+            while (!requestedPaths.includes(phase)) {
+              if (realNow() - waitingAt > 2_000) {
+                throw new Error(`Ollama test did not reach ${phase}`);
+              }
+              await new Promise<void>((resolve) => {
+                setImmediate(resolve);
+              });
+            }
+            const delay = delayMs[index];
+            if (index < phases - 1 && delay !== undefined) {
+              await vi.advanceTimersByTimeAsync(delay);
+            }
+          }
+          await vi.advanceTimersByTimeAsync(900);
+          const error = await rejected;
+          expect(error).toBeInstanceOf(Error);
+          expect(error).toHaveProperty("message", expect.stringMatching(/timed out|unavailable/));
+          expect(settledAtMs).toBe(startedAtMs + timeout);
+          expect(requestedPaths).toEqual(PHASES.slice(0, phases));
         },
         {
           models: [{ name: CHAT_MODEL }],
@@ -439,6 +467,8 @@ describe("Ollama node inference deadline", () => {
           delays: Object.fromEntries(delayMs.map((delay, index) => [PHASES[index], delay])),
         },
       );
-    },
-  );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
