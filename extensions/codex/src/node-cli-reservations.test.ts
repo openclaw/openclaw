@@ -29,6 +29,10 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const sessionId = "01a0c710-4cad-7049-858e-b5a9fb33c013";
+const authorizedContext = {
+  sendNodeEvent: async () => undefined,
+  prepareExecAuthorization: () => () => {},
+};
 const symlink = (target: string, alias: string) =>
   fs.symlink(target, alias, process.platform === "win32" ? "junction" : "dir");
 
@@ -118,7 +122,10 @@ async function createRegisteredResume() {
   }
   invoke.mockImplementation(async (request) => ({
     ok: true,
-    payloadJSON: await command.handle(JSON.stringify(request.params)),
+    payloadJSON: await command.handle(JSON.stringify(request.params), undefined, {
+      ...authorizedContext,
+      sessionKey: request.sessionKey,
+    }),
   }));
   const scheduler = createTestPluginServiceScheduler();
   return {
@@ -144,7 +151,7 @@ async function createRegisteredResume() {
       command.handle(
         JSON.stringify({ sessionId, prompt: "continue", cwd: stateDir, agentId }),
         undefined,
-        context,
+        { ...authorizedContext, ...context },
       ),
     stop: async () => {
       scheduler.beginClose();
