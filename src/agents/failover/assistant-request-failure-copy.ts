@@ -25,7 +25,7 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
-import type { FailoverReason } from "./signal.js";
+import { FAILOVER_REASONS, type FailoverReason } from "./signal.js";
 
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
@@ -429,6 +429,7 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
 ): string | undefined {
@@ -495,6 +496,17 @@ export function renderRecordedAssistantFailureCopy(
       : undefined;
   if (formatCopy) {
     return formatCopy;
+  }
+  const observed = message.observedFailure;
+  const observedCopy = observed
+    ? renderAssistantRequestFailureCopy({
+        storageFailure,
+        code: typeof observed.code === "string" ? observed.code : undefined,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+      })
+    : undefined;
+  if (observedCopy) {
+    return observedCopy;
   }
   const classifiedCopy = renderAssistantRequestFailureCopy({
     storageFailure,

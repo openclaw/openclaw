@@ -11,6 +11,8 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js"
 let instance: OpenClawTestInstance;
 let upstreamRequests = 0;
 let blankToolStream = false;
+const opaqueDiagnostic = "Private provider diagnostic fixture-marker /fixture/internal";
+let providerFailure: { status: number; code?: string; message: string } | undefined;
 const suite = createControlUiE2eSuite({
   name: "A failed reply says why",
   startServerBeforeBrowser: true,
@@ -55,12 +57,13 @@ const suite = createControlUiE2eSuite({
               );
               return;
             }
-            response.writeHead(401, { "content-type": "application/json" });
-            response.end(
-              JSON.stringify({
-                error: { message: "Incorrect API key provided", code: "invalid_api_key" },
-              }),
-            );
+            const { status, code, message } = providerFailure ?? {
+              status: 401,
+              code: "invalid_api_key",
+              message: "Incorrect API key provided",
+            };
+            response.writeHead(status, { "content-type": "application/json" });
+            response.end(JSON.stringify({ error: { message, code } }));
           });
         }),
     });
@@ -77,7 +80,9 @@ const suite = createControlUiE2eSuite({
       identity: "Assistant",
       model: "current",
       ...provider,
-      defaults: { modelPolicy: { allow: ["fixture/*", "rtx-pro-workstation/*"] } },
+      defaults: {
+        modelPolicy: { allow: ["fixture/*", "rtx-pro-workstation/*", "failure-variants/*"] },
+      },
       config: {
         update: { checkOnStart: false },
         browser: { enabled: false },
@@ -86,6 +91,7 @@ const suite = createControlUiE2eSuite({
           catalogRefresh: { enabled: false },
           providers: {
             fixture: provider,
+            "failure-variants": provider,
             "rtx-pro-workstation": { ...provider, name: "Workstation" },
           },
         },
@@ -240,5 +246,83 @@ suite.define(() => {
           .toBe("Workstation didn’t accept the saved credentials");
       },
     );
+  });
+
+  it.each([
+    {
+      name: "no recognized cause",
+      status: 418,
+      code: "418",
+      expected: "Your request couldn't be completed.",
+    },
+    {
+      name: "model unavailable",
+      status: 404,
+      code: "model_not_found",
+      reason: "model_not_found",
+      expected: "This model was not found.",
+    },
+    {
+      name: "billing without an error code",
+      status: 402,
+      reason: "billing",
+      expected: "The AI service reported a billing problem.",
+    },
+  ])("keeps safe details after reload: $name", async ({ name, status, code, reason, expected }) => {
+    providerFailure = { status, code, message: opaqueDiagnostic };
+    try {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const observations: unknown[] = [];
+          page.on("websocket", (socket) => {
+            socket.on("framereceived", ({ payload }) => {
+              const event = JSON.parse(payload.toString());
+              if (event.event === "chat" && event.payload?.state === "error") {
+                observations.push(event.payload.errorDetail);
+              }
+            });
+          });
+          await page.goto(await open("chat"));
+          await waitForControlUiGatewayReady(page);
+          await openChatModelPicker(page);
+          await selectChatModelOption(page, "failure-variants/current");
+          const prompt =
+            status === 418
+              ? "Check the project summary."
+              : status === 404
+                ? "Find the project overview."
+                : "Summarize the project notes.";
+          await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill(prompt);
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await expect.poll(() => observations.length, { timeout: 90_000 }).toBeGreaterThan(0);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await page.getByText(prompt, { exact: true }).waitFor();
+          const failure = page.locator(".chat-run-failure").last();
+          await failure.locator(".chat-run-failure__toggle").click();
+          const detail = page.locator(".chat-run-failure__log:visible");
+          await detail.waitFor();
+          const shot = process.env.OPENCLAW_E2E_SHOT;
+          if (shot) {
+            await page.screenshot({ path: `${shot}-${status}.png`, animations: "disabled" });
+          }
+          if (reason) {
+            expect(observations).toContainEqual(
+              expect.objectContaining({ failoverReason: reason }),
+            );
+          }
+          if (code) {
+            expect(observations).toContainEqual(
+              expect.objectContaining({ providerErrorCode: code }),
+            );
+          }
+          expect(await detail.textContent(), name).toContain(expected);
+          expect(await detail.textContent()).not.toContain("fixture-marker");
+        },
+      );
+    } finally {
+      providerFailure = undefined;
+    }
   });
 });

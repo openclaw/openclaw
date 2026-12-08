@@ -47,12 +47,10 @@ export async function recordGatewaySessionRunFailure(
 ): Promise<void> {
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
-  const observedCode = isRecord(params.errorObservation)
-    ? params.errorObservation.providerErrorCode
-    : undefined;
+  const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
   const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
   const cyberPolicyNotice =
-    formatProviderCyberPolicyText(observedCode) ??
+    formatProviderCyberPolicyText(observation?.providerErrorCode) ??
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
@@ -70,11 +68,13 @@ export async function recordGatewaySessionRunFailure(
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
-        renderAssistantRequestFailureCopy({
-          code: typeof observedCode === "string" ? observedCode : undefined,
-        }) ??
         renderRecordedAssistantFailureCopy(
-          { errorMessage: sanitized },
+          {
+            errorMessage: sanitized,
+            observedFailure: observation
+              ? { code: observation.providerErrorCode, reason: observation.failoverReason }
+              : undefined,
+          },
           { includeRawFormatDetails: false },
         ) ??
         "Your request couldn't be completed.");

@@ -95,6 +95,7 @@ it.each([
     "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
   ],
   ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
+  ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
   [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
   [
     "degenerate_output",
@@ -128,6 +129,38 @@ it.each([
     notice,
   });
 });
+
+it.each([
+  [
+    "billing",
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  ],
+  ["constructor", "Your request couldn't be completed."],
+])(
+  "renders a recognized provider reason without an error code (%s)",
+  async (failoverReason, content) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({ content });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:provider-reason",
+        sessionId: "provider-reason",
+      },
+      runId: "failed-run",
+      error: "Opaque upstream diagnostic /fixture/private",
+      errorObservation: { provider: "fixture", failoverReason },
+    });
+  },
+);
 
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();
