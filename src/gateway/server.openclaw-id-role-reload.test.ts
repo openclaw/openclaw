@@ -113,8 +113,9 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
     await owner.stopAndWait();
     const initial = getRuntimeConfig();
     await apply({ ...initial, gateway: { ...initial.gateway, openclawId: { enabled: true } } });
+    // Activation writes the presets separately, so its receipt can precede their live reload.
     await expect
-      .poll(() => getRuntimeConfig().gateway?.roles?.definitions.operator)
+      .poll(() => getRuntimeConfig().gateway?.roles?.definitions.operator, { timeout: 30_000 })
       .toEqual(MEMBER_ROLE_PRESETS.operator);
     expect(getRuntimeConfig().gateway?.roles?.default).toBeUndefined();
     const reconnect = await connectGatewayClient({
