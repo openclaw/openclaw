@@ -64,10 +64,7 @@ export function extractQueueDirective(
     if (lowered.startsWith("debounce:") || lowered.startsWith("debounce=")) {
       parsed.rawDebounce = token.split(/[:=]/)[1] ?? "";
       try {
-        const debounceMs = parsed.rawDebounce
-          ? parseDurationMs(parsed.rawDebounce.trim(), { defaultUnit: "ms" })
-          : 0;
-        parsed.debounceMs = debounceMs > 0 ? Math.round(debounceMs) : undefined;
+        parsed.debounceMs = parseDurationMs(parsed.rawDebounce, { defaultUnit: "ms" });
       } catch {
         parsed.debounceMs = undefined;
       }
