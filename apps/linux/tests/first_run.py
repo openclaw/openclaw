@@ -34,13 +34,11 @@ START_FAILURE = "Fixture: systemd user service is unavailable."
 
 def role_matches(actual_role, expected_role, attributes=None):
     roles = expected_role if isinstance(expected_role, tuple) else (expected_role,)
-    # WebKitGTK versions expose the same button as either AT-SPI role name.
     buttons = ("button", "push button")
     if actual_role in roles or (
         actual_role in buttons and any(role in buttons for role in roles)
     ):
         return True
-    # Some WebKitGTK builds shift AT-SPI roles but retain HTML semantics.
     attributes = attributes or {}
     tag = attributes.get("tag", "")
     return (
@@ -63,9 +61,6 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
         text = node.get_text_iface()
         if text is None:
             return None
-        # Ubuntu 24's GI bindings dispatch text.get_text(...) back through
-        # Accessible.get_text(). Calling the interface method is stable on both
-        # the Ubuntu 22 and 24 AT-SPI API shapes.
         return Atspi.Text.get_text(text, 0, -1)
 
     def nodes():
@@ -78,7 +73,6 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
             visited = 0
             while pending:
                 node = pending.pop()
-                # A child can disappear while WebKit builds or replaces its tree.
                 if node is None:
                     continue
                 visited += 1
@@ -101,8 +95,6 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
                 last_controls.clear()
                 for node in nodes():
                     name = node.get_name()
-                    # WebKitGTK 2.50.4 emits shifted numeric AT-SPI roles. Ask it
-                    # for the role name instead; the child locale is C.UTF-8.
                     actual_role = node.get_localized_role_name()
                     if name and actual_role not in ("application", "frame", "window"):
                         states = node.get_state_set()
@@ -127,8 +119,6 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
                             expected in ("heading", "entry") for expected in roles
                         ):
                             matches = role_matches(actual_role, role, node.get_attributes())
-                    # Application-root state queries can block in GTK; only
-                    # inspect visibility on the semantic control being asserted.
                     if (
                         matches
                         and node.get_state_set().contains(Atspi.StateType.VISIBLE)
@@ -138,7 +128,6 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
                         return node
                 last_error = None
             except GLib.Error as error:
-                # WebKit can replace accessible objects during a screen transition.
                 last_error = error
             time.sleep(0.1)
         raise RuntimeError(

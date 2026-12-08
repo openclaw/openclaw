@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from first_run import role_matches
+from first_run import exercise, role_matches
 from gateway_switch import GatewayOnboardingFixture, GatewaySwitchFixture
 from inline_browser import GatewayFixture
 from stage_onboarding_runtime import stage_onboarding_runtime
@@ -252,6 +252,54 @@ class OnboardingCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["browser", "status", "argument with spaces"])
         self.assertEqual(self.snapshot(), before)
+
+
+class AccessibilityWaitTests(unittest.TestCase):
+    def test_wait_reads_text_after_webkit_replaces_an_accessible(self):
+        class ReplacedAccessible(Exception):
+            pass
+
+        app = Mock(pid=42)
+        app.poll.side_effect = [None, None, None, 1]
+        interface = object()
+        stale = SimpleNamespace(get_name=Mock(side_effect=ReplacedAccessible()))
+
+        def text_control(states):
+            return SimpleNamespace(
+                get_name=lambda: "",
+                get_localized_role_name=lambda: "text",
+                get_text_iface=lambda: interface,
+                get_state_set=lambda: SimpleNamespace(contains=lambda state: state in states),
+                get_child_count=lambda: 0,
+            )
+
+        hidden = text_control(set())
+        control = text_control({"visible"})
+        owner = SimpleNamespace(
+            get_process_id=lambda: app.pid,
+            get_name=lambda: "OpenClaw",
+            get_localized_role_name=lambda: "application",
+            get_text_iface=lambda: None,
+            get_child_count=lambda: 2,
+            get_child_at_index=Mock(side_effect=[stale, None, hidden, None, control, None]),
+        )
+        desktop = SimpleNamespace(get_child_count=lambda: 1, get_child_at_index=lambda _: owner)
+        read_text = Mock(return_value="Ready")
+        atspi = SimpleNamespace(
+            get_desktop=lambda _: desktop,
+            Text=SimpleNamespace(get_text=read_text),
+            StateType=SimpleNamespace(VISIBLE="visible"),
+        )
+
+        def check(_app, _binary, wait, _atspi):
+            self.assertIs(wait("Ready"), control)
+
+        with redirect_stdout(io.StringIO()):
+            exercise(
+                app, atspi, SimpleNamespace(Error=ReplacedAccessible), remote_only=True,
+                inline_fixture=SimpleNamespace(exercise=check), binary=None, gateway_switch=False,
+            )
+        read_text.assert_called_with(interface, 0, -1)
 
 
 class RoleMatchingTests(unittest.TestCase):
