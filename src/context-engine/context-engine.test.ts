@@ -411,6 +411,15 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
     expect(concurrent.begin().registeredId).toBe(id);
     await concurrent.engine.assemble(params);
     expect(assemble).toHaveBeenCalledTimes(2);
+    const held = concurrent.engine.assemble.bind(concurrent.engine);
+    await concurrent.handOver();
+    assemble.mockRejectedValueOnce(new SessionTranscriptReadFenceError("cursor crossed admission"));
+    await expect(
+      runWithSessionTranscriptReadFence(admission, () => held(params)),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await concurrent.rebind();
+    expect(concurrent.effectiveEngineId).toBe(id);
+    expect(assemble).toHaveBeenCalledTimes(2);
     expect(await quarantines()).toEqual([]);
 
     const fallbackCompact = retained.compact.bind(retained);

@@ -236,16 +236,16 @@ function wrapResolvedContextEngine(
           return (...args: unknown[]) => invokeMember(() => Reflect.apply(method, engine, args));
         }
         const methodName = property as GuardedContextEngineMethodName;
-        const invokeRaw = (params: Record<string, unknown>) =>
+        const callMethod = (params: Record<string, unknown>) =>
           method.call(engine, prepareParams(methodName, params));
+        const invokeRaw = fallbackLifetime
+          ? (params: Record<string, unknown>) =>
+              fallbackLifetime.signal.aborted
+                ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
+                : callMethod(params)
+          : callMethod;
         if (!legacyForCall) {
-          if (!fallbackLifetime) {
-            return invokeRaw;
-          }
-          return (params: Record<string, unknown>) =>
-            fallbackLifetime.signal.aborted
-              ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
-              : invokeRaw(params);
+          return invokeRaw;
         }
         const invokeFallback = async (
           methodParams: Record<string, unknown>,
@@ -284,12 +284,10 @@ function wrapResolvedContextEngine(
             return await invokeRaw(methodParams);
           } catch (error) {
             if (turn) {
-              if (
-                !(error instanceof Error && error.name === "SessionTranscriptReadFenceError") ||
-                isContextEngineAbortRejection(error, abortSignal)
-              ) {
+              if (!(error instanceof Error && error.name === "SessionTranscriptReadFenceError")) {
                 throw error;
               }
+              fallbackLifetime?.signal.throwIfAborted();
               if (turn.configuredFailure === undefined) {
                 turn.configuredFailure = error.message || error.name;
                 console.warn(
