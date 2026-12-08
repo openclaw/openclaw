@@ -290,6 +290,53 @@ export function resolveSessionYieldedRequesterRunId(
     : undefined;
 }
 
+export function readLiveSessionSubagentYieldWait({
+  sessionKey,
+  agentId,
+  storePath,
+  entry,
+}: {
+  sessionKey: string;
+  agentId: string;
+  storePath: string;
+  entry: InternalSessionEntry | undefined;
+}): "children" | "message" | undefined {
+  const runId = entry && resolveSessionYieldedRequesterRunId(entry);
+  if (!entry || !runId || entry.archivedAt !== undefined) {
+    return undefined;
+  }
+  const ownRun = subagentRuns.get(runId);
+  if (
+    ownRun?.waitForMessage === true &&
+    ownRun.childSessionKey === sessionKey &&
+    resolveSubagentChildAgentId(ownRun) === agentId &&
+    getRecordedSubagentChildAuthority(ownRun).status === "verified" &&
+    matchesSubagentChildSessionIdentity(ownRun, entry) &&
+    isWaitingSubagentRun(ownRun)
+  ) {
+    return "message";
+  }
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    const wake = child.requesterSettleWake;
+    if (
+      wake?.requesterYieldBatch === true &&
+      wake.requesterRunId === runId &&
+      wake.batchRunIds?.includes(child.runId) &&
+      resolveRecordedRequester(child) === agentId &&
+      (!child.requesterStorePath || child.requesterStorePath === storePath) &&
+      (!child.completionRequesterSessionId ||
+        child.completionRequesterSessionId === entry.sessionId) &&
+      (!child.completionRequesterLifecycleRevision ||
+        child.completionRequesterLifecycleRevision === entry.lifecycleRevision) &&
+      owesRequesterCompletion(child) &&
+      !subagentRuns.isCompletionAuthorityRetired(child)
+    ) {
+      return "children";
+    }
+  }
+  return undefined;
+}
+
 export function resolveSessionYieldWait(
   sessionKey: string,
   session: Pick<
