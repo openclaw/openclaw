@@ -206,8 +206,21 @@ struct ChatMarkdownRenderer: View {
         case let .heading(_, value): prose = value
         default: return nil
         }
-        let key = String(String(prose.attributed.characters).filter { !$0.isWhitespace }.prefix(48))
-        return key.isEmpty ? nil : "\(index):\(key)"
+        let length = 48
+        var joined = ""
+        var accepted = 0
+        var nextCheck = length + 1
+        for character in prose.attributed.characters {
+            guard !character.isWhitespace else { continue }
+            joined.append(character)
+            accepted += 1
+            if accepted == nextCheck {
+                let prefix = joined.prefix(length)
+                if prefix.endIndex != joined.endIndex { return "\(index):\(prefix)" }
+                nextCheck += 16
+            }
+        }
+        return joined.isEmpty ? nil : "\(index):\(joined.prefix(length))"
     }
 
     var body: some View {
