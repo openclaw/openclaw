@@ -22,8 +22,20 @@ describe.skipIf(process.platform === "win32")("systemd publication directory cre
   let root: string;
 
   beforeEach(async () => {
-    vi.mocked(execFileUtf8).mockReset().mockImplementation(systemdManagerVersionProbe);
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-unit-mode-")));
+    vi.mocked(execFileUtf8)
+      .mockReset()
+      .mockImplementation(async (command, args) => {
+        if (command !== "systemctl") {
+          return systemdManagerVersionProbe(command, args);
+        }
+        if (args.includes("--property=LoadState")) {
+          return nativeExit("not-found");
+        }
+        return nativeExit(
+          args.includes("--property=UnitPath") ? path.join(root, "system-units") : "",
+        );
+      });
   });
 
   afterEach(async () => {
