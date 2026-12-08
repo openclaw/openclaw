@@ -226,7 +226,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
           <>
             {t("tabs.sessions")}
             {/* The hub keeps one visible title; the heading still names this section. */}
-            <span class="sr-only">: {titleForRoute("worktrees")}</span>
+            <span class="sr-only"> – {titleForRoute("worktrees")}</span>
           </>
         }
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}

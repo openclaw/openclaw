@@ -102,7 +102,7 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}projects`);
       await page
-        .getByRole("heading", { name: "Sessions: Projects", exact: true, level: 1 })
+        .getByRole("heading", { name: "Sessions – Projects", exact: true, level: 1 })
         .waitFor();
       const tabs = page.getByRole("tablist", { name: "Session sections" }).getByRole("tab");
       expect(await tabs.allTextContents()).toEqual(["Sessions", "Projects", "Worktrees"]);

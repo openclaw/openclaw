@@ -37,7 +37,7 @@ suite.define(() => {
       await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
       // The hub shows one title; the heading still names the section for assistive tech.
       const title = await page
-        .getByRole("heading", { name: "Sessions: Worktrees", exact: true, level: 1 })
+        .getByRole("heading", { name: "Sessions – Worktrees", exact: true, level: 1 })
         .boundingBox();
       const tabs = await page.getByRole("tablist", { name: "Session sections" }).boundingBox();
       expect(title).not.toBeNull();
@@ -65,7 +65,7 @@ suite.define(() => {
         ["Sessions", "Sessions", "Active sessions and defaults."],
         [
           "Worktrees",
-          "Sessions: Worktrees",
+          "Sessions – Worktrees",
           "Isolated agent task checkouts and recovery snapshots.",
         ],
       ]) {
