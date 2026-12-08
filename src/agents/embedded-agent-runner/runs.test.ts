@@ -55,7 +55,10 @@ import {
   getActiveNativeAttempt,
   getEmbeddedRunAttachment,
 } from "./run-state.js";
-import { createEmbeddedRunPermissionChanges } from "./run/permission-change.js";
+import {
+  createEmbeddedRunPermissionChanges,
+  withAuthorizedPermissionChange,
+} from "./run/permission-change.js";
 import {
   resolveActiveEmbeddedRunSessionIdBySessionFile as resolveRunByFile,
   abortAndDrainEmbeddedAgentRun,
@@ -129,6 +132,25 @@ afterEach(() => {
 });
 
 describe("embedded run ownership", () => {
+  it("retains explicit selection provenance through permission restart and clears it on tightening", async () => {
+    const changes = createEmbeddedRunPermissionChanges({});
+    const first = changes.forAttempt();
+    const pending = withAuthorizedPermissionChange(
+      first.owner,
+      "full",
+      () => first.request("full"),
+      "selected-session",
+    );
+    expect(changes.prepareRestart()).toBe(true);
+    const next = changes.forAttempt();
+    expect(next.fullAccessConsentSessionId).toBe("selected-session");
+    expect(next.applied()).toBe(true);
+    await expect(pending).resolves.toBe(true);
+    withAuthorizedPermissionChange(next.owner, "guarded", () => next.recordApplied("guarded"));
+    expect(next.fullAccessConsentSessionId).toBeUndefined();
+    changes.close();
+  });
+
   it.each([
     { sameOwner: true, successor: false },
     { sameOwner: false, successor: false },

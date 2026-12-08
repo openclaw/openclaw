@@ -312,7 +312,9 @@ export function createSessionDeletions(host: DeletionHost) {
     acceptsGeneration: (key: string, sessionId?: string, agentId?: string | null) =>
       acceptsGeneration(deletions.get(identity(key, agentId)), sessionId),
     deletionState: (key: string, agentId?: string | null, sessionId?: string) =>
-      stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
+      deletions.size === 0
+        ? undefined
+        : stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
     deleteMany: removeMany,
     async delete(
       this: void,

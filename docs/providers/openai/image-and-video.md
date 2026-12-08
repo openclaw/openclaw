@@ -153,8 +153,9 @@ does not first try `OPENAI_API_KEY` or silently fall back to an API key.
 That Responses request runs on `gpt-6-astra`. If your ChatGPT plan rejects that
 model, OpenClaw tries the selected agent’s configured OpenAI chat models (primary,
 then fallbacks). For example, `--agent art` honors `agents.entries.art.model`
-even when `agents.defaults.model` is unset. A known ChatGPT model such as `gpt-6-luna` does not need the
-`openai/` prefix. Configured aliases for OpenAI models also work.
+even when `agents.defaults.model` is unset. When neither the agent nor the defaults
+sets a primary, the retry includes the provider-derived default used by chat.
+A known ChatGPT model such as `gpt-6-luna` does not need the `openai/` prefix. Configured aliases for OpenAI models also work.
 If a chat model includes an account suffix, such as `gpt-6-luna@openai:work`,
 the image retry uses the model name and stays on the account that started the
 image request.

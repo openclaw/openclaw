@@ -584,11 +584,10 @@ export function personalSidebarZone(
   host: PersonalNavigationHost,
   rows: SidebarRecentSession[],
   rosterResult: SessionsListResult | null | undefined,
+  referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo(),
 ) {
   let navigationState: SidebarSessionNavigationState | undefined;
   const canonical = new Map(rows.map((row) => [row.key, row]));
-  // Pins share a filtered roster only during this synchronous projection.
-  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
   const pins = [...savedSessionReferences(host.sidebarEntries)].flatMap(([key, sidebarPin]) => {
     // Query replacement may retain a descriptor; a known deletion may not.
     if (host.sessionDataContext?.sessions.deletionState(key)) {

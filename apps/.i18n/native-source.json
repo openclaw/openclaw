@@ -4020,6 +4020,7 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.e8bfe61eb7a178e9","source":"Reading bounded aggregates from the paired phone."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.dc842ee2019a7fda","source":"Ready"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.4d0e9d09ae24c5de","source":"Reconnect the Gateway in OpenClaw on the paired phone."},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.2c1bce5ef5226e31","source":"Reconnect this chat’s Gateway on your phone."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.762f31cc51a61c6a","source":"Refresh"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.bec9cdb147c3449f","source":"Refresh the lists and try again."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.0bba7f5a7f536bfc","source":"Refreshing"},
