@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import {
   isCliSessionInvalidatingFailoverReason,
@@ -136,29 +137,45 @@ export async function runCliRecovery<TAttempt>(params: {
       if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
         return await failTerminal(new Error(CLI_FORK_HISTORY_REFUSAL));
       }
-      const history = await loadCliSessionPromptContext({
-        forkRecovery: {
-          prompt: runParams.prompt,
-          maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
-            context.contextWindowInfo?.tokens ?? 0,
-          ),
-        },
-        forkImageInput:
-          context.executionTarget.kind === "plugin"
-            ? {
-                workspaceDir: context.workspaceDir,
-                ...resolveImageSanitizationLimits(runParams.config),
-              }
-            : undefined,
-        sessionManager: runParams.sessionManager,
-        abortSignal: runParams.abortSignal,
-        rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
-          binding: runParams.cliSessionBinding,
-          authProfileId: context.effectiveAuthProfileId,
-          authEpoch: context.authEpoch,
-          authEpochVersion: context.authEpochVersion,
-        }),
-      });
+      const remaining = remainingCliRecoveryBudgetMs(
+        runParams.timeoutMs,
+        context.startedMonotonicMs,
+      );
+      if (remaining <= 0) {
+        return await failTerminal(err);
+      }
+      const deadline = AbortSignal.timeout(remaining);
+      const signal = runParams.abortSignal
+        ? AbortSignal.any([runParams.abortSignal, deadline])
+        : deadline;
+      const history = await racePromiseWithAbortSignal(
+        () =>
+          loadCliSessionPromptContext({
+            forkRecovery: {
+              prompt: runParams.prompt,
+              maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+                context.contextWindowInfo?.tokens ?? 0,
+              ),
+            },
+            forkImageInput:
+              context.executionTarget.kind === "plugin"
+                ? {
+                    workspaceDir: context.workspaceDir,
+                    ...resolveImageSanitizationLimits(runParams.config),
+                  }
+                : undefined,
+            sessionManager: runParams.sessionManager,
+            abortSignal: signal,
+            rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
+              binding: runParams.cliSessionBinding,
+              authProfileId: context.effectiveAuthProfileId,
+              authEpoch: context.authEpoch,
+              authEpochVersion: context.authEpochVersion,
+            }),
+          }),
+        signal,
+        () => (runParams.abortSignal?.aborted ? runParams.abortSignal.reason : err),
+      ).catch(failTerminal);
       context.forkImages = history.forkImages;
       context.freshForkImageContext = history.freshForkImageContext;
       context.openClawHistoryPrompt = history.openClawHistoryPrompt;

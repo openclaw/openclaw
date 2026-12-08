@@ -521,7 +521,7 @@ describe("runCliAgent reliability", () => {
       }
       vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
       const sessionManager = SessionManager.inMemory();
-      const screenshot = async (content: string, red: number) => {
+      const screenshot = async (content: string, red: number, expired = false) => {
         const png = createSolidPngBuffer(1, 1, { r: red, g: 0, b: 0 });
         const saved = await saveMediaBuffer(png, "image/png");
         const user = {
@@ -534,14 +534,14 @@ describe("runCliAgent reliability", () => {
           },
         };
         await sessionManager.appendMessageAsync(user);
+        if (expired) {
+          await fs.promises.unlink(saved.path);
+        }
         return png;
       };
       await screenshot("Before the change", 0);
-      await sessionManager.appendMessageAsync({
-        role: "user",
-        content: "x".repeat(16_000),
-        timestamp: 2,
-      });
+      const partial = await screenshot("x".repeat(16_000) + "Partial caption", 64);
+      await screenshot("Missing callout", 128, true);
       const png = await screenshot("Remember PELICAN", 255);
       await sessionManager.appendMessageAsync({ role: "user", content: "Next turn", timestamp: 3 });
       context.cliHistoryAdmission = {
@@ -591,9 +591,16 @@ describe("runCliAgent reliability", () => {
       const retry = attempts[1];
       expect(retry?.useResume).toBe(false);
       expect(retry?.prompt.includes("Before the change")).toBe(false);
-      expect(retry?.prompt).toContain("Remember PELICAN");
-      expect(retry?.promptContext?.forkInputImages, "fresh retry image blocks").toEqual([
-        { type: "image", mimeType: "image/png", data: png.toString("base64") },
+      expect(retry?.prompt).toContain("Partial caption\n[Screenshot 2]");
+      expect(retry?.prompt).toContain("Missing callout\n[Screenshot 3]");
+      expect(retry?.prompt).toContain("Remember PELICAN\n[Screenshot 4]");
+      expect(retry?.promptContext?.prependContext).toContain(
+        "Loaded screenshots, in image order: 2, 4.",
+      );
+      expect(retry?.promptContext?.prependContext).toContain("Unavailable screenshots: 3.");
+      expect(retry?.promptContext?.forkInputImages?.map((image) => image.data)).toEqual([
+        partial.toString("base64"),
+        png.toString("base64"),
       ]);
     },
   );

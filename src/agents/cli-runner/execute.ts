@@ -223,12 +223,19 @@ export async function executePreparedCliRun(
     preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
       ? []
       : undefined;
-  if (sentForkHandoff && options?.forkImages) {
-    const current = options.promptImages ?? [];
-    const inherited = selectCliForkImages(prompt, current, options.forkImages);
+  const forkImages = options?.forkImages;
+  if (sentForkHandoff && forkImages) {
+    const current = options?.promptImages ?? [];
+    const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
     if (inherited.length < (context.forkImages?.length ?? 0)) {
-      const notice = "[Some requester images exceeded the fork image budget.]";
+      const positions = inherited.map((image) => forkImages.indexOf(image) + 1);
+      const notice =
+        params.controlOperation !== "fork"
+          ? "[Some requester images exceeded the fork image budget.]"
+          : positions.length
+            ? `[Only positions ${positions.join(", ")} in the loaded screenshot list fit the request. They are attached in that order.]`
+            : "[None of the loaded screenshots fit the request.]";
       promptContext.appendContext = [promptContext.appendContext, notice]
         .filter(Boolean)
         .join("\n\n");
