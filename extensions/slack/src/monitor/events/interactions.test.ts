@@ -334,8 +334,9 @@ describe("registerSlackInteractionEvents", () => {
         body: {
           ...shortcutBody(),
           type: "message_action",
-          user: { id: senderId },
-          channel: { id: "C1" },
+          user: { id: senderId, name: senderId, team_id: "T9" },
+          channel: { id: "C1", name: "ops" },
+          response_url: "https://hooks.slack.test/response",
           message: { type: "message", user: senderId, ts: "200.300", text: "Selected message" },
           message_ts: "200.300",
         },
