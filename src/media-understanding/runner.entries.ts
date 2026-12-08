@@ -165,7 +165,10 @@ export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "
   modelOverride?: ProviderModelRef;
   timeoutMs?: number;
   resolveModelRequest?: ResolveImageModelRequest;
-  resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
+  resolveModelBearerToken?: (
+    token: SecretInput,
+    index: number,
+  ) => Promise<SecretInput | { localToken: string }>;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -335,25 +338,28 @@ export async function runProviderEntry(params: {
     const { configuredModelIndex } = params;
     const entryRequestAuth = entry.request?.auth;
     const resolveToken = params.request?.resolveModelBearerToken;
-    const transport = resolveProviderRequestContext({
-      ...params,
-      entry:
-        entryRequestAuth?.mode === "authorization-bearer" &&
-        resolveToken &&
-        configuredModelIndex !== undefined
-          ? {
-              ...entry,
-              request: {
-                ...entry.request,
-                auth: {
-                  ...entryRequestAuth,
-                  token: await resolveToken(entryRequestAuth.token, configuredModelIndex),
-                },
-              },
-            }
-          : entry,
-      providerId,
-    });
+    let requestEntry = entry;
+    let authEntry = entry;
+    if (
+      entryRequestAuth?.mode === "authorization-bearer" &&
+      resolveToken &&
+      configuredModelIndex !== undefined
+    ) {
+      const resolved = await resolveToken(entryRequestAuth.token, configuredModelIndex);
+      const local = typeof resolved === "object" && "localToken" in resolved;
+      requestEntry = {
+        ...entry,
+        request: {
+          ...entry.request,
+          auth: { ...entryRequestAuth, token: local ? resolved.localToken : resolved },
+        },
+      };
+      // A Gateway snapshot identifies a config path, but only local resolution binds the token to this entry.
+      if (local) {
+        authEntry = requestEntry;
+      }
+    }
+    const transport = resolveProviderRequestContext({ ...params, entry: requestEntry, providerId });
     const providerQuery = resolveProviderQuery({
       ...params,
       providerId,
@@ -408,6 +414,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });

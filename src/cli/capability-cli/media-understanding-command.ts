@@ -54,17 +54,21 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           if (!resolveSecretInputRef({ value: token, defaults: cfg.secrets?.defaults }).ref) {
             return token;
           }
-          const { resolveCommandConfigWithSecrets } =
-            await import("../command-config-resolution.js");
-          const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+          const { resolveCommandSecretRefsViaGateway } =
+            await import("../command-secret-gateway.js");
+          const path = `tools.media.models[${index}].request.auth.token`;
+          const { resolvedConfig, targetStatesByPath } = await resolveCommandSecretRefsViaGateway({
             config: cfg,
             commandName,
             agentId,
             targetIds: new Set(["tools.media.models[].request.auth.token"]),
-            allowedPaths: new Set([`tools.media.models[${index}].request.auth.token`]),
+            allowedPaths: new Set([path]),
           });
           const resolvedAuth = resolvedConfig.tools?.media?.models?.[index]?.request?.auth;
-          return resolvedAuth?.mode === "authorization-bearer" ? resolvedAuth.token : token;
+          const value = resolvedAuth?.mode === "authorization-bearer" ? resolvedAuth.token : token;
+          return targetStatesByPath[path] === "resolved_local" && typeof value === "string"
+            ? { localToken: value }
+            : value;
         };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
