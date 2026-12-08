@@ -34,14 +34,13 @@ import {
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import {
-  historyBeforePersistedUser,
+  historyLengthBeforeUser,
   stripRuntimeContextCustomMessages,
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
   createFixedRequestTokenEstimator,
-  estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../sessions/context-token-pressure.js";
 import {
@@ -248,7 +247,6 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
 function resolveAssemblyHistoryTokenBudget(
   params: HarnessContextEngineAssemblyParams,
   fixedTokenPressure?: FixedRequestTokenPressure,
-  pendingTokens = 0,
 ) {
   const explicitBudget = params.runtimeSettings?.limits.promptTokenBudget ?? params.tokenBudget;
   const tokenBudget =
@@ -272,7 +270,6 @@ function resolveAssemblyHistoryTokenBudget(
     1,
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
       Math.max(0, Math.floor(inputTokens)) -
-      pendingTokens -
       estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt, fixedTokenPressure }),
   );
   return tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget);
@@ -345,9 +342,8 @@ type PreparedHarnessContextEnginePrompt = {
 
 export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
-    /** Index of the host-owned turn in messages on retry, or -1 when absent. */
-    retainedTurnStart?: number;
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
+    activeTurn?: AgentMessage[];
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
     warn: (message: string) => void;
@@ -370,25 +366,32 @@ export async function prepareHarnessContextEnginePrompt(
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
-    const start = params.retainedTurnStart ?? -1;
-    const pending = start < 0 ? undefined : repair(params.messages.slice(start));
-    const pipelineMessages = repair(pending ? params.messages.slice(0, start) : params.messages);
-    const preassemblyMessages = pipelineMessages.concat(pending ?? []);
     const tokenBudget = resolveAssemblyHistoryTokenBudget(
       params,
       initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
-      pending && estimateVariableRequestTokens(pending, ""),
     );
-    const retainedKey = pending && params.transcriptReadFence?.idempotencyKey;
-    const prepareAssembly = (assembled: AssembleResult) =>
-      boundContextEngineAssembly(
+    // Windowing and replay hooks can leave orphaned results before assembly.
+    const pipelineMessages = repair(params.messages);
+    const activeTurn = params.activeTurn && repair(params.activeTurn);
+    const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
+    // Repair before the final byte bound: synthetic results also consume budget.
+    // Keep both operations inside the retained source-authority fence.
+    const prepareAssembly = (assembled: AssembleResult) => {
+      const history = activeTurn
+        ? assembled.messages.slice(
+            0,
+            historyLengthBeforeUser(assembled.messages, params.transcriptReadFence?.idempotencyKey),
+          )
+        : assembled.messages;
+      return boundContextEngineAssembly(
         {
           ...assembled,
-          messages: repair(historyBeforePersistedUser(assembled.messages, retainedKey)),
+          messages: repair(history),
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
+    };
     let bounded: AssembleResult;
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
@@ -406,7 +409,7 @@ export async function prepareHarnessContextEnginePrompt(
     const authority = bounded.promptAuthority ?? "assembled";
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
-      messages: pending ? bounded.messages.concat(pending) : bounded.messages,
+      messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
       systemPrompt: bounded.systemPromptAddition
         ? prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt: initial.systemPrompt,

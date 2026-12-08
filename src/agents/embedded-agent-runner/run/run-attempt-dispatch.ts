@@ -60,6 +60,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
 ) {
   const { runInput, preparedRuntime, contextEngine, sessionPromptState, terminalRetryState } =
     input;
+  // Consume before preparation so a failing dispatch cannot repeat this recovery on another retry.
+  const { resumeAfterEngineCompaction } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   const params = runInput.runParams;
   const { workspaceResolution, workspaceDir, bootstrapWorkspaceDir, isCanonicalWorkspace } =
     runInput;
@@ -391,7 +394,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : undefined;
   const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
-    ...(input.afterEngineCompaction ? { afterEngineCompaction: true as const } : {}),
+    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,

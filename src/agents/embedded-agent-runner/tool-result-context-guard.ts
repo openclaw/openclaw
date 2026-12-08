@@ -12,13 +12,10 @@ import type {
 } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
-import {
-  findPersistedUserMessageIndex,
-  historyBeforePersistedUser,
-} from "../internal-runtime-context.js";
+import { historyLengthBeforeUser } from "../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
@@ -248,11 +245,8 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
-  afterEngineCompaction?: true;
-  userTurnTranscriptRecorder?: Pick<
-    UserTurnTranscriptRecorder,
-    "message" | "getPersistedMessage" | "getAdmissionReceipt"
-  >;
+  retryAdmission?: UserTurnTranscriptAdmissionReceipt;
+  getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
@@ -311,16 +305,12 @@ export function installContextEngineLoopHook(params: {
       ),
     );
 
-    // A restored admitted turn can already be part of the pre-prompt count on the first
-    // request. It still belongs to the host and is eligible for tool-result projection.
-    const recorder = params.deferredTurn && params.userTurnTranscriptRecorder;
-    const key = (recorder?.getPersistedMessage?.() ?? recorder?.message)?.idempotencyKey;
-    const userIndex = findPersistedUserMessageIndex(providerMessages, key);
-    const countedHistory = params.deferredTurn ? (initialCount ?? 0) : providerMessages.length;
-    const historyLength = userIndex < 0 ? countedHistory : Math.min(userIndex, countedHistory);
-    const restoredKey =
-      params.afterEngineCompaction && historyLength < countedHistory ? key : undefined;
-    const firstRestoredView = lastSeenLength === null && restoredKey !== undefined;
+    const retryKey = params.retryAdmission?.idempotencyKey;
+    const retryStart = retryKey
+      ? historyLengthBeforeUser(providerMessages, retryKey)
+      : providerMessages.length;
+    const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
+    const firstRestoredView = restored && lastSeenLength === null;
     if (
       transcriptMessages.length <= prePromptMessageCount &&
       !(projectsActiveTurn && firstRestoredView)
@@ -371,6 +361,14 @@ export function installContextEngineLoopHook(params: {
       }
       lastSeenLength = transcriptMessages.length;
       lastSourceMessages = transcriptMessages;
+      const historyLength = params.deferredTurn
+        ? Math.min(
+            initialCount ?? 0,
+            retryKey
+              ? retryStart
+              : historyLengthBeforeUser(providerMessages, params.getCurrentUserIdempotencyKey?.()),
+          )
+        : providerMessages.length;
       const pendingMessages = providerMessages.slice(historyLength);
       // A projecting engine receives the active turn after the history and returns it.
       const projecting = projectsActiveTurn && pendingMessages.length > 0;
@@ -402,9 +400,8 @@ export function installContextEngineLoopHook(params: {
         runtimeContext,
         budget,
       };
-      const assembled = await runWithSessionTranscriptReadFence(
-        params.afterEngineCompaction ? recorder?.getAdmissionReceipt() : undefined,
-        () => contextEngine.assemble(assemblyInput),
+      const assembled = await runWithSessionTranscriptReadFence(params.retryAdmission, () =>
+        contextEngine.assemble(assemblyInput),
       );
       signal?.throwIfAborted();
       if (!assembled || !Array.isArray(assembled.messages)) {
@@ -413,18 +410,12 @@ export function installContextEngineLoopHook(params: {
       const active = projecting
         ? readProjectedActiveTurn(assembled.messages, pendingMessages)
         : pendingMessages;
-      let history = historyBeforePersistedUser(
-        projecting ? assembled.messages.slice(0, -active.length) : assembled.messages,
-        restoredKey,
-      );
-      const maxBytes = firstRestoredView
-        ? resolveContextEngineTranscriptByteLimit(contextEngine)
-        : undefined;
-      if (maxBytes !== undefined) {
-        // Bound only the historical prefix after pairing repair, preserving the active exchange.
+      let history = projecting ? assembled.messages.slice(0, -active.length) : assembled.messages;
+      if (restored) {
+        history = history.slice(0, historyLengthBeforeUser(history, retryKey));
         history = boundContextEngineAssembly(
           { ...assembled, messages: params.repairAssembledMessages?.(history) ?? history },
-          maxBytes,
+          resolveContextEngineTranscriptByteLimit(contextEngine),
         ).messages;
       }
       if (projecting) {

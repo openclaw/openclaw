@@ -16,8 +16,9 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/h
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
-import { findPersistedUserMessageIndex } from "../../internal-runtime-context.js";
+import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -87,8 +88,9 @@ export async function prepareEmbeddedAttemptHistory(
   const { effectiveCwd, effectiveWorkspace, sessionAgentId } = input.setup;
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
+  const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  let activeTurn: typeof activeSession.messages | undefined;
   let explicitChatFork = false;
-  let turnStart = -1;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -243,43 +245,34 @@ export async function prepareEmbeddedAttemptHistory(
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
-      // On the engine-requested retry, accepted steering still belongs to the admitted turn.
-      const admittedKey =
-        attempt.afterEngineCompaction &&
-        (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
-        attempt.onContextEngineTurnCandidate &&
-        activeContextEngine?.info.transcriptSemantics?.currentTurnFence ===
-          "before-current-turn-entry-v1"
-          ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey
-          : undefined;
-      turnStart = findPersistedUserMessageIndex(heartbeatFiltered, admittedKey);
-      // A fork keeps its source conversation's window. Only earlier turns spend it on this retry.
-      const historyLimit = getHistoryLimitFromSessionKey(
-        attempt.sandboxSessionKey ?? attempt.sessionKey,
-        attempt.config,
-        {
-          accountId: attempt.agentAccountId,
-          peerId: attempt.conversationRoutePeerId,
-          chatType: attempt.chatType,
-        },
+      // Accepted steering and tool results remain part of the admitted turn across this retry.
+      const start = historyLengthBeforeUser(
+        heartbeatFiltered,
+        activeContextEngine && attempt.resumeAfterEngineCompaction
+          ? admission?.idempotencyKey
+          : undefined,
       );
-      const pending =
-        turnStart >= 0 && historyLimit !== undefined && historyLimit > 0
-          ? heartbeatFiltered.slice(turnStart)
-          : undefined;
+      if (start < heartbeatFiltered.length) {
+        activeTurn = heartbeatFiltered.slice(start);
+      }
       limited = limitHistoryTurns(
-        pending ? heartbeatFiltered.slice(0, turnStart) : heartbeatFiltered,
-        historyLimit,
+        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
+        // A fork runs under its own key but keeps its source conversation's history window.
+        getHistoryLimitFromSessionKey(
+          attempt.sandboxSessionKey ?? attempt.sessionKey,
+          attempt.config,
+          {
+            accountId: attempt.agentAccountId,
+            peerId: attempt.conversationRoutePeerId,
+            chatType: attempt.chatType,
+          },
+        ),
         {
           groupConsecutiveUserTurns:
             transcriptPolicy.validateAnthropicTurns &&
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
-      if (pending) {
-        turnStart = limited.length;
-        limited = limited.concat(pending);
-      }
     }
     input.setup.prepStages.mark("history-window");
     cacheTrace?.recordStage("session:limited", { messages: limited });
@@ -294,7 +287,7 @@ export async function prepareEmbeddedAttemptHistory(
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,
-    retainedTurnStart: turnStart,
+    activeTurn,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
@@ -304,8 +297,8 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
-      // In-place replay already carries the original prompt in the pending exchange.
-      prompt: turnStart >= 0 && attempt.replayCurrentTranscript ? "" : prompt,
+      inputTokens: activeTurn && estimateVariableRequestTokens(activeTurn, ""),
+      prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
     },
     ...(activeContextEngine
       ? {
@@ -322,7 +315,7 @@ export async function prepareEmbeddedAttemptHistory(
       : {}),
     contextEngineHostSupport: OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
     providerId: attempt.provider,
-    transcriptReadFence: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+    transcriptReadFence: admission,
     ...(attempt.prompt !== undefined ? { prompt } : {}),
     repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
     isOpenAIResponsesApi,

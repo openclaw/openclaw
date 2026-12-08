@@ -363,8 +363,14 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
-      afterEngineCompaction: attempt.afterEngineCompaction,
-      userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
+      retryAdmission: attempt.resumeAfterEngineCompaction
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
+        : undefined,
+      getCurrentUserIdempotencyKey: () =>
+        (
+          attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
+          attempt.userTurnTranscriptRecorder?.message
+        )?.idempotencyKey,
       // Only the outer accepted-turn owner may advance an admitted engine.
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {

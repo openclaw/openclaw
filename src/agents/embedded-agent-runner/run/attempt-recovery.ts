@@ -89,7 +89,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   | { action: "refresh_runtime" }
   | {
       action: "retry";
-      afterEngineCompaction?: true;
       authRetryPending: boolean;
       codexAppServerRecoveryRetries: number;
       lastRetryFailoverReason: FailoverReason | null;
@@ -463,11 +462,14 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
+      if (params.onContextEngineTurnCandidate) {
+        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
+      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript();
     recordRecoveryDecision("accepted", "boundary_maintenance");
-    return { ...retry(), afterEngineCompaction: attempt.engineCompactionRequested };
+    return retry();
   }
   // The failed call never ran. Resume from the settled batch, not the original
   // prompt, so a new model response can finish the task without repeating tools.

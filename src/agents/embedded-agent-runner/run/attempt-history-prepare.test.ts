@@ -627,48 +627,33 @@ async function checkRetryHistory(requested: boolean) {
   const { input, agent, messages, assertActive } = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const [previous] = messages;
-  messages.unshift(
-    { role: "user", content: "Older request", timestamp: 0 },
-    { role: "user", content: "Another older request", timestamp: 0 },
-  );
   const user = {
     role: "user" as const,
     content: "Read the file. ".repeat(220),
     idempotencyKey: "turn",
     timestamp: 1,
   };
-  const call = createAssistantOutput(model);
-  call.content = [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }];
-  call.stopReason = "toolUse";
-  const result = makeTextToolResult("read-1", "read", "file contents", false, 2);
   const steer = { role: "user" as const, content: "Read the second file too.", timestamp: 3 };
-  const secondCall = {
-    ...call,
-    content: [{ type: "toolCall" as const, id: "read-2", name: "read", arguments: {} }],
+  const read = (id: string) => {
+    const call = createAssistantOutput(model);
+    call.content = [{ type: "toolCall", id, name: "read", arguments: {} }];
+    call.stopReason = "toolUse";
+    return [call, makeTextToolResult(id, "read", id, false, 2)] as const;
   };
-  const secondResult = makeTextToolResult("read-2", "read", "second file", false, 4);
+  const [call, result] = read("read-1");
+  const [secondCall, secondResult] = read("read-2");
+  messages.unshift({ ...steer, content: "Oldest" }, { ...steer, content: "Older" });
   messages.push(user, call, result, steer, secondCall, secondResult);
-  const summary = {
-    role: "user" as const,
-    content: "Recent history. ".repeat(100),
-    timestamp: 0,
-  };
+  const summary = { ...steer, content: "Recent history. ".repeat(100) };
   using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
   byteLimit.mockReturnValue(4096);
+  const imported = [{ ...summary, content: "x".repeat(9 * 1024) }, summary, { ...user }];
   const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
-    // Compaction imported the admitted user row but has not committed its tool exchange.
-    messages: [{ ...summary, content: "x".repeat(9 * 1024) }, summary, { ...user }],
+    messages: imported,
     estimatedTokens: 0,
   }));
   Object.assign(input, {
-    activeContextEngine: {
-      info: {
-        id: "probe",
-        name: "probe",
-        transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1" },
-      },
-      assemble,
-    },
+    activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
     agentDir: "/tmp/s11-hierarchy/agent",
     resolveActiveContextEnginePluginId: () => "probe-plugin",
   });
@@ -677,12 +662,10 @@ async function checkRetryHistory(requested: boolean) {
     sandboxSessionKey: "agent:main:telegram:direct:reader",
     config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: 1 } } },
     contextTokenBudget: 64_000,
-    afterEngineCompaction: requested ? true : undefined,
-    replayCurrentTranscript: true,
+    resumeAfterEngineCompaction: requested ? true : undefined,
     onContextEngineTurnCandidate: vi.fn(),
-    userTurnTranscriptRecorder: {
-      getAdmissionReceipt: () => ({ idempotencyKey: user.idempotencyKey }),
-    },
+    userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+    replayCurrentTranscript: true,
   });
   await prepareEmbeddedAttemptHistory(input, assertActive);
   const steered = [steer, secondCall, expect.objectContaining(secondResult)];

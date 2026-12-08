@@ -9,13 +9,13 @@ import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-prob
 import * as engineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
+import { createTurnBoundary } from "../harness/context-engine-turn.test-support.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
 import { estimateMessageTokenPressure } from "../sessions/context-token-pressure.js";
 import { convertToLlm } from "../sessions/messages.js";
 import {
   castAgentMessage,
   makeAgentAssistantMessage,
-  makeAgentUserMessage,
 } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
@@ -330,38 +330,35 @@ describe("installContextEngineLoopHook", () => {
 
   it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
     const engine = makeEngine();
-    const user = { ...makeAgentUserMessage({ content: "inspect" }), idempotencyKey: "run:user" };
+    const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
     // Host-only symbol keys do not survive the copy the engine receives.
-    const call = {
-      ...makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
-        stopReason: "toolUse",
-      }),
+    const call = Object.assign(makeAssistant("calling", { stopReason: "toolUse" }), {
       [Symbol("host")]: true,
-    };
-    const output = makeReadToolResult("call_1", "raw output ".repeat(500));
+    });
+    const output = makeToolResult("call_1", "raw output ".repeat(500));
     const history = makeUser("earlier turn");
     const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-    const retry = (afterEngineCompaction?: true) =>
+    const scope = createTurnBoundary("/tmp/store", "turn").admission;
+    const restored = [history, user, call, output];
+    const retry = () =>
       hook(
         { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
         {
-          afterEngineCompaction,
           deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
-          // On an in-place retry the completed exchange is already in the initial history.
-          getPrePromptMessageCount: () => 4,
-          userTurnTranscriptRecorder: { message: user, getAdmissionReceipt: () => undefined },
+          getPrePromptMessageCount: () => restored.length,
+          getCurrentUserIdempotencyKey: () => "run:user",
+          retryAdmission: { ...scope, idempotencyKey: "run:user" },
         },
       );
-    const { run } = retry(true);
+    const { run } = retry();
     using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
     byteLimit.mockReturnValue(4096);
     engine.assemble.mockImplementation(async ({ messages }) => ({
       messages: [
-        makeUser("x".repeat(9 * 1024)),
+        makeUser("x".repeat(9216)),
         history,
-        { ...user },
+        user,
         ...messages
           .slice(1)
           .map((message) =>
@@ -370,8 +367,6 @@ describe("installContextEngineLoopHook", () => {
       ],
       estimatedTokens: 0,
     }));
-    const restored = [history, user, call, output];
-    expect(await retry().run(restored)).toEqual(restored);
     const view = await run(restored);
     expect(view).toEqual([history, user, call, folded]);
     expect(view[2]).toBe(call);
@@ -384,8 +379,9 @@ describe("installContextEngineLoopHook", () => {
     ]);
     expect(offered[1]).toEqual(user);
     expect(offered[1]).not.toBe(user);
-    const continuation = makeUser("Continue from the completed read.");
-    expect(await retry(true).run([...restored, continuation])).toEqual([...view, continuation]);
+    const added = makeUser("Continue");
+    expect(await retry().run([...restored, added])).toEqual([...view, added]);
+    expect(await run([...restored, added])).toEqual([...view, added]);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
@@ -474,10 +470,7 @@ describe("installContextEngineLoopHook", () => {
     const stored = makeUser("stored history");
     engine.assemble.mockResolvedValue({ messages: [stored], estimatedTokens: 0 });
     const history = makeUser("earlier turn");
-    const user = {
-      ...makeAgentUserMessage({ content: "please answer" }),
-      idempotencyKey: "run:user",
-    };
+    const user = castAgentMessage({ ...makeUser("please answer"), idempotencyKey: "run:user" });
     const carrier = castAgentMessage({
       role: "custom",
       customType: "openclaw.runtime-context",
@@ -488,7 +481,7 @@ describe("installContextEngineLoopHook", () => {
     const { run } = hook(engine, {
       deferredTurn: { prompt: "please answer", availableTools: new Set<string>() },
       getPrePromptMessageCount: () => 2,
-      userTurnTranscriptRecorder: { message: user, getAdmissionReceipt: () => undefined },
+      getCurrentUserIdempotencyKey: () => "run:user",
     });
 
     expect(await run([history, user, carrier])).toEqual([stored, user, carrier]);

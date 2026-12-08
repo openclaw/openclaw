@@ -431,19 +431,12 @@ function isUserMessage(message: unknown): message is { role: "user"; idempotency
   );
 }
 
-export function findPersistedUserMessageIndex(
-  messages: readonly unknown[],
-  key: string | undefined,
-) {
-  return key
+/** The admitted user starts the host-owned turn; an absent key leaves all rows as history. */
+export function historyLengthBeforeUser(messages: readonly unknown[], key: string | undefined) {
+  const index = key
     ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
     : -1;
-}
-
-/** Compaction may have imported a copy of the turn the host is about to restore. */
-export function historyBeforePersistedUser<T>(messages: T[], key: string | undefined): T[] {
-  const index = findPersistedUserMessageIndex(messages, key);
-  return index < 0 ? messages : messages.slice(0, index);
+  return index < 0 ? messages.length : index;
 }
 
 /** Budget and submission share the carrier projection for the exact recorded turn. */
@@ -452,12 +445,9 @@ export function resolvePendingRuntimeContextReplay<T>(params: {
   pendingContextMessages: T[];
   persistedUserIdempotencyKey?: string;
 }) {
-  const persistedUserIndex = findPersistedUserMessageIndex(
-    params.messages,
-    params.persistedUserIdempotencyKey,
-  );
+  const replayStart = historyLengthBeforeUser(params.messages, params.persistedUserIdempotencyKey);
+  const persistedUserIndex = replayStart < params.messages.length ? replayStart : -1;
   let replayPersistedCarrier = false;
-  const replayStart = persistedUserIndex >= 0 ? persistedUserIndex + 1 : params.messages.length;
   for (let index = replayStart; index < params.messages.length; index++) {
     const message = params.messages[index];
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
