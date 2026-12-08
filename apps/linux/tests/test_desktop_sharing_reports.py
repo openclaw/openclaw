@@ -115,10 +115,12 @@ class DesktopSharingProofPrivacyTests(unittest.TestCase):
             ))
             return reply.call_args.args[0]
 
+        clean = {"instance": "dashboard", "retainedAuthority": False}
+        self.assertEqual(post("/fixture/desktop-report", clean), 200)
         self.assertEqual(post("/fixture/retained-document", {"token": "synthetic-document-value"}), 200)
         self.assertEqual(server.retained_document_token, "synthetic-document-value")
-        clean = {"instance": "dashboard", "retainedAuthority": True}
-        self.assertEqual(post("/fixture/desktop-report", clean), 200)
+        self.assertEqual(server.reports, {"dashboard": clean})
+        self.assertEqual(server.latest, clean)
         for value in ("synthetic-document-value", "synthetic-profile-value"):
             with self.subTest(value=value):
                 self.assertEqual(post("/fixture/desktop-report", {"instance": "other", "detail": value}), 400)
