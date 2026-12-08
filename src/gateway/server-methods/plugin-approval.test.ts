@@ -209,6 +209,25 @@ describe("createPluginApprovalHandlers", () => {
   });
 
   describe("plugin.approval.request", () => {
+    it("retains full reviewer evidence privately on the canonical live request", async () => {
+      const full = "  " + "x".repeat(20_000) + "\u200B\r\nEND  ";
+      const first = await startRequest({ reviewEvidence: full, detail: "legacy detail" });
+      const second = await startRequest({ reviewEvidence: full + "other" });
+      expect(first.id).not.toBe(second.id);
+      expect(manager.getLiveSnapshot(first.id)?.pluginReviewEvidence).toBe(full);
+      expect(manager.getLiveSnapshot(second.id)?.pluginReviewEvidence).toBe(full + "other");
+      expect(manager.getLiveSnapshot(first.id)?.request.detail).toBe("legacy detail");
+      expect(JSON.stringify(broadcastCall(first.opts).payload)).not.toContain(full);
+      const listed = responseCall(await call("list"));
+      expect(listed.ok).toBe(true);
+      expect(listed.result).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: first.id })]),
+      );
+      expect(JSON.stringify(listed.result)).not.toContain(full);
+      await settle(second, "deny");
+      await settle(first, "allow-once");
+    });
+
     it("binds a host-authorized request to its real plugin owner and reviewer devices", async () => {
       const approval = await startRequest(
         { approvalReviewerDeviceIds: ["reviewer-device"] },

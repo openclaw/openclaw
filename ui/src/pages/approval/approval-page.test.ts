@@ -173,6 +173,64 @@ function fullSystemRecord(description: string, overrides: Record<string, unknown
   };
 }
 
+it("renders complete plugin evidence from the same canonical request and retains ordinary actions", async () => {
+  const id = "plugin:complete";
+  const full = "  " + "x".repeat(20_000) + "\\u{202E}\u202E\r\nEND  ";
+  const pending = pendingApproval({
+    id,
+    presentation: {
+      kind: "plugin",
+      title: "MCP approval",
+      description: "Bounded summary",
+      detail: "Legacy detail",
+      severity: "warning",
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  });
+  const request = vi.fn<GatewayRequestHandler>(async (method, params) => {
+    if (method === "approval.get") {
+      return {
+        ...get(pending),
+        ...(isRecord(params) && params.includeReviewEvidence ? { reviewEvidence: full } : {}),
+      };
+    }
+    return {
+      applied: true,
+      approval: {
+        ...pending,
+        status: "allowed",
+        resolvedAtMs: 2_000,
+        decision: "allow-once",
+        reason: "user",
+      },
+    };
+  });
+  const { page } = await createPage(request, operator(), id);
+  await waitForSolid(() =>
+    expect(text(page, "[data-plugin-review-evidence]")).toBe(
+      "  " + "x".repeat(20_000) + "\\\\u{202E}\\u{202E}\\u{D}\nEND  ",
+    ),
+  );
+  expect(decision(page).disabled).toBe(false);
+  refresh();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.get", {
+      id,
+      includeReviewEvidence: false,
+    }),
+  );
+  expect(text(page, "[data-plugin-review-evidence]")).toContain("END  ");
+  decision(page).click();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id,
+      kind: "plugin",
+      decision: "allow-once",
+    }),
+  );
+  await waitForSolid(() => expect(page.querySelector("[data-plugin-review-evidence]")).toBeNull());
+});
+
 it("renders the exact complete pending system-agent evidence before canonical approval", async () => {
   const full = "  " + "x".repeat(700) + "\\u{202E}\u202E\r\nEND  ";
   const request = vi.fn<GatewayRequestHandler>(async (method) => {
@@ -681,7 +739,9 @@ it.each(["expired", "cancelled"] as const)(
     const { page } = await createPage(request);
     expect(text(page, ".approval-page__terminal")).toBe("You can close this page.");
     expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
-    expect(request.mock.calls).toEqual([["approval.get", { id: approval.id }]]);
+    expect(request.mock.calls).toEqual([
+      ["approval.get", { id: approval.id, includeReviewEvidence: true }],
+    ]);
   },
 );
 
@@ -716,7 +776,9 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
       }
     }
     expect(request.mock.calls).toEqual(
-      access === "ungranted" ? [] : [["approval.get", { id: "exec:approval-1" }]],
+      access === "ungranted"
+        ? []
+        : [["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }]],
     );
   },
 );
@@ -787,9 +849,15 @@ it.each(["id", "client"])(
     }
     await settle(page);
     expect(request.mock.calls).toEqual([
-      ["approval.get", { id: "exec:approval-1" }],
-      ["approval.get", { id: "exec:approval-1" }],
-      ["approval.get", { id: change === "id" ? "exec:approval-3" : "exec:approval-1" }],
+      ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }],
+      ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }],
+      [
+        "approval.get",
+        {
+          id: change === "id" ? "exec:approval-3" : "exec:approval-1",
+          includeReviewEvidence: true,
+        },
+      ],
     ]);
     lookup.resolve(get());
     await settle(page, 2);

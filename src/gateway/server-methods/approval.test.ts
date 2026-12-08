@@ -140,6 +140,44 @@ async function expectStorageFailure(
 }
 
 describe("unified approval handlers", () => {
+  it("returns complete plugin evidence only for an authorized exact pending ID", async () => {
+    const { managers, request } = createFixture();
+    const first = await registerPlugin(managers.plugin, { id: "plugin:full-first" });
+    const second = await registerPlugin(managers.plugin, { id: "plugin:full-second" });
+    const full = "x".repeat(20_000) + "\u200B\r\nEND";
+    first.record.pluginReviewEvidence = full;
+    second.record.pluginReviewEvidence = full + "other";
+    const read = { id: first.record.id, includeReviewEvidence: true };
+    const visible = await request("approval.get", read);
+    expect(visible.ok).toBe(true);
+    expect(validateApprovalGetResult(visible.result)).toBe(true);
+    expect(visible.result).toMatchObject({
+      approval: { id: first.record.id },
+      reviewEvidence: full,
+    });
+    expect(await request("approval.get", read, createClient({ deviceId: "other" }))).toMatchObject({
+      ok: false,
+    });
+    expect(
+      JSON.stringify((await request("approval.get", { id: first.record.id })).result),
+    ).not.toContain(full);
+    await request("approval.resolve", {
+      id: first.record.id,
+      kind: "plugin",
+      decision: "allow-once",
+    });
+    expect((await request("approval.get", read)).result).not.toHaveProperty("reviewEvidence");
+    expect(
+      (
+        await request("approval.get", {
+          id: second.record.id,
+          includeReviewEvidence: true,
+        })
+      ).result,
+    ).toMatchObject({ reviewEvidence: full + "other" });
+    expect(JSON.stringify((await request("approval.history", {})).result)).not.toContain(full);
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await cleanupApprovalHandlerFixtures();

@@ -421,15 +421,18 @@ Harnesses with separate persistent and per-turn instruction carriers can use
 these fields to refresh context without reloading their session. Hook
 `systemPrompt` replacements remain part of `threadDeveloperInstructions`.
 
-Host `requestApproval` normalizes the title and description within the shared display bounds
-and preserves full action evidence in `detail`. Its response acknowledges the request with
+Host `requestApproval` normalizes the title and description within the shared display bounds.
+Use optional `reviewEvidence` for complete action evidence retained with the live request.
+Its response acknowledges the request with
 an ID. Call `waitForApproval` with
 that ID to obtain the decision, then recheck the turn's signal and authority before allowing
 the native operation.
 
 Use the plugin approval timeout independently of the agent-run timeout. Authenticated
-Control UI reviewers can inspect `detail`, while channel messages retain
-the bounded description. Oversized detail is rejected by the existing request schema.
+Control UI reviewers can retrieve `reviewEvidence` through `approval.get` with the exact
+request ID and `includeReviewEvidence: true`. It is not included in approval events,
+lists, history, channels, or push notifications. Existing optional `detail` remains
+available for bounded reviewer presentation; its 16,384-character limit is unchanged.
 
 ## Session persistence
 

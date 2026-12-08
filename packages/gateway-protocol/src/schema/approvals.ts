@@ -267,9 +267,15 @@ export const TerminalApprovalSnapshotSchema = Type.Union([
   CancelledApprovalSnapshotSchema,
 ]);
 
-export const ApprovalGetParamsSchema = closedObject({ id: ApprovalRecordCommonFields.id });
+export const ApprovalGetParamsSchema = closedObject({
+  id: ApprovalRecordCommonFields.id,
+  includeReviewEvidence: Type.Optional(Type.Boolean()),
+});
 
-export const ApprovalGetResultSchema = closedObject({ approval: ApprovalSnapshotSchema });
+export const ApprovalGetResultSchema = closedObject({
+  approval: ApprovalSnapshotSchema,
+  reviewEvidence: Type.Optional(Type.String()),
+});
 
 export const ApprovalHistoryParamsSchema = closedObject({
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
