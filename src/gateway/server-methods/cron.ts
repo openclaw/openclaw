@@ -26,6 +26,7 @@ import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
+import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -341,7 +342,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
-        toolOptions,
+        toolOptions: personalEdit ? toolOptions : undefined,
       });
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
@@ -388,6 +389,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
       if (refusal) {
         throw new TypeError(refusal);
+      }
+      if (!personalEdit && toolOptions) {
+        applyJobPatch(nextJob, definitionPatch, {
+          ...toolOptions,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          cronConfig: cfg.cron,
+        });
       }
       return nextJob;
     };

@@ -439,6 +439,27 @@ describe("admitScheduledOccurrence", () => {
     occurrence.release();
   });
 
+  it.each([undefined, "recorded-requester"])(
+    "keeps invocation-bound authority without serialized source (%s)",
+    async (profileId) => {
+      const occurrence = await admit(
+        job(profileId ? { createdActor: { type: "human", source: "profile", id: profileId } } : {}),
+      );
+      try {
+        for (const scopes of [["operator.admin"], ["operator.cron"]]) {
+          const grant = decideTurnGrant(scopes);
+          const operatorAuthority = { ...RESTORED_OPERATOR, scopes, grant };
+          expect((await occurrence.mint({ ...RUN, operatorAuthority })).result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: grant.owner } },
+          });
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
+  );
+
   it("gives main-session jobs an in-session context on the main session", async () => {
     const { minted } = await mint(
       job({

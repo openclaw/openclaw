@@ -4,6 +4,7 @@
  * requester check, then pass the results in as facts.
  */
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
@@ -162,6 +163,7 @@ export type ScheduledAdmissionFacts = Readonly<{
   parentRow?: ScheduledParentRowFacts;
   /** Result of the requester's current owner check, by its existing owner. */
   requesterCheck?: Readonly<{ owner: boolean }>;
+  operatorGrant?: Pick<TurnGrant, "owner">;
 }>;
 
 type ScheduledParentUnavailableReason = "removed" | "archived" | "worktree-missing";
@@ -310,6 +312,9 @@ function resolveAuthority(
     basis,
     ...(admissionSource ? { admissionSource } : {}),
   });
+  if (facts.trigger === "cron" && facts.operatorGrant) {
+    return withSource(facts.operatorGrant.owner, "operator-source");
+  }
   // Resetting resource lineage must not turn a retained non-owner grant into a legacy owner.
   if (facts.trigger === "cron" && job.operatorSource) {
     return withSource(facts.requesterCheck?.owner === true, "operator-source");
