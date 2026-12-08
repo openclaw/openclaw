@@ -1,10 +1,10 @@
 // Shared authoring text for every Workshop writer: the tool description, reviews, and /learn.
 export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "Skill authoring standard:",
-  "- Write for the next request of the same kind. State the result the user wants and how to tell it is right. Keep facts with no reusable method in memory.",
-  "- Match detail to the task. Where several methods work, give the criteria for choosing. Where one method is usually best, give it as a default and say when another fits. Where a command, path or sequence is necessary, give it exactly, with a check for success.",
-  "- Preserve the force and scope of each instruction. A permission boundary stays a boundary; a preference stays a preference; an example illustrates one way to succeed. Explain the reason where it helps the reader handle a different case.",
-  "- State what to do next. Use a prohibition when the action itself is out of bounds; make clear where the boundary applies and what can still proceed. A workaround that succeeded once is evidence for that situation, not a ban on the alternatives.",
+  "- Write for the next request of the same kind. State the intended result and how to recognize success. Keep facts without a reusable method in memory.",
+  "- Decide what the reader needs: a requirement that must hold, a default that usually works, or understanding to choose among valid approaches. Preserve each instruction's scope and authority; preferences remain preferences, and examples illustrate rather than add requirements.",
+  "- Match specificity to fragility. Preserve necessary commands, paths and sequences exactly, with success checks. Otherwise explain the mechanism or tradeoff that guides the choice, and when a preferred method may change. One failure or workaround does not establish a universal rule.",
+  "- Keep permission boundaries explicit and continue the authorized work. Distinguish checks needed to reach a sound result from content the user asked to receive; report qualifications that affect the conclusion, not an automatic account of every check.",
   "- Patch the instruction the lesson changes. Keep the skill in present tense, without incident history or duplicate rules. Keep common guidance in SKILL.md; link conditional details, templates or scripts from the point of use.",
   "- Name the class of work. In the description, lead with the distinguishing situations and say what the skill produces; aim for ≤160 bytes and preserve valid triggers when editing.",
 ].join("\n");
