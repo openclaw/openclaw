@@ -130,7 +130,7 @@ const enUpdateActions = {
       checkingStatus: "Checking status…",
       statusRefreshed: "Status refreshed.",
       statusNotRefreshed: "Couldn’t refresh update status. Check your connection and try again.",
-      checkStatusDisconnected: "Reconnect to the Gateway to check status or retry the update.",
+      checkStatusDisconnected: "Reconnect to the Gateway to check update status.",
       retryUpdate: "Retry update",
       starting: "Starting update…",
       notStarted:

@@ -255,7 +255,33 @@ describe("update status localization", () => {
   });
 
   it.each([
-    { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
+    {
+      reason: "dirty",
+      key: "dirty",
+      guidance: "Git couldn’t confirm a clean checkout. Check the checkout before retrying.",
+    },
+    {
+      reason: "no-upstream",
+      key: "noUpstream",
+      guidance: "Couldn’t resolve the update source. Check the tracked branch and remote.",
+    },
+    {
+      reason: "global-install-failed",
+      key: "globalInstallFailed",
+      guidance: "The package update didn’t finish. Check the update log before retrying.",
+    },
+    {
+      reason: "restart-unavailable",
+      key: "restartUnavailable",
+      guidance:
+        "Automatic restart is unavailable. Check how this Gateway is managed before retrying.",
+    },
+    {
+      reason: "managed-service-handoff-parent-timeout",
+      key: "managedServiceHandoffParentTimeout",
+      guidance:
+        "The previous Gateway process didn’t exit in time. Check Gateway status before retrying.",
+    },
     {
       reason: "build-dirty",
       key: "buildDirty",
