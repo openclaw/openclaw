@@ -288,16 +288,14 @@ it("disposes once after retained turn work rejects", async () => {
   const value = await lease();
   const retained = value.begin().engine;
   const input = { ...session, sessionFile: "session" };
-  const maintain = retained.maintain!;
+  const maintain = retained.maintain!.bind(retained);
   value.deferDisposalUntil(hold.promise);
   await value.dispose();
   await value.dispose();
   expect(dispose).not.toHaveBeenCalled();
   expect(() => value.begin()).toThrow("already disposed");
   await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
-  await expect(
-    runScheduledContextEngineMaintenance(retained, maintain, input),
-  ).resolves.toMatchObject({
+  await expect(runScheduledContextEngineMaintenance(retained, input)).resolves.toMatchObject({
     changed: false,
   });
   await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
@@ -307,9 +305,9 @@ it("disposes once after retained turn work rejects", async () => {
   hold.reject(new Error("pending turn work failed"));
   await disposed.promise;
   await value.dispose();
-  await expect(
-    runScheduledContextEngineMaintenance(retained, maintain, input),
-  ).rejects.toMatchObject({ name: "AbortError" });
+  await expect(runScheduledContextEngineMaintenance(retained, input)).rejects.toMatchObject({
+    name: "AbortError",
+  });
   expect(dispose).toHaveBeenCalledOnce();
 });
 

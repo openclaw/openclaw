@@ -117,8 +117,7 @@ export async function executeContextEngineMaintenance(
     executionMode: "foreground" | "background";
   },
 ): Promise<ContextEngineMaintenanceResult | undefined> {
-  const maintain = params.contextEngine.maintain;
-  if (typeof maintain !== "function") {
+  if (typeof params.contextEngine.maintain !== "function") {
     return undefined;
   }
   params.abortSignal?.throwIfAborted();
@@ -139,9 +138,9 @@ export async function executeContextEngineMaintenance(
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
   };
   const result = await (params.executionMode === "background"
-    ? runScheduledContextEngineMaintenance(params.contextEngine, maintain, input)
-    : maintain.call(params.contextEngine, input));
-  if (result.changed) {
+    ? runScheduledContextEngineMaintenance(params.contextEngine, input)
+    : params.contextEngine.maintain(input));
+  if (result?.changed) {
     log.info(
       `[context-engine] maintenance(${params.reason}) changed transcript ` +
         `rewrittenEntries=${result.rewrittenEntries} bytesFreed=${result.bytesFreed} ` +

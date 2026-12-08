@@ -352,16 +352,15 @@ function wrapResolvedContextEngine(
 }
 export function runScheduledContextEngineMaintenance(
   engine: ContextEngine,
-  maintain: ContextEngineMaintain,
   params: Parameters<ContextEngineMaintain>[0],
 ) {
   const turn = resolvedEngineMetadata.get(engine)?.logicalTurn;
   if (!turn) {
-    return maintain.call(engine, params);
+    return engine.maintain?.(params);
   }
   turn.scheduledMaintenance = params;
   try {
-    return maintain.call(engine, params);
+    return engine.maintain?.(params);
   } finally {
     turn.scheduledMaintenance = undefined;
   }
