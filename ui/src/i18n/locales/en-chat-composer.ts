@@ -157,7 +157,8 @@ const catalog = {
       dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
       dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
-      dictationInsertRecovered: "Insert recovered dictation",
+      dictationRecovered: "Partial dictation recovered",
+      dictationInsertRecovered: "Insert",
       dictationFailed: "Couldn’t transcribe your voice.",
       dictationInterruptedRecovery:
         "Captured text was inserted. Check your connection and try again.",

@@ -293,8 +293,10 @@ suite.define(() => {
             }
             await fs.writeFile(releasePath, "release");
             if (edited) {
-              const insert = chatControls(active).pane.getByRole("button", {
-                name: "Insert recovered dictation",
+              const pane = chatControls(active).pane;
+              await pane.getByText("Partial dictation recovered", { exact: true }).waitFor();
+              const insert = pane.getByRole("button", {
+                name: "Insert",
                 exact: true,
               });
               await insert.waitFor();

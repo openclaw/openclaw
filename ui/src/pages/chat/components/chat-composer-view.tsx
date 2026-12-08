@@ -212,7 +212,16 @@ export function renderChatComposerView(
       </>
     ) : undefined,
   );
-  const composerError = () => context().mentionError || context().interaction.error();
+  const dictationRecoveryOffered = () => context().dictation?.recoveredInsertOffered === true;
+  const composerError = () => {
+    const error = context().interaction.error();
+    return (
+      context().mentionError ||
+      (dictationRecoveryOffered() && error === t("chat.composer.dictationDisconnected")
+        ? null
+        : error)
+    );
+  };
   const predictionAnnouncement = () => {
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
@@ -313,15 +322,19 @@ export function renderChatComposerView(
           />
           <div class="agent-chat__composer-notices">
             {props.notices} {composerStatus}
-            <Show when={showComposerInput() && context().dictation?.recoveredInsertOffered}>
+            <Show when={showComposerInput() && dictationRecoveryOffered()}>
               <div
-                class="agent-chat__composer-status"
+                class="agent-chat__composer-status agent-chat__composer-status-band agent-chat__composer-status-band--wrap"
+                data-tone="info"
                 onMouseDown={(event) => {
                   if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
                     event.preventDefault();
                   }
                 }}
               >
+                <span class="agent-chat__composer-status-text" role="status">
+                  {t("chat.composer.dictationRecovered")}
+                </span>
                 <button
                   type="button"
                   class="btn btn--sm"

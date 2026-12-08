@@ -493,7 +493,8 @@ it.each(["insert", "dismiss"])(
     });
     expect(view.textarea.value).toBe("A typed draft");
     expect(onDraftChange).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain(t("chat.composer.dictationDisconnected"));
+    expect(view.container.textContent).toContain(t("chat.composer.dictationRecovered"));
+    expect(view.container.textContent).not.toContain(t("chat.composer.dictationDisconnected"));
 
     view.textarea.focus();
     onTypingChange.mockClear();
@@ -514,6 +515,7 @@ it.each(["insert", "dismiss"])(
       dismiss?.click();
     }
     await vi.waitFor(() => expect(insertButton()).toBeUndefined());
+    expect(view.container.textContent).not.toContain(t("chat.composer.dictationRecovered"));
     expect(restore.mock.calls.map(([id, prepare]) => [id, prepare("A typed draft")])).toEqual(
       action === "insert"
         ? [
