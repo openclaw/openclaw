@@ -87,6 +87,12 @@ export type PreparedModelRuntimePluginGeneration = Readonly<{
   preferBuiltPluginArtifacts?: boolean;
 }>;
 
+export type PendingModelListing = (
+  provider: string,
+) =>
+  | Promise<Pick<PreparedModelCatalogInventory, "catalog" | "runtimeModels"> | undefined>
+  | undefined;
+
 export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandidate, "authStore"> &
   Readonly<{
     inheritedAuthDir?: string;
@@ -103,11 +109,13 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     allowGatewaySubagentBinding: boolean;
     /** Reads accepted inventory without scheduling discovery or expiry renewal. */
     readFullModelCatalog?: () => ModelCatalogSnapshot | undefined;
+    readPendingModelListing?: () => PendingModelListing | undefined;
     /** Explicit provider-scoped native discovery still running on this catalog owner. */
     readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
     /** Admission facts travel with run projections; never reread live inventory for a started turn. */
     capturedModelCatalog?: Readonly<{
       admitted: ModelCatalogSnapshot;
+      pendingListing?: PendingModelListing;
       published: ModelCatalogSnapshot;
     }>;
     /** Inventory demand may renew expired providers without waiting or replacing saved rows. */

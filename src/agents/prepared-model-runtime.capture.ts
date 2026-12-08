@@ -1,11 +1,20 @@
+import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { findModelInCatalog } from "./model-catalog-lookup.js";
+import { MODEL_CATALOG_WAIT_MS } from "./model-catalog-timeouts.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   bindPreparedModelRuntimeAuth,
   copyPreparedModelRuntimeAuthBindings,
   getPreparedModelRuntimePolicyConfigReader,
 } from "./prepared-model-runtime-auth.js";
+import {
+  createPreparedModelRuntimeSnapshotBorrow,
+  getPreparedModelRuntimeBorrowedSnapshot,
+  getPreparedModelRuntimePluginGeneration,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "./prepared-model-runtime-generation-scope.js";
 import { mergePreparedNativeCatalog } from "./prepared-model-runtime.catalog-publication.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 
@@ -37,7 +46,12 @@ export function readAdmittedPublishedModelCatalog(
 /** Captures published executable and native model facts without changing any open lease. */
 export function capturePreparedModelRuntimeCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
-  source: PreparedModelRuntimeSnapshot | undefined,
+  source:
+    | Pick<
+        PreparedModelRuntimeSnapshot,
+        "readPublishedModels" | "readFullModelCatalog" | "readPendingModelListing"
+      >
+    | undefined,
 ): PreparedModelRuntimeSnapshot {
   const models = source?.readPublishedModels?.();
   const catalog = source?.readFullModelCatalog?.();
@@ -81,8 +95,9 @@ export function capturePreparedModelRuntimeCatalog(
     };
     catalogCaptures.set(snapshot, cached);
   }
+  const pendingListing = source?.readPendingModelListing?.();
   const capturedNative = cached.capturedSnapshot;
-  if (!models?.size) {
+  if (!models?.size && !pendingListing) {
     if (capturedNative !== snapshot) {
       copyPreparedModelRuntimeAuthBindings(snapshot, capturedNative);
     }
@@ -93,6 +108,7 @@ export function capturePreparedModelRuntimeCatalog(
     capturedModelCatalog: {
       admitted: cached.admittedCatalog,
       published: cached.catalog ?? snapshot.modelCatalog,
+      pendingListing,
     },
     readPublishedModels: () => models,
     routeModelResolutionMemo: cached.memo,
@@ -101,6 +117,49 @@ export function capturePreparedModelRuntimeCatalog(
   });
   copyPreparedModelRuntimeAuthBindings(snapshot, captured);
   return captured;
+}
+
+export async function waitForSelectedModelListing(
+  provider: string,
+  model: string,
+  configured: ModelCatalogEntry[],
+  signal?: AbortSignal,
+) {
+  const generation = getPreparedModelRuntimePluginGeneration();
+  const admitted = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
+  const catalog = admitted?.capturedModelCatalog;
+  const pending = catalog?.pendingListing?.(provider);
+  if (!generation || !admitted || !catalog || !pending) {
+    return undefined;
+  }
+  const entry =
+    findModelInCatalog(catalog.admitted.entries, provider, model) ??
+    findModelInCatalog(configured, provider, model);
+  if (
+    entry?.reasoning !== undefined &&
+    (!entry.nativeRuntime || entry.nativeRuntime === "openclaw")
+  ) {
+    return undefined;
+  }
+  const listing = await raceWithTimeout(pending, MODEL_CATALOG_WAIT_MS, () => undefined, {
+    signal,
+    ref: false,
+  });
+  if (!listing) {
+    throw new Error("The model list is still loading. Try again in a moment.");
+  }
+  const snapshot = capturePreparedModelRuntimeCatalog(admitted, {
+    readFullModelCatalog: () => listing.catalog,
+    readPublishedModels: () => listing.runtimeModels,
+  });
+  return async <T>(run: () => Promise<T>) => {
+    const borrow = createPreparedModelRuntimeSnapshotBorrow(snapshot);
+    try {
+      return await withPreparedModelRuntimePluginGenerationScope(generation, run, borrow.read);
+    } finally {
+      borrow.close();
+    }
+  };
 }
 
 /** Shared model inventory never replaces a caller's admitted live-versus-scoped policy. */

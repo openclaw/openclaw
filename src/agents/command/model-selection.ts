@@ -71,6 +71,7 @@ import {
 } from "../model-thinking-default.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
+import { waitForSelectedModelListing } from "../prepared-model-runtime.capture.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
@@ -87,6 +88,84 @@ import {
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
 import type { AgentAttemptResult } from "./runtime-loaders.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
+
+export async function prepareCommandThinking(
+  context: Pick<
+    EmbeddedModelSelectionParams,
+    "cfg" | "sessionAgentId" | "workspaceDir" | "pluginsEnabled" | "modelManifestContext"
+  >,
+  ref: { provider: string; model: string; agentRuntime: string },
+  options: {
+    level?: ThinkLevel;
+    catalog?: ModelCatalogEntry[];
+    defaultProvider: string;
+    defaultModel?: string;
+    previous?: ReturnType<typeof prepareCandidateModelProfile>;
+  },
+) {
+  const {
+    cfg,
+    sessionAgentId: agentId,
+    workspaceDir,
+    pluginsEnabled,
+    modelManifestContext,
+  } = context;
+  const { provider, model, agentRuntime } = ref;
+  const configuredLevel =
+    options.level ?? resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
+  let catalog = options.catalog;
+  if (pluginsEnabled && (configuredLevel !== "off" || agentRuntime !== "openclaw")) {
+    const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
+    const observed = normalizeThinkingCatalogProviders(
+      await loadProviderScopedThinkingCatalog({
+        config: cfg,
+        agentId,
+        workspaceDir,
+        ...ref,
+      }),
+    );
+    const row = findModelInCatalog(observed, provider, model);
+    if (row) {
+      catalog = createModelVisibilityPolicy({
+        cfg,
+        agentId,
+        catalog: options.previous ? observed : dedupeModelCatalogEntries([row, ...(catalog ?? [])]),
+        defaultProvider: options.defaultProvider,
+        defaultModel: options.defaultModel
+          ? { provider: options.defaultProvider, model: options.defaultModel }
+          : undefined,
+        allowManifestNormalization: true,
+        allowPluginNormalization: pluginsEnabled,
+        ...modelManifestContext,
+      }).catalog;
+    }
+  }
+  const thinkingCatalog = catalog?.length ? catalog : undefined;
+  const thinkingModel = findModelInCatalog(thinkingCatalog ?? [], provider, model);
+  const preparedModelProfile = prepareCandidateModelProfile({
+    provider,
+    modelId: model,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
+    runtime: agentRuntime,
+    policy: resolveProviderModelProfilePolicy({ provider }),
+    previous: options.previous,
+  });
+  return {
+    ...resolveThinkingSelection({
+      cfg,
+      agentId,
+      ...ref,
+      level: configuredLevel,
+      catalog: thinkingCatalog,
+      preparedModelProfile,
+    }),
+    thinkingCatalog,
+    thinkingModel,
+    preparedModelProfile,
+    configuredLevel,
+  };
+}
 
 export function withCommandThinkingClamp(
   result: AgentAttemptResult,
@@ -115,7 +194,7 @@ export function withCommandThinkingClamp(
     : result;
 }
 
-export async function resolveEmbeddedModelSelection(params: {
+type EmbeddedModelSelectionParams = {
   cfg: OpenClawConfig;
   opts: AgentCommandOpts;
   sessionEntry?: SessionEntry;
@@ -135,7 +214,9 @@ export async function resolveEmbeddedModelSelection(params: {
   isSubagentLane: boolean;
   suppressVisibleSessionEffects: boolean;
   runContext: AgentRunContext;
-}) {
+};
+
+export async function resolveEmbeddedModelSelection(params: EmbeddedModelSelectionParams) {
   const operatorAuthority = params.opts.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
@@ -602,14 +683,6 @@ export async function resolveEmbeddedModelSelection(params: {
     resolveAgentConfig(params.cfg, params.sessionAgentId)?.thinkingDefault,
   );
   const immutableThinkLevel = params.requestedThinkLevel ?? configuredThinkLevel;
-  const primaryConfiguredThinkLevel =
-    immutableThinkLevel ??
-    resolveConfiguredThinkingDefault({
-      cfg: params.cfg,
-      agentId: params.sessionAgentId,
-      provider,
-      model,
-    });
   const thinkingRuntime = resolveEffectiveAgentRuntime({
     cfg: params.cfg,
     provider,
@@ -618,61 +691,27 @@ export async function resolveEmbeddedModelSelection(params: {
     sessionKey: params.sessionKey,
     sessionEntry: sessionEntryForAttempt,
   });
-  let catalogForThinking =
-    visibilityPolicy.catalog.length > 0
-      ? visibilityPolicy.catalog
-      : params.configuredThinkingCatalog;
-  if (
-    params.pluginsEnabled &&
-    (primaryConfiguredThinkLevel !== "off" || thinkingRuntime !== "openclaw")
-  ) {
-    // Read the admitted observation even when static/configured reasoning is already known.
-    const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
-    const runtimeCatalog = normalizeThinkingCatalogProviders(
-      await loadProviderScopedThinkingCatalog({
-        config: params.cfg,
-        provider,
-        model,
-        agentRuntime: thinkingRuntime,
-        ...(params.sessionAgentId ? { agentId: params.sessionAgentId } : {}),
-        ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      }),
-    );
-    const refreshedModel = findModelInCatalog(runtimeCatalog, provider, model);
-    if (refreshedModel) {
-      // Replace this route's row whole; later fallback routes retain their prepared capabilities.
-      catalogForThinking = createModelVisibilityPolicy({
-        cfg: params.cfg,
-        catalog: dedupeModelCatalogEntries([refreshedModel, ...catalogForThinking]),
+  const catalog = visibilityPolicy.catalog.length
+    ? visibilityPolicy.catalog
+    : params.configuredThinkingCatalog;
+  const requested = params.thinkOnce ?? params.thinkOverride;
+  const withPrimaryListing =
+    params.pluginsEnabled && requested && requested !== "off" && thinkingRuntime === "openclaw"
+      ? await waitForSelectedModelListing(provider, model, catalog, params.opts.abortSignal)
+      : undefined;
+  const prepare = () =>
+    prepareCommandThinking(
+      params,
+      { provider, model, agentRuntime: thinkingRuntime },
+      {
+        level: immutableThinkLevel,
+        catalog,
         defaultProvider,
-        defaultModel: configuredDefaultRef,
-        agentId: params.sessionAgentId,
-        allowManifestNormalization: true,
-        allowPluginNormalization: params.pluginsEnabled,
-        ...params.modelManifestContext,
-      }).catalog;
-    }
-  }
-  const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
-  const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
-  const preparedModelProfile = prepareCandidateModelProfile({
-    provider,
-    modelId: model,
-    wireModelId: thinkingModel?.id,
-    modelParams: thinkingModel?.params,
-    runtime: thinkingRuntime,
-    policy: resolveProviderModelProfilePolicy({ provider }),
-  });
-  const primaryThinking = resolveThinkingSelection({
-    cfg: params.cfg,
-    agentId: params.sessionAgentId,
-    provider,
-    model,
-    level: primaryConfiguredThinkLevel,
-    catalog: thinkingCatalog,
-    agentRuntime: thinkingRuntime,
-    preparedModelProfile,
-  });
+        defaultModel,
+      },
+    );
+  const primaryThinking = await (withPrimaryListing?.(prepare) ?? prepare());
+  const { thinkingCatalog, preparedModelProfile } = primaryThinking;
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
     const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
@@ -742,6 +781,7 @@ export async function resolveEmbeddedModelSelection(params: {
     sessionEntryForAttempt,
     thinkingCatalog,
     preparedModelProfile,
+    ...(thinkingRuntime === "openclaw" ? { primaryThinking, withPrimaryListing } : {}),
     ...(loadDeferredThinkingCatalog ? { loadDeferredThinkingCatalog } : {}),
     immutableThinkLevel,
     effectiveTurnThinkLevel: primaryThinking.requestedLevel,
