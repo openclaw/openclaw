@@ -783,3 +783,18 @@ Core and agents-other test typechecks passed in the same-host clone; formatting
 and `git diff --check` passed. The separate lifecycle-timer-retention file is
 owned by the database-worker shard; its direct infra-shard invocation collected
 no tests and gave no product verdict.
+
+### Compiler flags in update children (#1546, item 5)
+
+Cherry-pick `84cf32c5291b7e5f79082b6d47fdd975eada3c14` preserves
+`--no-opt` from an OpenClaw-owned Node parent at all four new update/recovery
+spawn sites; an unflagged parent remains unflagged. The donor's tests were
+copied into the isolated exact stage A base
+`e70764f7b1683287b92e5c0baf5b24a35be1e03d` for an independent negative
+control. The two recovery rows, release command row, and flagged resident CLI
+matrix row all failed there because the child lost the flag. On the successor,
+the recovery rows passed 2/2, release command 1/1, and resident CLI matrix
+5/5. The focused logs are `/tmp/j13a2-1546-{base-infra,base-update,cli-red,
+infra,update,cli-green}.log` on this host. Real release update runs remain
+unproven by this focused child-process proof; the update contract requires them
+before a stable release.
