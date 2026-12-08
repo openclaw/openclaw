@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { closeSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -794,4 +794,15 @@ export function runServiceChildGroupAnchor(): void {
   });
 }
 
-runServiceChildGroupAnchor();
+if (process.argv[2] === "--internal-worker-prewarm") {
+  // Warm the host graph, including preparation imports, without acquiring custody.
+  if (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD) {
+    await import("../../node-host/node-worker-lineage-completion.js");
+    if (process.platform === "linux") {
+      await import("./linux-child-subreaper.js");
+    }
+  }
+  flushCompileCache();
+} else {
+  runServiceChildGroupAnchor();
+}

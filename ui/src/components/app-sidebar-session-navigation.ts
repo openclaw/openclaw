@@ -26,6 +26,7 @@ import {
 import {
   projectSidebarAgentSessionRows,
   type SidebarHomeSession,
+  type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
 import { AppSidebarBase } from "./app-sidebar-base.ts";
 import { resolveSidebarDisplayAgent } from "./app-sidebar-display-agent.ts";
@@ -166,6 +167,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly sessionProjection = new SidebarSessionProjection();
   private readonly navigationMemo = new SidebarProjectionMemo<SidebarSessionNavigationState>();
   private readonly rowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
+  private referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
   private readonly catalogsMemo = new SidebarProjectionMemo<SidebarSessionCatalog[]>();
   private readonly catalogRowsMemo = new SidebarProjectionMemo<
     ReadonlyMap<string, SidebarRecentSession>
@@ -502,6 +504,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       this.sidebarAgentsMode === "roster" && this.sessionInvolvingMeFilterActive
         ? (this.rosterSessionSource?.result ?? null)
         : undefined,
+      this.referenceMemo,
     );
   }
 
@@ -661,6 +664,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.rowsMemo.read(
       () => [...sidebarRowsInputs(this, navigationState), this.sidebarEntries],
       () => {
+        // Pins, presence and narration consume the same admitted row projection.
+        this.referenceMemo = new SidebarProjectionMemo();
         const roster = this.rosterSessionSource;
         const selected = this.expandedAgentId();
         const projected = projectSidebarAgentSessionRows({

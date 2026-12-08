@@ -121,6 +121,18 @@ vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
       reason: "already-current",
     }),
 }));
+const serviceInstalled = vi.hoisted(() => ({ value: true }));
+// mock-isolation: the native service manager is external I/O; cases choose whether one is installed.
+vi.mock("../daemon/service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service.js")>()),
+  readGatewayServiceState: async () => ({
+    installed: serviceInstalled.value,
+    loadState: { status: serviceInstalled.value ? "loaded" : "not-loaded" },
+    running: false,
+    env: {},
+    command: null,
+  }),
+}));
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
 const restartReply = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const useWireGateway = vi.hoisted(() => ({ enabled: false }));
@@ -171,6 +183,7 @@ afterEach(async () => {
     vi.useRealTimers();
   }
   vi.restoreAllMocks();
+  serviceInstalled.value = true;
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
@@ -241,47 +254,18 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
   expect(sent).toEqual([]);
 });
 
-it("returns historical admission without starting a resident run, changing the channel, or requesting a restart", async () => {
-  install.kind = "package";
-  const sha = "a".repeat(40);
-  const devTarget = { mode: "detached" as const, ref: sha };
-  prepareReply.mockResolvedValueOnce({ status: "in-place", sha });
-  const legacy = await runReleaseUpdateCli({
-    json: true,
-    restart: true,
-    runningRoot: root,
-    channel: "dev",
-    firstDevSwitch: { devTarget },
-  });
-  expect(legacy).toEqual({ sha, timeoutMs: undefined });
-  expect(prepared).toEqual([
-    expect.objectContaining({
-      runningRoot: root,
-      channel: "dev",
-      firstDevSwitch: expect.objectContaining({ devTarget }),
-    }),
-  ]);
-  expect(createRun).not.toHaveBeenCalled();
-  expect(mutateConfig).not.toHaveBeenCalled();
-  expect(confirmDowngrade).not.toHaveBeenCalled();
-  expect(sent).toEqual([]);
-});
-
 it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
   const readRun = vi
     .spyOn(updateRunReader, "getUpdateRunAsync")
     .mockRejectedValue(new Error("old reader opened state after publication"));
-  let admittedId: string | undefined;
   prepareReply.mockImplementationOnce(async (params) => {
-    expect(createRun).not.toHaveBeenCalled();
-    expect(mutateConfig).not.toHaveBeenCalled();
-    await params.firstDevSwitch?.start?.();
-    admittedId = params.runId;
+    expect(createRun).toHaveBeenCalledOnce();
+    expect(mutateConfig).toHaveBeenCalledOnce();
     const record = createUpdateRunRecordFixture(params.runId, {
       status: "running",
       phase: "activating",
     });
-    return { status: "pending", releaseRoot: root, target: { version: VERSION }, record };
+    return { status: "pending", record };
   });
   await runReleaseUpdateCli({
     json: true,
@@ -290,7 +274,8 @@ it("prepares one first-switch run without restarting or reopening state after tr
     channel: "dev",
     firstDevSwitch: {},
   });
-  expect(createRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: admittedId }));
+  expect(prepared).toEqual([expect.objectContaining({ runId: gatewayRunId })]);
+  expect(createRun).toHaveBeenCalledOnce();
   expect(mutateConfig).toHaveBeenCalledOnce();
   expect(sent).toEqual([]);
   expect(readRun).not.toHaveBeenCalled();
@@ -485,10 +470,18 @@ it.each([true, false])(
   },
 );
 
-it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restart"] as const)(
+const nextStartScenarios = [
+  "followed",
+  "expired-before-restart",
+  "restart-unconfirmed",
+  "no-restart",
+  "no-service",
+] as const;
+it.each(nextStartScenarios)(
   "reserves next-start guidance for --no-restart (%s)",
   async (scenario) => {
     const restart = scenario !== "no-restart";
+    serviceInstalled.value = scenario !== "no-service";
     install.kind = "package";
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -502,9 +495,10 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+      return { status: "pending" };
     });
-    if (scenario === "restart-unconfirmed") {
+    // Without a service, nothing answers the restart request.
+    if (scenario === "restart-unconfirmed" || scenario === "no-service") {
       restartReply.mockRejectedValueOnce(
         new GatewayCredentialsRequiredError({
           method: "gateway.restart.request",
@@ -529,7 +523,11 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
-    if (scenario === "expired-before-restart") {
+    if (scenario === "no-service") {
+      expect(log).toHaveBeenCalledWith(
+        `OpenClaw ${VERSION} is prepared but not active: no Gateway service is installed. Start the Gateway with openclaw gateway run, or stop and rerun it if it is already running.`,
+      );
+    } else if (scenario === "expired-before-restart") {
       expect(log).toHaveBeenCalledWith(
         "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result.",
       );

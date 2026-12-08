@@ -163,6 +163,23 @@ describe("Control UI lazy LaTeX rendering", () => {
     viewport.scrollLeft = viewport.scrollWidth;
     expect(fraction.getBoundingClientRect().right).toBeLessThanOrEqual(paneRight + 1);
   });
+  it("reveals the matching label in a wide inline fraction", async () => {
+    const host = mount(String.raw`Result: \(\frac{${"x+".repeat(35)}\text{Closing balance}}{2}\).`);
+    host.style.width = "180px";
+    await typeset(host);
+    const { range, clip } =
+      compileTranscriptSearch("Closing balance").highlightMatcher!.firstMatch(host)!;
+    expect(range.toString().replaceAll("\u00a0", " ")).toBe("Closing balance");
+    expect(range.getBoundingClientRect().left).toBeGreaterThan(host.getBoundingClientRect().right);
+    revealInlineInScrollRegion(clip!, range);
+    expect(range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      host.getBoundingClientRect().left - 1,
+    );
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      host.getBoundingClientRect().right + 1,
+    );
+  });
+
   it("fades only the clipped edges of overflowing display math", async () => {
     const wide = mount("$$" + Array.from({ length: 35 }, (_, i) => `x_{${i}}`).join("+") + "$$");
     const short = mount("$$x^2$$");
@@ -186,8 +203,8 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(fade()).toBe("none");
   });
 
-  it("finds the rendered label in display math and keeps source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x = \text{Closing balance}\]`;
+  it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
+    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
       tableInteractions: "enabled",
     });
@@ -195,12 +212,16 @@ describe("Control UI lazy LaTeX rendering", () => {
     host.querySelector("th")!.style.minWidth = "600px";
     host.style.width = "360px";
     await typeset(host);
-    const find = (query: string) =>
-      compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
+    const message = { role: "assistant", content: equation };
+    const find = (query: string) => {
+      const search = compileTranscriptSearch(query);
+      expect(search.matches!(message), query).toBe(true);
+      return search.highlightMatcher!.firstMatch(host)!;
+    };
     expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
       host.getBoundingClientRect().right,
     );
-    for (const label of ["Opening balance", "Closing balance"]) {
+    for (const label of ["Opening balance", "Closing balance", "≤"]) {
       const { range, clip } = find(label);
       expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
       revealInlineInScrollRegion(clip!, range);
@@ -208,6 +229,16 @@ describe("Control UI lazy LaTeX rendering", () => {
         host.getBoundingClientRect().right + 1,
       );
     }
-    expect(find(String.raw`\text`).range.startContainer).toBe(host.querySelector(leafTag));
+    for (const source of [String.raw`\text`, String.raw`x \leq`]) {
+      expect(find(source).range.startContainer).toBe(host.querySelector(leafTag));
+    }
+    const symbol = compileTranscriptSearch("≤").matches!;
+    expect(symbol({ role: "assistant", content: String.raw`\(a \le b\)` })).toBe(true);
+    expect(symbol({ role: "assistant", content: String.raw`\(a \leqslant b\)` })).toBe(false);
+    const arrow = compileTranscriptSearch("→").matches!;
+    expect(arrow({ role: "assistant", content: String.raw`\(a \rightarrow b\)` })).toBe(true);
+    expect(arrow({ role: "assistant", content: String.raw`\(a \Rightarrow b\)` })).toBe(false);
+    const norm = compileTranscriptSearch("∥x∥").matches!;
+    expect(norm({ role: "assistant", content: String.raw`\(\|x\|\)` }), "norm").toBe(true);
   });
 });

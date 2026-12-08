@@ -10,7 +10,6 @@ import {
   resolveFollowupReplyAnchor,
   resolveFollowupSourceMessageId,
 } from "./queue/delivery-context.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -18,6 +17,7 @@ import {
   createReplyToModeFilterForChannel,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;

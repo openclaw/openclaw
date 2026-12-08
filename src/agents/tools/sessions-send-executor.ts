@@ -495,6 +495,8 @@ export async function executeSessionsSend(
         communication = await prepareSessionsSendCommunication({
           config: cfg,
           allowApproval: opts?.retainedReplay ? false : undefined,
+          sourcePermissionPolicy: opts?.sessionPermissionPolicy,
+          sourceExecOverrides: opts?.execOverrides,
           expectTask: opts?.expectTargetTask,
           source,
           target: targetEndpoint(),
@@ -624,6 +626,7 @@ export async function executeSessionsSend(
           mode,
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
+          currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
           // A parent's guidance belongs in its busy child's current run; a queued turn would
@@ -637,6 +640,9 @@ export async function executeSessionsSend(
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({
               config: cfg,
+              allowApproval: opts?.retainedReplay ? false : undefined,
+              sourcePermissionPolicy: opts?.sessionPermissionPolicy,
+              sourceExecOverrides: opts?.execOverrides,
               source,
               target: {
                 agentId: fallback.agentId,

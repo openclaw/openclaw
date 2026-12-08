@@ -30,12 +30,16 @@ Manage the global setting in **Settings → Agents → Agent defaults → Tools 
 Tool Search**. Changes apply to future replies without restarting the Gateway;
 turning it off or on preserves an authored mode and other Tool Search options.
 
-Embedded runs with a local model on the native Ollama transport keep
-policy-approved `web_search`, `web_fetch`, `memory_search`, and `memory_get`
-schemas directly visible by default.
-Other optional tools still use Tool Search. Any explicit `tools.toolSearch` value
-keeps its configured behavior, including `true`, an object, or `false`. Known
-hosted Ollama routes and the OpenAI-compatible transport keep the general default.
+With automatic Tool Search, the first model request includes the OpenClaw
+`web_search` schema if search is configured, enabled, and allowed. The model can
+search without a discovery call. This does not enable a search provider or
+replace provider-native search. Embedded runs with a local model on the native
+Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
+
+An explicit `tools.toolSearch` setting takes precedence: `true` restores normal
+deferral, an object applies its mode and selectors, and `false` presents admitted
+tools directly. For example, an `include` selector matching `web_search` defers
+it; an `exclude` selector matching it keeps it direct. Neither grants access.
 
 When enabled for OpenClaw runs, the model automatically receives a bounded
 directory of the available trusted tool names, plus the structured

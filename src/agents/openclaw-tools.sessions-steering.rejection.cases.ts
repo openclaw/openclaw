@@ -158,15 +158,11 @@ export function registerSessionsSendRejectedSteeringTests({
         }).execute("unaccepted-sibling", {
           sessionKey: key,
           message: "synthetic update",
-          timeoutSeconds: mode === "followup" ? undefined : 0,
+          timeoutSeconds: 0,
           mode,
         });
         expect(result.details).toMatchObject(
-          followup
-            ? mode === "followup"
-              ? { status: "no_reply" }
-              : { status: "accepted", targetDisposition: "queued" }
-            : { status: "error" },
+          followup ? { status: "accepted", targetDisposition: "queued" } : { status: "error" },
         );
         const admissions = callGatewayMock.mock.calls.filter(
           ([request]) => request.method === "agent",

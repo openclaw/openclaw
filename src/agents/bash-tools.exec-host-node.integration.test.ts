@@ -43,6 +43,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
+import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
@@ -663,6 +664,87 @@ it("collects live conversation context only when the node exec tool reaches revi
   });
   expect(audit.events[0]?.data.reviewId).toEqual(expect.any(String));
 });
+
+it.each([
+  ["selected", "selected", "full", "off", false, "automatic"],
+  ["inferred", undefined, "full", "off", false, "blocked"],
+  ["stale", "retired", "full", "off", false, "blocked"],
+  ["remote-ask", "selected", "full", "always", false, "blocked"],
+  ["remote-deny", "selected", "deny", "off", false, "denied"],
+  ["remote-strict", "selected", "full", "off", true, "remote-strict"],
+] as const)(
+  "keeps source Full consent separate from node authority: %s",
+  async (_name, receipt, security, ask, strictInlineEval, outcome) => {
+    savePolicy({ security, ask });
+    if (strictInlineEval) {
+      const config = { tools: { exec: { strictInlineEval: true } } };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+    }
+    const policy = projectAgentToolsExecPolicy({
+      options: {
+        sessionId: "selected",
+        sessionPermissionPolicy: {
+          mode: "full",
+          root: request.workdir,
+          fullAccessConsentSessionId: receipt,
+        },
+      },
+      execConfig: { host: "node" },
+      model: {},
+    });
+    const tool = createExecTool({
+      ...policy,
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      strictInlineEval: true,
+      notifyOnExit: false,
+    });
+    const execution = tool.execute("source-full-consent", {
+      command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg("process.stdout.write('explicit-full-node')")}`,
+    });
+    const settled = execution.then(
+      (result) => ({ kind: "result" as const, result }),
+      (error: unknown) => ({ kind: "error" as const, error }),
+    );
+    try {
+      const first = await Promise.race([
+        decisionEntered.promise.then(() => ({ kind: "ask" as const })),
+        settled,
+      ]);
+      expect(first.kind).not.toBe("ask");
+      if (outcome === "automatic") {
+        expect(first).toMatchObject({
+          kind: "result",
+          result: { details: { status: "completed", aggregated: "explicit-full-node" } },
+        });
+        const invocations = rpc.mock.calls.filter(([method]) => method === "node.invoke");
+        expect(
+          invocations.find((call) => call[2].command === "system.run.prepare")?.[2].params,
+        ).not.toHaveProperty("strictInlineEval", true);
+        const dispatched = invocations.find((call) => call[2].command === "system.run")?.[2].params;
+        expect(dispatched).not.toHaveProperty("approved", true);
+        expect(dispatched).toBeDefined();
+        expect(dispatched?.approvalDecision).toBeUndefined();
+        expect(dispatched?.approvalSource).toBeUndefined();
+      } else {
+        expect(first).toMatchObject({
+          kind: "error",
+          error: expect.objectContaining({
+            message: expect.stringMatching(/security=deny|safely bind|strictInlineEval/),
+          }),
+        });
+      }
+      expect(calledRpc("exec.approval.request")).toBe(false);
+    } finally {
+      resolveDecision({ decision: "deny" });
+      await settled;
+    }
+  },
+);
 
 it("keeps ordinary node timeouts when background is requested", async () => {
   // host=node ignores background and runs synchronously, so it is not a service.
