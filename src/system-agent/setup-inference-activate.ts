@@ -637,6 +637,7 @@ async function verifyAndActivateCandidate(
         await revalidateOwner(route);
       },
       assertCurrent,
+      selectRequested,
     );
   };
   if (!isDeepStrictEqual(sourceCandidate, source) || savedCredential?.setup) {

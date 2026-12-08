@@ -28,8 +28,11 @@ export function claudeNativeAccountEnv(
   env: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const selected = { ...env };
-  if (account.defaultDirectory) delete selected.CLAUDE_CONFIG_DIR;
-  else selected.CLAUDE_CONFIG_DIR = account.directory;
+  if (account.defaultDirectory) {
+    delete selected.CLAUDE_CONFIG_DIR;
+  } else {
+    selected.CLAUDE_CONFIG_DIR = account.directory;
+  }
   return selected;
 }
 

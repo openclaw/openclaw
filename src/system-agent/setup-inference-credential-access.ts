@@ -120,6 +120,7 @@ export async function activateSavedSetupCredential(params: {
   credential: AuthProfileCredential;
   beforeWrite?: () => void;
   stateDir?: string;
+  reconnect?: boolean;
 }): Promise<SetupCredentialActivationReceipt | undefined> {
   if (!params.credential.setup) {
     return undefined;
@@ -131,7 +132,7 @@ export async function activateSavedSetupCredential(params: {
   if (!original) {
     throw new Error("The saved sign-in cannot be activated through a shared auth profile.");
   }
-  const reconnect = original.setup?.reconnect;
+  const reconnect = params.reconnect ? original.setup?.reconnect : undefined;
   let reconnectedOriginal: AuthProfileCredential | undefined;
   const activated = structuredClone(original);
   delete activated.setup;
@@ -172,13 +173,18 @@ export async function activateSavedSetupCredential(params: {
           const matches = rollback
             ? isDeepStrictEqual(current, activated)
             : current && hashAuthProfileCredential(current) === reconnect.credentialHash;
-          if (!matches)
+          if (!matches) {
             throw new SetupInferenceOwnerDriftError(
               "The account changed during reconnect. Test it again in Model Setup.",
             );
-          if (!rollback) reconnectedOriginal = structuredClone(current);
+          }
+          if (!rollback) {
+            reconnectedOriginal = structuredClone(current);
+          }
           const replacement = rollback ? reconnectedOriginal : activated;
-          if (!replacement) throw new Error("Reconnect has no original credential to restore.");
+          if (!replacement) {
+            throw new Error("Reconnect has no original credential to restore.");
+          }
           prepared.store.profiles[reconnect.profileId] = structuredClone(replacement);
         }
         prepared.store.profiles[params.profileId] = structuredClone(next);
@@ -271,6 +277,7 @@ export async function activatePreparedSetupCredential(
   runtimeCredential: SetupRuntimeCredential | undefined,
   revalidate: () => Promise<void>,
   assertCurrent: () => void,
+  reconnect = false,
 ): Promise<SetupCredentialActivationReceipt | undefined> {
   const { params } = ctx;
   return await withSetupCredentialAccess(
@@ -281,6 +288,7 @@ export async function activatePreparedSetupCredential(
         agentDir: ctx.agentDir,
         profileId,
         credential,
+        reconnect,
         beforeWrite: () => {
           assertCurrent();
           throwIfSetupInferenceCancelled(params);

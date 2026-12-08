@@ -160,8 +160,9 @@ export async function saveSetupCredential(
     reconnectProfileId &&
     (!reconnectCredential ||
       hashAuthProfileCredential(reconnectCredential) !== params.connection?.reconnectCredentialHash)
-  )
+  ) {
     throw new Error("The account selected for reconnect was removed. Choose an account again.");
+  }
   candidate.credential.setup = {
     ...(reconnectProfileId && reconnectCredential
       ? {
@@ -303,7 +304,7 @@ async function stagePreparedCandidate(
   if (params.result.connection && ctx.params.prompter) {
     const current = resolveAgentEffectiveModelPrimary(ctx.cfg, ctx.routeAgentId);
     await ctx.params.prompter.note(
-      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes plan usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback.`,
+      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes plan usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. ${params.result.connection.reconnectProfileId ? "Switching also repairs existing chats using this saved Claude account. Verify only leaves their connection unchanged." : ""}`,
       "Choose how to use Claude",
     );
     selectModel = await ctx.params.prompter.select({

@@ -328,9 +328,10 @@ describe("setup inference credential provider lifetime", () => {
   );
 });
 
-it.each([false, true])(
+it.each(["none", "verify-only", "apply"] as const)(
   "activates and restores setup credentials off-thread while preserving later neighboring writes (reconnect: %s)",
-  async (reconnect) => {
+  async (mode) => {
+    const reconnect = mode !== "none";
     await withOpenClawTestState({ label: "setup-auth-publication" }, async (state) => {
       const profileId = "fixture:setup";
       const source: AuthProfileCredential = {
@@ -371,7 +372,12 @@ it.each([false, true])(
       let receipt: SetupCredentialActivationReceipt;
       try {
         receipt = expectDefined(
-          await activateSavedSetupCredential({ agentDir: state.agentDir(), profileId, credential }),
+          await activateSavedSetupCredential({
+            agentDir: state.agentDir(),
+            profileId,
+            credential,
+            reconnect: mode === "apply",
+          }),
           "Expected activation receipt",
         );
         expect(
@@ -382,12 +388,13 @@ it.each([false, true])(
       }
       const persisted = captureAuthProfileStorePersistenceSnapshot(agentDir).credentialsRaw;
       expect(persisted).not.toHaveProperty(["profiles", profileId, "setup"]);
-      if (reconnect)
+      if (reconnect) {
         expect(
           (await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir())).profiles[
             "fixture:previous"
           ],
-        ).toEqual(source);
+        ).toEqual(mode === "apply" ? source : previous);
+      }
       expect(persisted).not.toHaveProperty(["profiles", profileId, "key"]);
       const revision = getRuntimeAuthProfileStoreCredentialsRevision();
       setRuntimeAuthProfileStoreSnapshot(
@@ -411,7 +418,9 @@ it.each([false, true])(
       await receipt.rollback();
       const restored = await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
       expect(restored.profiles[profileId]).toMatchObject(credential);
-      if (reconnect) expect(restored.profiles["fixture:previous"]).toEqual(previous);
+      if (reconnect) {
+        expect(restored.profiles["fixture:previous"]).toEqual(previous);
+      }
       expect(restored.profiles.neighbor).toEqual({
         type: "api_key",
         provider: "neighbor",

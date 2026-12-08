@@ -164,7 +164,9 @@ export function createModelProviderLogin(options: {
 
   function currentConnectionLabel(): string {
     const ref = selection().modelRef;
-    if (!ref) return t("modelProviders.login.noModelSelected");
+    if (!ref) {
+      return t("modelProviders.login.noModelSelected");
+    }
     const { context, agentId } = options.getScope();
     const { model } = splitTrailingAuthProfile(ref);
     const entry = readAgentModelCatalog(context.gateway.snapshot.client, agentId).models.find(

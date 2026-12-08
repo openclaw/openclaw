@@ -53,11 +53,18 @@ API-key profile metadata `nativeRuntime` equal to the reference's provider ID.
 They are excluded from automatic credential rotation unless explicitly selected
 or included in an explicit auth order, and cannot authorize HTTP requests. The
 owning runtime validates its native account before dispatch; it never sends the
-marker as a provider credential. A CLI backend returns
+marker as a provider credential. The reference stores `modelFallback: "stop"` in its metadata so the fallback
+owner applies it before CLI preparation, cooldown or sticky routing. A CLI backend returns
 `stopModelFallback: true` from `prepareExecution` for these connections. The CLI
 error owner marks validation, provider and runtime failures terminal, including
 runs that supply their own fallback candidates. Do not use these references for actual API keys
 or copy native token material into OpenClaw.
+
+A reconnect names the existing profile and its `hashAuthProfileCredential`
+fingerprint in the connection result. The existing setup commit owner updates
+that reference only after verification and explicit selection, checks the
+fingerprint for concurrent changes, and includes it in rollback. Verify-only
+completion keeps the old reference unchanged.
 
 `ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
 to finish a loopback redirect on the device that runs the browser. It offers
