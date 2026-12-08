@@ -419,16 +419,31 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     return Object.freeze(handle);
   }
 
-  const nodes = Object.freeze({
-    list: () => request("nodes", ["list"]),
-    get: async (idOrName) => nodeHandle(await request("nodes", ["get", idOrName])),
-  });
+  const hasCoreTool = (name) =>
+    catalogBindings.some((binding) => binding?.source === "openclaw" && binding?.name === name);
+
+  if (hasCoreTool("nodes")) {
+    Object.defineProperty(globalThis, "nodes", {
+      value: Object.freeze({
+        list: () => request("nodes", ["list"]),
+        get: async (idOrName) => nodeHandle(await request("nodes", ["get", idOrName])),
+      }),
+      enumerable: true,
+    });
+  }
 
   const skills = Object.freeze({
-    list: (offset = 0) => request("skillsList", [offset]),
-    search: (query, limit) => request("skillsSearch", limit === undefined ? [query] : [query, limit]),
-    read: (name, relativePath) => request("skillsRead", relativePath === undefined ? [name] : [name, relativePath]),
+    ...(hasCoreTool("skills_search") ? {
+      list: (offset = 0) => request("skillsList", [offset]),
+      search: (query, limit) => request("skillsSearch", limit === undefined ? [query] : [query, limit]),
+    } : {}),
+    ...(hasCoreTool("skills_read") ? {
+      read: (name, relativePath) => request("skillsRead", relativePath === undefined ? [name] : [name, relativePath]),
+    } : {}),
   });
+  if (Object.keys(skills).length > 0) {
+    Object.defineProperty(globalThis, "skills", { value: skills, enumerable: true });
+  }
 
   const results = Object.freeze({
     save: (value) => request("resultSave", [value]),
@@ -678,9 +693,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   Object.defineProperties(globalThis, {
     API: { value: api, enumerable: true },
     catalog: { value: catalog, enumerable: true },
-    nodes: { value: nodes, enumerable: true },
     namespaces: { value: Object.freeze(namespaceGlobals), enumerable: true },
-    skills: { value: skills, enumerable: true },
     results: { value: results, enumerable: true },
     store: { value: (key, value) => sessionResult(value === undefined ? "resultDelete" : "resultSave", key, value), enumerable: true },
     load: { value: (key) => sessionResult("resultLoad", key), enumerable: true },
