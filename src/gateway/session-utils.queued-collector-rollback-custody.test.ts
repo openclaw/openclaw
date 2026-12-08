@@ -186,7 +186,7 @@ describe("queued collector rollback custody behind a publishing Stop", () => {
         if (nativeRunId) {
           const source = rpcSourceTesting.get(nativeRunId);
           if (source) {
-            requestRpcSourceCancellation(source);
+            requestRpcSourceCancellation(source, new Error("queued collector test cleanup"));
           }
           await dispatched.promise;
           clearAgentRunContext(nativeRunId);
