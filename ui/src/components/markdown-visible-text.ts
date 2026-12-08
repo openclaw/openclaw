@@ -6,7 +6,6 @@ import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.t
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
-import { MAX_MATH_EXPRESSIONS } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
@@ -26,8 +25,6 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
-  mathText?: (source: string, displayMode: boolean) => string;
-  onMathPending?: () => void;
 };
 const visibleTexts = new WeakMap<
   object,
@@ -36,7 +33,6 @@ const visibleTexts = new WeakMap<
     document: boolean;
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
-    mathText: VisibleTextOptions["mathText"];
     texts: readonly string[];
   }
 >();
@@ -45,35 +41,23 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
-  math: [number, string][],
-  mathText: VisibleTextOptions["mathText"],
 ): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, math, mathText);
+        collectVisibleText(token.children ?? [], parts, trees);
         break;
       case "text":
       case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
-        parts.push(token.content);
-        break;
       case "math_inline":
-      case "math_block": {
-        if (math.length < MAX_MATH_EXPRESSIONS) {
-          math.push([
-            parts.length,
-            mathText?.(token.content, token.markup !== "\\)") ?? token.content,
-          ]);
-        }
         parts.push(token.content);
-        if (token.block) {
-          parts.push("\n");
-        }
         break;
-      }
+      case "math_block":
+        parts.push(token.content, "\n");
+        break;
       case "code_block":
       case "fence": {
         if (trees) {
@@ -111,7 +95,7 @@ function collectVisibleText(
   }
 }
 
-/** Search source/rendered math and Raw/Tree separately; phrases cannot span views. */
+/** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
 export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
@@ -131,20 +115,19 @@ export function markdownVisibleTexts(
     cached.markdown === markdown &&
     cached.document === document &&
     cached.assistant === assistant &&
-    cached.userSkillCommands === options.userSkillCommands &&
-    cached.mathText === options.mathText
+    cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.texts;
   }
-  let texts = [markdown];
-  const replacements: [number, string][] = [];
+  let raw = markdown;
+  let tree: string | undefined;
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
     (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
   const json = formatted ? parseMarkdownJson(markdown) : null;
   if (json?.root && assistant) {
-    texts.push(renderMarkdownJsonTree(json, "text"));
+    tree = renderMarkdownJsonTree(json, "text");
   } else if (formatted && !json) {
     const parts: string[] = [];
     try {
@@ -168,45 +151,28 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(
-        parser.parse(source, environment),
-        parts,
-        trees,
-        replacements,
-        options.mathText,
-      );
-      const views = [parts];
-      if (replacements.length) {
-        const renderedParts = [...parts];
-        for (const [index, text] of replacements) {
-          renderedParts[index] = text;
+      collectVisibleText(parser.parse(source, environment), parts, trees);
+      raw = parts.join("");
+      if (trees?.length) {
+        for (const [index, text] of trees) {
+          parts[index] = text;
         }
-        views.push(renderedParts);
-      }
-      texts = [];
-      for (const view of views) {
-        texts.push(view.join(""));
-        if (trees?.length) {
-          for (const [index, text] of trees) {
-            view[index] = text;
-          }
-          texts.push(view.join(""));
-        }
+        tree = parts.join("");
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
     }
   }
-  texts = [...new Set(texts.map((text) => text.normalize("NFC")))];
-  if (replacements.length && !options.mathText) {
-    options.onMathPending?.();
-  } else if (cacheOwner) {
+  const texts = [raw.normalize("NFC")];
+  if (tree !== undefined && tree !== raw) {
+    texts.push(tree.normalize("NFC"));
+  }
+  if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
-      mathText: options.mathText,
       texts,
     });
   }

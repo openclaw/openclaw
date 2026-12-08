@@ -143,6 +143,8 @@ starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
+After two rollbacks of the same version, automatic updates stop trying it; a
+newer version or `openclaw update` tries again.
 
 Remove both variables from the Gateway service environment, including any
 drop-ins or service-manager environment. For the usual systemd user service, run
@@ -265,10 +267,17 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -347,8 +356,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 

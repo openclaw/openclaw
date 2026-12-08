@@ -105,12 +105,12 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       return;
     }
     const { sessionKey, currentSessionId } = state;
-    if (!route && this.active && this.presented && currentSessionId) {
+    if (!route && this.active && this.presented && currentSessionId && this.routeFace) {
       const destination = new URL(window.location.href);
       destination.searchParams.set("message", messageId);
       destination.searchParams.set("transcript", currentSessionId);
       destination.hash = "";
-      this.context.replace("chat", destination);
+      this.context.replace(this.routeFace, destination);
       return;
     }
     const navigation = Symbol("message-navigation");

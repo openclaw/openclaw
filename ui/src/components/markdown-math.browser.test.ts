@@ -232,5 +232,13 @@ describe("Control UI lazy LaTeX rendering", () => {
     for (const source of [String.raw`\text`, String.raw`x \leq`]) {
       expect(find(source).range.startContainer).toBe(host.querySelector(leafTag));
     }
+    const symbol = compileTranscriptSearch("≤").matches!;
+    expect(symbol({ role: "assistant", content: String.raw`\(a \le b\)` })).toBe(true);
+    expect(symbol({ role: "assistant", content: String.raw`\(a \leqslant b\)` })).toBe(false);
+    const arrow = compileTranscriptSearch("→").matches!;
+    expect(arrow({ role: "assistant", content: String.raw`\(a \rightarrow b\)` })).toBe(true);
+    expect(arrow({ role: "assistant", content: String.raw`\(a \Rightarrow b\)` })).toBe(false);
+    const norm = compileTranscriptSearch("∥x∥").matches!;
+    expect(norm({ role: "assistant", content: String.raw`\(\|x\|\)` }), "norm").toBe(true);
   });
 });

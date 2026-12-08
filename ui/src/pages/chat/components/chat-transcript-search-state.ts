@@ -40,11 +40,6 @@ export class TranscriptSearchState {
 
   setQuery(query: TranscriptSearchQuery): void {
     this.publish(this.value.open, query);
-    void query.ready?.then((ready) => {
-      if (this.value.matches === query.matches) {
-        this.publish(this.value.open, ready);
-      }
-    });
   }
 
   focusInput(element: HTMLInputElement): void {
@@ -60,11 +55,7 @@ export class TranscriptSearchState {
   }
 
   private publish(open: boolean, query: TranscriptSearchQuery = { query: "" }): void {
-    if (
-      this.value.open === open &&
-      this.value.query === query.query &&
-      this.value.matches === query.matches
-    ) {
+    if (this.value.open === open && this.value.query === query.query) {
       return;
     }
     this.value = { open, ...query };

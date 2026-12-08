@@ -685,8 +685,8 @@ final class QuickChatModel {
             self.cancelCapturePipeline(pipelineID)
             return false
         }
-        let draft = self.text
-        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = (text: self.text, revision: self.draft.revision)
+        let trimmedDraft = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseMessage = trimmedDraft.isEmpty
             ? String(format: String(localized: "Screenshot: %@"), label) : trimmedDraft
         let textContext = self.textContext
@@ -996,25 +996,23 @@ final class QuickChatModel {
     private func performSend(
         messageOverride: String?,
         attachments: [OpenClawChatAttachmentPayload],
-        draftOverride: String? = nil,
+        draftOverride: (text: String, revision: UInt64)? = nil,
         textContextOverride: QuickChatTextContext? = nil,
         continuesCapturePipeline: Bool = false) async -> Bool
     {
         guard let presentationID = self.activePresentationID, self.draft.load == nil,
               self.connectionGate == .available else { return false }
         let editor = self.draft
-        let submittedRevision = editor.revision
         if let cachedOwner = editor.address?.target, cachedOwner != self.routingTarget {
             // Reconnecting may change which conversation "main" names.
+            let revision = editor.revision
             await self.refreshForPresentation(id: presentationID)
             guard self.isCurrentPresentation(presentationID), self.routingTarget == cachedOwner,
-                  self.draft === editor, editor.revision == submittedRevision else { return false }
+                  self.draft === editor, editor.revision == revision else { return false }
         }
         let sendProvider = self.sendProvider ?? Self.gatewaySendProvider(
             gateway: .shared, gatewayID: self.presentationGatewayID)
-        // The capture pipeline captured its draft before detached processing; edits made
-        // meanwhile must survive, so the clear-decision compares against that original.
-        let draft = draftOverride ?? self.text
+        let (draft, submittedRevision) = draftOverride ?? (editor.text, editor.revision)
         let textContext = textContextOverride ?? self.textContext
         let message = messageOverride ?? Self.assembleMessage(draft: draft, context: textContext)
         guard !message.isEmpty, !self.sessionKey.isEmpty, self.connectionGate == .available else {
