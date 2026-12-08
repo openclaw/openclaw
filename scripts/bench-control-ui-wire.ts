@@ -522,7 +522,7 @@ async function observeReconnect(page: Page) {
 
 function installReadiness(
   richHistory = false,
-  messageCount = 120,
+  fixtureMessageCount = 120,
   initialSessionKey = "agent:main:wire-fixture-a",
   profileMarkers = false,
 ) {
@@ -548,8 +548,8 @@ function installReadiness(
     const element = document.querySelector<HTMLElement>(selector);
     return element?.checkVisibility() ? element : null;
   };
-  const hasRichHistory = richHistory && messageCount > 1;
-  const richEntryIndex = messageCount - 1 - (messageCount % 2);
+  const hasRichHistory = richHistory && fixtureMessageCount > 1;
+  const richEntryIndex = fixtureMessageCount - 1 - (fixtureMessageCount % 2);
   let expectedKey: string | undefined = initialSessionKey;
   let kind: ReadinessKind = "chat";
   const sample = () => {
@@ -567,8 +567,8 @@ function installReadiness(
       }
     }
     const expectedEntry = expectedKey?.endsWith("wire-fixture-b")
-      ? `synthetic-wire-1-${hasRichHistory ? richEntryIndex : messageCount - 1}`
-      : `synthetic-wire-0-${hasRichHistory ? richEntryIndex : messageCount - 1}`;
+      ? `synthetic-wire-1-${hasRichHistory ? richEntryIndex : fixtureMessageCount - 1}`
+      : `synthetic-wire-0-${hasRichHistory ? richEntryIndex : fixtureMessageCount - 1}`;
     const richRow = pane?.querySelector(`[data-entry-id="${expectedEntry}"]`);
     const richHeading = richRow?.querySelector(".chat-text h2");
     const richStrong = richRow?.querySelector(".chat-text strong");
