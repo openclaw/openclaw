@@ -179,7 +179,6 @@ export async function buildCliAgentSystemPrompt(params: {
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",
-    // Helpers render from their session, as embedded runs do, not from the waking turn's chat.
     promptMode: isSubagentSessionKey(params.sessionKey) ? "minimal" : undefined,
     nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
       surface: "cli_backend",

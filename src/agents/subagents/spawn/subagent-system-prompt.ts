@@ -26,7 +26,6 @@ const COMPLETION_NOTES = {
 
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
-// Mode notes ride the task message: follow-up runs re-register a run-mode child as "session".
 const EPHEMERAL_NOTE = "Ephemeral: termination after completion is normal.";
 
 /** Standing child policy derives only from the session's mode/depth and config. */
@@ -77,7 +76,6 @@ export function buildSubagentStandingInstructions(params: {
   return lines.join("\n");
 }
 
-/** Every runner rebuilds a helper's standing policy from its session on each turn, in place of the spawn turn's copy. */
 export async function withSubagentStandingInstructions(
   run: { sessionKey?: string; config?: OpenClawConfig },
   agentId: string | undefined,

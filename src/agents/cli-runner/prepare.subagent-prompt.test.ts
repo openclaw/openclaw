@@ -1,4 +1,3 @@
-// A CLI helper's system prompt comes from its session, so background wakes keep the spawn turn's prompt.
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
@@ -51,7 +50,6 @@ it("keeps a helper's system prompt on background wakes without owners", async ()
     return context.systemPrompt;
   };
 
-  // Producers may trim the envelope; it still renders once.
   const spawn = await turn({ extraSystemPrompt: standing.trimEnd(), ownerNumbers: ["+15550001"] });
   const wake = await turn({ trigger: "event" });
   const secondWake = await turn({ trigger: "event", ownerNumbers: [] });
