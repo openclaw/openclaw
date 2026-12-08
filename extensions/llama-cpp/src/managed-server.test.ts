@@ -478,6 +478,9 @@ it("keeps case-equivalent embedding downloads distinct and available offline", a
   const load = (source: string, download: boolean) =>
     ensureLlamaCppModel({ source, cacheDir, download, purpose: "embedding" });
   await load(a, true);
+  vi.spyOn(fs, "copyFile").mockRejectedValue(
+    Object.assign(new Error("disk full"), { code: "ENOSPC" }),
+  );
   expect(await fs.readFile(await load(b, true), "utf8")).toBe("GGUF-B");
   expect(await fs.readFile(await load(a, false), "utf8")).toBe("GGUF-A");
 });

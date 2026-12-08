@@ -265,9 +265,13 @@ export async function reuseVerifiedLlamaFile(
 ): Promise<boolean> {
   const temporary = `${destination}.partial-${randomUUID()}`;
   try {
+    const expected = sha256.toLowerCase();
+    if ((await sha256File(source)) !== expected) {
+      return false;
+    }
     await fsp.mkdir(path.dirname(destination), { recursive: true });
     await fsp.copyFile(source, temporary, fsp.constants.COPYFILE_FICLONE);
-    if ((await sha256File(temporary)) !== sha256.toLowerCase()) {
+    if ((await sha256File(temporary)) !== expected) {
       return false;
     }
     await fsp.rename(temporary, destination);
@@ -318,9 +322,10 @@ export async function downloadVerifiedFile(params: {
       }
       const expectedSha256 = params.expectedSha256 ?? readResponseSha256(response);
       if (!expectedSha256 && params.requireServerDigest) {
-        throw new Error(
-          "the download server did not provide a SHA-256 digest; download the GGUF manually and configure its local path",
-        );
+        const repair = params.cachedFile
+          ? ""
+          : "; download the GGUF manually and configure its local path";
+        throw new Error(`the download server did not provide a SHA-256 digest${repair}`);
       }
       if (
         expectedSha256 &&
@@ -385,6 +390,14 @@ export async function downloadVerifiedFile(params: {
     } finally {
       await release();
     }
+  } catch (error) {
+    if (params.cachedFile) {
+      throw new Error(
+        `${toErrorObject(error, "Model download failed").message}\nKeep the model URL to reuse its memory index. Restore a publisher-verified GGUF at ${params.destination}\nLearn more at https://docs.openclaw.ai/plugins/llama-cpp#download-access-and-offline-hosts`,
+        { cause: error },
+      );
+    }
+    throw error;
   } finally {
     await fsp.rm(partialPath, { force: true }).catch(() => undefined);
   }

@@ -774,11 +774,19 @@ pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
 
-Custom embedding downloads are cached by source. Adding another URL with the same
-filename keeps the first download available offline. OpenClaw can reuse a flat cache
-file from an older installation after verifying its SHA-256 for that source. If the
-host is offline and an old HTTPS download has no source binding, set `modelPath`
-to the existing local GGUF.
+Custom embedding downloads are cached by source. Adding a URL with the same
+filename keeps the first download available offline. On upgrade, keep the
+original HTTPS URL in `modelPath` to reuse the existing memory index. One
+connection to the publisher lets OpenClaw verify and reuse the old cached GGUF.
+
+To recover fully offline, run `openclaw memory status --deep --agent <id>` and
+note the cache destination in the download error. Stop the Gateway and create
+the folder that will contain the file. Copy the old GGUF there under a temporary
+name. Verify the copy against the publisher's SHA-256 for that exact URL, then
+rename it to the reported filename. Restart the Gateway and retry the search. If you lack a
+trusted checksum, keep the URL in place until the publisher is reachable.
+Changing `modelPath` to a local filename changes the index identity. Only choose
+that option if you intend to [rebuild the agent's index](/cli/memory#memory-index).
 
 ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
