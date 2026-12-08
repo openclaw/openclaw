@@ -90,7 +90,11 @@ worker is opened through the sidebar after the timing window. Two nonempty trans
 `--sidebar-section` selects `category:Inbox` (default), `ungrouped` (Other), or
 `work` (Coding). Each sample clicks Show more until the older conversation in
 that section appears, checks that sibling membership and order stay unchanged,
-then switches between the warmed transcripts ten times. Held-row reveals and
+then switches between the warmed transcripts ten times. Sibling observations
+scroll the bounded group into view and restore the viewport outside the timing
+interval, so offscreen virtualization cannot masquerade as missing sessions.
+The retrieved older conversation and the persistent child are opened after timing.
+A timing-only artifact survives a later functional failure; it is not a successful sample. Held-row reveals and
 server reads are reported separately in `clicks`; `fetchClick` identifies the
 first click that requested a page. The retained count is the union of the primary
 and observed sidebar query windows plus visible descriptor-backed rows, not just

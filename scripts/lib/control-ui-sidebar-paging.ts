@@ -344,13 +344,52 @@ export async function runSidebarPagingSample(params: {
       await profiler.send("Profiler.enable");
       await profiler.send("Profiler.start");
     }
-    const before = await retainedRows(activePage, rpc.requests);
+    const viewportSettled = () =>
+      activePage.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
     const siblingSection = section === "work" ? "category:Inbox" : "work";
-    const siblingRows = () =>
-      group(siblingSection)
-        .locator("[data-session-key]")
-        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-key")));
+    const siblingRows = async () => {
+      const saved = await group(siblingSection).evaluateHandle((element) => {
+        const positions: Array<{ element: HTMLElement; top: number; left: number }> = [];
+        for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          if (ancestor.scrollHeight > ancestor.clientHeight) {
+            positions.push({
+              element: ancestor,
+              top: ancestor.scrollTop,
+              left: ancestor.scrollLeft,
+            });
+          }
+        }
+        return positions;
+      });
+      try {
+        await group(siblingSection).scrollIntoViewIfNeeded();
+        await viewportSettled();
+        const keys = await group(siblingSection)
+          .locator("[data-session-key]")
+          .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-key")));
+        assert.ok(
+          keys.length > 0,
+          "the bounded sibling group is observed, not an empty virtual window",
+        );
+        return keys;
+      } finally {
+        await saved.evaluate((positions) => {
+          for (const position of positions) {
+            position.element.scrollTo(position.left, position.top);
+          }
+        });
+        await saved.dispose();
+        await viewportSettled();
+      }
+    };
     const siblings = await siblingRows();
+    await settle();
+    const before = await retainedRows(activePage, rpc.requests);
     const clicks: Array<{
       pointerToVisibleMs: number;
       automationMs: number;
@@ -507,6 +546,29 @@ export async function runSidebarPagingSample(params: {
       await writeFile(path.join(sampleDir, "sidebar.cpuprofile"), JSON.stringify(profile));
       await profiler.detach();
     }
+    const timing = {
+      section,
+      profiled: params.profile === true,
+      entryScripts: await activePage
+        .locator("script[src]")
+        .evaluateAll((scripts) => scripts.map((script) => script.getAttribute("src"))),
+      before,
+      after,
+      clicks,
+      fetchClick: clicks.find((click) => click.pages.length > 0),
+      switches,
+    };
+    await writeFile(
+      path.join(sampleDir, "timing-result.json"),
+      JSON.stringify({ ...timing, timingOnly: true }, null, 2),
+    );
+    const opened = (target: string) =>
+      activePage.waitForFunction((key) => {
+        const pane = document.querySelector<PagingPane>(
+          "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+        );
+        return pane?.sessionKey === key && !pane.transcriptLoading;
+      }, target);
     phase = "child navigation";
     const branch = sidebar.locator(`[data-child-session-toggle="${sidebarPagingKeys.first}"]`);
     await branch.waitFor();
@@ -515,25 +577,16 @@ export async function runSidebarPagingSample(params: {
     }
     await sessionRow(sidebarPagingKeys.child).waitFor();
     await sessionRow(sidebarPagingKeys.child).click();
-    await activePage.waitForFunction((key) => {
-      const pane = document.querySelector<PagingPane>(
-        "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
-      );
-      return pane?.sessionKey === key && !pane.transcriptLoading;
-    }, sidebarPagingKeys.child);
-    const fetchClick = clicks.find((click) => click.pages.length > 0);
+    await opened(sidebarPagingKeys.child);
+    phase = "older-session navigation";
+    await group(section).evaluate((element) => element.scrollIntoView({ block: "end" }));
+    await viewportSettled();
+    await sessionRow(older).click();
+    await opened(older);
     const result = {
-      section,
+      ...timing,
       childNavigation: true,
-      profiled: params.profile === true,
-      entryScripts: await activePage
-        .locator("script[src]")
-        .evaluateAll((scripts) => scripts.map((script) => script.getAttribute("src"))),
-      before,
-      after,
-      clicks,
-      fetchClick,
-      switches,
+      olderNavigation: true,
       finalRows: await retainedRows(activePage, rpc.requests),
       allPages: rpc.requests,
     };
