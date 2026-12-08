@@ -15,9 +15,18 @@ import {
 } from "./realtime-quicksilver-session-limit.js";
 import { waitForOpenAIQuicksilverConnectStep } from "./realtime-quicksilver-sideband.js";
 
-const silentFrame = Buffer.alloc(OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
 // Twenty 20 ms frames preserve short pauses even when the worker delivers several packets together.
-const endOfOutputBytes = 20 * silentFrame.length;
+const endOfOutputBytes = 20 * OPENAI_QUICKSILVER_RELAY_FRAME_BYTES;
+
+function isIdlePcm(frame: Buffer): boolean {
+  // Opus can decode idle RTP to sparse one-LSB samples (roughly -90 dBFS), even indefinitely.
+  for (let offset = 0; offset < frame.length; offset += 2) {
+    if (Math.abs(frame.readInt16LE(offset)) > 1) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** Terminates WebRTC on the Gateway for clients streaming PCM through Talk's existing relay. */
 export function createAgentCallsRelay(
@@ -81,9 +90,9 @@ export function createAgentCallsRelay(
     if (lifetime.signal.aborted) {
       return;
     }
-    for (let offset = 0; offset < pcm.length; offset += silentFrame.length) {
-      const frame = pcm.subarray(offset, offset + silentFrame.length);
-      if (frame.equals(silentFrame.subarray(0, frame.length))) {
+    for (let offset = 0; offset < pcm.length; offset += OPENAI_QUICKSILVER_RELAY_FRAME_BYTES) {
+      const frame = pcm.subarray(offset, offset + OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
+      if (isIdlePcm(frame)) {
         if (silentBytes === undefined) {
           continue;
         }

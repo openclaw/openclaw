@@ -62,12 +62,18 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
 
       const { callbacks } = createPeer.mock.lastCall![0];
       const frame = Buffer.alloc(960);
+      const dither = Buffer.from(frame);
+      dither.writeInt16LE(1, 0);
+      dither.writeInt16LE(-1, 320);
+      dither.writeInt16LE(1, 640);
+      const idleTail = Buffer.concat(Array.from({ length: 500 }, () => dither));
       const quietSpeech = Buffer.from(frame);
-      quietSpeech.writeInt16LE(-1, 16);
+      quietSpeech.writeInt16LE(-2, 16);
       const playback: Array<Buffer | "done"> = [];
       request.onAudio.mockImplementation((audio: Buffer) => playback.push(audio));
       request.onResponseDone.mockImplementation(() => playback.push("done"));
       callbacks.onAudio(Buffer.alloc(500 * frame.length));
+      callbacks.onAudio(idleTail);
       expect(playback).toHaveLength(0);
 
       const pause = Buffer.alloc(6 * frame.length);
@@ -77,7 +83,7 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
       );
       expect(request.onResponseDone).not.toHaveBeenCalled();
 
-      callbacks.onAudio(Buffer.alloc(50 * frame.length));
+      callbacks.onAudio(idleTail);
       expect(playback.at(-1)).toBe("done");
       expect(request.onResponseDone).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
       playback.length = 0;
@@ -102,15 +108,15 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
       await pending;
       vi.useFakeTimers();
       const { callbacks } = createPeer.mock.lastCall![0];
-      callbacks.onAudio(Buffer.from([1, 0]));
+      callbacks.onAudio(Buffer.from([2, 0]));
       await vi.advanceTimersByTimeAsync(500);
       expect(request.onResponseDone).not.toHaveBeenCalled();
-      callbacks.onAudio(Buffer.from([1, 0]));
+      callbacks.onAudio(Buffer.from([2, 0]));
       await vi.advanceTimersByTimeAsync(750);
       expect(request.onResponseDone).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(500);
       expect(request.onResponseDone).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
-      callbacks.onAudio(Buffer.from([1, 0]));
+      callbacks.onAudio(Buffer.from([2, 0]));
       await bridge.close();
       await vi.advanceTimersByTimeAsync(2_000);
       expect(request.onResponseDone).toHaveBeenCalledTimes(1);
