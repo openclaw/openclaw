@@ -343,11 +343,13 @@ it("clears the provisional label after a remembered lookup error and retries wit
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-restore-failure-");
   const marker = "restore failure fallback proof";
+  const initialMessage = "launch message for the remembered chat";
   await seedRememberedSession(stateDir);
   const fixture = await sessionFixture(
     stateDir,
     {
       OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
       OPENCLAW_TUI_PTY_DISCONNECT_REASON: "fixture restore lookup retry",
     },
     { holdSessionDescription: true, holdReconnect: true },
@@ -365,6 +367,8 @@ it("clears the provisional label after a remembered lookup error and retries wit
     expect(rows.join("\n")).not.toContain("session picker-target");
     expect(rows.join("\n")).not.toContain(previewDraft);
     await sendTo(fixture, signal, marker, "main");
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+    await fixture.output("initial message not sent — retry it after the session is ready");
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
     await fixture.write("/btw picker focus proof\r");
@@ -385,6 +389,7 @@ it("clears the provisional label after a remembered lookup error and retries wit
       { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
     ]);
     expect(markerSends(entries, draft)).toEqual([]);
+    expect(markerSends(entries, initialMessage)).toEqual([]);
     await fixture.write("/session main\r");
     await fixture.containing("session main", draft);
     await fixture.write("\r");
