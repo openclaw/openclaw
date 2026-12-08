@@ -63,10 +63,7 @@ extension GatewayConnectionController {
     }
 
     static func migrateLegacyDeviceAuth() {
-        guard
-            let primaryIdentity = DeviceIdentityStore.loadOrCreatePersisted(),
-            let shareIdentity = DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension)
-        else { return }
+        guard let primaryIdentity = DeviceIdentityStore.loadOrCreatePersisted() else { return }
         let migrationGatewayID = self.legacyDeviceAuthMigrationGatewayID()
         let relay = ShareGatewayRelaySettings.loadConfig()
         let instanceID = GatewaySettingsStore.currentInstanceID()
@@ -79,11 +76,6 @@ extension GatewayConnectionController {
         } else {
             GatewaySettingsStore.discardUnscopedGatewayCredentials(instanceId: instanceID)
         }
-        // The extension connects independently, so the host's last route cannot prove who
-        // issued its legacy token. Require one extension re-pair instead of guessing an owner.
-        DeviceAuthStore.discardUnscopedTokens(
-            deviceId: shareIdentity.deviceId,
-            profile: .shareExtension)
         guard let migrationGatewayID else {
             // No cross-gateway fallback: ambiguous legacy tokens require one explicit re-pair.
             DeviceAuthStore.discardUnscopedTokens(deviceId: primaryIdentity.deviceId)
@@ -118,6 +110,17 @@ extension GatewayConnectionController {
             tlsFingerprintSHA256: relay.tlsFingerprintSHA256,
             customHeaders: relay.customHeaders,
             basicProxyLogin: relay.basicProxyLogin))
+    }
+
+    @concurrent
+    @discardableResult
+    nonisolated static func discardLegacyShareDeviceAuth(
+        loadIdentity: @Sendable () -> DeviceIdentity? = {
+            DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension)
+        }) async -> Int
+    {
+        guard let identity = loadIdentity() else { return 0 }
+        return DeviceAuthStore.discardUnscopedTokens(deviceId: identity.deviceId, profile: .shareExtension)
     }
 
     private static func legacyDeviceAuthMigrationGatewayID() -> String? {
