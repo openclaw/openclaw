@@ -11,7 +11,7 @@ export type KeywordExcerptPolicy = {
 };
 
 /** One page the keyword shortlist may offer: its gate entry plus the text it is matched on. */
-export type KeywordPage<T = GateEntry> = { entry: T; body: string };
+export type KeywordPage = { entry: GateEntry; body: string };
 
 export const KEYWORD_STOPWORDS: ReadonlySet<string> = new Set(
   "a an and are as at be been can did do does for from had has have how i in is it me my of on or our should that the their them there these they this to us was we were what when where which who why with would you your please tell about now".split(
@@ -22,9 +22,10 @@ const K1 = 1.2;
 const B = 0.75;
 const TITLE_BOOST = 4;
 
+/** Normalized word token with light stemming, or undefined for stopwords and one-letter words. */
 function keywordToken(word: string): string | undefined {
   const token = word.normalize("NFKC").toLowerCase();
-  if (KEYWORD_STOPWORDS.has(token)) {
+  if (/^.?$/su.test(token) || KEYWORD_STOPWORDS.has(token)) {
     return undefined;
   }
   return stem(token);
@@ -68,11 +69,11 @@ function stem(token: string): string {
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;
 
 /** Lowercased, NFKC-normalized word tokens in any script, without stopwords. */
-export function keywordTokens(text: string, singleCharacterTerms = false): string[] {
+function keywordTokens(text: string): string[] {
   const tokens: string[] = [];
   for (const [word] of text.normalize("NFKC").matchAll(WORD)) {
     const token = keywordToken(word);
-    if (token !== undefined && (singleCharacterTerms || !/^.$/su.test(token))) {
+    if (token !== undefined) {
       tokens.push(token);
     }
   }
@@ -100,19 +101,13 @@ function matchWindow(
     }
   }
   let best = { start: 0, score: -1 };
-  let first = 0;
   for (const hit of hits) {
     const start = Math.max(0, Math.min(hit.at - Math.floor(size / 8), text.length - size));
     const seen = new Set<string>();
-    while (hits[first]!.at < start) {
-      first++;
-    }
-    for (let i = first; i < hits.length; i++) {
-      const other = hits[i]!;
-      if (other.end > start + size) {
-        break;
+    for (const other of hits) {
+      if (other.at >= start && other.end <= start + size) {
+        seen.add(other.token);
       }
-      seen.add(other.token);
     }
     const score = [...seen].reduce((sum, token) => sum + idf(token), 0);
     if (score > best.score) {
@@ -136,22 +131,21 @@ function passages(body: string): string[] {
  * `limit` pages that share at least one query term, each with its best
  * passages as the excerpt. Ties keep page id order, so results are stable.
  */
-export function keywordCandidates<T extends Pick<GateEntry, "id" | "label">>(
-  input: string | readonly string[],
-  pages: readonly KeywordPage<T>[],
+export function keywordCandidates(
+  message: string,
+  pages: readonly KeywordPage[],
   limit: number,
   policy: KeywordExcerptPolicy,
-): (T & { text: string })[] {
-  const query = [...new Set(typeof input === "string" ? keywordTokens(input) : input)];
+): GateEntry[] {
+  const query = [...new Set(keywordTokens(message))];
   if (query.length === 0 || pages.length === 0 || limit < 1) {
     return [];
   }
-  const singles = Array.isArray(input) && query.some((token) => /^.$/su.test(token));
   const df = new Map<string, number>();
   let total = 0;
   const docs = pages.map((page) => {
     const parts = passages(page.body);
-    const tokens = keywordTokens(`${page.entry.label} ${parts.join(" ")}`, singles);
+    const tokens = keywordTokens(`${page.entry.label} ${parts.join(" ")}`);
     const tf = new Map<string, number>();
     for (const token of tokens) {
       tf.set(token, (tf.get(token) ?? 0) + 1);
@@ -165,7 +159,7 @@ export function keywordCandidates<T extends Pick<GateEntry, "id" | "label">>(
       parts,
       tf,
       length: tokens.length,
-      title: new Set(keywordTokens(page.entry.label, singles)),
+      title: new Set(keywordTokens(page.entry.label)),
     };
   });
   const average = total / docs.length || 1;
@@ -199,7 +193,9 @@ export function keywordCandidates<T extends Pick<GateEntry, "id" | "label">>(
     )
     .slice(0, limit);
   return scored.map(({ doc }) => {
-    return Object.assign({}, doc.page.entry, { text: excerpt(doc.parts, query, idf, policy) });
+    const { id, line, label, handle } = doc.page.entry;
+    const text = excerpt(doc.parts, query, idf, policy);
+    return handle === undefined ? { id, line, label, text } : { id, line, label, handle, text };
   });
 }
 
@@ -212,7 +208,7 @@ function excerpt(
 ): string {
   const wanted = new Set(query);
   const scored = parts.map((text, index) => {
-    const tokens = new Set(keywordTokens(text, true));
+    const tokens = new Set(keywordTokens(text));
     const score = query.reduce((sum, token) => sum + (tokens.has(token) ? idf(token) : 0), 0);
     return { text, index, score };
   });

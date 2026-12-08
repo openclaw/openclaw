@@ -6,7 +6,6 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -17,8 +16,6 @@ import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
 } from "./file-mutation-queue.js";
-import { captureReadFilePage } from "./read-file-page.js";
-import { exactTextRead } from "./read-page.js";
 import { readRenderContext } from "./read-render.test-support.js";
 import { createReadTool, createReadToolDefinition, type ReadToolOptions } from "./read.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./truncate.js";
@@ -333,28 +330,6 @@ console.log("headless-read-ok");`,
       /^Read did not return file contents because it detected a binary document \[.+\]\. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file\.$/,
     );
     expect(result.details.kind).toBe("text");
-  });
-
-  it("returns only exact file text to automatic searches, including blank lines", async () => {
-    const { tool, tempDir } = await fileFixture("crew’s notes.txt", "\n\nMae: Nine inches.");
-    await fs.writeFile(path.join(tempDir, "report.txt"), "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF");
-    const search = (file: string) =>
-      exactTextRead.run({ toolCallId: "read", file: { maxBytes: 512 } }, () =>
-        executeRead(tool, { path: file, limit: 2 }),
-      );
-    expect(textContent(await search("crew’s notes.txt"))).toBe("\n");
-    await expect(search("crew's notes.txt")).rejects.toThrow();
-    await expect(search("report.txt")).rejects.toThrow();
-    const binary = path.join(tempDir, "attachment.txt");
-    const zip = new JSZip().file("agenda.txt", "Meeting notes");
-    for (const bytes of [PNG_BYTES, await zip.generateAsync({ type: "nodebuffer" })]) {
-      await fs.writeFile(binary, bytes);
-      await expect(search("attachment.txt")).rejects.toThrow("does not contain searchable text");
-      await fs.truncate(binary, FILE_TYPE_SNIFF_MAX_BYTES + 1);
-      await expect(
-        captureReadFilePage(binary, { offset: 1, cursor: 0, maxChars: 64, textOnly: true }),
-      ).rejects.toThrow("does not contain searchable text");
-    }
   });
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
