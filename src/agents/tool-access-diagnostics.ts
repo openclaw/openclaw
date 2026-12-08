@@ -68,7 +68,7 @@ export function createToolAccessDiagnostics(params: {
         label:
           kind === "profile"
             ? `${source?.profile ?? "Selected"} profile`
-            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}${alias ? ` (alias ${JSON.stringify(alias.trim())})` : ""}`,
+            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}${alias ? ` (alias ${JSON.stringify(alias)})` : ""}`,
         ...(path ? { source: path } : {}),
         ...(source?.profile ? { profile: source.profile } : {}),
       });

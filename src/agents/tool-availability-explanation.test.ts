@@ -63,7 +63,20 @@ describe("explainToolAvailability", () => {
     const report = await explainOne({ tools: { deny: ["cron"] } }, "automations");
     expect(report).toMatchObject({
       available: false,
-      block: { stage: "deny", source: "tools.deny", detail: expect.stringContaining('"cron"') },
+      block: {
+        stage: "deny",
+        source: "tools.deny",
+        detail: 'tools.deny denies "automations" through its alias "cron".',
+        fix: 'Remove the entry matching "cron" from tools.deny.',
+      },
+    });
+  });
+
+  it("reports the canonical deny when both the alias and tool name appear", async () => {
+    const report = await explainOne({ tools: { deny: ["cron", "automations"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: { stage: "deny", detail: 'tools.deny denies "automations".' },
     });
   });
 
