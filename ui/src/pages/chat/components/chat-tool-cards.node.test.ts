@@ -6,6 +6,7 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import {
   extractToolCardsCached as extractToolCards,
   isRoutineWidgetReceipt,
+  isToolCardError,
   readLiveToolStreamOutput,
   resolveToolCardOutcome,
 } from "../../../lib/chat/tool-cards.ts";
@@ -252,4 +253,42 @@ it.each(["start", "end"] as const)("keeps unknown activity: %s", (phase) => {
   };
   expect(resolveToolCardOutcome(card, true)).toBe(phase === "start" ? "running" : "unknown");
   expect(resolveToolCardOutcome(card, false)).toBe("unknown");
+});
+
+it("extracts readable output and succeeded outcome for tool_reference-only ToolSearch results", () => {
+  const [standalone] = extractToolCards({
+    role: "toolResult",
+    toolName: "ToolSearch",
+    toolCallId: "toolu_1",
+    content: [{ type: "tool_reference", tool_name: "mcp__openclaw__browser" }],
+  });
+  expect(standalone).toMatchObject({
+    name: "ToolSearch",
+    callId: "toolu_1",
+    completed: true,
+    outputText: "Loaded tool mcp__openclaw__browser",
+  });
+  expect(isToolCardError(standalone!)).toBe(false);
+  expect(resolveToolCardOutcome(standalone!, false)).toBe("succeeded");
+
+  const [paired] = assistantCards([
+    { type: "tool_use", id: "toolu_2", name: "ToolSearch", input: { query: "select:browser" } },
+    {
+      type: "tool_result",
+      tool_use_id: "toolu_2",
+      name: "ToolSearch",
+      content: [
+        { type: "tool_reference", tool_name: "mcp__openclaw__browser" },
+        { type: "tool_reference", toolName: "mcp__openclaw__search" },
+      ],
+    },
+  ]);
+  expect(paired).toMatchObject({
+    name: "ToolSearch",
+    callId: "toolu_2",
+    completed: true,
+    outputText: "Loaded tool mcp__openclaw__browser\nLoaded tool mcp__openclaw__search",
+  });
+  expect(isToolCardError(paired!)).toBe(false);
+  expect(resolveToolCardOutcome(paired!, false)).toBe("succeeded");
 });
