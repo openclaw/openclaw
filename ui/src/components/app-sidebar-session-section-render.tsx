@@ -266,6 +266,9 @@ function SessionSection(params: {
             host().sessionOrganizer.sessionDropTarget === section().id,
         },
       ]}
+      style={
+        section().projectCategory ? { "margin-inline-start": "var(--sidebar-inset)" } : undefined
+      }
       data-session-section={section().id}
       data-zone={zone()}
       onDragOver={sectionDrag}
@@ -443,9 +446,9 @@ function SessionSection(params: {
             </div>
           ) : undefined}
           <For each={projectRows()?.groups ?? []} keyed={([name]) => name}>
-            {(group) => {
+            {(slice) => {
               const subgroup = createMemo((): RenderableSessionSection => {
-                const [name, rows] = group();
+                const [name, rows] = slice();
                 return {
                   id: projectSessionGroupId(section().project!.path, name),
                   projectCategory: name,

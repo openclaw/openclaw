@@ -106,7 +106,7 @@ it("uses the displayed project-group order without counting a collapsed slice as
   expect(result.visibleRows.map(({ label }) => label)).toEqual(["oc-direct", "oc-review"]);
   expect(
     result.sections
-      .filter(({ project }) => project)
+      .filter((section) => section.project)
       .map(({ totalRowCount, visibleRowCount }) => [totalRowCount, visibleRowCount]),
   ).toEqual([
     [1, 1],

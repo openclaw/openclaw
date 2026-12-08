@@ -279,7 +279,6 @@ export function projectSessionGroupId(
   return `project-category:${JSON.stringify([path, category])}`;
 }
 
-/** Partition an already paged project without changing its roster or pagination budget. */
 export function splitSidebarProjectRows<Row extends { category?: string | null }>(
   rows: readonly Row[],
 ) {
