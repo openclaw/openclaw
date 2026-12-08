@@ -1,5 +1,6 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
