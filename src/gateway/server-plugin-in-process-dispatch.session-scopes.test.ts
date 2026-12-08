@@ -22,6 +22,7 @@ import {
   ingressInput,
   ingressMessage,
 } from "../channels/message-access/host-ingress.test-support.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   assignSessionOwner,
@@ -33,6 +34,12 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareCronRunAdmission } from "../cron/run-admission.js";
 import { TEST_SCHEDULED_EXECUTION } from "../cron/scheduled-occurrence.test-support.js";
+import { runMessageAction } from "../infra/outbound/message-action-runner.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
@@ -40,6 +47,7 @@ import {
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -47,6 +55,7 @@ import {
 import {
   mintMessageActionTurnCapability,
   resolveMessageActionTurnAuthorization,
+  resolveSessionOpeningReceipt,
   revokeMessageActionTurnCapability,
 } from "./message-action-turn-capability.js";
 import {
@@ -571,62 +580,111 @@ describe("hosted visible spawn permission inheritance", () => {
 
 describe("independent session creation tool", () => {
   it("creates once through the real Gateway for a confirmed unlinked-channel root", () =>
-    withHostedCreation(async ({ bindTool, seedThreadRoot, read, handler, workspaceDir }) => {
-      const runId = "scope-parent-run";
-      const messageId = "171.222";
-      const title = "2026-12-08, Atomic opener #1, continue";
-      const rootKey = `${parentKey}:thread:${messageId}`;
-      const token = mintMessageActionTurnCapability({
-        agentId: "main",
-        runId,
-        sessionKey: parentKey,
-        sessionId: "scope-parent-session",
-      });
-      try {
-        await seedThreadRoot(rootKey);
-        const record = resolveMessageActionTurnAuthorization({
-          token,
+    withHostedCreation(
+      async ({ bindTool, cfg, read, handler, send, chatHandler, workspaceDir }) => {
+        const runId = "scope-parent-run";
+        const messageId = "171.222";
+        const title = "2026-12-08, Atomic opener #1, continue";
+        const token = mintMessageActionTurnCapability({
           agentId: "main",
           runId,
           sessionKey: parentKey,
           sessionId: "scope-parent-session",
-        })?.recordSessionOpeningDelivery;
-        record?.({
-          kind: "root",
-          messageId,
-          parentSessionKey: rootKey,
-          parentSessionId: "scope-thread-root-session",
-          title,
         });
-        record?.({ kind: "reply", threadId: messageId });
-        const { toolCreate } = await bindTool({
-          messageActionTurnCapability: token,
-          requesterModel: { provider: "test-provider", model: "scope-model" },
-          requesterTurnRunId: runId,
-          senderIsOwner: false,
-          sessionPermissionPolicy: { mode: "read-only", root: workspaceDir },
-        });
+        const registrySnapshot = captureActivePluginRegistrySnapshot();
+        try {
+          const authorization = resolveMessageActionTurnAuthorization({
+            token,
+            agentId: "main",
+            runId,
+            sessionKey: parentKey,
+            sessionId: "scope-parent-session",
+          });
+          expect(authorization).toBeDefined();
+          const sendText = vi
+            .fn()
+            .mockResolvedValueOnce({ channel: "discord", messageId })
+            .mockResolvedValueOnce({ channel: "discord", messageId: "reply-1" });
+          const plugin: ChannelPlugin = {
+            ...createOutboundTestPlugin({
+              id: "discord",
+              capabilities: { chatTypes: ["channel"] },
+              messaging: { targetResolver: { looksLikeId: () => true } },
+              outbound: { deliveryMode: "direct", sendText },
+            }),
+            config: {
+              listAccountIds: () => ["default"],
+              resolveAccount: () => ({ enabled: true }),
+              isConfigured: () => true,
+            },
+          };
+          setActivePluginRegistry(
+            createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+          );
+          const sendOpening = (params: Record<string, unknown>) =>
+            runMessageAction({
+              cfg,
+              action: "send",
+              params: { channel: "discord", target: "channel-person", ...params },
+              agentId: "main",
+              runId,
+              sessionId: "scope-parent-session",
+              sessionKey: parentKey,
+              sourceReplySessionKey: parentKey,
+              defaultAccountId: "default",
+              messageActionAuthorization: authorization,
+            });
+          await sendOpening({ message: title, topLevel: true });
+          await sendOpening({ message: "First reply", threadId: messageId });
+          const opening = resolveSessionOpeningReceipt({
+            token,
+            agentId: "main",
+            runId,
+            sessionKey: parentKey,
+            sessionId: "scope-parent-session",
+            messageId,
+          });
+          expect(opening).toMatchObject({ messageId, title, firstReplyConfirmed: true });
+          const rootKey = expectDefined(opening, "confirmed opener receipt").parentSessionKey;
+          expect(read(rootKey)).toMatchObject({ sessionId: opening?.parentSessionId });
+          const { toolCreate } = await bindTool({
+            messageActionTurnCapability: token,
+            requesterModel: { provider: "test-provider", model: "scope-model" },
+            requesterTurnRunId: runId,
+            senderIsOwner: false,
+            sessionPermissionPolicy: { mode: "read-only", root: workspaceDir },
+          });
 
-        const args = { label: title, parentMessageId: messageId };
-        const first = await toolCreate(args, "confirmed-root-create");
-        const retry = await toolCreate(args, "confirmed-root-retry");
-        const receipt = first.details as { sessionKey: string; sessionId: string };
+          const args = { label: title, parentMessageId: messageId };
+          const [first, retry] = await Promise.all([
+            toolCreate(args, "confirmed-root-create"),
+            toolCreate(args, "confirmed-root-retry"),
+          ]);
+          const receipt = first.details as { sessionKey: string; sessionId: string };
 
-        expect(retry.details).toEqual(first.details);
-        expect(handler).toHaveBeenCalledOnce();
-        expect(handler.mock.calls[0]?.[0].params).not.toHaveProperty("idempotencyKey");
-        expect(read(receipt.sessionKey)).toMatchObject({
-          sessionId: receipt.sessionId,
-          parentSessionKey: rootKey,
-          spawnedBy: rootKey,
-          spawnDepth: 1,
-          createdIndependently: true,
-          permissionMode: "read-only",
-        });
-      } finally {
-        revokeMessageActionTurnCapability(token);
-      }
-    }, "channel"));
+          expect(retry.details).toEqual(first.details);
+          expect(handler).toHaveBeenCalledOnce();
+          expect(handler.mock.calls[0]?.[0].params).toMatchObject({
+            model: "test-provider/scope-model",
+          });
+          expect(handler.mock.calls[0]?.[0].params).not.toHaveProperty("idempotencyKey");
+          expect(read(receipt.sessionKey)).toMatchObject({
+            sessionId: receipt.sessionId,
+            parentSessionKey: rootKey,
+            spawnedBy: rootKey,
+            spawnDepth: 1,
+            createdIndependently: true,
+            permissionMode: "read-only",
+          });
+          await expect(send(receipt.sessionKey)).resolves.toMatchObject({ status: "started" });
+          expect(chatHandler).toHaveBeenCalledOnce();
+        } finally {
+          restoreActivePluginRegistrySnapshot(registrySnapshot);
+          revokeMessageActionTurnCapability(token);
+        }
+      },
+      "channel",
+    ));
 
   it.each([false, true])(
     "creates for an admitted unlinked channel (supplied user=%s)",
