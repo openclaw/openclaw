@@ -16,8 +16,8 @@ it("replays user and assistant text without unsupported roles, empty text, or no
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "replay:1" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer", messageId: "replay:2" },
   ]);
 });
 
@@ -36,9 +36,13 @@ it("replays an oversized legacy preview and the surrounding ID-less messages", a
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "user_message_chunk", text: "[chat.history omitted: message too large]" },
-    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "replay:1" },
+    {
+      sessionUpdate: "user_message_chunk",
+      text: "[chat.history omitted: message too large]",
+      messageId: "replay:2",
+    },
+    { sessionUpdate: "agent_message_chunk", text: "Answer", messageId: "replay:3" },
   ]);
 });
 
@@ -97,3 +101,33 @@ it.each([
     }
   },
 );
+
+it("assigns the same message IDs whether history arrives in one page or several", async () => {
+  const messages = [
+    { role: "user", content: "Retry" },
+    { role: "assistant", content: [], stopReason: "error" },
+    { role: "user", content: "Retry" },
+    { role: "assistant", content: "Answer", __openclaw: { seq: 4 } },
+    { role: "user", content: "Retry", __openclaw: { id: "entry-5", seq: 5 } },
+  ];
+  const single = createAcpGateway(vi.fn().mockResolvedValue({ messages }));
+  // Cursor pages arrive newest first, so a per-page index would renumber older rows.
+  const paged = createAcpGateway(
+    vi.fn().mockImplementation(async (_method, { cursor }) => {
+      if (cursor === "delta") {
+        return { kind: "delta", deltaCursor: "delta" };
+      }
+      return cursor === "older"
+        ? { messages: messages.slice(0, 2) }
+        : { messages: messages.slice(2), olderCursor: "older", deltaCursor: "delta" };
+    }),
+  );
+  const expected = [
+    { sessionUpdate: "user_message_chunk", text: "Retry", messageId: "replay:1" },
+    { sessionUpdate: "user_message_chunk", text: "Retry", messageId: "replay:2" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer", messageId: "seq:4" },
+    { sessionUpdate: "user_message_chunk", text: "Retry", messageId: "entry-5" },
+  ];
+  expect(await readSessionReplayChunks(single, "session")).toEqual(expected);
+  expect(await readSessionReplayChunks(paged, "session")).toEqual(expected);
+});

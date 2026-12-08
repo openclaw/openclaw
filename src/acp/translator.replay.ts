@@ -9,6 +9,7 @@ type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
     kind?: string;
+    seq?: number;
     truncated?: boolean;
     truncatedField?: "activity" | "details";
   };
@@ -26,6 +27,21 @@ type ReplayChunk = {
   sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk";
   text: string;
 };
+
+/** One transcript message's chunks; ACP clients group chunks by a shared messageId. */
+type ReplayMessage = { messageId?: string; chunks: ReplayChunk[] };
+
+/**
+ * Stored entry ID first, then the Gateway's visible-message ordinal. Both are
+ * fixed by the stored transcript, not by which page delivered the row.
+ */
+function storedMessageId(message: GatewayTranscriptMessage): string | undefined {
+  const meta = message["__openclaw"];
+  if (typeof meta?.id === "string" && meta.id.trim()) {
+    return meta.id;
+  }
+  return typeof meta?.seq === "number" && Number.isFinite(meta.seq) ? `seq:${meta.seq}` : undefined;
+}
 
 function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
   const role = typeof message.role === "string" ? message.role : "";
@@ -122,7 +138,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     }
     return result;
   };
-  const pages: ReplayChunk[][] = [];
+  const pages: ReplayMessage[][] = [];
   let page = first;
   let offset = 0;
   let cursor: string | undefined;
@@ -140,8 +156,10 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     // An exact read returns every fragment of the source row, including its inline siblings.
     const references = new Set(rows.filter(needsFullText).map((m) => m["__openclaw"]?.id));
     const emitted = new Set<string>();
-    const chunks: ReplayChunk[] = [];
+    const messages: ReplayMessage[] = [];
     for (let message of rows) {
+      // A full read may omit list metadata, so identify the row as listed.
+      const messageId = storedMessageId(message);
       const id = message["__openclaw"]?.id;
       if (id && references.has(id)) {
         if (emitted.has(id)) {
@@ -168,9 +186,12 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         emitted.add(id);
         readFullMessage = true;
       }
-      chunks.push(...extractReplayChunks(message));
+      const chunks = extractReplayChunks(message);
+      if (chunks.length > 0) {
+        messages.push({ messageId, chunks });
+      }
     }
-    pages.push(chunks);
+    pages.push(messages);
     const nextOffset = page.nextOffset;
     if (!useOffsets && page.olderCursor && page.olderCursor !== cursor) {
       cursor = page.olderCursor;
@@ -212,5 +233,12 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       }
     }
   }
-  return pages.toReversed().flat();
+  // Rows without stored identity are numbered in the complete oldest-first replay,
+  // so the same transcript yields the same IDs however it was paged.
+  return pages
+    .toReversed()
+    .flat()
+    .flatMap(({ messageId, chunks }, index) =>
+      chunks.map((chunk) => ({ ...chunk, messageId: messageId ?? `replay:${index + 1}` })),
+    );
 }
