@@ -117,6 +117,7 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
         }
       });
     },
+    afterNoRoute: () => getIosPushDelivery()?.handleExpired?.(requestEvent),
     afterDecision: async (decision) => {
       if (decision === null) {
         // Expiration uses the current delivery owner after the approval wait.

@@ -85,7 +85,11 @@ async function createDeliveryFixture(
       decision.resolve("deny");
       await request;
     },
-    start: (forwardRequest?: DeliveryParams["forwardRequest"], ios?: IosDelivery) => {
+    start: (
+      forwardRequest?: DeliveryParams["forwardRequest"],
+      ios?: IosDelivery,
+      afterDecision?: DeliveryParams["afterDecision"],
+    ) => {
       const request = handlePendingApprovalRequestWithDelivery({
         approvalKind,
         source,
@@ -93,6 +97,7 @@ async function createDeliveryFixture(
         twoPhase: true,
         forwardRequest,
         getIosPushDelivery: () => ios,
+        afterDecision,
       });
       requests.push(request);
       return request;
@@ -136,6 +141,23 @@ it("expires a request when no external routes or approval clients exist", async 
 
   expectExpired(fixture);
 });
+
+it.for(approvalDeliveryCallers)(
+  "cleans up an unconfirmed %s push after no-route expiry without decision follow-up",
+  async (caller, test) => {
+    const fixture = await createDeliveryFixture(test, caller);
+    const handleRequested = vi.fn(async () => false);
+    const handleExpired = vi.fn(async () => {});
+    const afterDecision = vi.fn();
+
+    await fixture.start(undefined, { handleRequested, handleExpired }, afterDecision);
+
+    expectExpired(fixture);
+    expect(handleRequested).toHaveBeenCalledExactlyOnceWith(fixture.record);
+    expect(handleExpired).toHaveBeenCalledExactlyOnceWith(fixture.event);
+    expect(afterDecision).not.toHaveBeenCalled();
+  },
+);
 
 it("accepts a request delivered by Web Push", async (test) => {
   const fixture = await createDeliveryFixture(test);
