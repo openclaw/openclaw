@@ -135,7 +135,7 @@ suite.define(() => {
       ).waitFor();
       expect(
         await text(
-          "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+          "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
         ).count(),
       ).toBe(0);
       const retry = side.getByRole("button", { name: "Retry", exact: true });

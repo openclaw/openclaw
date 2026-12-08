@@ -3269,7 +3269,6 @@
 ["src/commands/doctor-foreign-launchd-jobs.test.ts","../../packages/terminal-core/src/note.js","f5864cdeb859b12765491a2066778d233cade85ee0bc133481fa4580397b105b",1]
 ["src/commands/doctor-foreign-launchd-jobs.test.ts","../daemon/restart-storm.js","414aa87923b3dd34784f72b84ef7b201da1a6b62be6ee9e39068319e69c2c9ab",1]
 ["src/commands/doctor-gateway-auth-token.windows.test.ts","../gateway/auth-token-resolution.js","f780cf0936dd287ce6b70c4aca54ef66bcf4e9ea3e9d4bcb3f24765e7ac38e3d",1]
-["src/commands/doctor-gateway-daemon-flow.test.ts","../daemon/constants.js","1f3892a8d3a0769d825ee826dfbc2bc9ce2b1c99fcb3ec63a1b42523d6592fa9",1]
 ["src/commands/doctor-gateway-daemon-flow.test.ts","../daemon/runtime-format.js","ba1f1e6825583a3cef2ddffd07d96407e7cef4680b52af93e5c3a5f940e368d1",1]
 ["src/commands/doctor-gateway-daemon-flow.test.ts","../infra/container-environment.js","f4f029b48ea22acd2f09927445cc60a089738c26fd4a1e36a5cd6c741541f603",1]
 ["src/commands/doctor-gateway-daemon-flow.test.ts","../infra/ports-format.js","bea3acc0fe99fb37eee0d6a199ca2b5e81f9585ae64a78b5d4e0a9872c2a9c84",1]

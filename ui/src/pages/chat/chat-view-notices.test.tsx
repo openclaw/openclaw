@@ -579,7 +579,9 @@ describe("chat view notice integration", () => {
           ),
         );
         expect(container.querySelector(".chat-workspace-conflict-commands")).toBeNull();
-        expect(container.textContent).toContain("will not build a copyable shell command");
+        expect(container.textContent).toContain(
+          "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
+        );
       },
     );
   });
@@ -606,7 +608,7 @@ describe("chat view notice integration", () => {
       );
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
-      expect(notice.textContent).toContain("New writes may fail and stop the agent.");
+      expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();
