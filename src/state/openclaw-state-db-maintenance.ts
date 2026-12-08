@@ -336,6 +336,8 @@ export function markCurrentStateSchemaVersion(
     )
   ) {
     const now = Date.now();
+    const writerAppVersion = version === OPENCLAW_STATE_SCHEMA_VERSION ? VERSION : null;
+    const hasAppVersion = tableHasColumn(db, "schema_meta", "app_version");
     if (options.createMetadataIfMissing) {
       // Recognized pre-metadata schemas may acquire the global owner row during
       // doctor migration. Conflicting existing ownership is preserved so the
@@ -343,17 +345,20 @@ export function markCurrentStateSchemaVersion(
       db.prepare(
         `INSERT INTO schema_meta (
            meta_key, role, schema_version, agent_id, app_version, created_at, updated_at
-         ) VALUES ('primary', 'global', ?, NULL, NULL, ?, ?)
+         ) VALUES ('primary', 'global', ?, NULL, ?, ?, ?)
          ON CONFLICT(meta_key) DO UPDATE SET
            schema_version = excluded.schema_version,
+           ${hasAppVersion ? "app_version = excluded.app_version," : ""}
            updated_at = excluded.updated_at
          WHERE schema_meta.schema_version IS NOT excluded.schema_version`,
-      ).run(version, now, now);
+      ).run(version, writerAppVersion, now, now);
       return;
     }
     db.prepare(
-      "UPDATE schema_meta SET schema_version = ?, updated_at = ? WHERE meta_key = 'primary' AND schema_version IS NOT ?",
-    ).run(version, now, version);
+      hasAppVersion
+        ? "UPDATE schema_meta SET schema_version = ?, app_version = COALESCE(?, app_version), updated_at = ? WHERE meta_key = 'primary' AND schema_version IS NOT ?"
+        : "UPDATE schema_meta SET schema_version = ?, updated_at = ? WHERE meta_key = 'primary' AND schema_version IS NOT ?",
+    ).run(...(hasAppVersion ? [version, writerAppVersion, now, version] : [version, now, version]));
   }
 }
 

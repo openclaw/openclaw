@@ -13,6 +13,7 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { createUpdateRun } from "../infra/update-run-ledger.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { VERSION } from "../version.js";
 import {
   getStateSchemaVersionAdmission,
   publishStateSchemaVersionAdmission,
@@ -311,6 +312,29 @@ it("publishes migration-owned content markers through rollback and authorizer ch
   );
   database.setAuthorizer(null);
   expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+});
+
+it("refreshes the writer app_version when the migration reaches the current schema", () => {
+  using database = openNodeSqliteDatabase(":memory:");
+  for (const table of ["config_machine_state", "audit_events"]) {
+    database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table));
+  }
+  database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "schema_meta"));
+  const previousVersion = OPENCLAW_STATE_SCHEMA_VERSION - 1;
+  database.exec(`PRAGMA user_version = ${previousVersion}`);
+  database
+    .prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)")
+    .run(CONTENT_VERSION_KEY, String(OPENCLAW_STATE_SCHEMA_VERSION));
+  database
+    .prepare(
+      "INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'global', ?, NULL, '0.0.1-previous', 1, 1)",
+    )
+    .run(previousVersion);
+  admitSqliteSchema(database);
+
+  runSqliteImmediateTransactionSync(database, () => markCurrentStateSchemaVersion(database));
+
+  expect(readStateSchemaVersionMetadata(database)?.app_version).toBe(VERSION);
 });
 
 async function createDeferredState() {
