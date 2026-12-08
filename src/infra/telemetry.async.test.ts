@@ -201,7 +201,11 @@ it("aborts the stalled request without canceling another caller or backing off",
     const signal = init?.signal;
     entered.resolve();
     return await new Promise<Response>((_resolve, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException("The operation was aborted.", "AbortError")),
+        { once: true },
+      );
     });
   });
   const stalled = checkTelemetryUpdate(() => config, closing.signal);
