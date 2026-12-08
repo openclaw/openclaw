@@ -581,13 +581,16 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     });
   });
 
+  // Native-quote finals also go through deliverReplies, since the durable send path declines quotes.
   it.each([
-    { scope: "forum", chatId: -1001 },
-    { scope: "dm", chatId: 123 },
+    { scope: "forum", chatId: -1001, reply: "block" },
+    { scope: "dm", chatId: 123, reply: "block" },
+    { scope: "forum", chatId: -1001, reply: "native-quote final" },
+    { scope: "dm", chatId: 123, reply: "native-quote final" },
   ] as const)(
-    "caches a $scope topic block reply with Telegram's topic",
-    async ({ scope, chatId }) => {
-      await withOpenClawTestState({ prefix: `telegram-${scope}-topic-block-` }, async (state) => {
+    "caches a $scope topic $reply with Telegram's topic",
+    async ({ scope, chatId, reply }) => {
+      await withOpenClawTestState({ prefix: `telegram-${scope}-topic-reply-` }, async (state) => {
         const storePath = path.join(state.stateDir, "sessions.json");
         const context = createContext();
         Object.assign(context, {
@@ -608,24 +611,38 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           To: target,
           OriginatingTo: target,
           MessageThreadId: 77,
+          ...(reply === "block"
+            ? {}
+            : {
+                ReplyToId: "9001",
+                ReplyToBody: "Selected text.",
+                ReplyToQuoteText: "Selected text.",
+                ReplyToIsQuote: true,
+              }),
         });
+        const text = reply === "block" ? "The topic block." : "The quoted final.";
         await dispatchProgressTurn(
           async (options) => {
-            await options?.onBlockReply?.({ text: "The topic block." });
+            if (reply === "block") {
+              await options?.onBlockReply?.({ text });
+            }
           },
           {
             mode: "off",
             toolProgress: false,
             context,
-            finalReply: { text: "Done." },
+            ...(reply === "block" ? {} : { replyToMode: "first" as const }),
+            finalReply:
+              reply === "block"
+                ? { text: "Done." }
+                : { text, replyToId: String(context.msg.message_id) },
             cfg: {
               session: { store: storePath },
               messages: { groupChat: { visibleReplies: "automatic" } },
             },
           },
         );
-        const [messageId] =
-          [...visibleMessages].find(([, text]) => text === "The topic block.") ?? [];
+        const [messageId] = [...visibleMessages].find(([, sent]) => sent === text) ?? [];
         const cache = createTelegramMessageCache({
           scope: resolveTelegramMessageCacheScope(storePath),
         });
@@ -634,7 +651,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           chatId,
           messageId: String(messageId),
         });
-        expect(node?.body).toBe("The topic block.");
+        expect(node?.body).toBe(text);
         // Reaction updates carry no topic; the reaction handler recovers it with this lookup.
         expect(resolveProviderObservedTelegramThreadSpec(node)).toEqual({ scope, id: 77 });
       });
