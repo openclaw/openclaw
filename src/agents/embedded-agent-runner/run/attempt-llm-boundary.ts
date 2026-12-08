@@ -293,6 +293,22 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
+  for (let index = 1; index < rendered.length; index++) {
+    const context = rendered[index];
+    const user = rendered[index - 1];
+    if (context?.role !== "custom" || context.customType !== OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE) {
+      continue;
+    }
+    const beforeUserKey = asOptionalObjectRecord(context.details)?.beforeUserIdempotencyKey;
+    if (
+      typeof beforeUserKey === "string" &&
+      user?.role === "user" &&
+      Reflect.get(user, "idempotencyKey") === beforeUserKey
+    ) {
+      rendered[index - 1] = context;
+      rendered[index] = user;
+    }
+  }
   return projectRuntimeContextMessages(rendered, options);
 }
 
@@ -520,9 +536,21 @@ export function installModelPromptProjection(params: {
                 agent.state?.messages ?? [],
                 assertCurrent,
               );
-              return projection && projection.frozen === undefined
-                ? params.recorder?.prepareModelPromptProjection?.(projection.text, assertCurrent)
-                : undefined;
+              const prepared =
+                projection && projection.frozen === undefined
+                  ? await params.recorder?.prepareModelPromptProjection?.(
+                      projection.text,
+                      assertCurrent,
+                    )
+                  : undefined;
+              const userKey = params.recorder?.getPersistedMessage?.()?.idempotencyKey;
+              if (prepared && userKey && params.carrier && "source" in params.carrier.details) {
+                params.carrier.details = {
+                  ...params.carrier.details,
+                  beforeUserIdempotencyKey: userKey,
+                };
+              }
+              return prepared;
             },
             { checkAfter: false },
           ),
