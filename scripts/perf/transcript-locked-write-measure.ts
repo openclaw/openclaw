@@ -79,7 +79,7 @@ const { replaceSessionEntryInDatabase } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-mutation.js");
 const { replaceSqliteTranscriptEventsInTransaction } =
   await import("../../src/config/sessions/session-accessor.sqlite-transcript-store.js");
-const { readTranscriptEventRows } =
+const { readTranscriptEventRows, readTranscriptEventRowsDigest } =
   await import("../../src/config/sessions/session-accessor.sqlite-read.js");
 const { bindSqliteWorkerBackend } =
   await import("../../src/config/sessions/session-message-rewrite.worker.js");
@@ -168,7 +168,7 @@ try {
       }, options);
       let snapshot: SqliteTranscriptSnapshotState = {
         kind: "current",
-        rows: readTranscriptEventRows(database, target.sessionId),
+        digest: readTranscriptEventRowsDigest(database, target.sessionId),
       };
       let sequence = 0;
       const append = () => {
@@ -308,7 +308,7 @@ try {
       observer.disconnect();
       assert(snapshot.kind === "current");
       const stored = readTranscriptEventRows(database, target.sessionId);
-      assert.equal(digest(snapshot.rows), digest(stored));
+      assert.deepEqual(snapshot.digest, readTranscriptEventRowsDigest(database, target.sessionId));
       assert.equal(stored.length, length + 1 + sequence);
       const ordered = durations.toSorted((a, b) => a - b);
       const sortedCallbacks = callbacks.toSorted((a, b) => a - b);
