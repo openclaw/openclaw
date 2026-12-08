@@ -11,6 +11,7 @@ import {
   prepareSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import type { SessionTranscriptRuntimeScope } from "./session-accessor.types.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import { readRestoredSessionTranscriptInWorker } from "./session-cold-storage-read.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
@@ -80,7 +81,7 @@ export async function findTranscriptEvent(
 }
 
 export async function isSessionRunFailureCurrent(params: {
-  target: SessionTranscriptReadScope;
+  target: SessionTranscriptRuntimeScope;
   lifecycleRevision?: string;
   source?: { sessionId: string; lifecycleRevision?: string };
   runId: string;
