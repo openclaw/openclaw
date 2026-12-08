@@ -227,6 +227,22 @@ describe("actions on the imported original PR", () => {
     realWorktree: true,
   });
 
+  it.each([{}, { pullRequestUrl: url, expectedHeadCommit: headCommit }])(
+    "rejects an issue number for add_assignee even with PR fields %j",
+    async (prFields) => {
+      const f = await fixture(false, false, false);
+      await expect(
+        f.invoke("admin", {
+          action: "add_assignee",
+          issueNumber: 8,
+          assignee: "contributor",
+          ...prFields,
+        }),
+      ).rejects.toThrow("add_assignee only supports pull requests; issueNumber is not accepted.");
+      expect(f.writes).toEqual([]);
+    },
+  );
+
   it("adds a PR assignee without replacing others, even when GitHub loses the write response", async () => {
     const f = await fixture(false, false, false);
     const args = {

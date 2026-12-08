@@ -39,7 +39,7 @@ export function describeGitHubPublishTool(options: {
     );
   }
   lines.push(
-    "- inspect, add_assignee, merge, close: full operator write. Merge only on request after review and checks.",
+    "- inspect, add_assignee (PR only), merge, close: full operator write. Merge on request after review and checks.",
   );
   return lines.join("\n");
 }

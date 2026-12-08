@@ -35,6 +35,7 @@ and an already assigned login does not trigger another write. A successful
 result confirms the login on the pull request. If GitHub does not confirm the
 assignment, check the PR and the managed identity’s repository permissions
 before retrying.
+`add_assignee` does not accept `issueNumber`. Assign issues directly on GitHub.
 
 ## Session GitHub App reader
 

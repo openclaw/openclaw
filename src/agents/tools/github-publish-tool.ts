@@ -68,9 +68,10 @@ const publicationWorkspaceActions = [
   "upload_evidence",
 ];
 
-const commentIssueNumber = Type.Optional(
-  SessionGitHubPullRequestInspectResultSchema.properties.number,
-);
+const commentIssueNumber = Type.Optional({
+  ...SessionGitHubPullRequestInspectResultSchema.properties.number,
+  description: "Issue or pull request number for create_comment only.",
+});
 const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.assignee);
 const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
 
@@ -279,6 +280,11 @@ export function createGitHubPublishTool(
       const action = input.action ?? "publish";
       if (input.assignee !== undefined && action !== "add_assignee") {
         throw new Error("The assignee field is only accepted with action add_assignee.");
+      }
+      if (action === "add_assignee" && input.issueNumber !== undefined) {
+        throw new Error(
+          "add_assignee only supports pull requests; issueNumber is not accepted. Assign issues directly on GitHub.",
+        );
       }
       if (options.observationOnly && action !== "readiness") {
         throw new Error(
