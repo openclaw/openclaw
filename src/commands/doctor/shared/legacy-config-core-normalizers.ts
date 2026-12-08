@@ -7,9 +7,14 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
+import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
-import { providerAliasKey } from "../../../agents/model-selection-alias-scope.js";
+import {
+  findIndexedModelAlias,
+  type ModelAliasIndex,
+} from "../../../agents/model-selection-alias-scope.js";
+import { buildModelAliasIndex } from "../../../agents/model-selection-shared.js";
 import { resolveDiscoveredChannelSetupPromotionSurface } from "../../../channels/plugins/setup-promotion-discovery.js";
 import { resolveSingleAccountPromotion } from "../../../channels/plugins/setup-promotion-helpers.js";
 import { resolveNormalizedProviderModelMaxTokens } from "../../../config/defaults.js";
@@ -305,50 +310,11 @@ function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
   return refs;
 }
 
-type ScopedModelAliases = {
-  byAlias: Map<string, string>;
-  byProviderAlias: Map<string, string>;
-};
-
-function collectModelAliases(...modelMaps: unknown[]): ScopedModelAliases {
-  const byAlias = new Map<string, string>();
-  const byProviderAlias = new Map<string, string>();
-  for (const map of modelMaps) {
-    if (!isRecord(map)) {
-      continue;
-    }
-    for (const [modelRef, entry] of Object.entries(map)) {
-      const alias = isRecord(entry) ? normalizeOptionalLowercaseString(entry.alias) : undefined;
-      if (alias) {
-        byAlias.set(alias, modelRef);
-        const parsed = parseModelCatalogRef(modelRef);
-        if (parsed) {
-          byProviderAlias.set(providerAliasKey(parsed.provider, alias), modelRef);
-        }
-      }
-    }
-  }
-  return { byAlias, byProviderAlias };
-}
-
-function resolveAliasedModelRefs(refs: string[], aliases: ScopedModelAliases): string[] {
+function resolveAliasedModelRefs(refs: string[], aliasIndex: ModelAliasIndex): string[] {
   return refs.map((ref) => {
     const { model } = splitTrailingAuthProfile(ref.trim());
-    const key = normalizeOptionalLowercaseString(model);
-    const bareMatch = key ? aliases.byAlias.get(key) : undefined;
-    if (bareMatch) {
-      return bareMatch;
-    }
-    const slash = model.indexOf("/");
-    if (slash > 0) {
-      const qualified = aliases.byProviderAlias.get(
-        providerAliasKey(model.slice(0, slash), model.slice(slash + 1)),
-      );
-      if (qualified) {
-        return qualified;
-      }
-    }
-    return ref;
+    const match = findIndexedModelAlias(aliasIndex, ref, model);
+    return match ? `${match.ref.provider}/${match.ref.model}` : ref;
   });
 }
 
@@ -366,7 +332,7 @@ function* routeGroups(
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
   const agents = cfg.agents;
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
-  const defaultAliases = collectModelAliases(defaults?.models);
+  const defaultAliases = buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER });
   const selections = (agent: Record<string, unknown> | undefined) => [
     ...SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent)),
     modelFieldRefs(agent?.utilityModel),
@@ -385,7 +351,7 @@ function* routeGroups(
     const isDefaults = agent === defaults;
     const scopeAliases = isDefaults
       ? defaultAliases
-      : collectModelAliases(defaults?.models, agent.models);
+      : buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER, agentId });
     const effective = resolveAliasedModelRefs(
       selections(agent).flatMap((refs, index) =>
         refs.length || isDefaults ? refs : inherited[index]!,
