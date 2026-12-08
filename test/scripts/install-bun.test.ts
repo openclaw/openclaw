@@ -417,6 +417,7 @@ describe("install.sh Bun runtime", () => {
 
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
+    ["running", "stopped", "yes", "installed", "restart --preserve-definition"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "running", "yes", "already-installed", ""],
     ["running", "unloaded", "linux", "", "start"],
@@ -429,8 +430,10 @@ describe("install.sh Bun runtime", () => {
     (before, after, support, result, resume) => {
       const f = fixture();
       if (before !== "missing") {
+        const launcherDir = after === "stopped" && before === "running" ? join(f.home, ".bun/bin") : join(f.root, "bin");
+        mkdirSync(launcherDir, { recursive: true });
         executable(
-          join(f.root, "bin/openclaw"),
+          join(launcherDir, "openclaw"),
           `#!/bin/sh\necho '{"service":{"loaded":${before === "running"},"runtime":{"status":"${before}"}}}'\n`,
         );
       }
@@ -472,22 +475,6 @@ describe("install.sh Bun runtime", () => {
     expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
       "cli:gateway status --deep --require-rpc",
     );
-  });
-
-  it("stages a changed Bun fork for an idle login agent without starting it", () => {
-    const f = fixture();
-    const result = f.run(["--runtime", "bun", "--no-onboard"], {
-      OSTYPE: "darwin",
-      OPENCLAW_SQLITE_LIBRARY: join(f.root, "pin.json"),
-      FIXTURE_DAEMON_STATUS:
-        '{"service":{"label":"LaunchAgent","loaded":true,"manualLaunchAgent":false,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":{"programArguments":["/old/bun","/openclaw/dist/index.js","gateway"]}}}',
-    });
-    expect(result.status, output(result)).toBe(0);
-    const effects = readFileSync(join(f.root, "effects"), "utf8");
-    expect(effects).toContain(
-      `cli:gateway install --force --runtime bun --runtime-path ${f.home}/.openclaw/tools/bun-${tag}/bun --stage-only`,
-    );
-    expect(effects).not.toContain("cli:gateway start");
   });
 
   it.each(["./local.tgz", "local.tgz", "local.tar.gz"])(

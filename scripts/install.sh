@@ -3390,34 +3390,30 @@ gateway_service_status_json() {
     bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
 }
 
-gateway_runtime_from_status_json() {
-    "${1:-node}" -e '
+gateway_was_running_before_install() {
+    node -e '
 try {
   const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  if (service?.targetRole === "diagnostic-only") console.log("unknown");
-  else if (service?.loaded === true) console.log(service.runtime?.status ?? "unknown");
-  else if (service?.loaded === false && service.label === "LaunchAgent" && service.command) console.log("unloaded");
+  process.exitCode = service?.loaded === true && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" ? 0 : 1;
 } catch {
-  console.log("unknown");
+  process.exitCode = 1;
 }
-' || true
+'
 }
 
 gateway_service_refresh_plan() {
-    local claw="$1" status_runtime=node requested_bun=""
+    local claw="$1" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
-        requested_bun="$BUN_PATH"
     fi
     gateway_service_status_json "$claw" | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
-  const [before, requestedBun] = process.argv.slice(-2);
+  const before = process.argv[1];
   // Older CLIs can parse --stage-only but only implement it for systemd.
-  const stageLaunchAgent = typeof service?.manualLaunchAgent === "boolean" &&
-    (service.installationDrift || (requestedBun && service.command?.programArguments?.[0] !== requestedBun));
+  const stageLaunchAgent = typeof service?.manualLaunchAgent === "boolean" && service.installationDrift;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
@@ -3429,7 +3425,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${2:-}" "$requested_bun"
+' "${2:-}"
 }
 
 gateway_service_should_restart() {
@@ -3877,10 +3873,6 @@ bun_package_path() {
     BUN_PACKAGE_PATH="$projected"
 }
 
-gateway_service_status_json() {
-    bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
-}
-
 macos_gateway_runtime_before_install() {
     [[ "${OS:-}" == macos ]] || return 0
     local claw="$1"
@@ -3937,7 +3929,7 @@ install_with_bun() {
         return 1
     fi
     BUN_PLATFORM="${OS/macos/darwin}-$arch"
-    local registry pin version target installed_pin package_root old_claw gateway_before_install
+    local registry pin version target installed_pin package_root old_claw
     local custom_spec=false
     registry="${OPENCLAW_INSTALL_NPM_REGISTRY:-https://registry.npmjs.org}"
     mktempfile pin
@@ -4159,16 +4151,6 @@ install_with_bun() {
     elif [[ "$mode" == diagnostic-only ]]; then
         report_unmanaged_gateway_service
     fi
-    if [[ "$gateway_before_install" == running ]]; then
-        local after_pin
-        after_pin="$(gateway_service_status_json "$OPENCLAW_BIN" | gateway_runtime_from_status_json "$BUN_PATH")"
-        if [[ "$after_pin" == stopped && "$mode" == resume ]]; then
-            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway restart --preserve-definition || return 1
-        elif [[ "$after_pin" == stopped || "$after_pin" == unloaded ]]; then
-            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway start || return 1
-        fi
-        VERIFY_INSTALL=1
-    fi
     ui_success "OpenClaw installed with Bun: ${output}"
     [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}"
 }
@@ -4314,8 +4296,8 @@ main() {
 
     # A Git launcher can run with its own Node before the shell has one to parse its JSON.
     local gateway_before_install=""
-    if [[ -s "$previous_status_file" ]]; then
-        gateway_before_install="$(gateway_runtime_from_status_json < "$previous_status_file")"
+    if [[ -s "$previous_status_file" ]] && gateway_was_running_before_install < "$previous_status_file"; then
+        gateway_before_install=running
     fi
     local config_present=false defer_success=false
     if has_openclaw_config; then
@@ -4400,7 +4382,7 @@ main() {
         fi
     fi
 
-    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "$gateway_before_install"; then
+    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "${gateway_before_install:+resume}"; then
         if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"

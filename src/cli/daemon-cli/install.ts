@@ -211,9 +211,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
-  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+  const parkIdleLaunchAgent = opts.stageOnly && process.platform === "darwin" && opts.runtime !== "bun";
+  if (
+    opts.stageOnly &&
+    (!opts.force ||
+      (parkIdleLaunchAgent ? !existingServiceCommand : process.platform !== "linux" || !loaded))
+  ) {
     fail(
-      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+      "Staging requires --force and an installed macOS Gateway or an enabled Linux Gateway service.",
     );
     return;
   }
