@@ -304,6 +304,30 @@ function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
   return refs;
 }
 
+function collectModelAliases(...modelMaps: unknown[]): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const map of modelMaps) {
+    if (!isRecord(map)) {
+      continue;
+    }
+    for (const [modelRef, entry] of Object.entries(map)) {
+      const alias = isRecord(entry) ? normalizeOptionalLowercaseString(entry.alias) : undefined;
+      if (alias) {
+        aliases.set(alias, modelRef);
+      }
+    }
+  }
+  return aliases;
+}
+
+function resolveAliasedModelRefs(refs: string[], aliases: ReadonlyMap<string, string>): string[] {
+  return refs.map((ref) => {
+    const { model } = splitTrailingAuthProfile(ref.trim());
+    const key = normalizeOptionalLowercaseString(model);
+    return (key && aliases.get(key)) ?? ref;
+  });
+}
+
 /**
  * Refs whose runtime one migration pin decides. Migration pins a CLI ref's runtime on the
  * canonical ref in its scope's model map. That pin reaches every selection the scope runs,
@@ -318,24 +342,37 @@ function* routeGroups(
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
   const agents = cfg.agents;
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
+  const defaultAliases = collectModelAliases(defaults?.models);
   const selections = (agent: Record<string, unknown> | undefined) => [
     ...SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent)),
     modelFieldRefs(agent?.utilityModel),
   ];
   const inherited = selections(defaults);
-  const external = externalTurnModelRefs(cfg);
+  const external = resolveAliasedModelRefs(externalTurnModelRefs(cfg), defaultAliases);
   const externalLegacy = external.filter((ref) => migrate(ref));
-  const inheritedLegacy = [...inherited.flat(), ...external].filter((ref) => migrate(ref));
+  const inheritedLegacy = [
+    ...inherited.flatMap((refs) => resolveAliasedModelRefs(refs, defaultAliases)),
+    ...external,
+  ].filter((ref) => migrate(ref));
   if (external.length) {
     yield { path: "channels/hooks", groups: [external] };
   }
   for (const [path, agent, agentId] of agentScopes(agents)) {
     const isDefaults = agent === defaults;
-    const effective = selections(agent).flatMap((refs, index) =>
-      refs.length || isDefaults ? refs : inherited[index]!,
+    const scopeAliases = isDefaults
+      ? defaultAliases
+      : collectModelAliases(defaults?.models, agent.models);
+    const effective = resolveAliasedModelRefs(
+      selections(agent).flatMap((refs, index) =>
+        refs.length || isDefaults ? refs : inherited[index]!,
+      ),
+      scopeAliases,
     );
     const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
-    const allow = stringRefs(Array.isArray(rawAllow) ? rawAllow : []);
+    const allow = resolveAliasedModelRefs(
+      stringRefs(Array.isArray(rawAllow) ? rawAllow : []),
+      scopeAliases,
+    );
     const direct = new Set([...effective, ...allow].map(canonicalModelRef));
     yield {
       path,
