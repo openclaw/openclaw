@@ -503,6 +503,15 @@ when initialization must finish before the child runs.
       observer. Human-facing channels should continue to
       deliver useful host notices.
 
+      A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
+      subagent yields by declaring `ownsCompletion(channel)` and `onYielded(runId)`.
+      The yield notification is not a terminal reply: keep the task open and ignore
+      its waiting acknowledgment. The host retains callback custody, runs successor
+      turns without a separate outbound send, and delivers the eventual terminal
+      batch to the same callback. `onPreparedAgentRunStart` also identifies resumed
+      executions. Forward the source service's abort signal so shutdown releases
+      any outstanding result custody.
+
       `replyOptions.onFollowupQueueDisposition` reports terminal queue-cap rejection
       (`queue-cap` or `queue-cap-new`) and eviction (`queue-cap-old`) for the original
       source. These messages will not run, so channels should finalize their status

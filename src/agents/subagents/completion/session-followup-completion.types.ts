@@ -24,7 +24,18 @@ export type FollowupRequest = {
   targetAgentId: string;
   custody: FollowupCustody;
   requesterAuthority?: FollowupRequesterAuthority | undefined;
-  completion?: FollowupCompletionOwner;
+  completion?: FollowupCompletionOwner<FollowupRequest>;
+};
+export type FollowupCompletionRequest = Pick<
+  FollowupRequest,
+  "runId" | "targetSessionKey" | "targetAgentId"
+> & {
+  custody: Omit<FollowupCustody, "run" | "runWithRequester"> &
+    Partial<Pick<FollowupCustody, "run" | "runWithRequester">>;
+  sourceReply?: {
+    onStarted: (runId: string) => void;
+    onYielded: (runId: string) => Promise<void>;
+  };
 };
 export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
 export type FollowupSuccessor = {
@@ -36,8 +47,11 @@ export type FollowupSuccessor = {
 
 export type FollowupSettlement = { kind: "yielded" } | { kind: "terminal"; reply: FollowupReply };
 /** Logical result custody outlives each physical execution and its projections. */
-export interface FollowupCompletionOwner {
-  readonly request: FollowupRequest;
+export interface FollowupCompletionOwner<
+  Request extends FollowupCompletionRequest = FollowupCompletionRequest,
+> {
+  readonly request: Request;
+  readonly runId: string;
   readonly signal: AbortSignal;
   readonly accepted: boolean;
   assertCurrent(): void;

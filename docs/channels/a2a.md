@@ -103,6 +103,10 @@ In `steer` queue mode, a message steered into the active turn settles its own ta
 turn ends, with the replies the turn delivered after the message joined it, or
 `TASK_STATE_FAILED` if the turn fails or is stopped.
 
+When the agent yields to subagents, the original task stays working until the resumed
+turn finishes. Poll `GetTask` to receive its answer on the same task. Waiting
+acknowledgments do not complete the task, and no outbound peer URL is required.
+
 Older clients can use `message/send` as an alias for `SendMessage`.
 
 ## Poll a task

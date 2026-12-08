@@ -215,6 +215,11 @@ describe("inbound dispatch", () => {
 
   it.each([false, true])("owns queued callback lifetime (observer=%s)", async (observerOnly) => {
     const { owner, delivered, dispatch } = createOwnedInboundFixture(observerOnly);
+    const yielded = vi.fn();
+    Object.assign(delivered, {
+      ownsCompletion: (channel: string | undefined) => channel === "owned-channel",
+      onYielded: yielded,
+    });
     let settle: (() => void | Promise<void>) | undefined;
     dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
       const options: InternalGetReplyOptions | undefined = turn.replyOptions;
@@ -240,12 +245,21 @@ describe("inbound dispatch", () => {
       const callback = observerOnly
         ? () => queued.replyOptions?.onModelSelected?.(model)
         : () => queued.replyOptions?.onQueuedFollowupReplyBatch?.(batch);
+      const reply = queued.replyOptions?.onQueuedFollowupReplyBatch;
+      if (!observerOnly) {
+        expect(reply?.ownsCompletion?.("owned-channel")).toBe(true);
+        await reply?.onYielded?.("queued-run");
+        expect(yielded).toHaveBeenCalledExactlyOnceWith("queued-run");
+      }
       await callback();
       expect(owner.hasRetainedConsumers).toBe(true);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(observerOnly ? model : batch);
       await settle?.();
       expect(owner.hasRetainedConsumers).toBe(false);
       expect(callback).toThrow("consumer is closed");
+      if (!observerOnly) {
+        expect(() => reply?.onYielded?.("queued-run")).toThrow("consumer is closed");
+      }
       settle = undefined;
     } finally {
       await settle?.();

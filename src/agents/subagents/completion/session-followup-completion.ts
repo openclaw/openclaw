@@ -20,6 +20,7 @@ import type {
   FollowupCompletionOwner,
   FollowupReply,
   FollowupRequest,
+  FollowupCompletionRequest,
   FollowupSuccessor,
 } from "./session-followup-completion.types.js";
 
@@ -66,10 +67,14 @@ export function promoteFollowupYield(params: {
 }
 export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () => T): T {
   successor.assertCurrent();
-  return successor.owner.request.custody.run(() => state.successors.run(successor, run));
+  const invoke = () => state.successors.run(successor, run);
+  const custody = successor.owner.request.custody;
+  return custody.run ? custody.run(invoke) : invoke();
 }
 
-export class SessionFollowupCompletion implements FollowupCompletionOwner {
+export class SessionFollowupCompletion<
+  Request extends FollowupCompletionRequest = FollowupCompletionRequest,
+> implements FollowupCompletionOwner<Request> {
   private readonly lifetime = new AbortController();
   readonly signal = this.lifetime.signal;
   private readonly lifecycleGeneration = getAgentRunLifecycleGeneration();
@@ -87,13 +92,24 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   private consumed = false;
   private readonly revoked: () => void;
 
-  private constructor(readonly request: FollowupRequest) {
+  private constructor(readonly request: Request) {
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
     this.revoked = () => this.close(new Error("Followup completion authority was revoked."));
     void this.result.promise.catch(() => {});
   }
 
-  static bind(request: FollowupRequest, assertAdmissionCurrent?: () => void) {
+  static bind(
+    request: FollowupRequest,
+    assertAdmissionCurrent?: () => void,
+  ): SessionFollowupCompletion<FollowupRequest>;
+  static bind(
+    request: FollowupCompletionRequest,
+    assertAdmissionCurrent?: () => void,
+  ): SessionFollowupCompletion;
+  static bind<Source extends FollowupCompletionRequest>(
+    request: Source,
+    assertAdmissionCurrent?: () => void,
+  ) {
     request.custody.assertCurrent();
     assertAdmissionCurrent?.();
     const owner = new SessionFollowupCompletion(request);
@@ -122,6 +138,9 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   }
   get accepted() {
     return this.acceptedExecution;
+  }
+  get runId() {
+    return this.execution.runId;
   }
   markAccepted(runId: string) {
     this.assertCurrent();
@@ -241,6 +260,7 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     }
     if (reply.status === "ok" && reply.yielded && this.cohort) {
       this.execution.yielded = true;
+      await this.request.sourceReply?.onYielded(runId);
       return { kind: "yielded" };
     }
     const result: FollowupReply =

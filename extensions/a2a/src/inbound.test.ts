@@ -81,6 +81,26 @@ beforeEach(() => {
 });
 
 describe("A2A channel inbound dispatch", () => {
+  it("keeps a yielded task open for its answer or a continuation failure", async () => {
+    fixture.dispatch.mockImplementation(async (turn) => {
+      await turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("yielded-run");
+      await turn.delivery.deliver({ text: "Waiting for the child" }, { kind: "final" });
+      return dispatched(turn);
+    });
+    await fixture.run();
+    expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
+    const turn = fixture.dispatch.mock.calls[0]![0];
+    await turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+      kind: "queued-followup",
+      runId: "yielded-run",
+      originatingChannel: "a2a",
+      payloads: [],
+      completion: { kind: "failed", error: "Continuation ended before its successor started" },
+    });
+    expect(fixture.task.status.state).toBe("TASK_STATE_FAILED");
+    expect(fixture.task.artifacts).toEqual([]);
+  });
+
   it("rejects peer slash commands before dispatch even with a command allowlist", async () => {
     await fixture.run({
       text: "  / custom-command",
