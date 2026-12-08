@@ -7,8 +7,12 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { runSqliteSchemaReadSnapshotSync } from "./sqlite-pinned-read-snapshot.js";
+import {
+  readSqliteSnapshotSchemaVersion,
+  runSqliteSchemaReadSnapshotSync,
+} from "./sqlite-pinned-read-snapshot.js";
 import type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
+import { readSqliteUserVersion } from "./sqlite-user-version.js";
 
 export type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
 
@@ -60,15 +64,9 @@ export function captureSqliteSchemaFacts(
   validateUserVersion?: (userVersion: number) => void,
 ): SqliteSchemaFacts {
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
-  const captured = runSqliteSchemaReadSnapshotSync(database, () => {
-    const cookie = executeWithCachedStatement(database, "PRAGMA schema_version", [], (s) =>
-      s.get(),
-    );
-    if (!cookie) {
-      throw new Error("SQLite schema_version query returned no row");
-    }
-    const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
-    const userVersion = Number(version?.user_version ?? 0);
+  const captured = runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
+    const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
+    const userVersion = readSqliteUserVersion(database);
     // Validate the captured header before catalog errors can mask its refusal.
     validateUserVersion?.(userVersion);
     const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
@@ -78,7 +76,7 @@ export function captureSqliteSchemaFacts(
       revision,
       userVersion,
       textEncoding,
-      schemaVersion: Number(cookie.schema_version),
+      schemaVersion,
       tables: new Set<string>(),
       views: new Set<string>(),
       tableSql: new Map<string, string | null>(),

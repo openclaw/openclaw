@@ -46,6 +46,8 @@ import {
   readSqlToken,
 } from "./sqlite-schema-sql.js";
 
+export { readSqliteSchemaCookie } from "./sqlite-pinned-read-snapshot.js";
+
 export type { SqliteSchemaCompatibility, SqliteSchemaIssue } from "./sqlite-schema-issues.js";
 
 type SqliteSchemaContract = ReadonlyMap<string, SqliteTableContract>;
@@ -695,8 +697,4 @@ function collectSqliteIndexContract(
 
 function containsTrigger(triggers: readonly SqliteSchemaRow[], expected: SqliteSchemaRow): boolean {
   return triggers.some((trigger) => trigger.name === expected.name && trigger.sql === expected.sql);
-}
-
-export function readSqliteSchemaCookie(database: DatabaseSync) {
-  return database.prepare("PRAGMA schema_version").get()?.schema_version;
 }
