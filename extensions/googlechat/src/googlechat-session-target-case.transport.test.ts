@@ -78,6 +78,8 @@ describe("session-derived Google Chat delivery", () => {
       await withOpenClawTestState({ prefix: "googlechat-session-target-" }, async (state) => {
         const config: OpenClawConfig = {
           agents: { entries: { main: { workspace: state.workspaceDir } } },
+          // Keep unrelated web-search provider discovery out of the transport test.
+          tools: { web: { search: { enabled: false } } },
           channels: {
             googlechat: {
               accounts: {
