@@ -1482,55 +1482,47 @@ describe("canonical descendant lifecycle through real owners", () => {
             "cold first child resume",
           );
           expect(resumed.params.threadId).toBe(firstBinding.threadId);
-          const expectedApps =
-            appPolicy === "unconfigured"
-              ? undefined
-              : {
-                  _default: {
-                    enabled: false,
+          // An omitted codexPlugins block gets the same deny-all patch as enabled: false.
+          const expectedApps = {
+            _default: {
+              enabled: false,
+              destructive_enabled: false,
+              open_world_enabled: false,
+            },
+            ...(appPolicy === "enabled"
+              ? {
+                  "synthetic-app": {
+                    enabled: true,
                     destructive_enabled: false,
-                    open_world_enabled: false,
+                    open_world_enabled: true,
                   },
-                  ...(appPolicy === "enabled"
-                    ? {
-                        "synthetic-app": {
-                          enabled: true,
-                          destructive_enabled: false,
-                          open_world_enabled: true,
-                        },
-                      }
-                    : {}),
-                };
+                }
+              : {}),
+          };
           // Canonical creation has no inference turn; its first and subsequent turns are supervised.
           // Keep the same native mode at fork and cold resume, even for an opted-in endpoint.
           for (const request of [forked, resumed]) {
             const feature =
               isRecord(request.params.config) && request.params.config["features.code_mode"];
             expect(isRecord(feature) ? feature.enabled : feature).toBe(true);
-            if (expectedApps) {
-              expect(request.params.config).toHaveProperty("apps", expectedApps);
-            } else {
-              expect(request.params.config).not.toHaveProperty("apps");
-            }
+            expect(request.params.config).toHaveProperty("apps", expectedApps);
           }
           for (const binding of [canonical, firstBinding]) {
-            expect(Boolean(binding.pluginAppsFingerprint)).toBe(appPolicy !== "unconfigured");
-            expect(Boolean(binding.pluginAppsInputFingerprint)).toBe(appPolicy !== "unconfigured");
+            expect(binding.pluginAppsFingerprint).toBeTruthy();
+            expect(binding.pluginAppsInputFingerprint).toBeTruthy();
             expect(binding.pluginAppPolicyContext?.apps).toEqual(
-              appPolicy === "unconfigured"
-                ? undefined
-                : appPolicy !== "enabled"
-                  ? {}
-                  : {
-                      "synthetic-app": {
-                        source: "account",
-                        appName: "Synthetic App",
-                        allowDestructiveActions: false,
-                        allowOpenWorld: true,
-                        destructiveApprovalMode: "deny",
-                        mcpServerNames: [],
-                      },
+              appPolicy !== "enabled"
+                ? {}
+                : {
+                    "synthetic-app": {
+                      source: "account",
+                      appName: "Synthetic App",
+                      allowDestructiveActions: false,
+                      allowOpenWorld: true,
+                      destructiveApprovalMode: "deny",
+                      mcpServerNames: [],
                     },
+                  },
             );
           }
           for (const reason of ["closed", "aborted", "replaced"] as const) {
