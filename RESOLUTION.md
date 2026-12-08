@@ -740,3 +740,27 @@ node scripts/run-vitest.mjs run --config test/vitest/vitest.database-worker-watc
   --maxWorkers=1 src/state/openclaw-agent-db.checkonce.test.ts \
   -t 'j13a2 populated recipient-authority downgrade control'
 ```
+
+### Unbound suspended retention (item 3)
+
+Commit `fd0809b1e1b1f975a2beb91994207686a5197a1c` gives only
+`isDeliverySuspendedUnbound` rows a fork-owned seven-day inspection window.
+At or after expiry the sweeper's durable registry mutation deletes the still-unbound
+row without a requester-history append, delivery, or notice. A refused write leaves
+the row durable for the next sweep; an already-deleted row stays absent.
+
+The three real restart-custody rows were RED at
+`9f67a5e9647a1dae4c0c654bf6b54121f025b082`: both unresolved-binding
+variants and the later-session-key case retained their rows after expiry. The
+same three rows passed on the successor. They cover pre-expiry retention across
+restart, the exact expiry edge and after expiry, repeated sweeps, no append or
+notice at a dead or reused requester key, and a native registry write refusal
+followed by a successful retry. Canonical core typecheck passed in the
+same-host clone. A full run of the restart-custody file collected 29 rows and
+passed 27. The pending-kill row and the already-failed-delivery row failed with
+the same assertions on the exact stage A base
+`e70764f7b1683287b92e5c0baf5b24a35be1e03d` (isolated same-host clone,
+`/tmp/j13a2-base-sibling.log`), so these two reds predate item 3 and remain
+stage A debt. Upstream `d31aefeac1a121ecabce3f1304ad7efb039c7c80` does
+not contain the fork's continuation restart-custody suite; it is not a valid
+baseline for these fork-specific assertions.
