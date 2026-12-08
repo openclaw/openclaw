@@ -16,8 +16,16 @@
 3. Generate the complete contribution record and editorial manifest before
    writing grouped prose:
 
+   Run the verifier from a trusted, up-to-date `main` tooling checkout, with
+   the **release worktree as the working directory**. Set `TOOLING_ROOT` to the
+   absolute path of that checkout and record its revision. Release branches can
+   predate the bounded PR lookup and ask GitHub for associations on thousands
+   of commits instead of only the unresolved ones. Do not merge or cherry-pick
+   tooling into the candidate just to audit it. The tooling checkout supplies the script;
+   the release worktree supplies the Git history and receives any ledger writes.
+
    ```bash
-   node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+   node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
      --base <base-tag> \
      --target <target-ref> \
      --release-branch <canonical-release-branch> \
@@ -31,12 +39,15 @@
    the immutable initial notes through the shared release-changelog resolver.
    It resolves the supplied ref once and records the exact commit, entry and
    record paths in `changelogSource` in the manifest and JSON result. The default
-   remains working-tree notes; `--target` alone does not select notes. A selected
+   remains working-tree notes; `--target` alone does not select notes. For replay,
+   use the record's captured base, audited target and canonical-main SHA for
+   `--base`, `--target` and `--main-ref`. A later notes-only commit can be the
+   `--source-ref` without changing the history range or its snapshot. A selected
    docs mirror still fails the initial-format guard. `--source-ref` cannot be
    combined with `--write-ledger`, and manifest/snapshot outputs cannot alias
    source artifact paths. This produces an accounting proposal, not approval of
-   final counts, editorial content or credits; never initialize or copy notes
-   to manufacture a historical source.
+   final counts, editorial content or credits. Investigate any differences reported
+   by updated tooling rather than rewriting or manufacturing a historical source.
 
    For beta generation, use `--version YYYY.M.PATCH-beta.N` and omit `--base`
    on the first inventory run. Start an exact-version section with Highlights,
@@ -275,7 +286,7 @@
 - after the manifest-driven rewrite, regenerate and verify the complete
   contribution record before committing:
   ```bash
-  node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+  node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
     --base <base-tag> \
     --target <target-ref> \
     --main-ref origin/main \
@@ -306,7 +317,7 @@
 - after the GitHub release or prerelease is published, verify every matching
   release page against the same source section:
   ```bash
-  node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+  node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
     --base <base-tag> \
     --target <target-ref> \
     --version <YYYY.M.PATCH> \
