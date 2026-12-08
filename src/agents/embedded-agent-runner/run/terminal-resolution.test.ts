@@ -5,6 +5,8 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../../auto-reply/reply-payload.js";
+import { buildEmbeddedRunContext } from "../../../auto-reply/reply/agent-runner-utils.js";
+import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
@@ -1165,7 +1167,11 @@ describe("terminal resolution", () => {
     async (_kind, text, toolMediaUrls, truncated) => {
       const resolved = await resolveTerminal({
         assistant: textAssistant(text, { stopReason: "length" }),
-        runParams: { messageChannel: "webchat", sessionKey: "agent:main:game" },
+        runParams: buildEmbeddedRunContext({
+          run: createTestFollowupRun({ sessionKey: "agent:main:game" }).run,
+          sessionCtx: { Provider: "webchat", OriginatingChannel: "webchat", ChatType: "direct" },
+          hasRepliedRef: undefined,
+        }),
         attemptOverrides: {
           assistantTexts: [text],
           finalPresentation,

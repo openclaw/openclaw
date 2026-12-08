@@ -600,8 +600,8 @@ async function completeEmbeddedRun(
                   {
                     hostNotice: true,
                     sourceReplyTranscriptMirror:
-                      input.runParams.messageChannel === INTERNAL_MESSAGE_CHANNEL &&
-                      input.runParams.sessionKey
+                      (input.runParams.messageChannel ?? input.runParams.messageProvider) ===
+                        INTERNAL_MESSAGE_CHANNEL && input.runParams.sessionKey
                         ? {
                             sessionKey: input.runParams.sessionKey,
                             text: TRUNCATED_REPLY_NOTICE_TEXT,
