@@ -1,9 +1,11 @@
 // @vitest-environment node
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import * as toast from "../../lib/toast.ts";
@@ -148,6 +150,69 @@ describe("attachment frame admission", () => {
 
 describe("structured Goal admission", () => {
   const intent = { kind: "session-goal-start", version: 1, issuedAtMs: 1_788_000_000_000 } as const;
+
+  it.each([undefined, { id: " goal-a ", updatedAt: -1.5 }])(
+    "durably restores an attachment-backed Goal intent with precondition %j",
+    async (expectedCompletedGoal) => {
+      const captured = { ...intent, ...(expectedCompletedGoal ? { expectedCompletedGoal } : {}) };
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.send",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockResolvedValue({ status: "started" });
+      const attachment = createStagedAttachment("guarded-goal-file");
+      const source = makeChatHost({
+        chatMessage: "Keep this guarded objective",
+        chatAttachments: [attachment],
+        currentSessionId: "incarnation-a",
+        requestHandlers: { "chat.send": send },
+      });
+      await handleSendChat(source, undefined, { intent: captured });
+      expect(send).toHaveBeenCalledTimes(1);
+      const stored = expectDefined(listStoredChatOutboxes(source)[0]?.queue[0], "durable Goal row");
+      expect(stored).toMatchObject({ intent: captured, sendState: "waiting-reconnect" });
+      expect(stored?.attachmentPayload).toBeDefined();
+      reloadChatDocumentStorage([attachment]);
+      const restored = makeChatHost({ client: source.client, currentSessionId: "incarnation-a" });
+      await resumeStoredChatOutboxes(restored);
+      await retryQueuedChatMessage(restored, stored.id);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        intent: captured,
+        message: "Keep this guarded objective",
+        idempotencyKey: send.mock.calls[0]?.[0].idempotencyKey,
+        attachments: [expect.objectContaining({ fileName: "brief.pdf" })],
+      });
+      expect(listStoredChatOutboxes(restored)).toEqual([]);
+    },
+  );
+
+  it.each([
+    { unexpected: true },
+    { expectedCompletedGoal: null },
+    { expectedCompletedGoal: [] },
+    { expectedCompletedGoal: { id: "g" } },
+    { expectedCompletedGoal: { updatedAt: 1 } },
+    { expectedCompletedGoal: { id: "", updatedAt: 1 } },
+    { expectedCompletedGoal: { id: 1, updatedAt: 1 } },
+    { expectedCompletedGoal: { id: "g", updatedAt: "1" } },
+    { expectedCompletedGoal: { id: "g", updatedAt: Infinity } },
+    { expectedCompletedGoal: { id: "g", updatedAt: 1, status: "complete" } },
+  ])("rejects malformed stored Goal metadata %j without dropping its intent", (metadata) => {
+    expect(
+      normalizeStoredQueueItem({
+        id: "bad",
+        text: "Guarded objective",
+        createdAt: 1,
+        intent: { ...intent, ...metadata },
+      }),
+    ).toBeNull();
+  });
 
   it("keeps an idle Goal behind an older queued message", async () => {
     const host = makeChatHost({

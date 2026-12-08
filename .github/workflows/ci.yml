@@ -2913,6 +2913,13 @@ jobs:
           )"
             export OPENCLAW_VITEST_INCLUDE_FILE
           fi
+          # The selected video fixture and the Gateway both use the system media tools.
+          video_suite=ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts
+          if [[ -f "$video_suite" ]] && { [[ -z "${OPENCLAW_VITEST_INCLUDE_FILE:-}" ]] || grep -Fq "\"$video_suite\"" "$OPENCLAW_VITEST_INCLUDE_FILE"; } &&
+             { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           config=test/vitest/vitest.ui-e2e-prebuilt.config.ts
           # Old frozen targets retain their own serial config and complete test list.
           # A present config's readiness failure must fail this invocation.

@@ -7,6 +7,7 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildInitialChatSubmission } from "../chat/user-message-content.ts";
 import { retainCreatedComposer } from "./creation-composer-registry.ts";
@@ -56,6 +57,7 @@ export async function completeInitialSessionTurn(
     instant: InstantThreadHandoff | undefined;
     composer?: CreationComposer;
     navigation: StartedSessionNavigation;
+    talkPlayback?: GatewaySpeechPlayback;
     isCurrent: () => boolean;
     clearDraft: (releasePayloads: boolean, keepPending?: boolean) => Promise<void>;
     completeInBackground: (key: string, runId?: string) => boolean;
@@ -123,7 +125,7 @@ export async function completeInitialSessionTurn(
     instant?.admitted(key, agentId);
     await options.navigation.navigate(
       context,
-      { client, key, agentId, entry: result.entry },
+      { client, key, agentId, entry: result.entry, talkPlayback: options.talkPlayback },
       instant?.commit.bind(instant),
     );
     options.finishNavigation();

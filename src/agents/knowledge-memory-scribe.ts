@@ -139,7 +139,7 @@ export class MemoryScribeWork {
 
   formatReport = (text: string): string | undefined => {
     const status = text
-      .split("\n")
+      .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
       .map((line) =>
         line
           .replace(/[*\x60>]/g, "")
