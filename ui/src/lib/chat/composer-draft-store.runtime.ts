@@ -14,6 +14,7 @@ import {
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
+import { mergeDraftDictationReceipts } from "./draft-dictation-receipts.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
 
 export type {
@@ -37,7 +38,12 @@ type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 
 type DurableComposerDraftReadResult =
   | { status: "found"; draft: ReadDurableComposerDraft }
-  | { status: "not-found"; revision?: number; writeId?: string }
+  | {
+      status: "not-found";
+      revision?: number;
+      writeId?: string;
+      dictationRecordingIds?: readonly string[];
+    }
   | { status: "storage-failed" };
 
 type DurableComposerDraftWriteResult =
@@ -461,6 +467,9 @@ export async function readDurableComposerDraft(
       return {
         status: "not-found",
         ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
+        ...(current?.dictationRecordingIds
+          ? { dictationRecordingIds: current.dictationRecordingIds }
+          : {}),
       };
     }
     return {
@@ -478,6 +487,9 @@ export async function readDurableComposerDraft(
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
+        ...(current.dictationRecordingIds
+          ? { dictationRecordingIds: current.dictationRecordingIds }
+          : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -533,6 +545,10 @@ export async function writeDurableComposerDraft(
       return { status: "conflict" };
     }
     const now = Date.now();
+    const dictationRecordingIds = mergeDraftDictationReceipts(
+      current?.dictationRecordingIds,
+      draft.dictationRecordingIds,
+    );
     const record: StoredDurableComposerDraft = {
       key,
       ownerKey: ownerKey(scope),
@@ -550,6 +566,7 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      ...(dictationRecordingIds ? { dictationRecordingIds } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length
         ? { selectionAnnotations: draft.selectionAnnotations }

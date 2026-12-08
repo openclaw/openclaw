@@ -37,6 +37,7 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
     const admission =
       method === "talk.client.create" ||
       method === "talk.session.create" ||
+      method === "talk.dictation.recovery" ||
       method === "talk.client.toolCall"
         ? await resolveSessionMutationAuthorizationAsync({
             client: client as GatewayClient,

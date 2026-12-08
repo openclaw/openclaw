@@ -957,6 +957,11 @@ export function isTalkClientSteerParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").TalkClientSteerParamsSchema
 >;
+export function isTalkDictationRecoveryParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TalkDictationRecoveryParamsSchema
+>;
 export function isTalkSessionCreateParams(
   value: unknown,
 ): value is import("typebox").Static<

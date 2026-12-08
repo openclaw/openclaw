@@ -28,6 +28,7 @@ const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 type DictationSessionResult = {
   sessionId: string;
   transcriptionSessionId?: string;
+  recoverDraft?: true;
   audio?: {
     inputEncoding?: unknown;
     inputSampleRateHz?: unknown;
@@ -96,10 +97,13 @@ export class ComposerDictationCommits {
     return settled;
   }
 
-  markGatewayDisconnected(): void {
+  markGatewayDisconnected(): boolean {
+    let recovering = false;
     for (const session of this.sessions) {
       session.markGatewayDisconnected();
+      recovering ||= Boolean(session.recoveryRecordingId);
     }
+    return recovering;
   }
 
   retire(): void {
@@ -196,6 +200,7 @@ export class ComposerDictationSession {
   private unsubscribe: (() => void) | null = null;
   private sessionId: string | null = null;
   private transcriptionSessionId: string | null = null;
+  recoveryRecordingId?: string;
   private readonly finalTranscripts: string[] = [];
   private currentPartial = "";
   private startPromise: Promise<void> | null = null;
@@ -212,6 +217,7 @@ export class ComposerDictationSession {
   private silentSamples = 0;
   private pendingAudio?: Float32Array;
   private pendingSamples = 0;
+  private readonly connectionGeneration: number;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -221,8 +227,20 @@ export class ComposerDictationSession {
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
       fastFirstFrame?: boolean;
+      recoverDraft?: true;
     },
-  ) {}
+  ) {
+    this.connectionGeneration = client.connectionGeneration;
+  }
+
+  get recoveryInterrupted(): boolean {
+    return Boolean(
+      this.recoveryRecordingId &&
+      (this.gatewayDisconnected ||
+        !this.client.connected ||
+        this.connectionGeneration !== this.client.connectionGeneration),
+    );
+  }
 
   start(): Promise<void> {
     this.startPromise ??= this.startInternal();
@@ -249,9 +267,11 @@ export class ComposerDictationSession {
       transport: "gateway-relay",
       brain: "none",
       ...(this.options?.sessionKey ? { sessionKey: this.options.sessionKey } : {}),
+      ...(this.options?.recoverDraft ? { recoverDraft: true } : {}),
     });
     this.sessionId = result.sessionId;
     this.transcriptionSessionId = result.transcriptionSessionId ?? result.sessionId;
+    this.recoveryRecordingId = result.recoverDraft ? result.transcriptionSessionId : undefined;
     if (this.stopped) {
       return;
     }
@@ -361,6 +381,9 @@ export class ComposerDictationSession {
     // Bound admission separately; a started close uses the media provider timeout.
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
+    if (this.recoveryInterrupted) {
+      return "";
+    }
     // Composer dictation needs a visible outcome; split Talk can quietly listen again.
     // Cancellation and already-reported provider failures keep their existing outcomes.
     if (requireTranscript && !text && !this.discarded && !this.failed) {
@@ -378,6 +401,9 @@ export class ComposerDictationSession {
   async cancel(): Promise<void> {
     this.discarded = true;
     this.settleLateFinalDrain?.(true);
+    if (this.recoveryRecordingId && this.client.connected && !this.gatewayDisconnected) {
+      void this.closeRemote();
+    }
     await this.stopAndClose(false);
   }
 
@@ -427,7 +453,7 @@ export class ComposerDictationSession {
     const audioBase64 = bytesToBase64(floatToG711Ulaw(samples));
     this.appendChain = this.appendChain
       .then(async () => {
-        if (this.discarded) {
+        if (this.discarded || this.recoveryInterrupted) {
           return;
         }
         await this.client.request("talk.session.appendAudio", { sessionId, audioBase64 });
@@ -442,6 +468,10 @@ export class ComposerDictationSession {
       return;
     }
     this.failed = true;
+    if (this.recoveryInterrupted) {
+      this.markGatewayDisconnected();
+      return;
+    }
     this.settleLateFinalDrain?.(false);
     this.callbacks.onError(message, this.hasTranscript());
   }
@@ -471,7 +501,7 @@ export class ComposerDictationSession {
   }
 
   private closeRemote(): Promise<void> {
-    if (!this.sessionId) {
+    if (!this.sessionId || this.recoveryInterrupted) {
       return Promise.resolve();
     }
     if (!this.closeRequest || (this.discarded && !this.closeRequest.discard)) {

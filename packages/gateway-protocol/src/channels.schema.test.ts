@@ -1,7 +1,15 @@
 // Gateway Protocol tests cover channels.schema behavior.
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
-import { ChannelsStatusResultSchema, WebLoginWaitParamsSchema } from "./schema/channels.js";
+import {
+  ChannelsStatusResultSchema,
+  TalkDictationRecoveryResultSchema,
+  WebLoginWaitParamsSchema,
+} from "./schema/channels.js";
+import {
+  validateTalkDictationRecoveryParams,
+  validateTalkSessionCreateParams,
+} from "./validator-registry.js";
 
 /**
  * Channel schema regressions for browser login and status diagnostics.
@@ -49,4 +57,37 @@ it("keeps channel sampling intervals integral while accepting fractional metrics
       `intervalMs=${intervalMs}`,
     ).toBe(intervalMs === 0 || intervalMs === 1);
   }
+});
+
+it("validates dictation recovery opt-in and acknowledgement bounds", () => {
+  const sessionKey = "agent:main:dictation";
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: true }),
+  ).toBe(true);
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: false }),
+  ).toBe(false);
+  expect(validateTalkDictationRecoveryParams({ sessionKey })).toBe(true);
+  expect(validateTalkDictationRecoveryParams({ sessionKey, acknowledge: ["recording-1"] })).toBe(
+    true,
+  );
+  for (const acknowledge of [[""], [" "], ["x".repeat(129)], Array(65).fill("recording-1")]) {
+    expect(validateTalkDictationRecoveryParams({ sessionKey, acknowledge })).toBe(false);
+  }
+  expect(validateTalkDictationRecoveryParams({ sessionKey, recoveryScope: "foreign-owner" })).toBe(
+    false,
+  );
+  const recovery = Compile(TalkDictationRecoveryResultSchema);
+  expect(
+    recovery.Check({
+      recordings: [
+        { recordingId: "one", status: "pending" },
+        { recordingId: "two", status: "ready", text: "final" },
+      ],
+    }),
+  ).toBe(true);
+  expect(
+    recovery.Check({ recordings: [{ recordingId: "one", status: "pending", text: "partial" }] }),
+  ).toBe(false);
+  expect(recovery.Check({ recordings: [{ recordingId: "two", status: "ready" }] })).toBe(false);
 });

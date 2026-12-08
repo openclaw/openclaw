@@ -3,6 +3,10 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import {
+  ComposerDictationRecovery,
+  type ComposerDictationRecoveryTarget,
+} from "./composer-dictation-recovery.ts";
 import type {
   ComposerDictationCommits,
   ComposerDictationSession,
@@ -13,7 +17,7 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
 type ComposerDictationFailure = {
-  kind: "interrupted" | "start" | "busy";
+  kind: "interrupted" | "recovering" | "start" | "busy";
   preservesText: boolean;
 };
 
@@ -26,7 +30,10 @@ type ComposerDictationOwnerOptions = {
   enabled: boolean;
   readDictationReady?: () => boolean | Promise<boolean | undefined>;
   realtimeTalkActive: boolean;
-  onCommit: (text: string, late?: true, preservePreview?: true) => void;
+  recovery?: ComposerDictationRecoveryTarget;
+  canRestore?: () => boolean;
+  onRecovered?: () => void;
+  onCommit: (text: string, late?: true, preservePreview?: true, recordingId?: string) => void;
   onError: (message: string, failure: ComposerDictationFailure) => void;
   onOpenDictationSettings?: () => void;
 };
@@ -40,6 +47,7 @@ export class ComposerDictationOwner extends EventTarget {
   private session: ComposerDictationSession | null = null;
   // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
+  private recovery?: ComposerDictationRecovery;
   private disposed = false;
 
   constructor(private options: ComposerDictationOwnerOptions) {
@@ -86,10 +94,36 @@ export class ComposerDictationOwner extends EventTarget {
     return this.session?.transcriptSnapshot() ?? "";
   }
 
+  get recoveredInsertOffered(): boolean {
+    return this.recovery?.insertOffered === true;
+  }
+
+  get canInsertRecovered(): boolean {
+    return this.recovery?.canInsert === true;
+  }
+
+  insertRecovered(): void {
+    this.recovery?.insert();
+  }
+
   // Returns the stop promise so the confirming control can remain tied to the
   // session that actually inserted text into the draft.
   finishActive(): Promise<boolean> {
     return this.stop({ commit: true });
+  }
+
+  async finishForSend(): Promise<boolean> {
+    const { client, draftKey } = this.options;
+    const generation = client?.connectionGeneration;
+    await this.finishActive();
+    return (
+      !this.disposed &&
+      this.options.connected &&
+      this.options.draftKey === draftKey &&
+      this.options.client === client &&
+      client?.connected !== false &&
+      client?.connectionGeneration === generation
+    );
   }
 
   startDirect(): boolean {
@@ -109,21 +143,35 @@ export class ComposerDictationOwner extends EventTarget {
       this.options.sessionKey !== options.sessionKey ||
       this.options.draftKey !== options.draftKey
     ) {
+      if (this.options.client?.connected === false) {
+        this.session?.markGatewayDisconnected();
+        this.commits?.markGatewayDisconnected();
+      }
       this.cancel();
     }
+    const disconnected = this.options.connected && !options.connected;
     this.options = options;
+    this.syncRecovery();
     if (!options.connected) {
-      this.commits?.markGatewayDisconnected();
+      const recovering =
+        this.commits?.markGatewayDisconnected() || Boolean(this.session?.recoveryRecordingId);
+      if (disconnected && recovering) {
+        options.onError(t("chat.composer.dictationDisconnected"), {
+          kind: "recovering",
+          preservesText: false,
+        });
+      }
     }
     if (this.phase === "stopping") {
       return;
     }
     if (this.phase !== "idle" && !this.canStart()) {
       const keepFinal = this.active && !options.connected;
+      const recovering = Boolean(this.session?.recoveryRecordingId);
       const preservesText = keepFinal ? (this.session?.markGatewayDisconnected() ?? false) : false;
       void this.stop({ commit: keepFinal });
       // Empty drains report through the session; retained text still needs this notice.
-      if (keepFinal && preservesText) {
+      if (keepFinal && preservesText && !recovering) {
         options.onError(t("chat.composer.dictationDisconnected"), {
           kind: "interrupted",
           preservesText,
@@ -134,7 +182,46 @@ export class ComposerDictationOwner extends EventTarget {
 
   dispose(): void {
     this.disposed = true;
+    this.recovery?.dispose();
     this.cancel();
+  }
+
+  private syncRecovery(): void {
+    const { client, connected, recovery, sessionKey } = this.options;
+    const existing = this.recovery;
+    if (
+      !connected ||
+      !client?.connected ||
+      !recovery ||
+      !sessionKey ||
+      existing?.client !== client ||
+      existing.sessionKey !== sessionKey ||
+      existing.sessionId !== recovery.sessionId ||
+      existing.generation !== client.connectionGeneration
+    ) {
+      existing?.dispose();
+      this.recovery =
+        !this.disposed && connected && client?.connected && recovery && sessionKey
+          ? new ComposerDictationRecovery(
+              client,
+              sessionKey,
+              recovery.sessionId,
+              recovery,
+              () =>
+                this.options.realtimeTalkActive !== true &&
+                !this.locksComposer &&
+                !this.transcribing &&
+                this.options.canRestore?.() !== false,
+              (restored) => {
+                if (restored) {
+                  this.options.onRecovered?.();
+                }
+                this.dispatchEvent(new Event("change"));
+              },
+            )
+          : undefined;
+    }
+    this.recovery?.resume();
   }
 
   cancel(): void {
@@ -236,7 +323,11 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
         },
-        { sessionKey, fastFirstFrame: true },
+        {
+          sessionKey,
+          fastFirstFrame: true,
+          ...(this.options.recovery ? { recoverDraft: true } : {}),
+        },
       );
       this.session = session;
       await session.start();
@@ -280,11 +371,19 @@ export class ComposerDictationOwner extends EventTarget {
         !wasActive ||
         this.disposed ||
         !this.options.enabled ||
-        this.options.realtimeTalkActive
+        this.options.realtimeTalkActive ||
+        session.recoveryInterrupted
       ) {
         return false;
       }
-      if (this.active) {
+      if (session.recoveryRecordingId) {
+        this.options.onCommit(
+          lateTranscript,
+          true,
+          this.active ? true : undefined,
+          session.recoveryRecordingId,
+        );
+      } else if (this.active) {
         this.options.onCommit(lateTranscript, true, true);
       } else {
         this.options.onCommit(lateTranscript, true);

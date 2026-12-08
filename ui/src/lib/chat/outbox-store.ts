@@ -72,6 +72,7 @@ export function clearStoredComposerDraftInput(session: {
   draft?: unknown;
   draftMentions?: unknown;
   draftAttachmentVersion?: unknown;
+  dictationRecordingIds?: unknown;
   goalMode?: unknown;
   replyTarget?: unknown;
 }): boolean {
@@ -79,6 +80,7 @@ export function clearStoredComposerDraftInput(session: {
     !session.draft &&
     !session.draftMentions &&
     session.draftAttachmentVersion === undefined &&
+    session.dictationRecordingIds === undefined &&
     !session.goalMode &&
     !session.replyTarget
   ) {
@@ -87,6 +89,7 @@ export function clearStoredComposerDraftInput(session: {
   delete session.draft;
   delete session.draftMentions;
   delete session.draftAttachmentVersion;
+  delete session.dictationRecordingIds;
   delete session.goalMode;
   delete session.replyTarget;
   return true;

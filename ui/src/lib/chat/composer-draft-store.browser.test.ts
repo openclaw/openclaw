@@ -10,6 +10,41 @@ import * as scopes from "./outbox-store-scope.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
 
+it("persists a recording receipt with the draft and preserves it when the draft is cleared", async () => {
+  const scope = {
+    gatewayOwner: namespace,
+    recoveryScope: "dictation-owner",
+    scopeKey: "chat:v3:agent:main:dictation",
+  };
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      scope,
+      {
+        revision: 1,
+        text: "Recovered words",
+        attachments: [],
+        dictationRecordingIds: ["recording"],
+      },
+      { expectedRevision: 0, writeId: "dictation" },
+    ),
+  ).resolves.toMatchObject({ status: "persisted" });
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { text: "Recovered words", dictationRecordingIds: ["recording"] },
+  });
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      scope,
+      { revision: 2, text: "", attachments: [] },
+      { expectedRevision: 1, writeId: "clear" },
+    ),
+  ).resolves.toMatchObject({ status: "persisted" });
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "not-found",
+    dictationRecordingIds: ["recording"],
+  });
+});
+
 it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {
   type State = NonNullable<
     ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>

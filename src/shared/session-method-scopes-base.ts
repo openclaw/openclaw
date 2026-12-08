@@ -119,8 +119,17 @@ export function resolveSessionMethodScope(
         typeof params.sessionKey === "string" &&
         params.sessionKey.trim().length > 0 &&
         Object.keys(params).every((key) =>
-          ["sessionKey", "mode", "transport", "brain"].includes(key),
+          ["sessionKey", "mode", "transport", "brain", "recoverDraft"].includes(key),
         ))
+      ? "operator.sessions.write"
+      : undefined;
+  }
+  if (method === "talk.dictation.recovery") {
+    return params === undefined ||
+      (isRecord(params) &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey" || key === "acknowledge"))
       ? "operator.sessions.write"
       : undefined;
   }

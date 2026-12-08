@@ -26,6 +26,7 @@ export {
   isTalkClientTranscriptParams,
   isTalkClientSayParams,
   isTalkClientSteerParams,
+  isTalkDictationRecoveryParams,
   isTalkSessionCreateParams,
   isTalkSessionAppendAudioParams,
   isTalkSessionAcknowledgeMarkParams,

@@ -432,6 +432,18 @@ describe("session-only dictation admission", () => {
     ],
     ["talk.session.appendAudio", { sessionId: "recording", audioBase64: "AAA=" }],
     ["talk.session.close", { sessionId: "recording" }],
+    [
+      "talk.session.create",
+      {
+        sessionKey,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        recoverDraft: true,
+      },
+    ],
+    ["talk.dictation.recovery", { sessionKey }],
+    ["talk.dictation.recovery", { sessionKey, acknowledge: ["recording"] }],
   ])("admits %s through the session scope", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(true);
   });
@@ -443,6 +455,9 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.dictation.recovery", {}],
+    ["talk.dictation.recovery", { sessionKey: " " }],
+    ["talk.dictation.recovery", { sessionKey, recoveryScope: "other" }],
     ["talk.config", {}],
   ])("does not grant broad access via %s", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(false);

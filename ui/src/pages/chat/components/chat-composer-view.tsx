@@ -5,7 +5,10 @@ import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
-import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
+import {
+  composerInputHasFocus,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
@@ -292,7 +295,25 @@ export function renderChatComposerView(
             keyHints={!props.mobileComposer}
           />
           <div class="agent-chat__composer-notices">
-            {props.notices} {composerStatus()} {composerAlerts()} {fallbackStatus()}
+            {props.notices} {composerStatus()}
+            <Show when={showComposerInput() && context().dictation?.recoveredInsertOffered}>
+              <div class="agent-chat__composer-status">
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onMouseDown={(event) => {
+                    if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onClick={() => context().dictation?.insertRecovered()}
+                >
+                  {t("chat.composer.dictationInsertRecovered")}
+                </button>
+              </div>
+            </Show>
+            {composerAlerts()} {fallbackStatus()}
             <Show when={context().cancellationCaveat}>
               {(caveat) => (
                 <div

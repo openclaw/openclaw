@@ -121,6 +121,9 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
       ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
+      ...(!payloadUnavailable && snapshot.dictationRecordingIds?.length
+        ? { dictationRecordingIds: snapshot.dictationRecordingIds }
+        : {}),
     },
     {
       expectedRevision: snapshot.expectedRevision,
@@ -165,6 +168,10 @@ export class DurableChatComposerPersistence {
       this.resetRestoreScope();
       this.onConflict();
     }
+    return (
+      !payloadUnavailable &&
+      (result.status === "persisted" || result.status === "payload-too-large")
+    );
   }
 
   async retire(scope: DurableComposerDraftScope, minimumRevision: number) {

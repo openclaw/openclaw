@@ -54,6 +54,8 @@ class MockAudioContext extends MockDictationAudioContext {
 
 function createClient(): GatewayBrowserClient {
   return {
+    connected: true,
+    connectionGeneration: 0,
     addEventListener: vi.fn((listener: GatewayListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -892,6 +894,78 @@ describe("ComposerDictationOwner", () => {
     expect(harness.controller).toMatchObject({ finalizing: false, locksComposer: false });
     expectClosed();
   });
+
+  it.each(["recording", "awaiting Send"])(
+    "recovers after disconnect while %s without committing a preview",
+    async (phase) => {
+      const saved = createDeferred<{
+        status: "handled";
+        acknowledge: string[];
+        restored: boolean;
+      }>();
+      const restore = vi.fn(() => saved.promise);
+      const ready = { recordingId: "dictation-1", status: "ready", text: "Recovered final" };
+      let reconnecting = false;
+      let reads = 0;
+      request.mockImplementation(async (method, params) => {
+        if (method === "talk.session.create") {
+          return { ...sessionResult(), recoverDraft: true };
+        }
+        if (method === "talk.dictation.recovery" && reconnecting && !params.acknowledge) {
+          return {
+            recordings: [reads++ === 0 ? { recordingId: "dictation-1", status: "pending" } : ready],
+          };
+        }
+        return { recordings: [] };
+      });
+      const onRecovered = vi.fn();
+      const { controller, options, onCommit } = controllerFixture({
+        sessionKey: "agent:main:dictation",
+        recovery: { sessionId: "session-id", save: async () => true, restore },
+        onRecovered,
+      });
+      controller.update(options);
+      await startDirect(controller);
+      expect(request).toHaveBeenCalledWith("talk.session.create", {
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        sessionKey: "agent:main:dictation",
+        recoverDraft: true,
+      });
+      captureAudio();
+      emit({ type: "partial", text: "Uncommitted preview" });
+      expect(controller.transcript).toBe("Uncommitted preview");
+      const pendingSend = phase === "awaiting Send" ? controller.finishForSend() : undefined;
+      if (pendingSend) {
+        await vi.advanceTimersByTimeAsync(0);
+        expectClosed();
+      }
+      Object.assign(options.client, { connected: false, connectionGeneration: 1 });
+      controller.update({ ...options, connected: false });
+      expect(controller.transcript).toBe("");
+      expect(controller.active).toBe(false);
+      Object.assign(options.client, { connected: true });
+      reconnecting = true;
+      controller.update(options);
+      if (pendingSend) {
+        await expect(pendingSend).resolves.toBe(false);
+      }
+      expect(onCommit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(restore).toHaveBeenCalledExactlyOnceWith([ready], expect.any(Function), false);
+      expect(request.mock.calls.filter(([, params]) => params.acknowledge)).toHaveLength(0);
+      saved.resolve({ status: "handled", acknowledge: [ready.recordingId], restored: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenLastCalledWith("talk.dictation.recovery", {
+        sessionKey: "agent:main:dictation",
+        acknowledge: [ready.recordingId],
+      });
+      expect(onRecovered).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toBe(2);
+    },
+  );
 
   it("does not start dictation while Talk owns the microphone or when disabled", () => {
     const talk = createHarness({ realtimeTalkActive: true });

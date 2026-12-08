@@ -99,6 +99,9 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   if (record.permissionMode !== undefined && !isSessionPermissionMode(record.permissionMode)) {
     record.permissionMode = undefined;
   }
+  if (!isStringArray(record.dictationRecordingIds)) {
+    record.dictationRecordingIds = undefined;
+  }
   const selection = record.modelSelection;
   if (
     selection !== undefined &&
