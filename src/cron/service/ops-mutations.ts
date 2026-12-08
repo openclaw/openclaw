@@ -316,24 +316,31 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+  const plan = await prepareCronJobMutation(
+    state,
+    source,
+    mutation,
+    mutationSnapshot,
+    (previousJob, nextJob) => {
+      if (
+        patch.failureAlert &&
+        nextJob.failureAlert &&
+        nextJob.failureAlert.accountId &&
+        clearRetargetedFailureAlertAccount(
+          nextJob.failureAlert,
+          patch.failureAlert,
+          resolveFailureAlert({ deps: state.deps }, previousJob),
+          resolveFailureAlert({ deps: state.deps }, nextJob),
+        )
+      ) {
+        mutation.patch = { ...patch, failureAlert: { ...patch.failureAlert, accountId: null } };
+      }
+    },
+  );
   const nextJob = plan.job;
   const previousJob = plan.previous.jobs.find((entry) => entry.id === id);
   if (!nextJob || !previousJob) {
     throw new Error(`unknown cron job id: ${id}`);
-  }
-  if (
-    patch.failureAlert &&
-    nextJob.failureAlert &&
-    nextJob.failureAlert.accountId &&
-    clearRetargetedFailureAlertAccount(
-      nextJob.failureAlert,
-      patch.failureAlert,
-      resolveFailureAlert({ deps: state.deps }, previousJob),
-      resolveFailureAlert({ deps: state.deps }, nextJob),
-    )
-  ) {
-    mutation.patch = { ...patch, failureAlert: { ...patch.failureAlert, accountId: null } };
   }
   const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);

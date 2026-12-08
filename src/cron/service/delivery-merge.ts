@@ -1,3 +1,4 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
@@ -229,5 +230,5 @@ export function mergeCronFailureAlert(
     next.accountId = normalizeOptionalString(patch.accountId);
   }
 
-  return next;
+  return omitUndefinedFields(next);
 }
