@@ -13,6 +13,18 @@ describe("tunnel child relay state", () => {
     expect(nextRelayState(denied, [{ url: URL, connected: false }])).toEqual(denied);
   });
 
+  it("clears the previous home's denial when another relay is connecting", () => {
+    const denied = nextRelayState(initial, [
+      { url: URL, connected: false, authDeniedReason: "not authorized" },
+    ]);
+    const url = "https://relay2.example.test/";
+    expect(nextRelayState(denied, [{ url, connected: false }])).toEqual({
+      online: false,
+      denied: null,
+      url,
+    });
+  });
+
   it("clears the denial once the relay admits the endpoint", () => {
     const denied = { online: false, denied: "not authorized" };
     expect(nextRelayState(denied, [{ url: URL, connected: true }])).toEqual({

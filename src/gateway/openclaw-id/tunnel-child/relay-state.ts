@@ -1,7 +1,3 @@
-// Relay attachment as the tunnel child reports it. iroh clears the last error
-// while it retries, so a relay-side denial is kept until the relay admits the
-// endpoint (or denies it for another reason); otherwise the status would
-// flicker between "denied" and "connecting" on every retry.
 import type { IrohHomeRelayStatus } from "./addon.js";
 
 /** What the child reports about its relay. */
@@ -12,5 +8,6 @@ export function nextRelayState(previous: RelayState, relays: IrohHomeRelayStatus
   const online = relays.some((relay) => relay.connected);
   const reason = relays.find((relay) => relay.authDeniedReason)?.authDeniedReason ?? null;
   const url = relays.find((relay) => relay.connected)?.url ?? relays[0]?.url ?? previous.url;
-  return { online, denied: online ? null : (reason ?? previous.denied), url };
+  const denied = reason ?? (url === previous.url ? previous.denied : null);
+  return { online, denied: online ? null : denied, url };
 }
