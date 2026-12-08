@@ -81,7 +81,7 @@ function resolveMediaParamEntry(
 ): { target: Record<string, unknown>; key: string; value: string } | undefined {
   let target = args;
   let fieldKey = key;
-  if (!resolveSnakeCaseParamKey(target, key)) {
+  if (key.includes(".")) {
     const parts = key.split(".");
     fieldKey = parts.pop() ?? key;
     for (const part of parts) {
