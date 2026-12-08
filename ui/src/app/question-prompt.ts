@@ -21,6 +21,7 @@ import {
 } from "./question-prompt-client.ts";
 import { parseQuestion } from "./question-prompt-parse.ts";
 import { clearSecretQuestionDrafts } from "./question-prompt-secret-store.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export type QuestionDraft = {
   selected: Set<string>;
@@ -520,7 +521,9 @@ async function resolveQuestionPrompt(
   prompt.revision = ++state.revision;
   state.onChange();
   try {
-    const { sendQuestionResolution } = await import("./question-prompt-submission.ts");
+    const { sendQuestionResolution } = await retryControlUiImport(
+      () => import("./question-prompt-submission.ts"),
+    );
     await sendQuestionResolution(state, client, clientGeneration, id, prompt, resolution);
   } catch (error) {
     if (state.client !== client || state.clientGeneration !== clientGeneration) {

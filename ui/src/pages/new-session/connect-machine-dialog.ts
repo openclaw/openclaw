@@ -1,5 +1,6 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { DevicePairJoinSetup } from "../../lib/device-pair-setup.ts";
@@ -116,7 +117,9 @@ export class ConnectMachineSetupState {
 
   private async load(requestId: number, client: GatewayBrowserClient): Promise<void> {
     try {
-      const { requestDevicePairJoinSetup } = await import("../../lib/device-pair-setup.ts");
+      const { requestDevicePairJoinSetup } = await retryControlUiImport(
+        () => import("../../lib/device-pair-setup.ts"),
+      );
       if (!this.stillCurrent(requestId, client)) {
         return;
       }
