@@ -21,7 +21,10 @@ class InstallerBackupTests(unittest.TestCase):
             neighbor.write_bytes(b"other widget\n")
             old_manifest = b'{"id":"openclaw.desktop","version":"old"}\n'
             (plugin / "manifest.json").write_bytes(old_manifest)
-            (plugin / "custom.qml").write_bytes(b"local customization\n")
+            custom = plugin / "local" / "custom.qml"
+            custom.parent.mkdir()
+            custom_bytes = b"local customization\n"
+            custom.write_bytes(custom_bytes)
             layout = config / "shell.json"
             old_layout = b'{"bar":["other.widget"]}\n'
             layout.write_bytes(old_layout)
@@ -61,19 +64,25 @@ class InstallerBackupTests(unittest.TestCase):
             install()
             backups = config / "backups"
             first, = backups.iterdir()
-            self.assertEqual({p.name for p in first.iterdir()}, {"plugin", "shell.json"})
-            saved_plugin = first / "plugin"
-            self.assertEqual({p.name for p in saved_plugin.iterdir()}, {"manifest.json", "custom.qml"})
-            self.assertEqual((saved_plugin / "custom.qml").read_bytes(), b"local customization\n")
-            self.assertEqual((saved_plugin / "manifest.json").read_bytes(), old_manifest)
-            self.assertEqual((first / "shell.json").read_bytes(), old_layout)
             self.assertEqual(
                 (plugin / "manifest.json").read_bytes(), (PLUGIN / "manifest.json").read_bytes(),
             )
             self.assertEqual(layout.read_bytes(), old_layout + b"\n")
 
             install()
-            second, = set(backups.iterdir()) - {first}
+            retained = set(backups.iterdir())
+            self.assertIn(first, retained)
+            second, = retained - {first}
+            self.assertEqual({p.name for p in first.iterdir()}, {"plugin", "shell.json"})
+            self.assertEqual((first / "shell.json").read_bytes(), old_layout)
+            saved_plugin = first / "plugin"
+            saved_files = {
+                entry.relative_to(saved_plugin).as_posix(): entry.read_bytes()
+                for entry in saved_plugin.rglob("*") if entry.is_file()
+            }
+            self.assertEqual(
+                saved_files, {"manifest.json": old_manifest, "local/custom.qml": custom_bytes},
+            )
             self.assertEqual({p.name for p in second.iterdir()}, {"shell.json"})
             self.assertEqual((second / "shell.json").read_bytes(), old_layout + b"\n")
             self.assertEqual(layout.read_bytes(), old_layout + b"\n\n")
