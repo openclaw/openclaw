@@ -17,6 +17,7 @@ Own local tooling, script wrappers, generated-artifact helper rules.
 
 ## Wrapper Rules
 
+- Follow the [source-comment rule](../AGENTS.md#runtime-and-code-safeguards) in wrapper code. Preserve executable shebangs and directives consumed by tools such as ShellCheck.
 - macOS-only Bash scripts: `#!/bin/bash`, Bash 3.2-compatible syntax. Invoke directly or with `/bin/bash`, including fixtures. Add new entrypoints to `nativeScripts` in `test/scripts/build-and-run-mac.test.ts`.
 - Portable Bash entrypoints using heredocs/here-strings (including sourced helpers): copy the Darwin Bash 5.3+ re-exec guard from `test/scripts/build-and-run-mac.test.ts` before those operations (prevents heredoc pipe deadlocks) and add the file to `portableScripts`. stdin/sourced installers: request `/bin/bash` when replay impossible.
 - Tests: run through `scripts/run-vitest.mjs` or root `pnpm test ...`; bare `vitest ...` starts local watch mode unless `run` or `--run` explicit.

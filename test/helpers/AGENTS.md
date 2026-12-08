@@ -1,5 +1,7 @@
 # Shared Test Helper Boundary
 
+Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) in test helpers. Keep source text that a helper writes as fixture data intact.
+
 ## Bundled Plugin Imports
 
 - Bundled plugin public surfaces: go through
