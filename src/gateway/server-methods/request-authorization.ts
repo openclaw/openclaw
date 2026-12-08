@@ -48,7 +48,7 @@ import { isGatewayAdmin, SessionMutationAuthorizationChangedError } from "../ses
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
-import { authorizeGatewayMethod, authorizeGatewayMethodScopes } from "./method-authorization.js";
+import { authorizeGatewayMethod } from "./method-authorization.js";
 import {
   prepareStartupReadAgents,
   prepareStartupStoreAgents,
@@ -68,6 +68,7 @@ import type {
 export async function authorizeGatewayRequestPreDispatch(params: {
   method: string;
   requestParams: unknown;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestContext;
   methodRegistry: GatewayMethodRegistryView;
@@ -118,6 +119,12 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   if (scopeAuthorization.error) {
     return { error: scopeAuthorization.error };
   }
+  // Card actions keep their admin gate above and also need ordinary chat authority.
+  const cardSessionKey =
+    params.method === "plugins.install" || params.method === "mcp.authLogin"
+      ? readSessionSharingStringParam(params.requestParams, "sessionKey")
+      : undefined;
+  const sessionMethod = cardSessionKey ? "chat.send" : params.method;
   // Check once: a run's authority is decided when its request starts and holds until it ends.
   const runtimeIdentity = params.client?.internal?.agentRuntimeIdentity;
   if (
@@ -173,7 +180,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         params.expectedProfileBinding !== undefined ||
         params.methodRegistry.requiresAuthenticatedProfile(params.method) ||
         resolveDirectIncognitoTargets(params.method, params.requestParams).length > 0 ||
-        (sessionMutationTargetFields(params.method).length > 0 &&
+        (sessionMutationTargetFields(sessionMethod).length > 0 &&
           (isNamedOperatorRoleEnforcementEnabled(
             (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)(),
           ) ||
@@ -343,9 +350,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       await ensureSessionGroupCatalog();
       const groupProjection = getSessionRowProjection(params.context);
       if (groupProjection) {
-        do {
-          await groupProjection.prepareMembership();
-        } while (groupProjection.needsMembershipPreparation());
+        await groupProjection.prepareMembership();
       }
       params.expectedProfileBinding?.assertCurrent();
     }
@@ -353,8 +358,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (params.consumeSessionTurn && (params.method !== "chat.send" || sessionPolicy)) {
       throw new Error("Session turn consumers require core chat.send admission");
     }
-    let requestParams = params.requestParams;
-    if (params.method === "chat.send" && !sessionPolicy) {
+    let requestParams = cardSessionKey
+      ? {
+          sessionKey: cardSessionKey,
+          agentId: readSessionSharingStringParam(params.requestParams, "agentId"),
+        }
+      : params.requestParams;
+    if (sessionMethod === "chat.send" && !sessionPolicy) {
       const cfg = params.context.getRuntimeConfig();
       const normalized = resolveChatSendAuthorizationParams(cfg, requestParams);
       if (!normalized.ok) {
@@ -364,7 +374,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         const routing = captureSessionMutationRouting(
           cfg,
           undefined,
-          resolveDirectSessionTargets(params.method, requestParams),
+          resolveDirectSessionTargets(sessionMethod, requestParams),
         );
         assertChatRoutingCurrent = () => routing(params.context.getRuntimeConfig());
       }
@@ -373,16 +383,18 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     }
     const projection =
       !sessionPolicy &&
-      resolveDirectSessionTargets(params.method, requestParams).length > 0 &&
-      (params.consumeSessionTurn || params.method === "chat.send" || !isGatewayAdmin(params.client))
+      resolveDirectSessionTargets(sessionMethod, requestParams).length > 0 &&
+      (params.consumeSessionTurn || sessionMethod === "chat.send" || !isGatewayAdmin(params.client))
         ? getSessionRowProjection(params.context)
         : undefined;
     const sessionAuthorizationParams = {
       client: params.client ?? null,
-      method: params.method,
+      method: sessionMethod,
       requestParams,
+      expectedTarget: params.expectedSessionMutationTarget,
       context: params.context,
       sessionScope: scopeAuthorization.sessionScope,
+      participationRequired: scopeAuthorization.participationRequired,
       databaseAdmission:
         params.methodRegistry.getScope(params.method) === "operator.read"
           ? ("read" as const)
@@ -397,22 +409,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       if (authorizationError) {
         release?.();
         return authorizationError;
-      }
-      // Profile/catalog preparation must not switch the admitted dispatch ceiling.
-      const client = params.client;
-      if (client) {
-        const currentScope = withPluginRuntimeRegistryScope(pluginRegistry, () =>
-          authorizeGatewayMethodScopes(
-            params.method,
-            client.connect.scopes ?? [],
-            params.requestParams,
-            params.methodRegistry,
-          ),
-        );
-        if (currentScope.allowed && currentScope.sessionScope !== scopeAuthorization.sessionScope) {
-          release?.();
-          return errorShape(ErrorCodes.FORBIDDEN, "Gateway requester authority changed");
-        }
       }
       try {
         params.expectedProfileBinding?.assertCurrent();
@@ -446,6 +442,10 @@ export async function authorizeGatewayRequestPreDispatch(params: {
             const result = authorizeSession();
             if (result.error) {
               return result;
+            }
+            // A participant turn never lends the owner's unrestricted host-file authority.
+            if (result.authorization?.participationCeiling) {
+              return { error: errorShape(ErrorCodes.FORBIDDEN, "outside session boundary") };
             }
             const { target, consume } = params.consumeSessionTurn!;
             const admitted = result.authorization?.admittedTarget;
@@ -484,14 +484,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       const subscriptionAccessOnly =
         params.method === "sessions.messages.subscribe" &&
         resolveDirectIncognitoTargets(params.method, params.requestParams).length === 0;
-      if (projection && subscriptionAccessOnly) {
-        // Observers need committed sharing facts, not display rows held by an active turn's
-        // worker refresh. Incognito reads keep their transient exact-row preparation.
-        params.markSessionSubscribePhase?.("accessFacts");
-        while (projection.needsMembershipPreparation()) {
-          await projection.prepareMembership();
-        }
-      }
       params.markSessionSubscribePhase?.(
         subscriptionAccessOnly ? "accessFacts" : "projectionReadiness",
       );

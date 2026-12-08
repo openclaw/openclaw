@@ -217,7 +217,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
       canWrite,
     );
@@ -588,18 +592,20 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       if (state) {
         this.unreadPatchGuard.beginActivation(state.sessionKey);
         void refreshChatMetadata(state);
-        void this.refreshTaskSuggestions({ automatic: true });
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
       if (state && !deferredHydrationActive) {
-        this.markSessionRead(selectedChatSessionRow(state));
+        const row = selectedChatSessionRow(state);
+        this.markSessionRead(row);
         if (
           state.connected &&
           this.resolveChatReadTarget() &&
-          (state.chatRunId || selectedChatSessionRow(state)?.hasActiveRun)
+          (state.chatRunId ||
+            row?.hasActiveRun ||
+            (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
         ) {
-          // Keep the retained transcript visible while reconciling the live run's
-          // authoritative start time and activity after a foreground return.
+          // A roster update can settle a hidden run without delivering its final message.
+          // Keep the retained transcript visible while catching up with that run.
           void loadChatHistory(state, { deferBranches: true });
         }
         if (

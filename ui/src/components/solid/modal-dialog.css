@@ -165,6 +165,7 @@ openclaw-modal-dialog {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: var(--overlay-modal-title-size);
   font-weight: 600;
@@ -269,7 +270,7 @@ openclaw-modal-dialog.palette {
 
 @media (max-width: 560px) {
   openclaw-modal-dialog.palette {
-    --cmd-palette-dock-height: 48px;
+    --cmd-palette-dock-height: 44px;
   }
 }
 

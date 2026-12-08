@@ -32,6 +32,8 @@ export type CoreToolDefinition = CoreToolFacts & {
   executionLocation?: "placement" | "gateway";
   includeInSectionGroup?: boolean;
   includeInOpenClawGroup?: boolean;
+  /** Extra section groups that keep saved policies' meaning after a tool moves section. */
+  alsoInGroups?: string[];
 };
 
 type CoreToolOptions = Omit<CoreToolDefinition, "id" | "sectionId">;
@@ -110,8 +112,7 @@ export const CORE_TOOL_DEFINITIONS = [
     ["conversations_turn"],
     ["sessions_send", { executionLocation: "gateway" }],
     ["sessions_spawn", { executionLocation: "gateway" }],
-    ["github_identity_status", { profiles: ["coding"] }],
-    ["github_publish", { profiles: ["coding"] }],
+    ["session_project"],
     ["agents_wait", { profiles: ["coding"] }],
     ["sessions_yield"],
     ["subagents"],
@@ -120,6 +121,11 @@ export const CORE_TOOL_DEFINITIONS = [
     ["suggest_task", { profiles: ["coding"], runGranted: true }],
     ["dismiss_task", { profiles: ["coding"], runGranted: true }],
   ]),
+  ...coreTools(
+    "github",
+    { profiles: ["coding"], includeInOpenClawGroup: true, alsoInGroups: ["sessions"] },
+    [["github_identity_status"], ["github_publish"]],
+  ),
   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     [
       "browser",
@@ -189,6 +195,8 @@ const RUNTIME_ONLY_TOOL_FACTS = new Map<string, CoreToolFacts>([
   ...["search", "find", "grep", "glob", "tool_search", "tool_describe"].map(
     (name): [string, CoreToolFacts] => [name, { replay: "both" }],
   ),
+  ["github_read", { replay: "both" }],
+  ["github_search", { replay: "both" }],
   ["structured_output", { factoryFamily: "openclaw" }],
 ]);
 
@@ -261,10 +269,12 @@ function buildCoreToolGroupMap() {
     if (tool.includeInSectionGroup === false) {
       continue;
     }
-    const groupId = `group:${tool.sectionId}`;
-    const list = sectionToolMap.get(groupId) ?? [];
-    list.push(tool.id);
-    sectionToolMap.set(groupId, list);
+    for (const sectionId of [tool.sectionId, ...(tool.alsoInGroups ?? [])]) {
+      const groupId = `group:${sectionId}`;
+      const list = sectionToolMap.get(groupId) ?? [];
+      list.push(tool.id);
+      sectionToolMap.set(groupId, list);
+    }
   }
   const openclawTools = CORE_TOOL_DEFINITIONS.filter((tool) => tool.includeInOpenClawGroup).map(
     (tool) => tool.id,

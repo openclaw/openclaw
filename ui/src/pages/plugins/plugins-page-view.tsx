@@ -7,9 +7,11 @@ import {
   latest,
   lazy,
   Loading,
+  onSettled,
   Show,
 } from "solid-js";
 import type { PluginsSkillsReadParams } from "../../../../packages/gateway-protocol/src/schema/plugin-skills.ts";
+import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
 import {
   pathForPluginCatalogEntry,
   pathForPluginSettings,
@@ -23,10 +25,14 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { WizardLogin } from "../../components/wizard-login-controller.tsx";
-import { currentConfigRead } from "../../lib/config/config-state-model.ts";
+import {
+  currentConfigRead,
+  resolveEditableSnapshotConfig,
+} from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { observeResize } from "../../lib/reactive/observers.ts";
 import { renderPluginCatalogResults as PluginCatalogResults } from "./catalog-results.tsx";
 import "./custom-elements.ts";
 import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
@@ -41,6 +47,7 @@ import { installRequestForDiscoveryDetail } from "./plugins-page-model.ts";
 import type { PluginsPageModel } from "./plugins-page.ts";
 import { PluginArtTile } from "./presentation.tsx";
 import { renderPluginSettingsInventory as PluginSettingsInventory } from "./settings-inventory.tsx";
+import { pluginToolBlockEntries } from "./settings-model.ts";
 import { PluginRetryError } from "./settings-retry-error.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { PluginSkillPreview, renderPluginSkillsSection } from "./skill-preview.tsx";
@@ -51,6 +58,11 @@ const PluginSettingsDetail = lazy(() => import("./settings-view.tsx"), {
 const PluginCatalogDetail = lazy(() => import("./catalog-detail.tsx"), {
   export: "renderPluginCatalogDetail",
 });
+
+function LoadPluginToolBlocks(props: { load: () => void }) {
+  onSettled(() => props.load());
+  return null;
+}
 
 function PluginDetailBoundary(props: { children: JSX.Element; onRetry: () => void }) {
   return (
@@ -100,6 +112,33 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   const discovery = createMemo(() => ({
     ...page().discovery.read(),
   }));
+  let catalogPanel!: HTMLDivElement;
+  let returnPosition: { top: number; selection: string } | undefined;
+  const catalogSelection = () => {
+    const state = discovery();
+    return JSON.stringify([page().gateway.epoch, state.intent, state.category, state.query]);
+  };
+  function RestoreCatalogScroll() {
+    onSettled(() => {
+      const saved = returnPosition;
+      returnPosition = undefined;
+      const viewport = catalogPanel.closest<HTMLElement>(".content");
+      if (!saved || !viewport) {
+        return undefined;
+      }
+      // The loading skeleton can scroll too, but would clamp the saved position.
+      const stop = observeResize([catalogPanel], () => {
+        if (saved.selection !== catalogSelection()) {
+          stop();
+        } else if (viewport.scrollHeight - viewport.clientHeight >= saved.top) {
+          viewport.scrollTop = saved.top;
+          stop();
+        }
+      });
+      return stop;
+    });
+    return null;
+  }
   const onOpenSkill = (
     request: PluginsSkillsReadParams,
     identity: { description?: string; publisher?: string },
@@ -258,6 +297,15 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       () => components()?.skillDetails ?? components()?.skills.map((name) => ({ name })) ?? [],
     );
     const settings = () => page().state.installedDetailTab === "configuration";
+    const manageToolBlocks = () =>
+      page().surface === "settings" &&
+      !settings() &&
+      page().context.runtimeConfig.canPatch === true &&
+      page().accessBlockedReason() === null &&
+      Boolean(page().state.detail?.inspection) &&
+      Boolean(
+        (page().state.detail?.tools ?? page().state.detail?.inspection?.declared.tools)?.length,
+      );
     const settingsLocation = () =>
       page().surface === "discovery"
         ? pluginSettingsLocation(detailProps.pluginId)
@@ -265,6 +313,9 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     const overviewLocation = () => pluginDetailLocation(page().routeData?.location, false);
     return (
       <PluginDetailBoundary onRetry={() => void page().showDetails(detailProps.pluginId)}>
+        <Show when={manageToolBlocks()}>
+          <LoadPluginToolBlocks load={() => void page().context.runtimeConfig.ensureLoaded()} />
+        </Show>
         <PluginSettingsDetail
           {...shared()}
           promptBusy={page().recommendedPrompts.pending}
@@ -303,12 +354,37 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           catalogIconUrls={page().state.catalogIconUrls}
           catalogIconLoading={page().icons.catalog.isLoading}
           resolveCredential={page().settings.resolveCredential}
-          tools={page().state.detail?.tools}
-          onOpenTool={(name) =>
-            page().skillPreview.openTool(
-              page().state.detail?.tools?.find((entry) => entry.name === name) ?? { name },
-            )
+          toolBlocks={
+            manageToolBlocks()
+              ? {
+                  entries: pluginToolBlockEntries(
+                    resolveEditableSnapshotConfig(configState().configSnapshot),
+                  ),
+                  saving: configState().configAutoSaveStatus === "saving",
+                  set: (name, blocked) => {
+                    void page().context.runtimeConfig.patchFromSnapshot((snapshot) => {
+                      const entries = pluginToolBlockEntries(snapshot);
+                      if (!entries) {
+                        return { error: t("pluginsPage.toolBlockUnavailable") };
+                      }
+                      const remaining = entries.filter(
+                        (entry) => normalizeToolPolicyName(entry) !== name,
+                      );
+                      return {
+                        options: {
+                          raw: { tools: { deny: blocked ? [...remaining, name] : remaining } },
+                          note: `tools: ${blocked ? "block" : "unblock"} ${name}`,
+                          replacePaths: blocked ? undefined : ["tools.deny"],
+                          canDispatch: manageToolBlocks,
+                        },
+                      };
+                    });
+                  },
+                }
+              : undefined
           }
+          tools={page().state.detail?.tools}
+          onOpenTool={(tool) => page().skillPreview.openTool(tool)}
           skillsSection={
             skills().length
               ? renderPluginSkillsSection(skills(), (skill) =>
@@ -378,9 +454,9 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       <SettingsWorkspace>
         {PluginRowMessageView(page().state.pageNotice ?? undefined)}
         {page().surface === "discovery" ? (
-          <div {...pluginsHubPanel("plugins")}>
+          <div ref={(element) => (catalogPanel = element)} {...pluginsHubPanel("plugins")}>
             <Show when={page().state.catalogDetail && page().loading && !hasInventory()}>
-              <div class="muted" role="status">
+              <div class={page().state.catalogDetail?.result ? "muted" : "sr-only"} role="status">
                 {t("pluginsPage.loading")}
               </div>
             </Show>
@@ -444,6 +520,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               )
             ) : (
               <SettingsPage wide carapace>
+                <RestoreCatalogScroll />
                 <PluginCatalogResults
                   registerInstallAction={page().registerInstallAction}
                   {...discovery()}
@@ -464,12 +541,15 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   onIntentChange={(intent) => void page().discovery.selectIntent(intent)}
                   onCategoryChange={(category) => void page().discovery.selectCategory(category)}
                   onQueryChange={(nextQuery) => page().discovery.updateQuery(nextQuery)}
-                  onOpenEntry={(id) =>
+                  onOpenEntry={(id) => {
+                    const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;
+                    returnPosition = top ? { top, selection: catalogSelection() } : undefined;
                     page().context.navigate("plugins", {
                       pathname: pathForPluginCatalogEntry(id, page().context.basePath),
-                    })
-                  }
+                    });
+                  }}
                   onInstall={(id) => void page().installCatalogEntry(id)}
+                  onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
                   busy={page().state.busy}
                   messages={page().state.messages}
                   onContinueInstall={(id, request) =>
@@ -509,6 +589,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       />
       <WizardLogin
         controller={props.page.mcpLogin.dialog}
+        browserSignIn
         signInIcon={
           <Show when={detailPluginId()}>
             {(pluginId) => (

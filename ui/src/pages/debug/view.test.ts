@@ -1,13 +1,10 @@
 import { getQueriesForElement } from "@solidjs/testing-library";
 import { createComponent, flush } from "solid-js";
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
-import { flattenTranslations } from "../../../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { EventLogEntry } from "../../api/event-log.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { i18n } from "../../i18n/index.ts";
-import { zh_CN } from "../../i18n/locales/zh-CN.ts";
 import type { CommandLaneDiagnostics } from "../../lib/gateway-diagnostics.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -46,13 +43,14 @@ function mountPage(
   responses: Record<string, () => unknown> = {},
   phase: ApplicationGatewaySnapshot["phase"] = "connected",
   events: readonly EventLogEntry[] = [],
+  scopes?: readonly string[],
 ) {
   let marker = "initial";
   const request = vi.fn(
     async (method: string, _params?: unknown, _options?: { signal?: AbortSignal }) =>
       responses[method] ? responses[method]() : diagnosticResponse(method, marker),
   );
-  const initial = createDebugApplicationContext(request, phase);
+  const initial = createDebugApplicationContext(request, phase, scopes);
   const source = gatewaySource(initial);
   Object.assign(source.gateway, { eventLog: events });
   const selection = createAgentSelectionCapability(
@@ -128,6 +126,17 @@ it("names the page with a level-one heading", async () => {
   expect(getQueriesForElement(h.page).getByRole("heading", { level: 1 }).textContent).toBe("Debug");
 });
 
+it("shows the read-access denial without diagnostics calls", async () => {
+  vi.useFakeTimers();
+  const h = mountPage({}, "connected", [], ["operator.sessions.read"]);
+  await tick(3_000);
+  await tick();
+  expect(h.alert()?.textContent).toContain(
+    "Couldn’t view Gateway diagnostics. Ask an admin to grant read access.",
+  );
+  expect(h.request).not.toHaveBeenCalled();
+});
+
 it("tolerates out-of-range event timestamps", async () => {
   const h = mountPage({}, "connected", [
     { ts: 8_640_000_000_000_001, event: "gateway", payload: { message: "newest" } },
@@ -138,38 +147,13 @@ it("tolerates out-of-range event timestamps", async () => {
   expect(h.page.textContent).not.toContain("Invalid Date");
 });
 
-it("keeps the security row present while snapshots load and Manual RPC remains available", async () => {
+it("keeps Manual RPC available while snapshots load", async () => {
   const status = hold<unknown>({});
   const h = mountPage({ status: () => status.promise });
-  await waitForSolid(() =>
-    expect(h.query(".debug-security-status")?.textContent).toContain("Loading"),
-  );
-  const row = h.query(".debug-security-status")?.closest(".settings-row");
-  expect(row?.textContent).toContain("openclaw security audit --deep");
   expect(h.page.querySelector('select[aria-label="Method"]')).not.toBeNull();
-  status.resolve({ securityAudit: { summary: { critical: 0, warn: 0, info: 0 } } });
+  status.resolve({});
   await h.ready();
-  expect(h.query(".debug-security-status")?.closest(".settings-row")).toBe(row);
-  expect(row?.textContent).toContain("No critical issues");
-});
-
-it("updates security audit labels with the locale and keeps the command monospace", async () => {
-  const h = mountPage({
-    status: () => ({ securityAudit: { summary: { critical: 0, warn: 1, info: 2 } } }),
-  });
-  await h.ready();
-  expect(h.query(".settings-status")?.textContent).toContain("1 warning");
-  await i18n.setLocale("zh-CN");
-  flush();
-  const chinese = flattenTranslations(zh_CN);
-  expect(h.query(".settings-status")?.className).toContain("settings-status--warn");
-  expect(normalizedText(h.query(".settings-status"))).toBe(
-    [
-      chinese.get("debug.security.warnings")?.replace("{count}", "1"),
-      chinese.get("debug.security.info")?.replace("{count}", "2"),
-    ].join(" · "),
-  );
-  expect(h.query(".settings-row__desc .mono")?.textContent).toBe("openclaw security audit --deep");
+  expect(h.page.querySelector('select[aria-label="Method"]')).not.toBeNull();
 });
 
 it.each(["global", "per-session"] as const)(

@@ -8,7 +8,7 @@ import type {
 import type { ContextEngine, ContextEnginePromptCacheInfo } from "../../../context-engine/types.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { MessagePresentation } from "../../../interactive/payload.js";
-import type { AssistantMessage, Model } from "../../../llm/types.js";
+import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
@@ -16,7 +16,6 @@ import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.j
 import type { PreparedAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { AgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
-import type { ContextPressure } from "../../context-pressure.js";
 import type { ContextWindowInfo } from "../../context-window-guard.js";
 import type { DelegationCapability } from "../../delegation-capability.js";
 import type {
@@ -45,7 +44,6 @@ import type {
   EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 
 export type StreamRunState = {
   aborted: boolean;
@@ -110,6 +108,10 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 };
 
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+  /** The detached source prefix; unlike a side question this never replays a prepared transport. */
+  memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
+    needsDispatcher: boolean;
+  };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
   replayCurrentTranscript?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
@@ -124,6 +126,9 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   compactionForbidden?: boolean;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
+  /** Looks up move destinations under the admitted requester when the harness offers session_project. */
+  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  sessionProjectMoveEligible?: boolean;
   /**
    * Run-owned start timestamp captured by the embedded-run orchestrator before
    * admission. Flows onto the queue handle so recovery can project the active
@@ -276,6 +281,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   permissionChange?: {
     readonly owner: object;
     readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
+    readonly fullAccessConsentSessionId?: string;
     readonly notice?: string;
     request: (
       mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,
@@ -297,12 +303,29 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   toolAuthProfileStore?: AuthProfileStore;
   modelRegistry: ModelRegistry;
   thinkLevel: ThinkLevel;
+  /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
+  requestedThinkLevel?: ThinkLevel;
   fastMode?: EmbeddedRunFastModeParam;
   /** True when this attempt is running the auto fast-mode policy. */
   fastModeAuto?: boolean;
   beforeAgentFinalizeRevisionAttempts?: number;
   maxBeforeAgentFinalizeRevisions?: number;
 };
+
+/** Host-private thinking decision, captured before dispatch and retained on retries. */
+export type EmbeddedRunThinking =
+  | { kind: "resolved"; level: ThinkLevel }
+  | { kind: "native"; requestedLevel?: ThinkLevel };
+
+/** Internal native-aware carrier; the shipped concrete attempt type stays unchanged. */
+export type NativeAwareEmbeddedRunAttemptParams =
+  | EmbeddedRunAttemptParams
+  | (Omit<EmbeddedRunAttemptParams, "thinkLevel" | "expectedSessionRuntimeOwnership"> & {
+      expectedSessionRuntimeOwnership: NonNullable<
+        EmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"]
+      > & { model: "native"; auth: "native" };
+      thinkLevel?: ThinkLevel;
+    });
 
 export type EmbeddedRunAttemptResult = {
   /** Captured by the current attempt's agent_end owner; never carried across retries. */
@@ -320,15 +343,10 @@ export type EmbeddedRunAttemptResult = {
   assistantTranscriptIdempotencyKey?: string;
   /** Host-private terminal identity used to close the accepted transcript turn. */
   contextEngineTerminalAnchor?: import("../../../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
-  preflightRecovery?: {
-    route: Exclude<PreemptiveCompactionRoute, "fits">;
-    /** Only "overflow" may fail the turn; "maintenance" always continues it. */
-    pressure: ContextPressure;
-    source?: "mid-turn";
-    estimatedPromptTokens?: number;
-    promptBudgetBeforeReserve?: number;
-    overflowTokens?: number;
-  } & ({ handled: true; truncatedCount?: number } | { handled?: false });
+  /** The request boundary committed a compaction and stopped the attempt to continue from it. */
+  requestBoundaryCompacted?: true;
+  /** The context engine asked for a compaction at that boundary; recovery runs it before continuing. */
+  engineCompactionRequested?: true;
   sessionIdUsed: string;
   sessionFileUsed?: string;
   diagnosticTrace?: DiagnosticTraceContext;
@@ -406,8 +424,9 @@ export type EmbeddedRunAttemptResult = {
   /** Presentation accepted for this attempt's ordinary final, never evidence of completion. */
   finalPresentation?: MessagePresentation;
   assistantTexts: string[];
-  /** A registered tool was requested as structured text without a native call. */
+  /** The final reply imitates a call without a native call; only an available tool can be retried. */
   textToolCallAttempt?: boolean;
+  textToolCallName?: string;
   /** Immutable delivery facts prepared before a remote harness releases its file reader. */
   preparedReplyMedia?: import("../../../auto-reply/reply/reply-media-paths.js").PreparedReplyMedia;
   latestMcpAppChannelView?: McpAppChannelView;
@@ -431,14 +450,14 @@ export type EmbeddedRunAttemptResult = {
   requesterContinuationSettled?: true;
   /** This attempt accepted work whose future output has a runtime-owned delivery path. */
   runtimeContinuationStarted?: boolean;
-  lastAssistant: AssistantMessage | undefined;
+  lastAssistant: AssistantHistoryMessage | undefined;
   /**
    * Omission preserves the legacy `lastAssistant` fallback; explicit `undefined`
    * means this attempt produced no assistant response.
    */
-  currentAttemptAssistant?: AssistantMessage | undefined;
+  currentAttemptAssistant?: AssistantHistoryMessage | undefined;
   /** Completed message_end snapshot owned by this model attempt. */
-  currentAttemptCompletedAssistant?: AssistantMessage | undefined;
+  currentAttemptCompletedAssistant?: AssistantHistoryMessage | undefined;
   /** A real model response completed successfully during this attempt, before any later failure. */
   hasSuccessfulModelResponse?: boolean;
   lastToolError?: ToolErrorSummary;
@@ -457,6 +476,8 @@ export type EmbeddedRunAttemptResult = {
    * dynamic-tool output. Core validates this as a subset of toolMediaUrls.
    */
   hostOwnedToolMediaUrls?: string[];
+  /** Images automatically projected from tool inspection, not generated artifacts. */
+  inspectedImageUrls?: string[];
   toolAudioAsVoice?: boolean;
   toolTrustedLocalMedia?: boolean;
   hasToolMediaBlockReply?: boolean;

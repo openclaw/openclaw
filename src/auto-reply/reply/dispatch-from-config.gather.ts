@@ -32,6 +32,7 @@ import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycl
 import { stripLegacyMediaContextFields } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
@@ -40,7 +41,9 @@ import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-ad
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
+import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import {
@@ -202,9 +205,7 @@ export async function gatherDispatchRequest(
     normalizeOptionalString(ctx.SessionKey) ?? normalizeOptionalString(ctx.CommandTargetSessionKey);
   const startTime = diagnosticsEnabled ? Date.now() : 0;
   const canTrackSession = diagnosticsEnabled && Boolean(sessionKey);
-  const assertRequestCurrent = () => params.replyOptions?.operatorAuthority?.assertCurrent();
-  const initialSessionStoreEntry = await resolveSessionStoreLookup(ctx, cfg, assertRequestCurrent);
-  assertRequestCurrent();
+  const initialSessionStoreEntry = await resolveSessionStoreLookup(ctx, cfg);
   // resolveSessionStoreLookup is command-target-aware (it prefers
   // resolveCommandTurnTargetSessionKey), whereas the lifecycle's sessionKey is
   // source-first (ctx.SessionKey). On a native command turn that targets a
@@ -217,6 +218,27 @@ export async function gatherDispatchRequest(
     initialSessionStoreEntry.sessionKey === sessionKey
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    const entry = initialSessionStoreEntry.entry;
+    const sendPolicy = resolveSendPolicy({
+      cfg,
+      entry,
+      sessionKey: initialSessionStoreEntry.sessionKey ?? sessionKey,
+      channel: sessionDeliveryChannel(entry) ?? ctx.Surface ?? ctx.Provider,
+      chatType: entry?.chatType,
+    });
+    const queuedFinal =
+      operatorRefusal.text !== undefined &&
+      sendPolicy === "allow" &&
+      dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
+    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
+    messageAuditTerminal?.note("error", { reason: "operator-refused" });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
+    };
+  }
   const inboundText = ctx.Body ?? ctx.RawBody ?? "";
   const messageLifecycle = createDiagnosticMessageLifecycle({
     enabled: diagnosticsEnabled,
@@ -380,10 +402,8 @@ export async function gatherDispatchRequest(
             CommandTargetSessionKey: undefined,
           },
           cfg,
-          assertRequestCurrent,
         )
       : initialSessionStoreEntry;
-  assertRequestCurrent();
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -413,13 +433,8 @@ export async function gatherDispatchRequest(
     }
   };
   const sessionStoreEntry = boundAcpDispatchSessionKey
-    ? await resolveSessionStoreLookup(
-        { ...ctx, SessionKey: boundAcpDispatchSessionKey },
-        cfg,
-        assertRequestCurrent,
-      )
+    ? await resolveSessionStoreLookup({ ...ctx, SessionKey: boundAcpDispatchSessionKey }, cfg)
     : initialSessionStoreEntry;
-  assertRequestCurrent();
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -504,7 +519,6 @@ export async function gatherDispatchRequest(
     );
     preparedTtsPreferences = await prepareTtsPreferences();
     params.replyOptions?.abortSignal?.throwIfAborted();
-    params.replyOptions?.operatorAuthority?.assertCurrent();
   } catch (error) {
     if (params.replyOptions?.abortSignal?.aborted && isAbortError(error)) {
       return finishReplyOperationAborted();
@@ -533,7 +547,6 @@ export async function gatherDispatchRequest(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
     params.replyOptions?.abortSignal?.throwIfAborted();
     replyOperationCoordinator.getDispatchAbortSignal()?.throwIfAborted();
-    assertRequestCurrent();
   };
   const verboseProgress = createShouldEmitVerboseProgress({
     agentId: sessionAgentId,

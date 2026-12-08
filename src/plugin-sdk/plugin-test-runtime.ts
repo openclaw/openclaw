@@ -1,7 +1,7 @@
 // Focused public test helpers for plugin runtime, registry, and setup fixtures.
 
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import type {
   IsolatedCompletionBoundaryFixture,
   IsolatedCompletionBoundaryFixtureParams,
@@ -10,6 +10,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+
+export { createAgentHarnessCompletionScope as createAgentHarnessCompletionScopeForTest } from "../agents/agent-harness-completion-scope.js";
 
 /** Builds a bundled-plugin Gateway runtime backed by the real session projection and handlers. */
 export async function createTestPluginGatewayRuntime(params: {
@@ -85,7 +87,7 @@ type AgentHarnessHostTestAttempt = Omit<
 
 type PluginHarnessTestOperatorSource = Pick<
   AdmittedRunOperatorAuthority,
-  "profileId" | "scopes" | "assertCurrent" | "modelPolicy" | "onModelPolicyChanged"
+  "profileId" | "scopes" | "modelPolicy"
 >;
 
 async function admitPluginHarnessRunForTest(params: {
@@ -98,10 +100,15 @@ async function admitPluginHarnessRunForTest(params: {
     createOperationalRunInstanceRef,
     prepareAgentRunAdmission,
   } = await import("../agents/admitted-run-context.js");
+  const { decideTurnGrant } = await import("../gateway/operator-admission.js");
   const admission = prepareAgentRunAdmission({
     cfg: params.attempt.config ?? {},
     operatorAuthority: params.operatorSource
-      ? createAdmittedRunOperatorAuthority({ ...params.operatorSource, canonicalIdentity: null })
+      ? createAdmittedRunOperatorAuthority({
+          ...params.operatorSource,
+          canonicalIdentity: null,
+          grant: decideTurnGrant(params.operatorSource.scopes),
+        })
       : undefined,
     facts: {
       runId: params.attempt.runId,
@@ -236,6 +243,10 @@ type HarnessToolAuthorityTestAttempt = HarnessToolAuthorityBoundary[1] & {
   sessionPersistence?: HarnessToolAuthorityBoundary[0]["sessionPersistence"];
 };
 
+type PreparedHarnessToolAuthorityTestAttempt<Attempt> = {
+  [Key in keyof Attempt as Key extends "replyOperation" ? never : Key]: Attempt[Key];
+} & { toolAuthorityFingerprint?: string };
+
 /** Uses the host boundary to derive tool authority and native liveness for a fixture. */
 export async function runInHarnessToolAuthorityForTest<
   T,
@@ -243,10 +254,8 @@ export async function runInHarnessToolAuthorityForTest<
 >(
   attempt: Attempt,
   pluginId: string,
-  run: (
-    attempt: Omit<Attempt, "replyOperation"> & { toolAuthorityFingerprint?: string },
-  ) => Promise<T>,
-  options?: { registeredHarness: AgentHarness },
+  run: (attempt: PreparedHarnessToolAuthorityTestAttempt<Attempt>) => Promise<T>,
+  options?: { registeredHarness: AgentHarnessImplementation },
 ): Promise<T> {
   if (attempt.toolAuthorityFingerprint) {
     throw new Error("The tool-authority boundary derives its own fingerprint");
@@ -271,7 +280,9 @@ export async function runInHarnessToolAuthorityForTest<
     attempt.hostCapabilities && harnessHostAdmissionsForTest.get(attempt.hostCapabilities);
   const admission = hostAdmission ?? (await admitPluginHarnessRunForTest({ attempt, pluginId }));
   try {
-    const { replyOperation, ...pluginAttempt } = attempt;
+    const pluginAttempt = { ...attempt, agentId };
+    const replyOperation = pluginAttempt.replyOperation;
+    delete pluginAttempt.replyOperation;
     return await withPreparedEmbeddedRunToolAuthority(
       {
         admittedRunContext: admission.admittedRunContext,
@@ -280,7 +291,7 @@ export async function runInHarnessToolAuthorityForTest<
         sessionPersistence: attempt.sessionPersistence,
         queueInputAdapter,
       },
-      { ...pluginAttempt, agentId },
+      pluginAttempt,
       undefined,
       async (prepared) => {
         attempt.toolAuthorityFingerprint = prepared.toolAuthorityFingerprint;

@@ -158,7 +158,7 @@ describe("AppSidebar agent chip", () => {
       const labels = [...dom.all(".sidebar-agent-menu .agent-select__option-label")].map(
         (element) => element.textContent?.trim(),
       );
-      expect(labels).toEqual(["Create new agent", "Show all", "Workspace Molty", "rust-claw"]);
+      expect(labels).toEqual(["New agent", "Show all", "Workspace Molty", "rust-claw"]);
     });
     await vi.waitFor(() => {
       const rustRow = menuAgent(sidebar, "rust-claw");
@@ -201,7 +201,7 @@ describe("AppSidebar agent chip", () => {
       avatarAgents("data:image/png;base64,eA=="),
     );
     const onNavigate = vi.fn();
-    Object.assign(sidebar, { connected: true, canPairDevice: true, onNavigate });
+    Object.assign(sidebar, { connected: true, onNavigate });
     await sidebar.updateComplete;
 
     expect(dom.text(".sidebar-agent-card__name")?.trim()).toBe("Molty");
@@ -211,20 +211,19 @@ describe("AppSidebar agent chip", () => {
     const menuDom = domProbe(menu!);
     expect(
       menuDom.present(
-        ".sidebar-pair-mobile",
         "openclaw-sidebar-build-chip",
         "openclaw-theme-mode-toggle",
         "[aria-checked], .session-menu__check",
         '[data-value="scope:all"]',
       ),
-    ).toEqual([false, false, false, false, true]);
+    ).toEqual([false, false, false, true]);
     expect(menuDom.all('[role="separator"]')).toHaveLength(0);
     expect(
       [...menuDom.all('[role^="menuitem"]')].map((element) => element.getAttribute("data-value")),
     ).toEqual(["command:new-agent", "scope:all", "agent:main", "agent:research"]);
 
     const commands = [...menuDom.all('[data-value^="command:"]')];
-    expect(commands.map((item) => item.textContent?.trim())).toEqual(["Create new agent"]);
+    expect(commands.map((item) => item.textContent?.trim())).toEqual(["New agent"]);
     for (const command of commands) {
       expect(command.querySelector(".sidebar-agent-menu__create-icon svg")).not.toBeNull();
     }
@@ -293,30 +292,28 @@ describe("AppSidebar agent chip", () => {
     expect(dom.query(".sidebar-agent-menu")).toBe(firstMenu);
   });
 
-  it.each([6, 12])(
-    "renders %s agents in gateway order without filter or pin controls",
-    async (count) => {
-      const { sidebar, context, dom } = await mountAgent(
-        undefined,
-        manyAgents(count),
-        undefined,
-        createSessions("agent-1", ["agent:agent-1:main"]),
-      );
-      sidebar.connected = true;
-      context.agentSelection.set("agent-1");
-      await sidebar.updateComplete;
-      await openAgentMenu(sidebar);
-      expect(dom.query(".sidebar-agent-menu__filter")).toBeNull();
-      expect(dom.query("input")).toBeNull();
-      expect(dom.query(".sidebar-agent-menu__pin")).toBeNull();
-      expect(dom.query(".sidebar-agent-menu__agent-list")).not.toBeNull();
-      expect(
-        [...dom.all('.sidebar-agent-menu [data-value^="agent:"] .agent-select__option-label')].map(
-          (item) => item.textContent?.trim(),
-        ),
-      ).toEqual(Array.from({ length: count }, (_, index) => `agent-${index + 1}`));
-    },
-  );
+  it("renders 12 agents in gateway order without filter or pin controls", async () => {
+    const count = 12;
+    const { sidebar, context, dom } = await mountAgent(
+      undefined,
+      manyAgents(count),
+      undefined,
+      createSessions("agent-1", ["agent:agent-1:main"]),
+    );
+    sidebar.connected = true;
+    context.agentSelection.set("agent-1");
+    await sidebar.updateComplete;
+    await openAgentMenu(sidebar);
+    expect(dom.query(".sidebar-agent-menu__filter")).toBeNull();
+    expect(dom.query("input")).toBeNull();
+    expect(dom.query(".sidebar-agent-menu__pin")).toBeNull();
+    expect(dom.query(".sidebar-agent-menu__agent-list")).not.toBeNull();
+    expect(
+      [...dom.all('.sidebar-agent-menu [data-value^="agent:"] .agent-select__option-label')].map(
+        (item) => item.textContent?.trim(),
+      ),
+    ).toEqual(Array.from({ length: count }, (_, index) => `agent-${index + 1}`));
+  });
 
   it("loads switcher avatar tiles through the authenticated avatar loader", async () => {
     const avatarRoute = "/avatar/research?v=140879";

@@ -225,14 +225,10 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
     ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
   };
 }
 
@@ -708,7 +704,7 @@ describe("prepareCliRunContext", () => {
         trigger: "user",
         sessionKey: sessionTarget.sessionKey,
       }),
-    ).rejects.toThrow("authority");
+    ).rejects.toThrow("This agent run is no longer active");
   });
 
   it("honors an explicit auth agent directory independently of session identity", async () => {
@@ -2013,6 +2009,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
@@ -2022,7 +2035,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2048,7 +2060,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2869,7 +2881,6 @@ describe("prepareCliRunContext", () => {
       const getActiveMcpLoopbackRuntime = vi.fn(() => ({
         port: 31783,
         ownerToken: "synthetic-loopback-owner",
-        nonOwnerToken: "synthetic-loopback-non-owner",
       }));
       setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
       setRawCliBackendForPrepareTest({
@@ -4271,4 +4282,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

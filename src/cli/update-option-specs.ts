@@ -1,4 +1,6 @@
 // Shared by Commander registration and command discovery before runtime bootstrap.
+export const UPDATE_FULL_INTEGRITY_HELP =
+  "Prepared updates cannot run full migration checks; after switching to dev, use openclaw doctor --fix --full-integrity-check for remaining migrations";
 export const UPDATE_OPTION_SPECS: readonly [
   flags: string,
   description: string,
@@ -7,7 +9,7 @@ export const UPDATE_OPTION_SPECS: readonly [
   ["--json", "Output result as JSON", false],
   ["--no-restart", "Skip updater restart (package Gateways may restart themselves)"],
   ["--dry-run", "Preview update actions without making changes", false],
-  ["--full-integrity-check", "Run full database integrity checks during migrations", false],
+  ["--full-integrity-check", UPDATE_FULL_INTEGRITY_HELP, false],
   [
     "--admission <auto|installed>",
     "Select candidate or installed admission checks (default: auto)",
@@ -23,7 +25,7 @@ export const UPDATE_OPTION_SPECS: readonly [
   ["--yes", "Skip confirmation prompts (non-interactive)", false],
   [
     "--reapply-local-overrides",
-    "Compatibility option; prepared releases require saving and manually reapplying local dist edits",
+    "Reapply trusted local dist edits the first time you switch a global install to a newer dev build; for other prepared updates, reapply them yourself",
     false,
   ],
   ["--accept-capabilities", "Accept widened plugin capabilities", false],

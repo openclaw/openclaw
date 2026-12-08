@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { openChatTaskProgress } from "./chat-details.test-support.ts";
 import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createUpdateRunFixture } from "./update-run.test-support.ts";
@@ -15,6 +16,81 @@ function text(root: Page | Locator, value: string, exact = true) {
 }
 
 suite.define(() => {
+  it.each([390, 1280])("keeps one update summary in the Inbox at %i px", async (width) => {
+    await suite.withPage(
+      {
+        locale: "en-US",
+        colorScheme: "dark",
+        deviceScaleFactor: 2,
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+        viewport: { width, height: 844 },
+      },
+      async ({ page }) => {
+        const now = Date.now();
+        const run = {
+          ...createUpdateRunFixture(),
+          phase: "finished",
+          status: "failed",
+          reason: "preflight-no-good-commit",
+          target: { kind: "git", channel: "dev" },
+          finishedAtMs: now,
+          steps: [
+            { step: "requested", status: "completed" },
+            { step: "staging", status: "completed" },
+            { step: "validating", status: "failed" },
+          ],
+        } as const;
+        const gateway = await installMockGateway(page, {
+          updateAvailable: null,
+          methodResponses: {
+            "update.status": { lastRun: run },
+            "update.runs.get": { run },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}new`);
+        await gateway.waitForRequest("update.status");
+        if (width === 390) {
+          await page.getByRole("button", { name: "Expand sidebar" }).click();
+        }
+        await page.locator(".sidebar-issues-button:visible").click();
+        const panel = page.locator("#sidebar-issues-panel");
+        const row = panel.locator(
+          'openclaw-sidebar-update-card[data-attention-kind="updateAvailable"]',
+        );
+        const summary = row.locator("summary");
+        await summary.click();
+        const capture = panel.locator(
+          ".sidebar-issues-panel__tabs, .sidebar-issues-panel__list-wrap",
+        );
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          panel,
+          [capture.first(), row.locator("details")],
+          {
+            animations: "disabled",
+          },
+        );
+        await writeFile(path.join(suite.artifactDir, `update-inbox-${width}.png`), frame.png);
+        expect(await text(row, "2 of 4 phases complete").count()).toBe(1);
+        expect(
+          await row
+            .locator("details")
+            .evaluate((element) => element.scrollWidth <= element.clientWidth),
+        ).toBe(true);
+        const review = row.getByRole("button", { name: "View update details", exact: true });
+        await review.press("Enter");
+        const dialog = page.locator("openclaw-modal-dialog");
+        await dialog
+          .getByText(/OpenClaw couldn't finish updating/)
+          .first()
+          .waitFor();
+        expect(await dialog.textContent()).toContain("preflight-no-good-commit");
+        expect(await gateway.getRequests("update.run")).toHaveLength(0);
+      },
+    );
+  });
+
   it("keeps an app update in the top-right toast across phases and reconnect", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1440 } },
@@ -27,7 +103,18 @@ suite.define(() => {
         } satisfies typeof initial;
         const gateway = await installMockGateway(page, {
           communityInvite: false,
-          methodResponses: { "update.status": { activeRun: run }, "update.runs.get": { run } },
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+            "progressCard.get": {
+              card: {
+                sessionKey: "agent:main:main",
+                revision: 1,
+                updatedAt: 1,
+                markdown: "Finished yesterday.",
+              },
+            },
+          },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const toast = page.locator(".app-toast-lane--top-right .app-toast");
@@ -40,6 +127,9 @@ suite.define(() => {
         await gateway.setMethodResponse("update.runs.get", { run: running });
         await gateway.emitGatewayEvent("update.run.changed", running);
         await toast.getByText("Staging", { exact: true }).waitFor();
+        const card = await openChatTaskProgress(page);
+        await card.getByRole("button", { name: "Task progress options" }).click();
+        await page.keyboard.press("Escape");
         await page.screenshot({
           path: path.join(suite.artifactDir, "update-toast-processing.png"),
           animations: "disabled",
@@ -65,7 +155,11 @@ suite.define(() => {
         await toast.getByRole("button", { name: "Dismiss" }).click();
         await toast.waitFor({ state: "detached" });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
-        await page.locator('openclaw-update-run-view [data-run-status="failed"]').waitFor();
+        await page
+          .locator(".updates-timeline > .updates-event")
+          .first()
+          .getByText("Couldn’t update to", { exact: false })
+          .waitFor();
         expect(await toast.count()).toBe(0);
       },
     );
@@ -111,7 +205,7 @@ suite.define(() => {
         const card = page.locator('[data-attention-kind="updateAvailable"]');
         await inbox.click();
         await card
-          .getByText(/OpenClaw update failed/)
+          .getByText(/OpenClaw couldn't finish updating/)
           .first()
           .waitFor();
 
@@ -142,20 +236,9 @@ suite.define(() => {
         await release.waitFor({ state: "detached" });
         await historical.click();
         await page.waitForURL("**/settings/updates");
-        const report = page.locator('openclaw-update-run-view [data-run-status="failed"]');
-        await report
-          .getByRole("status")
-          .filter({ hasText: /Last update run failed/ })
-          .waitFor();
-        await report
-          .getByText("The Gateway is now serving the update target.", { exact: true })
-          .waitFor();
-        const verification = report.getByRole("list", {
-          name: "Verification at the time of the update",
-        });
-        expect(
-          await verification.locator('[data-oracle="version"]').getAttribute("data-state"),
-        ).toBe("fail");
+        // The historical failure is context, not the current state: it offers no retry.
+        const report = page.locator(".updates-timeline > .updates-event").first();
+        await expect.poll(() => report.textContent()).toMatch(/Last update run failed/u);
         expect(await page.getByRole("button", { name: "Retry update", exact: true }).count()).toBe(
           0,
         );
@@ -209,11 +292,10 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}settings/updates`);
           await gateway.waitForRequest("update.status");
-          const surface = page.locator("openclaw-update-run-view");
-          await surface
-            .getByText(historical ? /Last update run failed/ : /OpenClaw update failed/)
-            .first()
-            .waitFor();
+          const surface = page.locator(".updates-timeline > .updates-event").first();
+          await expect
+            .poll(() => surface.textContent())
+            .toMatch(historical ? /Last update run failed/u : /Update didn’t finish/u);
           expect(
             await page.getByRole("button", { name: "Retry update", exact: true }).count(),
           ).toBe(historical ? 0 : 1);
@@ -294,26 +376,32 @@ suite.define(() => {
             ),
             "update.status": { lastRun: run, schedule },
             "update.runs.get": { run },
+            "update.runs.list": { runs: [run] },
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         await gateway.waitForRequest("update.status");
-        const surface = page.locator("openclaw-update-run-view");
-        await surface.locator(".update-run-view__report").waitFor();
+        await gateway.waitForRequest("update.runs.list");
+        // A standalone repair reads as a repair, not as an update to the version it repaired.
+        const surface = page.locator(`.updates-timeline [data-run-id="${run.runId}"]`);
+        await expect
+          .poll(() => surface.locator(".updates-event__title").textContent())
+          .toBe("Repaired 2026.11.5");
+        await surface.getByText("Show details", { exact: true }).click();
+        expect(
+          await surface
+            .locator(".updates-steps [data-step]")
+            .evaluateAll((items) =>
+              items.map(
+                (item) => `${item.getAttribute("data-step")}:${item.getAttribute("data-status")}`,
+              ),
+            ),
+        ).toEqual(["prepare:done", "check:done", "restart:todo", "verify:todo"]);
         const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
           animations: "disabled",
           scrollTo: surface,
         });
         await writeFile(path.join(suite.artifactDir, "repair-run.png"), frame.png);
-
-        await text(surface, "✅ OpenClaw repair completed for 2026.11.5.").first().waitFor();
-        await text(surface, `Repaired update: ${failure}`).waitFor();
-        expect(await surface.textContent()).not.toContain("OpenClaw updated to");
-        const phases = surface.locator(".update-run-view__phases > li");
-        expect(await phases.evaluateAll((items) => items.map((item) => item.dataset.step))).toEqual(
-          ["requested", "repairing", "finished"],
-        );
-        await text(surface, "3 of 3 phases complete").waitFor();
       },
     );
   });
@@ -345,11 +433,15 @@ suite.define(() => {
             "update.run": { ok: true, runId: run.runId, result: { status: "ok" } },
             "update.runs.get": { run },
             "update.status": { activeRun: null, lastRun: null },
+            "update.runs.list": { runs: [] },
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         await gateway.waitForRequest("config.get");
-        await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+        await page
+          .locator(".updates-timeline")
+          .getByRole("button", { name: "Update and restart", exact: true })
+          .click();
         const dialog = page.locator("openclaw-modal-dialog");
         await dialog.getByRole("button", { name: "Update and restart", exact: true }).waitFor();
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
@@ -419,9 +511,14 @@ suite.define(() => {
           status: run.status,
           updatedAtMs: run.updatedAtMs,
         });
-        const headline = "✅ OpenClaw updated to 2.0.0 (from 1.0.0); 3 warnings need attention.";
+        const headline = "✅ OpenClaw updated to 2.0.0.";
         await text(runView, headline).first().waitFor();
         await text(runView, "Gateway downtime: 1s.", false).waitFor();
+        await text(
+          runView.locator(".update-run-view__report-body"),
+          "Integration 1: An optional integration needs attention. Review its configuration in Settings.",
+          false,
+        ).waitFor();
         expect(await runView.locator('[data-oracle][data-state="pass"]').count()).toBe(4);
 
         const reportBody = runView.locator(".update-run-view__report-body");
@@ -445,8 +542,13 @@ suite.define(() => {
           .getByRole("button", { name: "Close", exact: true })
           .click();
         await dialog.waitFor({ state: "detached" });
-        await text(page.locator("openclaw-update-run-view"), headline).first().waitFor();
-        await page.locator(".update-run-view__report").scrollIntoViewIfNeeded();
+        // Back on the page, the finished run is the newest update in the timeline.
+        await page
+          .locator(".updates-timeline [data-run-id] .updates-event__title", {
+            hasText: "Updated to 2.0.0",
+          })
+          .first()
+          .waitFor();
       },
     );
   });

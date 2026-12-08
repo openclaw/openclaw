@@ -13,7 +13,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as bundledStamp from "../model-catalog/bundled-catalog-stamp.js";
 import { refreshRemoteModelCatalog } from "../model-catalog/remote-refresh.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalog } from "../model-catalog/remote-store.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   handleSessionStateSessionDeleted,

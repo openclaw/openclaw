@@ -106,14 +106,14 @@ and needs an administrator connection.
    agent drafts a private proposal and opens a review card in the same
    conversation. It writes the proposal for a new owner instead of copying your
    workspace.
-2. Review what it prepared. The card shows the exact files in the package and
-   the skills, plugins, MCP servers, and automations it declares. The review is
+2. If the card asks you to **Sign in**, approve ClawHub access in your browser.
+   When the draft is ready, its card appears in the same chat. Select **Preview**
+   to inspect the exact files, skills, plugins, MCP servers, and automations. The preview is
    read-only, so ask the agent to revise the proposal when something should
    change. Known private paths and credential-like text are rejected, but read
    the remaining text for personal details yourself.
-3. Publish it to ClawHub so others can add it. Sign in with `clawhub login` on
-   the Gateway host, then select **Publish** on the review card. Publishing is
-   your decision; the agent cannot publish for you. The card shows **Pending**
+3. To share the Template, select **Publish** on the card or in the preview.
+   The agent cannot publish for you. The card shows **Pending**
    while ClawHub checks the submission and **Published** once the Template is
    available, with a link you can share.
 
@@ -137,9 +137,10 @@ instructions, skills, and automations as you would for an agent you made
 yourself, and delete it like any other agent.
 
 Review what a Template installs before you add it, because its instructions
-and requirements come from another author. In the Control UI, open the Template
-to read its workspace files and see its skills, plugins, MCP servers, and
-automations. **Add** creates the agent right away, so read those details first.
+and requirements come from another author. On the Template detail page, use
+**Show more** under **Personality** to read the full `SOUL.md`. You can also see
+its skills, plugins, MCP servers, and automations. **Add** creates the agent
+right away, so read those details first.
 A Template that ClawHub flagged for review shows a warning and asks you to
 confirm. From the command line, preview without creating anything:
 

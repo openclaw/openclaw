@@ -16,10 +16,15 @@ import { createNullWriter } from "../shared/null-writer.js";
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
+  /** Replaces the service's Bun executable and its pin, e.g. an app's older per-build Bun. */
+  runtime?: string;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
 }): Promise<void> {
   const service = resolveGatewayService();
+  if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
+    return;
+  }
   const command = await service.readCommand(params.env, { requireEffective: true });
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
@@ -47,6 +52,10 @@ export async function stageReleaseService(params: {
   );
   const programArguments = [...managed.programArguments];
   programArguments[entry] = params.launcher;
+  const runtime = params.runtime && entry > 0 ? params.runtime : undefined;
+  if (runtime) {
+    programArguments[0] = runtime;
+  }
   const expectedCommand = { ...managed, programArguments };
   await reconcileGatewayServiceDefinition({
     env: params.env,
@@ -60,7 +69,11 @@ export async function stageReleaseService(params: {
         env: params.env,
         stdout: createNullWriter(),
         preserveAutoStart: true,
-        runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+        runtimePinUpdate: {
+          expected: pin,
+          pin: runtime ? { runtime: "bun", path: runtime } : pin.pin,
+          requireDefinitionMatch: true,
+        },
         definitionTransaction,
         warn: params.warn,
       });

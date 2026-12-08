@@ -96,6 +96,7 @@ let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | nul
 // The accessibility-tree suite remains Chromium-only until its CDP probe is replaced.
 const webkitTestFiles = [
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
+  "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
   "src/pages/config/view.config-read.browser.test.tsx",
   "src/pages/sessions/view.invalidation.browser.test.tsx",
@@ -103,7 +104,6 @@ const webkitTestFiles = [
   "src/components/select-picker.behavior.browser.test.ts",
   "src/components/select-picker.browser.test.tsx",
   "src/components/multi-select.browser.test.ts",
-  "src/components/model-picker.browser.test.ts",
   "src/components/decision-model-picker.browser.test.tsx",
   "src/components/agent-select-opening.browser.test.ts",
   "src/components/app-sidebar-agent-menu-scroll.browser.test.ts",
@@ -243,6 +243,7 @@ export function createUiBrowserVitestConfig(
         "ipaddr.js",
         "json5",
         "jsonc-parser",
+        "katex/src/symbols.ts",
         "markdown-it",
         "markdown-it-cjk-friendly",
         "markdown-it-emoji/lib/data/full.mjs",

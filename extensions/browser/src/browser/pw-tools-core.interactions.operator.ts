@@ -1,5 +1,12 @@
 import type { Frame, Page, Request } from "playwright-core";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
+import { dismissPanelPasskey } from "./pw-panel-passkeys.js";
+import {
+  finishPanelSelect,
+  isPanelSelectOpen,
+  readPanelSelect,
+  type PanelSelectMenu,
+} from "./pw-panel-select.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
 import {
   createInteractionFrameListener,
@@ -10,6 +17,8 @@ import {
 
 /** One human input forwarded from the Control UI browser panel. */
 export type BrowserOperatorInput =
+  | { kind: "dismissPasskey" }
+  | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
   | { kind: "clickCoords"; x: number; y: number };
@@ -20,11 +29,30 @@ export type BrowserOperatorInputResult = {
   /** The main frame navigated, so later inputs were withheld from the new document. */
   navigated?: true;
   blockedByDialog?: true;
+  selectMenu?: PanelSelectMenu;
   browserState?: unknown;
   targetId?: string;
 };
 
-async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): Promise<void> {
+async function dispatchOperatorInput(
+  page: Page,
+  input: BrowserOperatorInput,
+  signal?: AbortSignal,
+): Promise<PanelSelectMenu | undefined | void> {
+  if (
+    input.kind === "dismissPasskey" ||
+    input.kind === "clickCoords" ||
+    (input.kind === "press" && input.key === "Escape")
+  ) {
+    const dismissed = await dismissPanelPasskey(page);
+    if (
+      dismissed ||
+      input.kind === "dismissPasskey" ||
+      (await finishPanelSelect(page, null, null))
+    ) {
+      return;
+    }
+  }
   switch (input.kind) {
     case "press":
       await page.keyboard.press(input.key);
@@ -39,8 +67,22 @@ async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): P
         );
       }
       return;
+    case "selectOption":
+      await finishPanelSelect(page, input.menuId, input.index, signal);
+      return;
     case "clickCoords":
       await page.mouse.click(input.x, input.y);
+      // A click can navigate and destroy its document. The navigation guard owns that outcome.
+      return await readPanelSelect(page).catch((error: unknown) => {
+        if (
+          page.isClosed() ||
+          (error instanceof Error &&
+            /execution context was destroyed|frame was detached/i.test(error.message))
+        ) {
+          return;
+        }
+        throw error;
+      });
   }
 }
 
@@ -55,6 +97,7 @@ export async function sendOperatorInputViaPlaywright(
 ): Promise<BrowserOperatorInputResult> {
   const { inputs, ...executionOpts } = opts;
   let sent = 0;
+  let openedSelect: { page: Page; menu: PanelSelectMenu } | undefined;
   let navigated = false;
   let subframeDenied = false;
   const outcome = await runActionExecution(executionOpts, true, async (page, execution) => {
@@ -93,8 +136,12 @@ export async function sendOperatorInputViaPlaywright(
           if (navigated || subframeDenied || execution.signal?.aborted) {
             return;
           }
-          await dispatchOperatorInput(page, input);
+          const opened = await dispatchOperatorInput(page, input, execution.signal);
           sent += 1;
+          if (opened) {
+            openedSelect = { page, menu: opened };
+            return;
+          }
         }
       });
     } finally {
@@ -111,9 +158,16 @@ export async function sendOperatorInputViaPlaywright(
       ...(outcome.targetId ? { targetId: outcome.targetId } : {}),
     };
   }
+  // Navigation or detachment of the owning iframe can settle during the guard's
+  // post-click window, after the list was read but before this reply is sent.
+  const selectMenu =
+    openedSelect && !navigated && (await isPanelSelectOpen(openedSelect.page, openedSelect.menu.id))
+      ? openedSelect.menu
+      : undefined;
   return {
     sent,
     ...(navigated ? { navigated: true as const } : {}),
+    ...(selectMenu ? { selectMenu } : {}),
     ...(outcome.targetId ? { targetId: outcome.targetId } : {}),
   };
 }

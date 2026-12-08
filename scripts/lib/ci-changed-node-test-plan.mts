@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pluginContractPatterns } from "../../test/vitest/vitest.contracts-paths.mjs";
 import { tuiPtyTestFiles } from "../../test/vitest/vitest.test-shards.mjs";
@@ -45,9 +45,9 @@ import {
   type NodeTestTargetVolume,
 } from "./ci-node-test-inventory.mts";
 import {
-  UI_REAL_GATEWAY_TEST_CONFIG,
   hasSharedUiE2eInput,
   createSelectedNodeTestShardBundles,
+  estimateParallelToolingSeconds,
   prepareNodeTestVolumes,
   packNodeTestGroups,
   normalizeSingletonNodeTestJob,
@@ -55,26 +55,29 @@ import {
   resolveCanonicalNodeTestConfig,
   resolveCompleteCanonicalNodeTestConfig,
   isCanonicalNodeTestConfig,
-  isRuntimeTestFileIncluded,
   SOURCE_CHANNEL_TEST_POLICY,
   type NodeTestShard,
-  type RuntimeTestSelection,
   type NodeTestVolumeContext,
 } from "./ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "./ci-node-worker-e2e-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
+import { PR_PROTECTED_RUNTIME_TEST_FILES } from "./ci-proof-test-inventory.mts";
+import {
+  isRuntimeTestFileIncluded,
+  type RuntimeTestSelection,
+} from "./ci-runtime-test-eligibility.mts";
 import {
   isCiProofTestFile,
   isPrExemptRuntimeTestFile,
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
-  PR_PROTECTED_RUNTIME_TEST_FILES,
-} from "./ci-proof-test-inventory.mts";
+} from "./ci-test-tier-policy.mts";
 import {
   readCompactGroupTimings,
   readRepoE2eFileTimings,
   readToolingFileTimings,
 } from "./ci-test-timings.mts";
+import { UI_REAL_GATEWAY_TEST_CONFIG } from "./ci-ui-test-plan.mts";
 import {
   listExtensionTestFilesForRoots,
   resolveExtensionTestConfig,
@@ -88,7 +91,6 @@ import {
 import {
   createCompactSplitTimingGeneration,
   estimateVitestTestFileSeconds,
-  estimateVitestToolingFileSeconds,
   VITEST_PRETEST_BUILD_SECONDS,
 } from "./vitest-shard-metadata.mts";
 
@@ -106,6 +108,7 @@ type ChangedTargetValidation = {
   baseRef?: string;
   onFallback?: PlanDiagnostic;
   selectionMode?: "full" | "aggressive";
+  preferNamedTestFamilies?: boolean;
   adaptiveMarkdown?: boolean;
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
 };
@@ -128,13 +131,61 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
   ["src/infra/update-managed-service-handoff-lifecycle.test.ts", 92],
   ["src/cli/update-cli/update-command-migrated.test.ts", 67],
   ["src/flows/doctor-health.managed-settlement.test.ts", 296],
-  ["src/cli/update-cli.already-current.test.ts", 130],
   ["src/flows/doctor-health.update-schema.test.ts", 62],
   ["src/cli/admin-state-owner.process.test.ts", 45],
 ]);
 
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
+
+function hasOnlyUnsharedUiTestChanges(
+  changedPaths: string[],
+  isEntry: (file: string) => boolean,
+  { cwd = process.cwd() }: CwdOptions,
+) {
+  if (
+    changedPaths.length === 0 ||
+    changedPaths.some((file) => !isEntry(file) || path.posix.normalize(file) !== file)
+  ) {
+    return false;
+  }
+  try {
+    const root = realpathSync(cwd);
+    if (
+      changedPaths.some((file) => {
+        const absolute = path.resolve(root, file);
+        return !lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute;
+      })
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) => /^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file),
+    options,
+  );
+}
+
+/** Exact unit edits need their tests, not the whole UI inventory. */
+export function hasOnlyUnsharedUiUnitTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) =>
+      file.startsWith("ui/src/") &&
+      isUiTestTarget(file) &&
+      !/\.(?:browser|node)\.test\.tsx?$/u.test(file) &&
+      !/(?:^|\/)(?:e2e|test-helpers|test-fixtures|fixtures|__fixtures__)(?:\/|$)/u.test(file),
+    options,
+  );
+}
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
@@ -151,6 +202,12 @@ export function hasUiE2eAffectingChange(
     hasSharedUiE2eInput(changedPaths)
   ) {
     return true;
+  }
+  // Native Swift sources do not enter the browser graph; shared data and mixed changes still do.
+  if (
+    changedPaths.every((file) => getChangedPathFacts(file).isNativeOnly && file.endsWith(".swift"))
+  ) {
+    return false;
   }
   const relevantPaths = changedPaths.filter(
     (file) =>
@@ -438,6 +495,61 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
   return config !== undefined && config !== "test/vitest/vitest.markdown.config.ts";
 }
 
+// Keep the deeper same-directory import walk without pulling in the whole package.
+const TRANSITIVE_IMPORTER_OWNERS =
+  /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
+
+const REPLY_COMPACTION_PROOF = "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts";
+
+// Cross-boundary proofs the bounded import walk can miss. Exact test paths opt
+// in even when a proof is normally PR-exempt.
+const BEHAVIOR_DEPENDENCIES = [
+  {
+    // The embedded proof observes the rendered Anthropic and Completions requests.
+    owners: [
+      /^src\/agents\/embedded-agent-runner\/(?:run\/(?:attempt-prompt-(?:phase|preflight|submit)|request-boundary-compaction)|prompt-cache[^/.]*|session-prompt-state)\.ts$/u,
+      /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
+  },
+  {
+    // Request-time compaction affects both reply fallback and persisted usage.
+    owners: [
+      /^src\/agents\/(?:embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
+      /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
+    ],
+    tests: [
+      REPLY_COMPACTION_PROOF,
+      "src/cron/session-context-accounting.gateway.integration.test.ts",
+    ],
+  },
+  {
+    // Reply maintenance orchestration can change without changing context accounting.
+    owners: [/^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u],
+    tests: [REPLY_COMPACTION_PROOF],
+  },
+  {
+    // Registration and control determine which descendant a native Stop can reach.
+    owners: [
+      /^src\/gateway\/(?:agent-turn\/agent-run-subagent|server-methods\/agent-subagent-registration|server-plugin-subagent-runtime)\.ts$/u,
+      /^src\/agents\/subagents\/registry\/(?:subagent-control(?:-[^/.]+)?|subagent-registry(?:-state|-memory)?)\.ts$/u,
+    ],
+    tests: ["src/agents/subagents/registry/subagent-control.native-cancellation.test.ts"],
+  },
+  {
+    // Background exec delivers owed results across the sessions/agents boundary.
+    owners: [/^src\/sessions\/owed\.ts$/u],
+    tests: [
+      "src/agents/bash-process-durable.test.ts",
+      "src/agents/bash-tools.exec-notify.store-failure.test.ts",
+      "src/agents/bash-tools.exec-runtime.test.ts",
+      "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
+      "src/agents/bash-tools.notify-on-exit-ack.test.ts",
+      "src/agents/bash-tools.test.ts",
+    ],
+  },
+];
+
 /** Resolve owner areas and transitive consumers once, before projecting platform jobs. */
 export function resolveChangedNodeTestTargets(
   changedPaths: string[],
@@ -455,7 +567,14 @@ export function resolveChangedNodeTestTargets(
     broad: false,
     boundedOwners: true,
     baseRef: options.baseRef,
-    aggressive: aggressive ? { maxDirectImporters: 20, maxDirectoryTests: 30 } : undefined,
+    aggressive: aggressive
+      ? {
+          maxDirectImporters: 20,
+          maxDirectoryTests: 30,
+          preferNamedTestFamilies: options.preferNamedTestFamilies,
+          transitiveOwners: TRANSITIVE_IMPORTER_OWNERS,
+        }
+      : undefined,
     adaptiveMarkdown: options.adaptiveMarkdown
       ? { isIndependentCompanion: (file) => isIndependentMarkdownCompanion(file, cwd) }
       : undefined,
@@ -496,6 +615,16 @@ export function resolveChangedNodeTestTargets(
     targets: policyTargets,
   });
   recordSelection({ rule: "fixed-smoke", input: "PR", targets: smoke });
+  const declaredBehavior: string[] = [];
+  if (aggressive) {
+    for (const { owners, tests } of BEHAVIOR_DEPENDENCIES) {
+      const inputs = paths.filter((file) => owners.some((owner) => owner.test(file)));
+      if (inputs.length > 0) {
+        declaredBehavior.push(...tests);
+        recordSelection({ rule: "declared-behavior", input: inputs.join(", "), targets: tests });
+      }
+    }
+  }
   const owners = [
     ...new Set([
       ...targetPlan.targets,
@@ -513,6 +642,7 @@ export function resolveChangedNodeTestTargets(
         ? ["test/vitest-projects-config.test.ts"]
         : []),
       ...policyTargets,
+      ...declaredBehavior,
     ]),
   ];
   let inventory: string[] | undefined;
@@ -616,12 +746,18 @@ function createChangedTargetShards(
   targets: NonNullable<ReturnType<typeof resolvePreciseChangedTargets>>,
   names: { checkName: string; shardName: string },
   rowBudget?: number,
+  runnerBackend?: string,
 ) {
-  const timings = { ...readRepoE2eFileTimings(), ...readToolingFileTimings("blacksmith") };
+  const fallbackTimings = readToolingFileTimings("blacksmith");
+  const toolingTimings =
+    runnerBackend === "github" ? readToolingFileTimings("github") : fallbackTimings;
+  const timings = { ...readRepoE2eFileTimings(), ...fallbackTimings };
   // Fixed hourly reservations retain their existing weights; these hints own PR packing.
   const costOf = (target: string) =>
     Math.max(
-      timings[target] ?? 20,
+      toolingTimings[target] !== undefined || fallbackTimings[target] !== undefined
+        ? estimateParallelToolingSeconds({}, [target], runnerBackend, toolingTimings)
+        : (timings[target] ?? 20),
       rowBudget === undefined ? (CHANGED_FILE_SECONDS_HINTS.get(target) ?? 0) : 0,
     );
   // Target children use source routing, even when selection remaps their canonical owner.
@@ -929,10 +1065,9 @@ function boundChangedNodeRows(
         Math.max(
           groupFileSeconds,
           CHANGED_FILE_SECONDS_HINTS.get(file) ?? 0,
-          fileTimings[file] ??
-            (group.configs[0] === "test/vitest/vitest.tooling.config.ts"
-              ? estimateVitestToolingFileSeconds(file)
-              : estimateVitestTestFileSeconds(file)),
+          group.configs[0] === "test/vitest/vitest.tooling.config.ts"
+            ? estimateParallelToolingSeconds(group, [file], runnerBackend)
+            : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
       // An atomic group keeps its complete process owner, but does not make
       // unrelated groups in the same canonical row indivisible.
@@ -1400,7 +1535,7 @@ export function createChangedNodeTestShards(
   const names = { checkName: "checks-node-changed", shardName: "changed" };
   const shards = [
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names),
+    ...createChangedTargetShards(changedTargets, names, undefined, options.runnerBackend),
     ...boundaryShards,
   ];
   // Covered source targets keep build-artifacts ownership even with no Node rows.
@@ -1475,7 +1610,12 @@ export function createChangedNodeTestShards(
   // keep their compact execution envelopes and the workflow owns final admission.
   return withVolumes([
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names, cap - otherNonDistRows),
+    ...createChangedTargetShards(
+      changedTargets,
+      names,
+      cap - otherNonDistRows,
+      options.runnerBackend,
+    ),
     ...boundaryShards,
   ]);
 }

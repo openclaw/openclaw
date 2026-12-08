@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveBoundAgentIdForSession } from "../agents/session-agent-binding.js";
 import { resolveCommandConversationResolution } from "../channels/conversation-resolution.js";
+import { createCommandDevicePairing } from "../gateway/device-pairing-command.js";
 import { ADMIN_SCOPE, isOperatorScope } from "../gateway/operator-scopes.js";
 import { logVerbose } from "../globals.js";
 import { withPluginCommandExecution } from "./command-execution-lock.js";
@@ -20,7 +21,9 @@ import {
 import { pluginCommandSupportsChannel } from "./plugin-command-metadata.js";
 import type { PluginCommandDispatchContext } from "./plugin-command-runtime.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRegistry } from "./registry-types.js";
+import { getGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
 
 const MAX_ARGS_LENGTH = 4096;
@@ -61,9 +64,8 @@ async function buildRuntimeContext(
     sessionKey,
   });
   const compactCurrent = params.runtimeContext?.compactCurrent;
-  if (!sessionKey && !agentId) {
-    return undefined;
-  }
+  const setPermissionModeV1 = params.runtimeContext?.setPermissionModeV1;
+  const registryRuntime = getPluginRegistryRuntime(registry);
   const pluginAuthority = capturePluginLifecycleAuthority(
     registry,
     registry.plugins.find((record) => record.id === command.pluginId),
@@ -76,6 +78,24 @@ async function buildRuntimeContext(
     }
     params.assertOwnerCurrent?.();
   };
+  const devicePairingV1 =
+    params.isAuthorizedSender && command.requiredScopes?.includes("operator.pairing")
+      ? params.runtimeContext?.createDevicePairing
+        ? params.runtimeContext.createDevicePairing(assertInvocationCurrent)
+        : createCommandDevicePairing({
+            channelOwner:
+              params.senderIsOwner === true &&
+              params.gatewayClientScopes === undefined &&
+              params.channel !== "webchat",
+            resolveGatewayContext: registryRuntime
+              ? getGatewayContextResolver(registryRuntime)
+              : undefined,
+            assertCurrent: assertInvocationCurrent,
+          })
+      : undefined;
+  if (!sessionKey && !agentId) {
+    return devicePairingV1 ? { devicePairingV1 } : undefined;
+  }
   const subagents =
     command.runtimeCapabilities?.includes("subagents") &&
     command.requireAuth === true &&
@@ -96,6 +116,7 @@ async function buildRuntimeContext(
     throw new Error("Scheduled command requires current native subagent eligibility.");
   }
   return {
+    ...(devicePairingV1 ? { devicePairingV1 } : {}),
     ...(subagents
       ? {
           // Project the public helpers only: scheduling stays outside the subagents object.
@@ -146,6 +167,17 @@ async function buildRuntimeContext(
         }).complete(request);
       },
     },
+    ...(setPermissionModeV1 &&
+    params.sessionTarget &&
+    command.requireAuth === true &&
+    params.isAuthorizedSender
+      ? {
+          setPermissionModeV1: async (request) => {
+            assertInvocationCurrent();
+            await setPermissionModeV1(request, invocationSignal);
+          },
+        }
+      : {}),
     ...(compactCurrent && params.sessionTarget
       ? {
           // Command capabilities require this live invocation; retained references fail closed.

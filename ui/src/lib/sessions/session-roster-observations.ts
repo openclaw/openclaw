@@ -6,6 +6,7 @@ import { createSessionDescribeReads } from "./session-describe.ts";
 import {
   areUiSessionKeysEquivalent,
   normalizeAgentId,
+  normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import type { ObservedSessionList } from "./session-list-query.ts";
@@ -174,7 +175,7 @@ export function createSessionRosterObservations(
   };
   const stageManagedResults = (
     scope: SessionConnectionScope | null,
-    project: (entry: ObservedSessionList) => SessionsListResult | null,
+    project: (entry: ObservedSessionList) => SessionsListResult | null | undefined,
     projectRow?: RowProjection,
     event?: SessionEventDelivery,
     reason?: string,
@@ -189,7 +190,11 @@ export function createSessionRosterObservations(
       if (entry.connectionEpoch !== scope.epoch) {
         continue;
       }
-      const result = host.decorate(project(entry), entry);
+      const projected = project(entry);
+      if (projected === undefined) {
+        continue;
+      }
+      const result = host.decorate(projected, entry);
       if (result !== entry.snapshot.result) {
         entry.snapshot = { ...entry.snapshot, result };
         changedLists.push(entry);
@@ -284,15 +289,34 @@ export function createSessionRosterObservations(
     issuedRevision?: number,
     managed = true,
   ) => {
+    // The query owner still publishes empty membership; there are no row facts to share.
+    if (rows.length === 0) {
+      return () => {};
+    }
     for (const row of rows) {
       if (issuedRevision !== undefined) {
         observeReadRow(row, issuedRevision, agentId);
       }
     }
     const offered = [...indexRows(rows, agentId).values()];
+    const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
+    const qualified = [...keys].every((key) => key.startsWith("agent:"));
     return stageManagedResults(
       scope,
-      (entry) => merge(entry.snapshot.result, managed ? rows : [], entry.snapshot.agentId, agentId),
+      (entry) => {
+        const current = entry.snapshot.result;
+        if (
+          qualified &&
+          current &&
+          !current.sessions.some((row) => {
+            const key = normalizeSessionKeyForUiComparison(row.key);
+            return !key.startsWith("agent:") || keys.has(key);
+          })
+        ) {
+          return undefined;
+        }
+        return merge(current, managed ? rows : [], entry.snapshot.agentId, agentId);
+      },
       (entry) => {
         const matching = offered.find((row) => matchesTarget(row, entry.target));
         return {

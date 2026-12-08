@@ -113,48 +113,6 @@ describe("managed plugin catalog", () => {
     mockHostedOfficialCatalog(mocks.officialCatalog, []);
   });
 
-  it.each([true, false])(
-    "reports native web UI from the selected installed manifest (%s)",
-    async (native) => {
-      const snapshot = metadataSnapshot({ enabled: false });
-      snapshot.plugins[0]!.uiCapabilities = ["page"];
-      if (native) {
-        snapshot.plugins[0]!.controlUi = { entry: "dist/browser/index.js" };
-      }
-      mocks.metadata.mockReturnValue(snapshot);
-      const result = await listLocalPlugins();
-      expect(result.plugins[0]).toMatchObject({ id: "workboard", hasNativeUi: native });
-    },
-  );
-
-  it("projects the bundled sidebar hint and external install time", async () => {
-    const bundled = metadataSnapshot({ enabled: true });
-    bundled.plugins[0]!.catalog = { sidebar: true };
-    mocks.metadata.mockReturnValue(bundled);
-    expect((await listLocalPlugins()).plugins[0]).toMatchObject({ id: "workboard", sidebar: true });
-    expect((await listLocalPlugins()).plugins[0]).not.toHaveProperty("installedAt");
-
-    clearManagedPluginCatalogCache();
-    mocks.metadata.mockReturnValue(
-      metadataSnapshot({
-        enabled: true,
-        id: "calendar",
-        origin: "global",
-        installRecord: {
-          source: "path",
-          installPath: "/tmp/calendar",
-          installedAt: "2026-11-17T10:00:00.000Z",
-        },
-      }),
-    );
-    const [external] = (await listLocalPlugins()).plugins;
-    expect(external).toMatchObject({
-      id: "calendar",
-      installedAt: Date.parse("2026-11-17T10:00:00.000Z"),
-    });
-    expect(external).not.toHaveProperty("sidebar");
-  });
-
   describe("authored credential validation", () => {
     const secretRef = { source: "store", provider: "default", id: "TEST_PLUGIN_KEY" };
     const configured = (config?: Record<string, unknown>, enabled = true): OpenClawConfig => ({
@@ -324,36 +282,6 @@ describe("managed plugin catalog", () => {
     },
   );
 
-  it.each([
-    { enabled: true, contracts: { videoGenerationProviders: ["video"] }, expected: ["media"] },
-    { enabled: true, contracts: { imageGenerationProviders: ["image"] }, expected: ["media"] },
-    { enabled: true, contracts: { musicGenerationProviders: ["music"] }, expected: ["media"] },
-    { enabled: false, contracts: { videoGenerationProviders: ["video"] }, expected: undefined },
-    { enabled: true, contracts: { speechProviders: ["speech"] }, expected: undefined },
-  ])(
-    "derives Media discovery only for enabled generation plugins (%j)",
-    async ({ enabled, contracts, expected }) => {
-      mockMetadata({
-        enabled,
-        id: "model-provider",
-        categories: ["models"],
-        contracts,
-      });
-      const catalog = await listLocalPlugins({
-        plugins: { entries: { "model-provider": { enabled } } },
-      });
-      const plugin = expectDefined(catalog.plugins[0], "managed model provider");
-      expect(plugin.categories).toEqual(["models"]);
-      expect(plugin.enabled).toBe(enabled);
-      if (expected) {
-        expect(plugin).toHaveProperty("capabilityCategories", expected);
-      } else {
-        expect(plugin).not.toHaveProperty("capabilityCategories");
-      }
-      expect(mocks.pluginVersionCategories).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([false, true])(
     "serves installed rows during category enrichment (offline: %s)",
     async (offline) => {
@@ -496,7 +424,9 @@ describe("managed plugin catalog", () => {
       hasIcon: true,
       channelIds: ["workboard-chat"],
     });
-    expect(resolved).toEqual([{ kind: "file", path: iconPath, rootPath: "/tmp/workboard" }]);
+    expect(resolved).toEqual([
+      { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks: false },
+    ]);
     expect(catalog.plugins[0]).not.toHaveProperty("hasActivityIcon");
     expect(catalog.plugins[0]).not.toHaveProperty("activityIconTools");
     expect(await activityIcon("workboard")).toBeUndefined();
@@ -624,11 +554,39 @@ describe("managed plugin catalog", () => {
       for (const [toolName, expectedPath] of probes) {
         expect(await activityIcon("workboard", toolName)).toEqual(
           expectedPath
-            ? { kind: "file", path: expectedPath, rootPath: "/tmp/workboard" }
+            ? {
+                kind: "file",
+                path: expectedPath,
+                rootPath: "/tmp/workboard",
+                rejectHardlinks: false,
+              }
             : undefined,
         );
       }
       expect(await activityIcon("absent", "Task.Search")).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["bundled", false],
+    ["global", true],
+    ["config", true],
+  ] as const)(
+    "applies the plugin hardlink policy to icon sources for %s plugins",
+    async (origin, rejectHardlinks) => {
+      const iconPath = "/tmp/workboard/assets/icon.svg";
+      const activityIconPath = "/tmp/workboard/assets/activity.svg";
+      mockMetadata({ enabled: false, iconPath, activityIconPath, origin });
+
+      expect(await iconSources("workboard")).toEqual([
+        { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks },
+      ]);
+      expect(await activityIcon("workboard")).toEqual({
+        kind: "file",
+        path: activityIconPath,
+        rootPath: "/tmp/workboard",
+        rejectHardlinks,
+      });
     },
   );
 

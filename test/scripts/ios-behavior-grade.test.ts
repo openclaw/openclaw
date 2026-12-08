@@ -196,7 +196,7 @@ describe("remounts", () => {
 
 describe("transcriptText", () => {
   // Recognized lines from two simulator screenshots of the same keyboard-up chat (402×874 pt):
-  // the blank one from #191478 keeps only the progress card, run footer and composer.
+  // the blank one keeps only the progress card, run footer and composer.
   const screen = { width: 402, height: 874 };
   const transcript = { x: 0, y: 122, width: 402, height: 300 };
   const card = { x: 10, y: 355, width: 382, height: 55 };

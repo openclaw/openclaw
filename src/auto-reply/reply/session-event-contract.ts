@@ -10,12 +10,14 @@ import type {
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   CronAgentExecutionPhaseUpdate,
+  CronJobExecutionResult,
   CronRunOutcome,
   CronRunTelemetry,
   CronStoredJob,
@@ -27,6 +29,7 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -42,7 +45,15 @@ export type SessionEventOutcome = {
   nextCheckMs?: number;
   sourceDeliveryOutcome?: SourceDeliveryOutcome;
   automationResult?: CronRunTelemetry &
-    Pick<CronRunOutcome, "replyDisposition" | "diagnostics" | "result">;
+    Pick<
+      CronRunOutcome,
+      | "replyDisposition"
+      | "diagnostics"
+      | "result"
+      | "errorClassification"
+      | "failureNotificationDetail"
+      | "rateLimitResetAt"
+    >;
   /** Recorded by the turn owner before delivery/cleanup can flatten its cause. */
   terminalOutcome?: AgentRunTerminalOutcome;
   /** Recorded controller restart outcome, before the error is flattened. */
@@ -68,6 +79,8 @@ export type SessionEventReceipt = {
 };
 
 export type SessionEventTarget = {
+  /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
+  requiredQueuedStartScope?: "operator.write";
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */
@@ -101,14 +114,19 @@ export type SessionEventOptions = {
     // A yielded tool's result resuming its own conversation; hidden from chat display.
     | "tool_handoff"
     | "cron"
-    // The scheduler's repair request for a failing job; hidden from chat display.
+    // The scheduler's repair request for a failing job, or the repair turn of a job notice
+    // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
+  execResultStored?: boolean;
+  completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
+  /** Host-owned original reply anchor paired with an interrupted request's saved route. */
+  restartReplyToId?: string;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   /** Authorized fresh work may create an absent session; captured completions may not. */
@@ -149,12 +167,10 @@ export type ScheduledSessionAutomation = {
     sessionModelOverrideSource?: "auto" | "user";
   };
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Original authenticated UI admin delegation, revalidated by the restored operator source. */
-  automationAdmin?: true;
   /** Restore the saved requester before an unstarted occurrence is admitted again. */
   readmitOperator?: (
     signal: AbortSignal,
-  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority" | "automationAdmin">>;
+  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">>;
   admissionSource: NonNullable<AdmittedRunContext["admissionSource"]>;
   executionIdentity?: import("../../cron/service/state.js").CronExecutionIdentityAdmission;
   deliveryAttemptFence?:
@@ -186,6 +202,7 @@ export type ScheduledSessionAutomation = {
     isFallback?: boolean;
   }) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
@@ -194,14 +211,28 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  execSourceRunId?: string;
+  requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
+  /** Live completion originated in a scheduled run; never confers its authority. */
+  scheduledOrigin?: true;
+  /** The producing run's model; replaces only the agent default for this turn. */
+  producingRunModel?: ModelRef;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
-  prepareInput?: (recorder: UserTurnTranscriptRecorder) => Promise<void>;
+  prepareInput?: (
+    recorder: UserTurnTranscriptRecorder,
+    sourceSignal?: AbortSignal,
+  ) => Promise<void>;
   /** Original command custody survives process eviction and deferred reply execution. */
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */
   deliver?: false;
+  /**
+   * Set only on a restart continuation admitted on the interrupted requester's saved route,
+   * with that request's reply anchor; its shell calls may keep the route for a later restart.
+   */
+  restartRequester?: { replyToId?: string };
   /** Captured producer and current session policy remain authoritative at final tool I/O. */
   assertCurrent?: () => void;
   /** Bind the original absent target to the normal session writer before its first commit. */
@@ -225,6 +256,8 @@ export type SessionEventExecution = {
       meta?: EmbeddedAgentRunMeta;
       payloads?: EmbeddedAgentRunPayload[];
       resolved?: { provider: string; model: string };
+      /** The reply owner's recorded failure; an optional reply may present no failure text. */
+      failureCause?: unknown;
     },
   ) => void | Promise<void>;
 };

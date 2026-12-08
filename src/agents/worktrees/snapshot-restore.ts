@@ -37,10 +37,14 @@ import {
   restoreRetiredExactWorktree,
   requireExactWorktreeRepository,
 } from "./removal-git.js";
-import { resolveRepository, type ResolvedRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository, type ResolvedRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { removeFailedWorktree, withWorktreeSources } from "./service-preparation.js";
+import {
+  recoverSessionWorktreeRecord,
+  type SessionWorktreeRecoveryTarget,
+} from "./session-recovery.js";
 import {
   exactStateRetirementSchema,
   type ExactStateRetirement,
@@ -65,10 +69,12 @@ function requireManagedWorktreeRestoreRecord(
   return record;
 }
 
-type RestoreInput = {
+export type WorktreeRestoreRequest = {
   id: string;
   recoverExactState?: ExactStateRetirement;
-} & WorktreeAllocationGuard;
+  sessionRecovery?: SessionWorktreeRecoveryTarget;
+};
+type RestoreInput = WorktreeRestoreRequest & WorktreeAllocationGuard;
 type RestoreDependencies = {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -90,12 +96,24 @@ export async function restoreManagedWorktreeSnapshot(
 ): Promise<ManagedWorktreeRecord> {
   const { env } = dependencies;
   const registryContext = captureWorktreeRunEndContext(env);
-  const accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
-  // Queued removal can rebind the record before checkout custody admits us.
-  let preparedRecord = requireManagedWorktreeRestoreRecord(
-    input.id,
-    await readRegistryWorktree(registryContext, input.id),
-  );
+  let accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
+  let existingRecord = await readRegistryWorktree(registryContext, input.id);
+  if (
+    !existingRecord &&
+    input.sessionRecovery?.binding.id === input.id &&
+    !input.recoverExactState
+  ) {
+    input.commitGuard();
+    existingRecord = await recoverSessionWorktreeRecord(
+      input.sessionRecovery,
+      env,
+      input,
+      true,
+      dependencies.getConfig?.().worktreeRoot,
+    );
+    accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner", existingRecord);
+  }
+  let preparedRecord = requireManagedWorktreeRestoreRecord(input.id, existingRecord);
   let assertRecordCurrent = accept(preparedRecord);
   input.commitGuard();
   if (
@@ -127,7 +145,7 @@ export async function restoreManagedWorktreeSnapshot(
   if (!(await worktreePathExists(preparedRecord.repoRoot))) {
     throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
   }
-  const repository = await resolveRepository(preparedRecord.repoRoot);
+  const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
   return await withWorktreeSources(env, async (retainRepository) => {
     const retainSources = await retainRepository({
       ...input,

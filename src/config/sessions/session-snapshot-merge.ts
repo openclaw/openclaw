@@ -12,6 +12,7 @@ export const SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS = [
   "providerOverride",
   "modelOverride",
   "agentRuntimeOverride",
+  "agentRuntimeOverrideSource",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",

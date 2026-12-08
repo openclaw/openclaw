@@ -12,6 +12,7 @@ import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-mig
 import { loadCronJobsStore, resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
 import { resolveBundledDirFromPackageRoot } from "../plugins/bundled-dir.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { resolveProviderChannelLoginChoice } from "../plugins/provider-login-options.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -72,7 +73,7 @@ const expectations: Record<
       },
     },
   },
-  "hamverbot.json": {
+  "operator-container.json": {
     providers: ["openai", "xai"],
     model: "grok-4.3",
     sourceConfig: {
@@ -89,7 +90,6 @@ const expectations: Record<
   "models-allow.json": { providers: ["fixture-provider"], model: "fixture-model" },
   "oauth-only.json": { providers: ["openai"] },
   "provider-partially-unavailable.json": { providers: ["openai"], model: "gpt-5.4" },
-  "operator-container.json": { providers: ["openai", "xai"], model: "grok-4.3" },
   "operator-host.json": { providers: ["xai"], model: "grok-4.3" },
   "peanutto.json": {
     providers: ["openai", "xai", "ollama"],
@@ -184,6 +184,11 @@ describe("operator config startup corpus", () => {
     expect(snapshot.valid).toBe(false);
     const migrated = migrateLegacyConfig(snapshot.sourceConfig, {
       sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
+      pluginCompatibility: await readPluginDoctorContracts({
+        config: snapshot.sourceConfig,
+        env,
+        surface: "configRepair",
+      }),
     });
     const validated = validateConfigObjectWithPlugins(migrated.config, { env });
     expect(validated.ok).toBe(true);
@@ -196,7 +201,7 @@ describe("operator config startup corpus", () => {
   it.each([false, null])(
     "retains included Copilot discovery.enabled=%j until Doctor migrates it",
     async (enabled) => {
-      const { home, configPath, createIO } = fixture("openclaw-copilot-migration-");
+      const { home, configPath, env, createIO } = fixture("openclaw-copilot-migration-");
       const legacy = {
         plugins: {
           entries: { "github-copilot": { enabled: true, config: { discovery: { enabled } } } },
@@ -211,14 +216,25 @@ describe("operator config startup corpus", () => {
       });
       const repaired = migrateLegacyConfig(snapshot.sourceConfig, {
         sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
+        pluginCompatibility: await readPluginDoctorContracts({
+          config: snapshot.sourceConfig,
+          env,
+          surface: "configRepair",
+        }),
       });
       expect(repaired.config?.plugins?.entries?.["github-copilot"]).toEqual({
         enabled: true,
         config: {},
       });
       expect(
-        migrateLegacyConfig(repaired.config, { sourceConfigBeforeMigrations: repaired.config })
-          .changes,
+        migrateLegacyConfig(repaired.config, {
+          sourceConfigBeforeMigrations: repaired.config,
+          pluginCompatibility: await readPluginDoctorContracts({
+            config: repaired.config ?? undefined,
+            env,
+            surface: "configRepair",
+          }),
+        }).changes,
       ).toEqual([]);
       expect(JSON.parse(fs.readFileSync(path.join(home, "copilot.json"), "utf8"))).toEqual(legacy);
     },
@@ -266,6 +282,11 @@ describe("operator config startup corpus", () => {
       const snapshot = await io.readConfigFileSnapshot();
       const migrated = applyLegacyCompatibilityStep({
         snapshot,
+        contracts: await readPluginDoctorContracts({
+          config: snapshot.sourceConfig,
+          env,
+          surface: "configRepair",
+        }),
         state: {
           cfg: snapshot.sourceConfig,
           candidate: snapshot.sourceConfig,

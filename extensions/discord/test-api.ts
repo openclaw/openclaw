@@ -1,4 +1,5 @@
 // Discord test API exposes transcript-provider fixtures without deep extension imports.
+export { beginDiscordActiveTurnThreadRoute } from "./src/active-turn-thread-route.js";
 export const loadDiscordDraftPreview = () =>
   import("./src/monitor/message-handler.draft-preview.js");
 export { RequestClient } from "./src/internal/discord.js";
@@ -6,6 +7,13 @@ export {
   discordVoiceTranscriptsSourceProvider,
   setDiscordTranscriptsVoiceManager,
 } from "./src/voice/transcripts-source.js";
+
+// The transcript capture test loads this facade through the Gateway's plugin loader.
+export const createDiscordLoopbackRest: typeof import("./src/send.test-harness.js").createDiscordLoopbackRest =
+  async (options) => {
+    const harness = await import("./src/send.test-harness.js");
+    return harness.createDiscordLoopbackRest(options);
+  };
 
 // Voice harness mocks must remain opt-in for provider-only integration tests.
 export const loadDiscordVoiceTestHarness = () =>

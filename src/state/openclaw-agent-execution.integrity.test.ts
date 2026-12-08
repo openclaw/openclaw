@@ -17,6 +17,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import { resolveSessionSearchScope } from "../gateway/server-methods/sessions-search-scope.js";
 import { createTestProjection } from "../gateway/session-row-projection.read-fixture.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../gateway/session-sharing-authorization-async.js";
 import { sharingPolicyClient } from "../gateway/session-sharing.test-utils.js";
@@ -225,7 +226,7 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
         db.exec("DROP INDEX idx_agent_session_nodes_active");
       }
     }
-    invalidateValidation(pathname);
+    invalidateValidation(pathname, "a maintenance write");
     revokeSqliteDatabaseAdmissionsForPath(pathname);
     const integrity = holdIntegrity(pathname);
     Object.assign(env, integrity.env);
@@ -261,7 +262,12 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
               throw new Error("synthetic preparation failure");
             }
           },
-          publishAgent: async () => {
+          publishAgent: async ({ ifMissing }) => {
+            if (ifMissing) {
+              // The first publication is still present after migration in this fixture.
+              phases.push("publication-check");
+              return;
+            }
             if (contents !== "missing-index") {
               expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
               expect(assertWrite).toThrow("startup inspection");
@@ -310,6 +316,10 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
           }
         }
         if (contents === "valid" || contents === "missing-index") {
+          for (const sessionKeys of [[scope.sessionKey], undefined]) {
+            const search = resolveSessionSearchScope(config, { query: "retained", sessionKeys });
+            expect(search.ok).toBe(contents === "valid");
+          }
           for (const method of ["sessions.resolve", "chat.metadata", "test.plugin.read"]) {
             const result = await withinTest(
               resolveSessionMutationAuthorizationAsync({
@@ -365,7 +375,9 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
             ? ["open", "migration", "publication"]
             : ["stopped", "superseded"].includes(contents)
               ? ["publication", "open"]
-              : ["publication", "open", "migration"],
+              : contents === "failed"
+                ? ["publication", "open", "migration"]
+                : ["publication", "open", "migration", "publication-check"],
         );
         if (stopping) {
           // Admission stops observing cleanup; the execution owner still joins native retirement.
@@ -394,7 +406,7 @@ it.for(["before-promotion", "revoked", "aborted"] as const)(
     // A noncanonical unique index, rather than owner death, still requires full admission.
     database.db.exec("DROP INDEX idx_agent_conversations_identity");
     closeAgent(database.path);
-    invalidateValidation(database.path);
+    invalidateValidation(database.path, "a maintenance write");
     revokeSqliteDatabaseAdmissionsForPath(database.path);
     expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
 
@@ -500,7 +512,7 @@ it.for(["warm", "cold", "peer"] as const)(
     const databases = ["slow", "ready", "next"].map((agentId) => openAgent({ agentId, env }));
     const integrity = holdIntegrity(databases[0]!.path);
     databases[0]!.db.exec("DROP INDEX idx_agent_conversations_identity");
-    invalidateValidation(databases[0]!.path);
+    invalidateValidation(databases[0]!.path, "a maintenance write");
     const executions = databases.map((database) =>
       capture({ agentId: database.agentId, path: database.path, env }),
     );
@@ -749,14 +761,14 @@ it.each([
       }
       if (proof === "revoked-before-grant" && request.facts.kind === "shared-owner") {
         // Revoke the already-sent proof while the native opener still awaits its grant.
-        invalidateValidation(database.path);
+        invalidateValidation(database.path, "a maintenance write");
         revokedBeforeGrant = true;
       }
       if (
         proof === "revoked-after-verification-admission" &&
         request.facts.kind === "agent-validation-start"
       ) {
-        invalidateValidation(database.path);
+        invalidateValidation(database.path, "a maintenance write");
         revokedAfterVerificationAdmission = true;
       }
     });
@@ -771,14 +783,14 @@ it.each([
       proof === "closed-host-revoked" ||
       proof === "revoked-after-verification-admission"
     ) {
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
     } else if (proof === "closed-host-replaced") {
       fs.copyFileSync(database.path, `${database.path}.replacement`);
       fs.renameSync(`${database.path}.replacement`, database.path);
     } else if (proof === "failed") {
       recordOpenClawAgentDatabaseOpenFailure(database.path, new Error("Synthetic host failure"));
     } else if (proof === "missing-metadata") {
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(database.path);
     }
     const operation = vi.fn(async () => "opened");

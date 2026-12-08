@@ -36,6 +36,7 @@ import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enfor
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
 import { preparePublicationTransportAdmission } from "../../publication-reader.js";
+import { TICK_INTERVAL_MS } from "../../server-constants.js";
 import { formatForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import {
@@ -580,7 +581,7 @@ export async function authorizeGatewayConnectDevice(
                 pauseReconnect: false,
               }
             : {}),
-          ...(resolution ? { waitForResolution: true } : {}),
+          ...(resolution ? { waitForResolution: true, tickIntervalMs: TICK_INTERVAL_MS } : {}),
           deviceId: device.id,
           // Approval grants the merged pending request, which can carry an earlier role.
           requestedRole:
@@ -598,7 +599,13 @@ export async function authorizeGatewayConnectDevice(
             buildPairingConnectErrorMessage(reason),
             { details },
           );
+          // Pending sockets cannot issue health RPCs or receive admitted-client broadcasts.
+          const tick = setInterval(() => {
+            context.handler.send({ type: "event", event: "tick", payload: { ts: Date.now() } });
+          }, TICK_INTERVAL_MS);
+          tick.unref();
           void resolution.then((decision) => {
+            clearInterval(tick);
             if (!decision || context.handler.isClosed()) {
               return;
             }
@@ -720,7 +727,6 @@ export async function authorizeGatewayConnectDevice(
     context,
     { ...state, scopes, handoffBootstrapProfile },
     hasServerApprovedDeviceTokenBaseline,
-    isConnectAuthorizationCurrent,
   );
   const tokens =
     role === "operator"
