@@ -936,3 +936,13 @@ passed, the activation composition row passed 1/1
 reports only the exact 22 max-lines errors also present on upstream
 `d31aefeac1a121ecabce3f1304ad7efb039c7c80`
 (`/tmp/j13a2-lint-final.log`, `/tmp/j13a2-lint-upstream.log`).
+
+### Wake admission parameter lint repair
+
+The same pre-fix lint scan was RED in
+`server-plugin-in-process-authority.ts`: the `runWithRequester` admission
+options parameter shadowed the outer continuation options. Renaming that
+parameter preserves the queued-start argument and removes the shadow. Focused
+oxlint passed and the real restricted-operator Gateway wake row passed 1/1
+(`/tmp/j13a2-wake-lintfix-green.log`). The final full lint error set equals
+upstream's 22 max-lines errors, with zero candidate-only findings.

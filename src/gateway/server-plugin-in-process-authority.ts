@@ -228,7 +228,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         async runWithRequester<T>(
           run: () => Promise<T>,
           agentId?: string,
-          options?: { queuedStart?: true },
+          admissionOptions?: { queuedStart?: true },
         ): Promise<T> {
           assertCurrent();
           const admitted = await captureGatewayOperatorContinuation(
@@ -237,7 +237,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
               client: continuationScope.client ?? null,
               context: resolved.context,
             },
-            options,
+            admissionOptions,
           );
           try {
             return await runInScope(() =>
