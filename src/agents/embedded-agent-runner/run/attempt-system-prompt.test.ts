@@ -390,6 +390,9 @@ describe("buildAttemptSystemPrompt", () => {
               expect(system).toContain(rule);
             }
             expect(system).not.toContain("Ephemeral: termination after completion is normal.");
+            expect(JSON.stringify(payload.messages).includes("Ephemeral: termination")).toBe(
+              spawnMode === "run",
+            );
             expect(system).not.toContain("apply only to this turn");
             expect(system).not.toContain("Inspect synthetic inputs.");
             expect(system.match(/(?<!#)# Subagent Context/g)).toHaveLength(1);
