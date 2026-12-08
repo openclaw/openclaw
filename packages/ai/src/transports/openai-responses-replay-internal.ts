@@ -1,11 +1,12 @@
-import type { Model } from "@openclaw/llm-core";
+import { observeAsyncIterator, type AssistantMessage, type Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { APIError } from "openai/core/error";
 import { Stream } from "openai/core/streaming";
-import type { ResponseInput, ResponseStreamEvent } from "openai/resources/responses/responses.js";
-import type { CompactionReplayRejection } from "../provider-options.js";
+import type { ResponseInput } from "openai/resources/responses/responses.js";
+import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
-import type { createOpenAIResponsesClient } from "./openai-responses-client.js";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
   isPreviousResponseRejection,
@@ -13,6 +14,10 @@ import {
   type ResponsesPromptObservation,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  recordOpenAIResponsesItemRecovery,
+  type OpenAIResponsesReplayMode,
+} from "./openai-responses-item-recovery.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -20,6 +25,8 @@ import {
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
 import { log } from "./openai-transport-shared.js";
+import { decodeSseFrames } from "./transport-stream-shared.js";
+import { redactIdentifier } from "./transport-utils.js";
 
 type ResponsesClientLike = ReturnType<typeof createOpenAIResponsesClient>;
 
@@ -27,6 +34,14 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return (
     ((typeof value === "object" && value !== null) || typeof value === "function") &&
     Symbol.asyncIterator in value
+  );
+}
+
+function isEmittedResponsesItem(item: unknown, failedSnapshot = false): boolean {
+  return (
+    isRecord(item) &&
+    // Failed snapshots are not emitted; tool items can still own effects.
+    !(failedSnapshot && (item.type === "message" || item.type === "reasoning"))
   );
 }
 
@@ -40,10 +55,14 @@ export function readResponsesRecoveryEvent(event: unknown) {
         : record?.type === "error"
           ? (record.error ?? record)
           : undefined,
-    hasResponseOutput: Array.isArray(response?.output) && response.output.length > 0,
-    isPrelude:
-      record !== undefined &&
-      ["response.created", "response.in_progress", "response.queued"].includes(String(record.type)),
+    hasResponseOutput:
+      (Array.isArray(response?.output) &&
+        response.output.some((item) =>
+          isEmittedResponsesItem(item, record?.type === "response.failed"),
+        )) ||
+      isEmittedResponsesItem(record?.item) ||
+      (typeof record?.type === "string" &&
+        (record.type.endsWith(".delta") || record.type.includes("_call"))),
   };
 }
 
@@ -68,16 +87,63 @@ export function isInvalidEncryptedContentError(error: unknown): boolean {
   );
 }
 
-function isOrphanedFunctionCallOutputError(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const record = error as Record<string, unknown>;
-  const message = typeof record.message === "string" ? record.message : "";
-  // Server rejects a function_call_output whose function_call lives inside the
-  // encrypted compaction blob. Match by substring like the sibling classifiers:
-  // wrapped transport errors prefix the raw body ("400 ...", "HTTP 400: {json}").
-  return /No tool call found for function call output with call_id [A-Za-z0-9_-]+/.test(message);
+export function isResponsesItemConflict(error: unknown): boolean {
+  return isRecord(error) && error.code === "item_conflict";
+}
+
+/** One repair budget and durable replay receipt shared by HTTP and WebSocket recovery. */
+export function createResponsesItemConflictRecovery(
+  output: AssistantMessage,
+  model: Model,
+  options?: Pick<BaseOpenAIStreamOptions, "sessionId" | "authProfileId" | "signal">,
+) {
+  let anchor: string | undefined;
+  let attempted = false;
+  let applied = false;
+  return {
+    applied: () => {
+      applied = true;
+    },
+    async retry(
+      buildRequest: (mode: OpenAIResponsesReplayMode) => Promise<OpenAIResponsesRequestParams>,
+    ) {
+      if (anchor || options?.signal?.aborted) {
+        throw Object.assign(new Error("Saved conversation items could not be recovered"), {
+          code: "item_conflict",
+        });
+      }
+      anchor = globalThis.crypto.randomUUID();
+      attempted = true;
+      const request = await buildRequest({ itemRecovery: anchor });
+      delete request.previous_response_id;
+      recordOpenAIResponsesItemRecovery(output, model, options, anchor);
+      log.warn(
+        `[responses] item_conflict_recovery sessionHash=${redactIdentifier(options?.sessionId)} outcome=started`,
+      );
+      return request;
+    },
+    reject(error: unknown) {
+      // Output may already own tool effects. Repair the next request without replaying this one.
+      if (!anchor && isResponsesItemConflict(error)) {
+        anchor = globalThis.crypto.randomUUID();
+        recordOpenAIResponsesItemRecovery(output, model, options, anchor);
+      }
+    },
+    finish() {
+      if (anchor || applied) {
+        const outcome =
+          anchor && !attempted
+            ? "deferred"
+            : output.stopReason === "error" || output.stopReason === "aborted"
+              ? "failed"
+              : "recovered";
+        output.itemConflictRecovery = outcome;
+        log.info(
+          `[responses] item_conflict_recovery sessionHash=${redactIdentifier(options?.sessionId)} outcome=${outcome}`,
+        );
+      }
+    },
+  };
 }
 
 type ResponsesEncryptedContentRequest = { input?: ResponseInput };
@@ -87,17 +153,7 @@ type ResponsesEncryptedContentAttemptKind = ResponsesPromptObservation["payloadV
 export type ResponsesEncryptedContentAttempt<TRequest extends ResponsesEncryptedContentRequest> = {
   kind: ResponsesEncryptedContentAttemptKind;
   request: TRequest;
-  rejectedCompaction?: CompactionReplayRejection;
 };
-
-export function commitResponsesEncryptedContentAttempt(
-  attempt: ResponsesEncryptedContentAttempt<ResponsesEncryptedContentRequest>,
-  commit: (checkpoint: CompactionReplayRejection | undefined) => void,
-): void {
-  if (attempt.kind === "compaction-stripped") {
-    commit(attempt.rejectedCompaction);
-  }
-}
 
 function stripResponsesRequestEncryptedReasoning<TRequest extends ResponsesEncryptedContentRequest>(
   request: TRequest,
@@ -106,80 +162,30 @@ function stripResponsesRequestEncryptedReasoning<TRequest extends ResponsesEncry
   return stripped === request.input ? request : { ...request, input: stripped as ResponseInput };
 }
 
-function stripResponsesRequestCompaction<TRequest extends ResponsesEncryptedContentRequest>(
-  request: TRequest,
-): TRequest {
-  if (!Array.isArray(request.input)) {
-    return request;
-  }
-  const input = request.input.filter(
-    (item) =>
-      !(
-        item !== null &&
-        typeof item === "object" &&
-        (item as { type?: unknown }).type === "compaction"
-      ),
-  );
-  return input.length === request.input.length ? request : { ...request, input };
-}
-
-function readOpenAIResponsesCompactionRejection(
-  request: ResponsesEncryptedContentRequest,
-): CompactionReplayRejection | undefined {
-  if (!Array.isArray(request.input)) {
-    return undefined;
-  }
-  const item = request.input.find(
-    (candidate) =>
-      candidate !== null &&
-      typeof candidate === "object" &&
-      (candidate as { type?: unknown }).type === "compaction" &&
-      typeof (candidate as { encrypted_content?: unknown }).encrypted_content === "string",
-  ) as { encrypted_content: string; id?: unknown } | undefined;
-  return item
-    ? { data: item.encrypted_content, ...(typeof item.id === "string" ? { id: item.id } : {}) }
-    : undefined;
-}
-
 export async function resolveNextResponsesEncryptedContentAttempt<
   TRequest extends ResponsesEncryptedContentRequest,
 >(
   attempt: ResponsesEncryptedContentAttempt<TRequest>,
   error: unknown,
-  options: { buildFullHistoryRequest: () => TRequest | Promise<TRequest> },
+  options?: {
+    buildItemConflictRequest?: () => TRequest | Promise<TRequest>;
+  },
 ): Promise<ResponsesEncryptedContentAttempt<TRequest> | undefined> {
-  const orphanedFunctionOutput = isOrphanedFunctionCallOutputError(error);
+  if (isResponsesItemConflict(error)) {
+    return attempt.kind !== "items-reanchored" && options?.buildItemConflictRequest
+      ? { kind: "items-reanchored", request: await options?.buildItemConflictRequest() }
+      : undefined;
+  }
   if (
-    (!isInvalidEncryptedContentError(error) && !orphanedFunctionOutput) ||
-    attempt.kind === "compaction-stripped"
+    !isInvalidEncryptedContentError(error) ||
+    (attempt.kind !== "initial" && attempt.kind !== "continuation-rejected")
   ) {
     return undefined;
   }
-  if (
-    !orphanedFunctionOutput &&
-    (attempt.kind === "initial" || attempt.kind === "continuation-rejected")
-  ) {
-    const reasoningStripped = stripResponsesRequestEncryptedReasoning(attempt.request);
-    if (reasoningStripped !== attempt.request) {
-      return { kind: "reasoning-stripped", request: reasoningStripped };
-    }
-  }
-  const locallyStripped = stripResponsesRequestCompaction(attempt.request);
-  if (locallyStripped === attempt.request) {
-    return undefined;
-  }
-  // Filtering the already-pruned checkpoint request would leave a context-blind
-  // suffix. Rebuild full history lazily, then preserve any earlier reasoning strip.
-  let compactionStripped = await options.buildFullHistoryRequest();
-  compactionStripped = stripResponsesRequestCompaction(compactionStripped);
-  if (attempt.kind === "reasoning-stripped") {
-    compactionStripped = stripResponsesRequestEncryptedReasoning(compactionStripped);
-  }
-  return {
-    kind: "compaction-stripped",
-    request: compactionStripped,
-    rejectedCompaction: readOpenAIResponsesCompactionRejection(attempt.request),
-  };
+  const reasoningStripped = stripResponsesRequestEncryptedReasoning(attempt.request);
+  return reasoningStripped === attempt.request
+    ? undefined
+    : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
 export async function createResponsesStreamWithRecovery(params: {
@@ -190,48 +196,112 @@ export async function createResponsesStreamWithRecovery(params: {
   encodeBody?: ReturnType<typeof prepareModelRequestBody>;
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
-  initialRejectedCompaction?: CompactionReplayRejection;
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
   canRetryStream?: () => boolean;
   onServiceTierRejected?: (tier: "ultrafast" | "priority") => void;
   wrapStream?: (result: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
-  }) => AsyncIterable<unknown>;
+  }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
     | Promise<OpenAIResponsesRequestParams>;
+  buildItemConflictRequest?: () => Promise<OpenAIResponsesRequestParams>;
 }): Promise<{
   stream: AsyncIterable<unknown>;
 }> {
   async function* streamWithTerminalDrain(response: Response, body: ReadableStream<Uint8Array>) {
     const reader = body.getReader();
     let terminal = false;
+    let firstFrame = true;
+    const decoder = decodeSseFrames();
     try {
-      // Decoder cancellation must leave the request reader available for the bounded drain.
-      const forwarded = new ReadableStream<Uint8Array>(
-        {
-          async pull(controller) {
-            const { done, value } = await reader.read();
-            if (done) {
-              controller.close();
-            } else {
-              controller.enqueue(value);
+      // Frame parsing stays synchronous within each read; this owner retains terminal draining.
+      frames: for (let next = decoder.next(); !next.done;) {
+        if (next.value === undefined) {
+          next = decoder.next(await reader.read());
+          continue;
+        }
+        const { frame } = next.value;
+        let eventName: string | null = null;
+        let data: string | undefined;
+        let start = 0;
+        let cr = frame.indexOf("\r");
+        let lf = frame.indexOf("\n");
+        while (start < frame.length) {
+          const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
+          // The SDK strips one BOM per line; the decoder already handled the stream's first.
+          const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
+          const lineStart = bom ? start + 1 : start;
+          start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
+          if (cr >= 0 && cr < start) {
+            cr = frame.indexOf("\r", start);
+          }
+          if (lf >= 0 && lf < start) {
+            lf = frame.indexOf("\n", start);
+          }
+          if (lineStart < end) {
+            const fieldLength = frame.startsWith("data", lineStart)
+              ? 4
+              : frame.startsWith("event", lineStart)
+                ? 5
+                : 0;
+            const colon = lineStart + fieldLength;
+            if (fieldLength && (colon === end || frame[colon] === ":")) {
+              const value =
+                colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
+              if (fieldLength === 5) {
+                eventName = value;
+              } else {
+                data = data === undefined ? value : `${data}\n${value}`;
+              }
             }
-          },
-          cancel() {},
-        },
-        { highWaterMark: 0 },
-      );
-      const stream = Stream.fromSSEResponse<ResponseStreamEvent>(
-        new Response(forwarded, response),
-        new AbortController(),
-        params.client,
-      );
-      for await (const event of stream) {
-        terminal ||= event?.type === "response.completed" || event?.type === "response.incomplete";
-        yield event;
+            if (start < frame.length) {
+              continue;
+            }
+          }
+          if (!eventName && data === undefined) {
+            continue;
+          }
+          if (data === "[DONE]") {
+            break frames;
+          }
+          let event: unknown;
+          try {
+            event = JSON.parse(data ?? "");
+          } catch {
+            throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
+          }
+          if (eventName?.startsWith("thread.")) {
+            event = { event: eventName, data: event };
+          } else if (eventName === "error" || (isRecord(event) && event.error)) {
+            throw new APIError(
+              undefined,
+              // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
+              isRecord(event) ? (event.error ?? event) : event,
+              undefined,
+              response.headers,
+            );
+          }
+          terminal ||=
+            isRecord(event) &&
+            (event.type === "response.completed" || event.type === "response.incomplete");
+          yield event;
+          eventName = null;
+          data = undefined;
+        }
+        firstFrame = false;
+        next = decoder.next();
+      }
+    } catch (error) {
+      // Match SDK transport cancellation without swallowing provider API errors.
+      if (
+        error instanceof APIError ||
+        !isRecord(error) ||
+        (error.name !== "AbortError" &&
+          !String(error.message).includes("FetchRequestCanceledException"))
+      ) {
+        throw error;
       }
     } finally {
       if (!terminal) {
@@ -311,11 +381,7 @@ export async function createResponsesStreamWithRecovery(params: {
     for (;;) {
       const cappedRequest = limitTier(attempt.request);
       if (cappedRequest !== attempt.request) {
-        attempt = {
-          kind: attempt.kind,
-          request: cappedRequest,
-          rejectedCompaction: attempt.rejectedCompaction,
-        };
+        attempt = { kind: attempt.kind, request: cappedRequest };
       }
       // Observer failures are not provider rejections and must never enter recovery.
       params.observePrompt?.(attempt.request, {
@@ -333,12 +399,6 @@ export async function createResponsesStreamWithRecovery(params: {
           })
           .withResponse();
         responseAccepted = true;
-        // Commit a resolved attempt before rejecting a non-stream response.
-        commitResponsesEncryptedContentAttempt(attempt, (checkpoint) => {
-          if (checkpoint) {
-            params.onCompactionRejected?.(checkpoint);
-          }
-        });
         if (!isAsyncIterable(data)) {
           throw new Error("OpenAI Responses streaming request returned a non-stream response");
         }
@@ -351,7 +411,7 @@ export async function createResponsesStreamWithRecovery(params: {
         let nextAttempt =
           (!responseAccepted ? recoverServiceTier(attempt, error) : undefined) ??
           (await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
-            buildFullHistoryRequest: params.buildFullHistoryRequest,
+            buildItemConflictRequest: params.buildItemConflictRequest,
           }));
         if (
           !nextAttempt &&
@@ -375,8 +435,8 @@ export async function createResponsesStreamWithRecovery(params: {
             ? "with a slower service tier"
             : nextAttempt.kind === "reasoning-stripped"
               ? "without encrypted reasoning content"
-              : nextAttempt.kind === "compaction-stripped"
-                ? "without encrypted compaction content"
+              : nextAttempt.kind === "items-reanchored"
+                ? "with reanchored conversation items"
                 : "full history after rejected previous_response_id";
         log.warn(
           `[responses] retrying ${retryDescription} provider=${params.model.provider} ` +
@@ -389,9 +449,6 @@ export async function createResponsesStreamWithRecovery(params: {
   const result = await send({
     kind: params.initialAttemptKind ?? "initial",
     request: params.request,
-    ...(params.initialRejectedCompaction
-      ? { rejectedCompaction: params.initialRejectedCompaction }
-      : {}),
   });
   return {
     stream: {
@@ -404,24 +461,37 @@ export async function createResponsesStreamWithRecovery(params: {
           let sourceError: unknown;
           const source = current.stream;
           const providerStream = {
-            async *[Symbol.asyncIterator]() {
-              try {
-                yield* source;
-              } catch (error) {
-                sourceError = error;
-                throw error;
-              }
+            [Symbol.asyncIterator]() {
+              return observeAsyncIterator({
+                iterator: () => source[Symbol.asyncIterator](),
+                onEvent() {},
+                onError(error) {
+                  sourceError = error;
+                },
+                // Closing can fail at the provider boundary too, independently of the hook.
+                async onClose(iterator) {
+                  try {
+                    await iterator?.return?.();
+                  } catch (error) {
+                    sourceError = error;
+                    throw error;
+                  }
+                },
+              });
             },
           };
           try {
-            for await (const event of params.wrapStream?.({ ...current, stream: providerStream }) ??
-              providerStream) {
-              const { failure, hasResponseOutput, isPrelude } = readResponsesRecoveryEvent(event);
+            const preparedStream = params.wrapStream
+              ? await params.wrapStream({ ...current, stream: providerStream })
+              : providerStream;
+            for await (const event of preparedStream) {
+              const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
               outputObserved ||= hasResponseOutput;
               if (
                 isRecord(failure) &&
                 params.canRetryStream?.() === true &&
                 (isInvalidEncryptedContentError(failure) ||
+                  (!outputObserved && isResponsesItemConflict(failure)) ||
                   (!outputObserved && isResponsesServiceTierRejection(failure)))
               ) {
                 rejectedEvent = event;
@@ -433,7 +503,6 @@ export async function createResponsesStreamWithRecovery(params: {
                   param: failure.param,
                 });
               }
-              outputObserved ||= !isPrelude;
               yield event;
             }
             return;
@@ -445,7 +514,10 @@ export async function createResponsesStreamWithRecovery(params: {
                     ? recoverServiceTier(current.attempt, error)
                     : undefined) ??
                   (await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
-                    buildFullHistoryRequest: params.buildFullHistoryRequest,
+                    buildItemConflictRequest:
+                      !outputObserved && (rejectedEvent !== undefined || sourceError === error)
+                        ? params.buildItemConflictRequest
+                        : undefined,
                   })))
                 : undefined;
             if (!nextAttempt) {

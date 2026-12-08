@@ -22,22 +22,25 @@ import {
 import { readQaJsonResponse } from "./ignored-response-body.js";
 import { safeParseQaJson } from "./json.js";
 import * as parity from "./parity-shared.js";
-import type { RuntimeId } from "./runtime-id.js";
-import {
-  buildRuntimeParityCacheDiagnostics,
-  type RuntimeParityCacheDiagnostics,
-} from "./runtime-parity-cache-diagnostics.js";
+import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
+import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
+import type {
+  RuntimeParityCell,
+  RuntimeParityResult,
+  RuntimeParityResultCell,
+  RuntimeParityScenarioExecution,
+  RuntimeParityStatus,
+  RuntimeParityToolCall,
+  RuntimeParityUsagePolicy,
+} from "./runtime-parity.types.js";
 import {
   extractQaMessageText,
   readQaMessageToolCalls,
   readQaTranscriptMessages,
 } from "./runtime-transcript.js";
 import { readRawQaSessionStore } from "./suite-runtime-agent-session.js";
-
-export type { RuntimeParityUsage } from "./runtime-parity-usage.js";
-
-type RuntimeParityStatus = "pass" | "fail" | "skip";
+import type { QaSuiteScenarioResult } from "./suite-types.js";
 
 const CANONICAL_RUNTIME_IDS = ["openclaw", "codex"] as const satisfies readonly RuntimeId[];
 
@@ -49,39 +52,6 @@ export function normalizeRuntimePair(
   }
   return ["openclaw", "codex"];
 }
-
-export type RuntimeParityToolCall = {
-  tool: string;
-  argsHash: string;
-  resultHash: string;
-  errorClass?: string;
-};
-
-export type RuntimeParityUsagePolicy =
-  | { expectation: "assistant-message-required" }
-  | { expectation: "not-applicable"; reason: string };
-
-export type RuntimeParityCell = {
-  runtime: RuntimeId;
-  transcriptBytes: string;
-  toolCalls: RuntimeParityToolCall[];
-  providerPlanToolCalls?: RuntimeParityToolCall[];
-  finalText: string;
-  usage: RuntimeParityUsage;
-  cacheDiagnostics?: RuntimeParityCacheDiagnostics;
-  wallClockMs: number;
-  bootstrapWallClockMs?: number;
-  transportErrorClass?: string;
-  runtimeErrorClass?: string;
-  bootStateLines: string[];
-  sentinelFindings?: GatewayLogSentinelFinding[];
-  modelSwitchEvidence?: Record<string, unknown>;
-};
-
-type RuntimeParityResultCell = RuntimeParityCell & {
-  status: RuntimeParityStatus;
-  details?: string;
-};
 
 // Runtime-tool fixtures reserve this prefix for tracked harness limitations.
 // Matching only that explicit skip keeps unexpected coverage loss blocking.
@@ -95,22 +65,6 @@ function isKnownHarnessGapSkip(
     cell.details?.trimStart().startsWith(KNOWN_HARNESS_GAP_DETAILS_PREFIX) === true
   );
 }
-
-export type RuntimeParityDrift =
-  | "none"
-  | "text-only"
-  | "tool-call-shape"
-  | "tool-result-shape"
-  | "structural"
-  | "failure-mode";
-
-export type RuntimeParityResult = {
-  scenarioId: string;
-  runtimeParityUsage?: RuntimeParityUsagePolicy;
-  cells: Record<RuntimeId, RuntimeParityResultCell>;
-  drift: RuntimeParityDrift;
-  driftDetails?: string;
-};
 
 export function resolveRuntimeParityUsagePolicy(value: unknown): RuntimeParityUsagePolicy {
   // Legacy or malformed summaries must not silently disable live-usage proof.
@@ -127,12 +81,6 @@ export function resolveRuntimeParityUsagePolicy(value: unknown): RuntimeParityUs
   }
   return { expectation: "assistant-message-required" };
 }
-
-export type RuntimeParityScenarioExecution = {
-  status: RuntimeParityStatus;
-  details?: string;
-  cell: RuntimeParityCell;
-};
 
 export function runtimeParityCellStatus(cell: RuntimeParityResultCell): RuntimeParityStatus {
   return isRuntimeParityCellPassable(cell) ? cell.status : "fail";
@@ -159,7 +107,7 @@ type QaGatewayLike = {
   tempRoot: string;
 };
 
-type QaSuiteScenarioLike = {
+type QaSuiteScenarioLike = Pick<QaSuiteScenarioResult, "runtimeParitySessionKeys"> & {
   details?: string;
   status: "pass" | "fail" | "skip";
   steps?: Array<{ details?: string; status?: "pass" | "fail" | "skip" }>;
@@ -168,6 +116,7 @@ type QaSuiteScenarioLike = {
 
 type RuntimeParityCaptureParams = {
   runtime: RuntimeId;
+  runtimeSelection?: QaRuntimeSelection;
   gateway: QaGatewayLike;
   scenarioResult: QaSuiteScenarioLike;
   wallClockMs: number;
@@ -217,7 +166,6 @@ const HEARTBEAT_TASK_PROMPT_PREFIX =
   "Run the following periodic tasks (only those due based on their intervals):";
 const TOOL_RESULT_MISSING_ERROR_CLASS = "tool-result-missing";
 const PENDING_TOOL_RESULT_POLL_MS = 25;
-const RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX = "RUNTIME_PARITY_SESSION_KEY=";
 const BOOT_STATE_LINE_RE =
   /\b(?:FailoverError|No API key found|Codex app-server|agent harness selected|auth profile|runtime policy|restart mode:|plugin|doctor)\b/i;
 const TOOL_RESULT_ERROR_RE = /\b(?:error|failed|failure|timeout|denied|enoent|not found)\b/i;
@@ -767,7 +715,8 @@ function extractFinalAssistantText(records: RuntimeParityTranscriptRecord[]) {
   return parity.normalizeTextForParity(lastAssistantText);
 }
 
-function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParityUsage {
+function aggregateUsage(records: RuntimeParityTranscriptRecord[]) {
+  const usageRuntimes = new Set<RuntimeId>();
   const totals: RuntimeParityUsage = {
     inputTokens: 0,
     outputTokens: 0,
@@ -778,6 +727,10 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParity
       continue;
     }
     const usage = readAssistantUsage(record.message);
+    if (usage.totalTokens > 0) {
+      const metadata = asOptionalRecord(record.message["__openclaw"]);
+      usageRuntimes.add(metadata?.mirrorOrigin === "codex-app-server" ? "codex" : "openclaw");
+    }
     totals.inputTokens += usage.inputTokens;
     totals.outputTokens += usage.outputTokens;
     totals.totalTokens += usage.totalTokens;
@@ -788,7 +741,37 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParity
       totals.cacheWrite = (totals.cacheWrite ?? 0) + usage.cacheWrite;
     }
   }
-  return totals;
+  return { usage: totals, usageRuntimes: [...usageRuntimes] };
+}
+
+export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
+  const yieldCount = cell.toolCalls.filter((call) => call.tool === "sessions_yield").length;
+  if (!yieldCount) {
+    return true;
+  }
+  const billedTurns = new Set<string>();
+  const yieldedTurns: string[] = [];
+  for (const message of readQaTranscriptMessages(cell.transcriptBytes ?? "")) {
+    const metadata = asOptionalRecord(message["__openclaw"]);
+    if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
+      continue;
+    }
+    // Tool mirrors and the billed assistant share a native turn prefix. A resumed
+    // turn's receipt cannot account for the model work that requested the yield.
+    const turnId = readNonEmptyString(metadata.mirrorIdentity)?.split(":", 1)[0];
+    if (!turnId) {
+      continue;
+    }
+    if (readAssistantUsage(message).totalTokens > 0) {
+      billedTurns.add(turnId);
+    }
+    for (const call of readQaMessageToolCalls(message)) {
+      if (call.tool === "sessions_yield") {
+        yieldedTurns.push(turnId);
+      }
+    }
+  }
+  return yieldedTurns.length === yieldCount && yieldedTurns.every((id) => billedTurns.has(id));
 }
 
 function isHardFailureRuntimeError(errorClass: string | undefined) {
@@ -1110,25 +1093,6 @@ async function loadSettledRuntimeParityCaptureSources(params: {
   return sources;
 }
 
-function runtimeParitySessionKeysFromScenarioResult(result: QaSuiteScenarioLike) {
-  const sessionKeys = new Set<string>();
-  const detailBlocks = [result.details, ...(result.steps ?? []).map((step) => step.details)];
-  for (const detailBlock of detailBlocks) {
-    for (const line of detailBlock?.split(/\r?\n/u) ?? []) {
-      if (!line.startsWith(RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX)) {
-        continue;
-      }
-      const sessionKey = readNonEmptyString(
-        line.slice(RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX.length),
-      );
-      if (sessionKey) {
-        sessionKeys.add(sessionKey);
-      }
-    }
-  }
-  return [...sessionKeys];
-}
-
 async function loadRuntimeParityMockToolCalls(
   mockBaseUrl: string | undefined,
   parentPrompts: readonly string[],
@@ -1168,16 +1132,13 @@ export async function captureRuntimeParityCell(
   params: RuntimeParityCaptureParams,
 ): Promise<RuntimeParityCell> {
   const agentId = params.agentId ?? DEFAULT_AGENT_ID;
-  const preferredSessionKeys = runtimeParitySessionKeysFromScenarioResult(params.scenarioResult);
+  const preferredSessionKeys = params.scenarioResult.runtimeParitySessionKeys ?? [];
   const { sessions, transcriptBytes } = await loadSettledRuntimeParityCaptureSources({
     gateway: params.gateway,
     agentId,
     poll: params.pendingToolResultPoll,
     preferredSessionKeys,
-    waitMs:
-      params.runtime === "codex" && params.scenarioResult.status === "pass"
-        ? (params.pendingToolResultWaitMs ?? 0)
-        : 0,
+    waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
   });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
   // Runtime-tool fixtures split happy and failure paths across root sessions.
@@ -1222,7 +1183,8 @@ export async function captureRuntimeParityCell(
     }),
     ...(mockToolCalls ? { providerPlanToolCalls: mockToolCalls } : {}),
     finalText: extractFinalAssistantText(transcriptRecords),
-    usage: aggregateUsage(transcriptRecords),
+    runtimeSelection: params.runtimeSelection ?? "forced",
+    ...aggregateUsage(transcriptRecords),
     cacheDiagnostics: buildRuntimeParityCacheDiagnostics(
       transcriptRecords
         .filter((record) => record.role === "assistant")
@@ -1286,5 +1248,3 @@ export async function runRuntimeParityScenario(params: {
     ...(drift.driftDetails ? { driftDetails: drift.driftDetails } : {}),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -6,7 +6,7 @@ import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../.
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
-import { listDurableSqliteTargetPathsForSessionStorePath } from "./session-sqlite-target.js";
+import { listSqliteTargetCandidatePathsForSessionStorePath } from "./session-sqlite-target-paths.js";
 
 export type SessionPhysicalDiskUsage = {
   databaseWalBytes: number;
@@ -39,17 +39,20 @@ export async function removeFileIfExists(filePath: string): Promise<FileRemovalR
   );
 }
 
-async function readSessionFileStat(filePath: string): Promise<SessionsDirFileStat | null> {
-  const stat = await fs.promises.stat(filePath).catch(() => null);
-  return stat?.isFile()
-    ? {
-        path: filePath,
-        canonicalPath: canonicalizePathForComparison(filePath),
-        name: path.basename(filePath),
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-      }
-    : null;
+function readSessionFileStat(filePath: string): Promise<SessionsDirFileStat | null> {
+  return fs.promises.stat(filePath).then(
+    (stat) =>
+      stat.isFile()
+        ? {
+            path: filePath,
+            canonicalPath: canonicalizePathForComparison(filePath),
+            name: path.basename(filePath),
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+          }
+        : null,
+    () => null,
+  );
 }
 
 export async function readSessionsDirFiles(sessionsDir: string): Promise<SessionsDirFileStat[]> {
@@ -88,7 +91,14 @@ export async function readSessionPhysicalDiskUsage(
   const sessionsDirFiles = await readSessionsDirFiles(sessionsDir);
   const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
-  const databasePaths = listDurableSqliteTargetPathsForSessionStorePath(storePath);
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  // Only sibling stores need database ownership inspection.
+  const databasePaths =
+    candidates.length === 1
+      ? candidates
+      : (
+          await import("./session-sqlite-target.js")
+        ).listDurableSqliteTargetPathsForSessionStorePath(storePath);
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>

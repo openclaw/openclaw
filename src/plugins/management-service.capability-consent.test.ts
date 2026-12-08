@@ -9,7 +9,8 @@ import {
   resolvePluginCapabilityConsent,
   type PluginCapabilityConsentHandler,
 } from "./capability-consent.js";
-import { buildPluginCapabilitySummary, computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { loadInstalledPluginIndexWithDiscovery } from "./installed-plugin-index.js";
 import {
@@ -58,11 +59,13 @@ vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./plugin-lifecycle-lease.js", () => ({
-  withPluginLifecycleLease: async (
+vi.mock("./plugin-lifecycle-lease.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-lifecycle-lease.js")>()),
+  withPluginLifecycleLeaseAsync: async (
     _options: unknown,
     run: (lease: {
       assertOwned: () => void;
+      assertCurrent: () => void;
       assertOwnedInTransaction: () => void;
       signal: AbortSignal;
       databasePath: string;
@@ -70,6 +73,7 @@ vi.mock("./plugin-lifecycle-lease.js", () => ({
   ) =>
     run({
       assertOwned: () => undefined,
+      assertCurrent: () => undefined,
       assertOwnedInTransaction: () => undefined,
       signal: new AbortController().signal,
       databasePath: "/tmp/managed-capability-consent.sqlite",

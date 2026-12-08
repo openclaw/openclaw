@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { waitForControlUiGatewayReconnecting } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   installMockGateway,
@@ -61,6 +62,67 @@ async function openCurrentWork(page: Page, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
+  it("opens the exact active session when agent names are shared or missing", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1000, height: 720 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const agents = [
+          { id: "ops-01", name: "Release desk" },
+          { id: "edit-east", identity: { name: "Editor" } },
+          { id: "edit-west", name: "Editor" },
+          { id: "qa-04" },
+        ];
+        const labels = [
+          "Review release notes",
+          "Check the quickstart",
+          "Review the changelog",
+          "Run link checks",
+        ];
+        const active = agents.map(({ id }, i) => ({
+          ...running,
+          agentId: id,
+          key: `agent:${id}:review`,
+          sessionId: `session-${id}`,
+          label: labels[i]!,
+          updatedAt: at - i,
+        }));
+        const gateway = await installMockGateway(page, {
+          sessions: active,
+          methodResponses: {
+            "agents.list": makeBootRoster({ agents: [{ id: "main" }, ...agents] }),
+            "sessions.list": listing(active),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "activity");
+        const tab = page.getByRole("tab", { name: "Current work", exact: true });
+        await tab.waitFor();
+        await gateway.waitForRequest("agents.list");
+        const identityReads = await gateway.getRequests("agent.identity.get");
+        await tab.click();
+        const current = page.getByRole("region", { name: "Active sessions" });
+        await gateway.waitForRequest("sessions.list", { match: { activeOnly: true } });
+        const agentLabels = current.locator(".activity-current-work__agent");
+        await expectCount(agentLabels).toBe(active.length);
+        const expected = ["Release desk", "Editor (edit-east)", "Editor (edit-west)", "qa-04"];
+        await expect
+          .poll(() => agentLabels.allTextContents())
+          .toEqual(expected.map((name) => `Agent: ${name}`));
+        expect(await gateway.getRequests("agent.identity.get")).toEqual(identityReads);
+        for (const [index, row] of active.entries()) {
+          const link = current.getByRole("link", { name: `Agent: ${expected[index]}` });
+          await link.click();
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: `/chat/${row.agentId}/review`,
+          });
+          await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: row.key } });
+          await page.goBack();
+          await current.waitFor();
+        }
+      },
+    );
+  });
+
   it("loads running and queued sessions before events and refreshes current work on reconnect", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, current, rows } = await openCurrentWork(page, {
@@ -74,21 +136,10 @@ suite.define(() => {
       expect(await rows.count()).toBe(2);
       expect(await entries.count()).toBe(0);
 
-      await gateway.emitGatewayEvent("session.tool", {
-        stream: "tool",
-        runId: "run-review",
-        sessionKey: running.key,
-        data: {
-          phase: "result",
-          name: "read",
-          toolCallId: "read-release-notes",
-          result: { text: "Release notes checked." },
-        },
-      });
-      await expectCount(entries).toBe(1);
-      await page.getByRole("button", { name: "Clear", exact: true }).click();
-      await expectCount(entries).toBe(0);
-      expect(await rows.count()).toBe(2);
+      // Sidebar narration remains; Activity must not acquire full tool streams.
+      for (const { params } of await gateway.getRequests("sessions.messages.subscribe")) {
+        expect(params).toMatchObject({ mode: "narration" });
+      }
 
       await gateway.setMethodResponse("sessions.list", listing([queued]));
       await gateway.emitGatewayEvent("sessions.changed", {
@@ -101,9 +152,7 @@ suite.define(() => {
       expect(await current.getByText("Check documentation links", { exact: true }).count()).toBe(1);
       expect(await rows.count()).toBe(1);
       expect(
-        await current
-          .getByText("Connect to the Gateway to load active sessions.", { exact: true })
-          .count(),
+        await current.getByText("Reconnect to load active sessions.", { exact: true }).count(),
       ).toBe(0);
       await gateway.setMethodResponse("sessions.list", listing([]));
       const previousReads = await gateway.deferNext("sessions.list", { activeOnly: true });
@@ -124,7 +173,7 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
       // Cross the full refresh window and deliver its nested mock response timer.
       await page.clock.runFor(5_001);
-      await showText(current, "Could not load active sessions.");
+      await showText(current, "Couldn’t load active sessions. Try again.");
       await page.clock.resume();
       await gateway.setMethodResponse("sessions.list", listing([]));
       await current.getByRole("button", { name: "Retry", exact: true }).click();
@@ -155,12 +204,10 @@ suite.define(() => {
         heldMethods: ["sessions.list"],
         sessions: activeRows,
         methodResponses: {
-          "agents.list": {
-            defaultId: "main",
-            mainKey: "main",
+          "agents.list": makeBootRoster({
             scope: "global",
             agents: [{ id: "main" }, { id: "work" }],
-          },
+          }),
           "sessions.list": {
             cases: [
               // Only the held first snapshot predates the completion event.

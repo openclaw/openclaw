@@ -14,10 +14,9 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
-import { listOpenClawPluginManifestMetadata } from "../../plugins/manifest-metadata-scan.js";
 import { passesManifestOwnerBasePolicy } from "../../plugins/manifest-owner-policy.js";
+import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { loadPluginManifestRegistryCore } from "../../plugins/manifest-registry.js";
-import { loadPluginManifest } from "../../plugins/manifest.js";
 import { getPluginCache, getPluginMetadataSnapshotCache } from "../../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../../plugins/provider-config-owner.js";
@@ -117,16 +116,12 @@ function listBundledStaticCatalogPlugins(
   metadataSnapshot?: PluginMetadataSnapshot,
 ): StaticCatalogPlugin[] {
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
-  const plugins = metadataSnapshot
-    ? metadataSnapshot.plugins.filter((plugin) => plugin.origin === "bundled")
-    : listOpenClawPluginManifestMetadata(params.env).flatMap((record) => {
-        if (record.origin !== "bundled") {
-          return [];
-        }
-        const loaded = loadPluginManifest(record.pluginDir);
-        return loaded.ok ? [loaded.manifest] : [];
-      });
+  // Cold lookups need the same admitted defaults as captured metadata. A same-id
+  // installed plugin must not replace the bundled fallback contract.
+  const plugins =
+    metadataSnapshot?.plugins ?? loadBundledPluginManifestRegistry({ env: params.env }).plugins;
   return plugins
+    .filter((plugin) => plugin.origin === "bundled")
     .map(({ id, providers, modelCatalog, providerEndpoints }) => ({
       id,
       providers,
@@ -662,4 +657,23 @@ export async function resolveBundledProviderStaticCatalogModel(
   params: BundledStaticCatalogLookup & Partial<BundledStaticCatalogParams>,
 ): Promise<ProviderRuntimeModel | undefined> {
   return createScopedBundledProviderStaticCatalogModelResolver(params)(params);
+}
+
+/**
+ * Lists bundled first-party rows: rows of a provider whose manifest family names the provider
+ * itself (the model's vendor). Other routes look up model facts here by canonical model key.
+ */
+export function listBundledVendorCatalogRows(): Array<{ provider: string; id: string }> {
+  const params = { env: process.env };
+  const plugins = resolveBundledStaticCatalogState(
+    params,
+    resolveBundledStaticCatalogMetadataSnapshot(params),
+  ).plugins;
+  return plugins.flatMap((plugin) =>
+    Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) =>
+      catalog.family && normalizeProviderId(catalog.family) === normalizeProviderId(provider)
+        ? (catalog.models ?? []).map((model) => ({ provider, id: model.id }))
+        : [],
+    ),
+  );
 }

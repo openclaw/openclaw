@@ -139,6 +139,7 @@ function interceptArchives(
         (reclaim, assertCurrent, prepared, archives) =>
           run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }),
         assertCallerCurrent,
+        args[3],
       );
     },
   );
@@ -155,6 +156,40 @@ it("preserves reason, age, path, and file retention rules", async () => {
   expect(await prune()).toBe(2);
   expect(retainedIds()).toEqual(["boundary", "outside", "pending", "reset"]);
   expect(fs.existsSync(path.join(directory, present.archive_name))).toBe(false);
+});
+
+it("does not fetch unexpired metadata through the retention reader", async () => {
+  seed("boundary", { created_at: 90 });
+  seed("unexpired", { created_at: 91 });
+  const selections: string[][] = [];
+  interceptArchives((archives) => ({
+    readRetentionCandidates: async (...args) => {
+      const candidates = await archives.readRetentionCandidates(...args);
+      selections.push(candidates.map((row) => row.session_id));
+      return candidates;
+    },
+  }));
+
+  expect(await prune()).toBe(0);
+  expect(selections).toEqual([[]]);
+  expect(retainedIds()).toEqual(["boundary", "unexpired"]);
+});
+
+it("applies each reason's age after selecting by the shortest retention rule", async () => {
+  seed("deleted", { created_at: 89 });
+  seed("reset", { created_at: 89, reason: "reset" });
+  seed("expired-reset", { created_at: 49, reason: "reset" });
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 100,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 50 },
+      ],
+    }),
+  ).toBe(2);
+  expect(retainedIds()).toEqual(["reset"]);
 });
 
 it("drains eligible pages and continues past retained prefixes", async () => {
@@ -242,10 +277,10 @@ it("admits foreground writes during retention selection and between deletion bat
   let selectionWrite: Promise<unknown> | undefined;
   let foreground: Promise<unknown> | undefined;
   interceptArchives((archives) => ({
-    readRetentionCandidates: async () => {
+    readRetentionCandidates: async (input) => {
       entered.resolve();
       await release.promise;
-      return archives.readRetentionCandidates();
+      return archives.readRetentionCandidates(input);
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);

@@ -35,7 +35,7 @@ const page = (rows: GatewaySessionRow[], offset = 0): SessionsListResult => ({
   nextOffset: offset === 0 ? 100 : null,
 });
 
-it("keeps folded child failures in the parent hovercard and own failures in child cards", async () => {
+it("keeps failures on the owning child hovercard, not its parent", async () => {
   const parent: GatewaySessionRow = { key: "agent:main:parent", kind: "direct", label: "Parent" };
   const child: GatewaySessionRow = {
     key: "agent:main:child",
@@ -50,10 +50,7 @@ it("keeps folded child failures in the parent hovercard and own failures in chil
     method === "sessions.list" ? sessionsResult([parent, child], 100) : {},
   );
   const attention = { kind: "error", reason: child.lastRunError, sourceSessionKey: child.key };
-  expect(sidebar.findSidebarHovercardRowByKey(parent.key)?.attention).toEqual({
-    ...attention,
-    childLabel: child.label,
-  });
+  expect(sidebar.findSidebarHovercardRowByKey(parent.key)?.attention).toEqual({ kind: "none" });
   expect(sidebar.findSidebarHovercardRowByKey(child.key)?.attention).toEqual(attention);
 });
 
@@ -237,7 +234,7 @@ it.each([
       pending.push(data.loadActiveSessionLineage(key));
       const children = data.loadChildSessions(parentKey);
       pending.push(children);
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const canonicalRevision = sessions.canonicalListRevision;
       const loaded = refreshPageChat(state, {
         historyLoad: loadChatHistory(state, { deferBranches: true }),
@@ -324,7 +321,7 @@ it.each([
       await sidebar.updateComplete;
       childLoad = data.loadChildSessions(parentKey);
       childToggle(sidebar)!.click();
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const primary = sessions.state.result;
       const canonicalRevision = sessions.canonicalListRevision;
       if (firstPageLoaded) {
@@ -342,10 +339,16 @@ it.each([
       await sidebar.updateComplete;
       expect(data.childSessionRowsByParent[parentKey]?.map((row) => row.key)).toEqual(childKeys);
       expect.soft(rowElement(sidebar, child.key)?.textContent).toContain(fresh.label);
-      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject(fresh);
+      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject({
+        key: fresh.key,
+        label: fresh.label,
+        status: fresh.status,
+        hasActiveRun: fresh.hasActiveRun,
+        updatedAt: fresh.updatedAt,
+      });
       expect(
-        childToggle(sidebar)?.classList.contains("sidebar-child-session-toggle--running"),
-      ).toBe(true);
+        rowElement(sidebar, child.key)?.querySelector(".session-glyph--running"),
+      ).not.toBeNull();
       expect(sessions.state.result).toBe(primary);
     } finally {
       unsubscribe();

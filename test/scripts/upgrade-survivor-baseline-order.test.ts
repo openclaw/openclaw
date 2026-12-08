@@ -13,6 +13,42 @@ import { readUpgradeSurvivorPaths } from "./upgrade-survivor-paths.test-support.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const runner = path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh");
 
+it.each([
+  { scenario: "feishu-channel", version: "2026.12.1", repair: true },
+  { scenario: "feishu-channel", version: "2026.12.2", repair: true },
+  { scenario: "feishu-channel", version: "2026.11.10", repair: false },
+  { scenario: "base", version: "2026.12.1", repair: false },
+])(
+  "prepares only the affected Feishu baseline ($scenario, $version)",
+  ({ scenario, version, repair }) => {
+    const source = readFileSync(runner, "utf8");
+    const phases = source.slice(
+      source.indexOf("phase apply-baseline-config-recipe apply_baseline_config_recipe"),
+      source.indexOf("\nrun_missing_load_path_fixture seed"),
+    );
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -eu
+SCENARIO="$1"
+baseline_version="$2"
+BASELINE_DOCTOR_LOG=baseline-doctor.log
+phase() { shift; "$@"; }
+apply_baseline_config_recipe() { echo recipe; }
+run_doctor() { test "$DOCTOR_LOG" = "$BASELINE_DOCTOR_LOG"; echo repair; }
+${phases}`,
+        "feishu-baseline",
+        scenario,
+        version,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(repair ? ["recipe", "repair"] : ["recipe"]);
+  },
+);
+
 it("owns the model endpoint before authoring legacy operator configuration", async () => {
   const root = tempDirs.make("survivor-model-endpoint-");
   const competitor = http.createServer((request, response) => {
@@ -281,13 +317,13 @@ if (process.argv[2] === "startup") {
     assert.deepEqual(issues, []);
     return entries.map(({ entry }) => entry);
   });
-  assert.equal(rows.length, volume ? 15 : 3);
+  assert.equal(rows.length, volume ? 16 : 4);
   assert.equal(new Set(rows.map(row => row.sessionId)).size, rows.length);
   for (const row of rows) {
     assert.equal(row.modelProvider, "openai");
     assert.equal(row.model, "gpt-5.5");
   }
-  for (const id of ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session"]) {
+  for (const id of ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session", "upgrade-policy-child"]) {
     const row = rows.find(row => row.sessionId === id);
     assert.ok(row, "missing original session " + id);
     assert.equal(JSON.parse(fs.readFileSync(row.sessionFile, "utf8")).id, id);
@@ -363,7 +399,7 @@ ${phases}
   });
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({
-    rows: scenario === "sqlite-volume" ? 15 : 3,
+    rows: scenario === "sqlite-volume" ? 16 : 4,
     volume: scenario === "sqlite-volume",
   });
 });
@@ -413,6 +449,16 @@ if (args[0] === "--help") {
   process.stdout.write(JSON.stringify({ plugins: [
     { id: "device-pair", enabled: true }, { id: "webhooks", enabled: false },
   ] }));
+} else if (args[0] === "config" && args[1] === "schema") {
+  assert.deepEqual(args, ["config", "schema"]);
+  const mode = { anyOf: ["off", "propose", "auto"].map(value => ({ type: "string", const: value })) };
+  process.stdout.write(JSON.stringify({
+    properties: {
+      skills: { properties: {
+        workshop: { properties: { autonomous: { properties: { mode } } } },
+      } },
+    },
+  }));
 } else if (args[0] === "config" && args[1] === "set") {
   const keys = args[2].split(".");
   let target = cfg;
@@ -488,6 +534,7 @@ if (args[0] === "--help") {
     { id: "native-survivor-ops-owner", name: "survivor-ops-owner", agentId: "ops" },
   ]);
   expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toMatchObject({
+    workshopAutonomousField: "mode",
     approvalsJsonEra: true,
     approvals: {
       agents: {
@@ -502,4 +549,7 @@ if (args[0] === "--help") {
     version === "2026.9.4" ? { security: "full", ask: "off", askFallback: "deny" } : undefined,
   );
   expect(JSON.parse(readFileSync(configPath, "utf8")).agents.defaults.systemAgent).toBeUndefined();
+  expect(JSON.parse(readFileSync(configPath, "utf8")).skills.workshop.autonomous).toStrictEqual({
+    mode: "off",
+  });
 });

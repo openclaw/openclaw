@@ -7,6 +7,7 @@ import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "../../lib/
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
+import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 
@@ -21,8 +22,10 @@ export type ChatSendSubmitOptions = {
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   /** Ordinary message admission transfers retry custody, including volatile sends. */
-  onOutboxAdmitted?: () => void;
+  onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   /** Only the inline queued-row submit may resume and replace an edited row. */
   resumeQueuedMessageEditId?: string;
@@ -31,6 +34,7 @@ export type ChatSendSubmitOptions = {
 export type ChatHost = ToolStreamHost &
   ChatCommandHost & {
     chatSubmissions: ApplicationChatSubmissions;
+    outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
     /** Captures this composer's identity while its presentation may hand ownership off. */
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

@@ -1,9 +1,11 @@
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { compareValidSemver } from "../../infra/semver.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
+import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
@@ -57,9 +59,14 @@ function prefixAt(
   );
 }
 
-it.each([false, true])(
-  "selects cache-TTL dependencies without scanning messages (analyzed=%s)",
-  async (analyzed) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "selects cache-TTL dependencies without repeated identity scans (analyzed=%s, legacy=%s)",
+  async (analyzed, legacy) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { database, scope } = createSessionCompoundWorkerFixture();
       const marker = checkpoint("checkpoint", null, {
@@ -81,15 +88,15 @@ it.each([false, true])(
             [{ type: "session", id: scope.sessionId, version: 3 }, marker, ...messages],
             { scheduleProjectionReconcile: false },
           );
+          if (legacy) {
+            // Imported prefixes can have a canonical header without an auxiliary identity.
+            database.db
+              .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq = 0")
+              .run(scope.sessionId);
+          }
           if (analyzed) {
             // The same type-index seek must cover transcripts admitted without a backfill.
-            database.db
-              .prepare(`UPDATE transcript_events
-              SET navigation_type = NULL, navigation_custom_type = NULL,
-                  navigation_display = 0, message_role = NULL, navigation_last_type = NULL,
-                  navigation_last_custom_type = NULL, navigation_valid = 1
-              WHERE session_id = ?`)
-              .run(scope.sessionId);
+            clearHistoryNavigation(database, scope.sessionId);
           }
         },
         { agentId: database.agentId, path: database.path },
@@ -98,14 +105,30 @@ it.each([false, true])(
         database.db.exec("ANALYZE");
       }
       const prepare = database.db.prepare.bind(database.db);
-      const statements: StatementSync[] = [];
+      const statements = new Map<StatementSync, string>();
       const spy = vi.spyOn(database.db, "prepare").mockImplementation((query) => {
         const statement = prepare(query);
         if (
           query.includes('"transcript_event_identities"') &&
           statement.columns().some(({ name }) => name === "navigation_valid")
         ) {
-          statements.push(statement);
+          statements.set(statement, statement.expandedSQL);
+          const observe = <Method extends "all" | "get" | "iterate">(
+            observed: Pick<StatementSync, Method | "expandedSQL">,
+            method: Method,
+          ) => {
+            observed[method] = new Proxy(observed[method], {
+              apply(invoke, receiver: StatementSync, args) {
+                const result = Reflect.apply(invoke, receiver, args);
+                // Capture bindings before the executor releases the statement.
+                statements.set(statement, observed.expandedSQL);
+                return result;
+              },
+            });
+          };
+          for (const method of ["all", "get", "iterate"] as const) {
+            observe(statement, method);
+          }
         }
         return statement;
       });
@@ -115,12 +138,21 @@ it.each([false, true])(
           anchorIds: [anchor.id],
           entries: [marker],
         });
-        expect(statements).toHaveLength(1);
-        const plan = prepare(`EXPLAIN QUERY PLAN ${statements[0]!.expandedSQL}`).all();
+        expect(statements.size).toBe(1);
+        const plan = prepare(`EXPLAIN QUERY PLAN ${statements.values().next().value!}`).all();
         const drivingSearch = plan.find(
           ({ detail }) => typeof detail === "string" && detail.startsWith("SEARCH "),
         )?.detail;
-        expect(drivingSearch).toMatch(/\(session_id=\? AND event_type=\?/u);
+        if (legacy) {
+          expect(
+            plan.some(
+              ({ detail }) =>
+                typeof detail === "string" && detail.includes("(session_id=? AND seq=?) LEFT-JOIN"),
+            ),
+          ).toBe(true);
+        } else {
+          expect(drivingSearch).toMatch(/\(session_id=\? AND event_type=\?/u);
+        }
       } finally {
         spy.mockRestore();
       }
@@ -128,7 +160,7 @@ it.each([false, true])(
   },
 );
 
-it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", async () => {
+it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { database, scope } = createSessionCompoundWorkerFixture();
     const data = frozenData("synthetic cached result ".repeat(256));
@@ -157,10 +189,35 @@ it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", 
       anchor,
     ]);
     expectCompressed({ database, scope }, obsolete.length + 1);
+    const db = database.db;
+    const { version } = db.prepare("SELECT sqlite_version() AS version").get()!;
+    const visited = new Set<number>();
+    db.function("observe_cache_ttl_event", (seq) => {
+      visited.add(Number(seq));
+      return 1;
+    });
     const decompress = vi.spyOn(resolveZstdCodec(), "decompress");
     try {
-      expect(prefixAt(scope, anchor)).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
+      const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
+        // Observe event-table reads inside the selector, including work hidden by a sorter.
+        db.exec(`CREATE TEMP VIEW transcript_events AS
+          SELECT * FROM main.transcript_events WHERE observe_cache_ttl_event(seq)`);
+        try {
+          return readCacheTtlProjectionPrefix(projection, {
+            activePosition: projection.state.activeEventCount - 1,
+            id: anchor.id,
+            entry: anchor,
+          });
+        } finally {
+          db.exec("DROP VIEW temp.transcript_events");
+        }
+      });
+      expect(prefix).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
       expect(decompress).toHaveBeenCalledTimes(1);
+      if ((compareValidSemver(String(version), "3.47.0") ?? -1) >= 0) {
+        expect(visited.has(obsolete.length + 1)).toBe(true);
+        expect(visited.has(1)).toBe(false);
+      }
     } finally {
       decompress.mockRestore();
     }

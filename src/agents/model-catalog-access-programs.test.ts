@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
-import { resolveModelCatalogAccessPrograms } from "./model-catalog-access-programs.js";
+import {
+  projectModelCatalogAccessPrograms,
+  resolveCyberAccessProgramForProvider,
+  resolveModelCatalogAccessPrograms,
+} from "./model-catalog-access-programs.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 
 const route = {
@@ -84,6 +88,20 @@ it("never reuses program entitlement across accounts, models, runtimes, routes o
   ).toEqual([]);
 });
 
+it("ignores another provider's failed refresh but never grants on this provider's stale rows", () => {
+  const failed = (failures: ModelCatalogSnapshot["refreshFailures"]) =>
+    resolve({ snapshot: { ...snapshot, refreshFailed: true, refreshFailures: failures } });
+  // An unrelated provider with a bad key or unreachable host leaves this account's facts intact.
+  expect(failed([{ acquisition: "provider", provider: "anthropic" }])).toEqual([
+    "standard",
+    "daybreak_blue",
+  ]);
+  expect(failed([{ acquisition: "provider", provider: "OpenAI" }])).toBeUndefined();
+  expect(failed([{ acquisition: "native", provider: "openai" }])).toBeUndefined();
+  // A failure that names no provider could be this one.
+  expect(failed([{ acquisition: "provider" }])).toBeUndefined();
+});
+
 it("uses native-owned observations only while native account ownership is current", () => {
   const nativeSnapshot = {
     ...snapshot,
@@ -115,4 +133,79 @@ it("uses native-owned observations only while native account ownership is curren
       runtimeId: "codex",
     }),
   ).toBeUndefined();
+});
+
+it.each(["openclaw", "codex"])(
+  "publishes a Standard baseline without Daybreak entitlement for %s",
+  (runtimeId) => {
+    const params = {
+      snapshot: { ...snapshot, providerOutcomes: [] },
+      entry,
+      evaluation,
+      runtimeId,
+      isCurrent: () => true,
+    };
+    expect(projectModelCatalogAccessPrograms({ ...params, config: {} })).toEqual({
+      cyberAccessProgramDefault: "standard",
+    });
+    expect(
+      projectModelCatalogAccessPrograms({
+        ...params,
+        config: {
+          agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_blue" } } } },
+        },
+      }),
+    ).toEqual({ cyberAccessProgramDefault: "daybreak_blue" });
+    expect(
+      projectModelCatalogAccessPrograms({
+        ...params,
+        entry: { ...entry, provider: "other" },
+        config: {},
+      }),
+    ).toEqual({});
+    expect(
+      projectModelCatalogAccessPrograms({
+        ...params,
+        config: { agents: { defaults: { params: { accessPrograms: {} } } } },
+      }),
+    ).toEqual({});
+  },
+);
+
+it("defaults a model that cannot run at Standard to its one advertised program", () => {
+  const project = (
+    cyber: (typeof observation)["cyber"] | readonly ["daybreak_red"] | readonly [],
+    config: Parameters<typeof projectModelCatalogAccessPrograms>[0]["config"] = {},
+  ) =>
+    projectModelCatalogAccessPrograms({
+      snapshot: {
+        ...snapshot,
+        providerOutcomes: [{ ...outcome, modelAccessPrograms: [{ ...observation, cyber }] }],
+      },
+      entry,
+      evaluation,
+      runtimeId: "openclaw",
+      isCurrent: () => true,
+      config,
+    }).cyberAccessProgramDefault;
+  expect(project(["daybreak_red"])).toBe("daybreak_red");
+  expect(project(["standard", "daybreak_blue"])).toBe("standard");
+  expect(project([])).toBe("standard");
+  expect(
+    project(["daybreak_red"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "standard" } } } },
+    }),
+  ).toBe("standard");
+});
+
+it.each([
+  ["daybreak_blue", "anthropic", "standard"],
+  ["daybreak_red", "claude-cli", "standard"],
+  ["daybreak_blue", "OpenAI", "daybreak_blue"],
+  // Codex CLI is still an OpenAI model; its runtime keeps the explicit unsupported error.
+  ["daybreak_blue", "codex-cli", "daybreak_blue"],
+  ["standard", "anthropic", "standard"],
+  [undefined, "anthropic", undefined],
+] as const)("applies saved Access %s on %s as %s", (program, provider, expected) => {
+  expect(resolveCyberAccessProgramForProvider(program, provider).program).toBe(expected);
 });

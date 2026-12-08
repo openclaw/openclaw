@@ -9,30 +9,30 @@ import {
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
+import * as contextEngineLifecycle from "../../harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { awaitAgentHarnessAgentEndHook } from "../../harness/lifecycle-hook-helpers.js";
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedAttemptExecutionState } from "./types.js";
 
 const hoisted = vi.hoisted(() => ({
   runAgentEndSideEffects: vi.fn(),
-  shouldWaitForCompletionRequiredAsyncTasks: vi.fn((): boolean => false),
-  waitForCompletionRequiredAsyncTasks: vi.fn(),
 }));
 
 // mock-isolation: Keep skill scheduling and plugin hooks outside phase-ordering tests.
 vi.mock("../../harness/agent-end-side-effects.js", () => ({
   runAgentEndSideEffectsAsync: hoisted.runAgentEndSideEffects,
-}));
-vi.mock("./attempt-async-tasks.js", () => ({
-  shouldWaitForCompletionRequiredAsyncTasks: hoisted.shouldWaitForCompletionRequiredAsyncTasks,
-  waitForCompletionRequiredAsyncTasks: hoisted.waitForCompletionRequiredAsyncTasks,
 }));
 
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
@@ -121,10 +121,13 @@ function prepared(
     NonNullable<Parameters<typeof awaitAgentHarnessAgentEndHook>[0]["hookRunner"]>,
     "hasHooks" | "runAgentEnd"
   > | null = null,
+  callableTools = tools,
 ) {
   return {
     bootstrap: { shouldRecordCompletedBootstrapTurn: record },
     bundleTools: { uncompactedEffectiveTools: tools },
+    // A prompt hook's toolsAllow narrows the bundle to the callable surface.
+    promptToolPolicy: { current: { uncompactedEffectiveTools: callableTools } },
     toolBase: { nestedToolActivityState: createAttemptNestedToolActivityState() },
     sessionRuntime: {
       sessionManager,
@@ -179,9 +182,197 @@ function finalizationInput(preparedState: ReturnType<typeof prepared>) {
 describe("embedded attempt phase lifecycle state", () => {
   beforeEach(() => {
     hoisted.runAgentEndSideEffects.mockReset();
-    hoisted.shouldWaitForCompletionRequiredAsyncTasks.mockReset().mockReturnValue(false);
-    hoisted.waitForCompletionRequiredAsyncTasks.mockReset();
   });
+
+  it("forks from the user entry committed after tool preparation, not a later internal turn", async () => {
+    const { target } = await seedSession("fork-parent");
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Read my screenshot", idempotencyKey: "fork-parent:user" },
+      target: { ...target, sessionEntry: undefined },
+    });
+    const admission = prepareSystemAgentRunAdmission({}, "fork-parent", "main", "test");
+    try {
+      const attempt = {
+        ...target,
+        agentHarnessId: "openclaw",
+        admittedRunContext: await admission.admit("embedded"),
+        userTurnTranscriptRecorder: recorder,
+      };
+      const requester = () => captureGatewayForkRequester(target.sessionKey, target.agentId);
+      await withPreparedEmbeddedGatewayTools(attempt, async () => {
+        expect(requester()).toBeUndefined();
+        const saved = await recorder.persistApproved();
+        expect(saved?.messageId).toBeTruthy();
+        expect(requester()?.userEntryId).toBe(saved?.messageId);
+      });
+      const fallback = {
+        ...attempt,
+        suppressNextUserMessagePersistence: true,
+        fallbackActive: true,
+      };
+      await withPreparedEmbeddedGatewayTools(fallback, async () =>
+        expect(requester()).toBeUndefined(),
+      );
+      recorder.markSentToProvider?.();
+      await withPreparedEmbeddedGatewayTools(fallback, async () => {
+        expect(requester()?.userEntryId).toBe(recorder.getAdmissionReceipt()?.entryId);
+      });
+      for (const internal of [
+        { suppressNextUserMessagePersistence: true },
+        { skipPreparedUserTurnMessage: true },
+        { trigger: "memory" as const },
+      ]) {
+        await withPreparedEmbeddedGatewayTools({ ...attempt, ...internal }, async () => {
+          expect(requester()).toBeUndefined();
+        });
+      }
+    } finally {
+      admission.close();
+    }
+  });
+
+  it.each(["afterTurn", "ingestBatch", "ingest", "candidate"] as const)(
+    "preserves the legacy attempt fields read during %s finalization",
+    async (mode) => {
+      const admission = prepareSystemAgentRunAdmission({}, `projection-${mode}`, "main", "test");
+      const admittedRunContext = await admission.admit("embedded");
+      const { input, sessionManager: initialManager } = streamInput();
+      let sessionManager: SessionManager = initialManager;
+      const attempt = {
+        ...input.attempt,
+        admittedRunContext,
+        operation: "settled-tool-finalization" as const,
+        config: {},
+        sessionTarget: { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:main" },
+        modelContextWindow: 200_000,
+        contextTokenBudget: 180_000,
+        requestedModelId: "requested-model",
+        fallbackReason: "synthetic fallback",
+        degradedReason: "synthetic degradation",
+        sandboxSessionKey: "agent:main:sandbox",
+        sandboxAgentId: "sandbox-owner",
+        messageChannel: "telegram",
+        messageProvider: "telegram",
+        currentChannelId: "synthetic-channel",
+        currentThreadTs: "synthetic-thread",
+        trigger: "cron" as const,
+        inputProvenance: { kind: "external_user" as const },
+      };
+      const effects: unknown[] = [];
+      if (mode === "candidate") {
+        const { dir, target } = await seedSession("session-1", "agent:main:main");
+        const message = { role: "user" as const, content: "hello", timestamp: 1 };
+        const persisted = await appendTranscriptMessage(target, { cwd: dir, message, now: 1 });
+        if (!persisted?.anchor) {
+          throw new Error("expected persisted admission anchor");
+        }
+        const recorder = createUserTurnTranscriptRecorder({
+          message,
+          target: async () => undefined,
+        });
+        recorder.markRuntimePersisted(message, persisted.anchor);
+        sessionManager = SessionManager.open(target, dir);
+        await sessionManager.appendMessageAsync(
+          makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }], timestamp: 2 }),
+        );
+        attempt.sessionTarget = target;
+        attempt.userTurnTranscriptRecorder = recorder;
+        attempt.onContextEngineTurnCandidate = (facts) => {
+          effects.push(facts);
+        };
+      }
+      const engine = createContextEngine({
+        afterTurn:
+          mode === "afterTurn"
+            ? async (params) => {
+                effects.push(params);
+              }
+            : undefined,
+        ingestBatch:
+          mode === "ingestBatch"
+            ? async (params) => {
+                effects.push(params);
+                return { ingestedCount: params.messages.length };
+              }
+            : undefined,
+        ingest: async (params) => {
+          effects.push(params);
+          return { ingested: true };
+        },
+      });
+      const finalize = contextEngineLifecycle.finalizeHarnessContextEngineTurn;
+      const spy = vi
+        .spyOn(contextEngineLifecycle, "finalizeHarnessContextEngineTurn")
+        .mockImplementation(async (params) => {
+          type Read = { key: PropertyKey; present: boolean; value: unknown };
+          const observe = (target: typeof params, reads: Read[]) =>
+            new Proxy(target, {
+              get(object, key, receiver) {
+                const value: unknown = Reflect.get(object, key, receiver);
+                reads.push({ key, present: Object.hasOwn(object, key), value });
+                return value;
+              },
+            });
+          const legacyReads: Read[] = [];
+          const projectedReads: Read[] = [];
+          // Reconstruct main's spread at the real callee boundary. Explicit caller
+          // overrides retain their precedence; nested consumers see the same Proxy.
+          const legacyOverrides = {
+            abortSignal: params.abortSignal,
+            contextEngine: params.contextEngine,
+            promptError: params.promptError,
+            aborted: params.aborted,
+            yieldAborted: params.yieldAborted,
+            sessionIdUsed: params.sessionIdUsed,
+            messagesSnapshot: params.messagesSnapshot,
+            prePromptMessageCount: params.prePromptMessageCount,
+            tokenBudget: params.tokenBudget,
+            turnCandidate: params.turnCandidate,
+            runtimeContext: params.runtimeContext,
+            contextEngineHostSupport: params.contextEngineHostSupport,
+            providerId: params.providerId,
+            runMaintenance: params.runMaintenance,
+            sessionManager: params.sessionManager,
+            warn: params.warn,
+          };
+          const legacyResult = await finalize(
+            observe({ ...attempt, ...legacyOverrides }, legacyReads),
+          );
+          const legacyEffects = effects.splice(0);
+          expect(legacyEffects).toHaveLength(1);
+          const result = await finalize(observe(params, projectedReads));
+          expect(projectedReads).toEqual(legacyReads);
+          expect(effects.splice(0)).toEqual(legacyEffects);
+          expect(result).toEqual(legacyResult);
+          for (const { key, value } of projectedReads) {
+            if (Object.hasOwn(attempt, key) && !Object.hasOwn(legacyOverrides, key)) {
+              expect(value).toBe(Reflect.get(attempt, key));
+            }
+          }
+          expect(params.admittedRunContext).toBe(admittedRunContext);
+          return result;
+        });
+      try {
+        await completeEmbeddedAttemptAfterTurn(
+          {
+            ...finalizationInput(prepared(sessionManager, false)),
+            attempt,
+            activeContextEngine: engine,
+          } as never,
+          settled("session-1", {
+            messagesSnapshot: [
+              makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+            ],
+          }) as never,
+          prompt(),
+        );
+        expect(spy).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+        admission.close();
+      }
+    },
+  );
 
   it("re-reads compaction timeout state after the retry wait", async () => {
     let timedOut = false;
@@ -200,28 +391,6 @@ describe("embedded attempt phase lifecycle state", () => {
 
     expect(result.timedOutDuringCompaction).toBe(true);
     expect(sessionManager.removeTrailingEntriesAsync).toHaveBeenCalledOnce();
-  });
-
-  it("settles a user-aborted run whose async-task wait throws AbortError", async () => {
-    const abortError = Object.assign(new Error("This operation was aborted"), {
-      name: "AbortError",
-    });
-    hoisted.shouldWaitForCompletionRequiredAsyncTasks.mockReturnValue(true);
-    hoisted.waitForCompletionRequiredAsyncTasks.mockRejectedValueOnce(abortError);
-    const { input } = streamInput();
-    input.subscription.toolMetas = [{ toolName: "exec", asyncStarted: true }];
-    input.readLifecycleState = () => ({
-      aborted: true,
-      timedOut: false,
-      timedOutDuringCompaction: false,
-    });
-    input.runAbortSignal = AbortSignal.abort();
-    const result = await settleEmbeddedAttemptStream(input);
-
-    // The aborted run settles instead of unwinding the lane task, and its
-    // unfinished async tasks are not reclassified as a timeout failure.
-    expect(result.promptError).toBeNull();
-    expect(hoisted.waitForCompletionRequiredAsyncTasks).toHaveBeenCalledOnce();
   });
 
   it("keeps projected nested tool evidence from owning the model terminal (#118274)", async () => {
@@ -298,27 +467,37 @@ describe("embedded attempt phase lifecycle state", () => {
       }));
       const onContextEngineTurnCandidate = vi.fn();
       const config = {};
+      const enumerateAttempt = vi.fn(Reflect.ownKeys);
       await completeEmbeddedAttemptAfterTurn(
         {
-          ...finalizationInput(prepared(sessionManager)),
-          attempt: {
-            runId: "run-1",
-            sessionId: target.sessionId,
-            sessionKey: target.sessionKey,
-            sessionTarget: target,
-            sessionFile: target.sessionKey,
-            provider: "test",
-            modelId: "model",
-            model: { api: "openai-responses", contextWindow: 120_000 },
-            modelContextWindow: 200_000,
-            contextTokenBudget: 180_000,
-            workspaceDir: dir,
-            cwd: dir,
-            authProfileId: "profile-1",
-            config,
-            userTurnTranscriptRecorder: recorder,
-            onContextEngineTurnCandidate,
-          } as never,
+          ...finalizationInput(
+            // A listed tool this turn refuses is not part of the surface the model could call.
+            prepared(sessionManager, true, [{ name: "read" }, { name: "write" }], null, [
+              { name: "read" },
+              markAgentToolExecutionUnavailable({ name: "edit" }),
+            ]),
+          ),
+          attempt: new Proxy(
+            {
+              runId: "run-1",
+              sessionId: target.sessionId,
+              sessionKey: target.sessionKey,
+              sessionTarget: target,
+              sessionFile: target.sessionKey,
+              provider: "test",
+              modelId: "model",
+              model: { api: "openai-responses", contextWindow: 120_000 },
+              modelContextWindow: 200_000,
+              contextTokenBudget: 180_000,
+              workspaceDir: dir,
+              cwd: dir,
+              authProfileId: "profile-1",
+              config,
+              userTurnTranscriptRecorder: recorder,
+              onContextEngineTurnCandidate,
+            },
+            { ownKeys: enumerateAttempt },
+          ) as never,
           activeContextEngine: {
             info: { id: "test", name: "Test" },
             assemble: vi.fn(),
@@ -335,6 +514,8 @@ describe("embedded attempt phase lifecycle state", () => {
         prompt(),
       );
 
+      // Only foreground prompt projection still copies the full attempt.
+      expect(enumerateAttempt).toHaveBeenCalledOnce();
       if (boundary === "complete") {
         expect(onContextEngineTurnCandidate).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -365,7 +546,7 @@ describe("embedded attempt phase lifecycle state", () => {
         modelId: "model",
         modelContextWindowTokens: 180_000,
         authProfileId: "profile-1",
-        skillWorkshopAvailable: false,
+        toolNames: ["read"],
         compacted: false,
         trace: {
           traceId: "11111111111111111111111111111111",
@@ -381,7 +562,7 @@ describe("embedded attempt phase lifecycle state", () => {
         },
       });
       expect(context?.config).toBe(config);
-      expect(hoisted.runAgentEndSideEffects.mock.calls[0]?.[0].skillExperienceReviewSource).toEqual(
+      expect(hoisted.runAgentEndSideEffects.mock.calls[0]?.[0].completedTurnSource).toEqual(
         sessionManager.getSessionTarget()
           ? { ...sessionManager.getSessionTarget(), entryId: terminalEntryId }
           : undefined,
@@ -590,6 +771,12 @@ describe("embedded attempt phase lifecycle state", () => {
         makeAgentAssistantMessage({ content: [{ type: "text", text: "Suppressed terminal." }] }),
       );
 
+      const executionState: Pick<EmbeddedAttemptExecutionState, "terminal" | "agentTerminal"> = {
+        terminal:
+          tail === "interrupted tool result"
+            ? { kind: "aborted", source: "external" }
+            : { kind: "ok" },
+      };
       await completeEmbeddedAttemptAfterTurn(
         {
           ...finalizationInput(prepared(sessionManager, true, [{ name: "skill_workshop" }])),
@@ -600,19 +787,19 @@ describe("embedded attempt phase lifecycle state", () => {
           } as never,
           agentDir: dir,
           setup: { effectiveWorkspace: dir, sessionAgentId: "main" },
-          state: {
-            terminal:
-              tail === "interrupted tool result"
-                ? { kind: "aborted", source: "external" }
-                : { kind: "ok" },
-          },
+          state: executionState,
         } as never,
         settled(target.sessionId) as never,
         prompt(transcriptLeafId),
       );
 
       expect(hoisted.runAgentEndSideEffects).toHaveBeenCalledOnce();
-      expect(hoisted.runAgentEndSideEffects.mock.calls[0]?.[0].skillExperienceReviewSource).toEqual(
+      expect(executionState.agentTerminal).toMatchObject({
+        version: 1,
+        lastMessageRole: tail === "interrupted tool result" ? "tool_result" : "absent",
+        finalTextState: tail === "interrupted tool result" ? "not_assistant" : "unavailable",
+      });
+      expect(hoisted.runAgentEndSideEffects.mock.calls[0]?.[0].completedTurnSource).toEqual(
         tail === "interrupted tool result"
           ? { ...sessionManager.getSessionTarget(), entryId: toolResultEntryId }
           : undefined,
@@ -714,5 +901,44 @@ describe("embedded attempt phase lifecycle state", () => {
       await Promise.allSettled([heldWriter, afterTurn]);
       await lifecycle.dispose();
     }
+  });
+
+  it("defers agent_end when completion hooks are deferred for supersession recovery", async () => {
+    const { dir, target } = await seedSession(
+      "defer-agent-end",
+      undefined,
+      "openclaw-agent.sqlite",
+    );
+    const sessionManager = SessionManager.open(target, dir);
+    sessionManager.appendMessage({ role: "user", content: "continue work", timestamp: 1 });
+    await completeEmbeddedAttemptAfterTurn(
+      {
+        ...finalizationInput(prepared(sessionManager, false)),
+        attempt: {
+          runId: "defer-agent-end",
+          contextTokenBudget: 180_000,
+          sessionId: target.sessionId,
+          sessionKey: target.sessionKey,
+          sessionTarget: target,
+          sessionFile: target.sessionKey,
+        },
+        agentDir: dir,
+        setup: { effectiveWorkspace: dir, sessionAgentId: target.agentId },
+        sessionLock: {
+          withOwnedTranscriptWrite: <T>(operation: () => Promise<T> | T) => operation(),
+        },
+        state: { terminal: { kind: "ok" } },
+      } as never,
+      settled(target.sessionId, {
+        currentAttemptAssistant: makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        }),
+      }) as never,
+      { ...prompt(), deferCompletionHooks: true },
+    );
+
+    expect(hoisted.runAgentEndSideEffects).not.toHaveBeenCalled();
   });
 });

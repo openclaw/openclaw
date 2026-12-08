@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ModelsAuthLogoutParams,
   ModelsAuthOrderSetParams,
-} from "../../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+} from "../../../../packages/gateway-protocol/src/schema/models-auth.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusProfile, WizardNextResult } from "../../api/types.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -94,7 +94,7 @@ describe("ModelProvidersPage profile actions", () => {
 
     await waitForSolid(() => {
       expect(page.view.props.authStatus?.unavailable?.code).toBe("PREPARED_MODEL_AUTH_UNAVAILABLE");
-      expect(toast.toast?.message).toBe(warning);
+      expect(toast.toasts[0]?.options.message).toBe(warning);
     });
     await toast.updateComplete;
     await vi.dynamicImportSettled();
@@ -102,6 +102,80 @@ describe("ModelProvidersPage profile actions", () => {
     expect(page.view.props.profileOrders.openai).toBeUndefined();
     expectAbsent(page, 'li.provider-row[data-provider-id="openai"]');
     expectAbsent(page, ".model-providers__profile");
+  });
+
+  it("shows the billing notice after successfully changing profile priority", async () => {
+    const { context, request } = createHarness("main");
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.append(shell);
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
+    const originalRequest = request.getMockImplementation()!;
+    const notice = "Billing route changed for the main model.";
+    let order = ["openai:one", "openai:two"];
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "models.authOrderSet") {
+        order = [...((params as ModelsAuthOrderSetParams).profileIds ?? [])];
+        return { provider: "openai", profileIds: order, billingRouteWarnings: [notice] };
+      }
+      if (method === "models.authStatus") {
+        return createAuthStatus([{ profileOrder: order, profileOrderStored: true }]);
+      }
+      return originalRequest(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    await expandProvider(page, "openai");
+    const grip = await waitForSolid(() => {
+      const button = page.querySelector<HTMLButtonElement>(
+        '[data-profile-id="openai:one"] .model-providers__profile-grip',
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+
+    await waitForSolid(() => expect(toast.toasts[0]?.options.message).toBe(notice));
+    await toast.updateComplete;
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(toast.textContent).toContain(notice));
+    expect(order).toEqual(["openai:two", "openai:one"]);
+  });
+
+  it("keeps an earlier save's billing notice when a newer order is already queued", async () => {
+    const { context, request } = createHarness("main");
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.append(shell);
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    const firstSave = deferred<unknown>();
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "models.authOrderSet") {
+        const profileIds = (params as ModelsAuthOrderSetParams).profileIds ?? null;
+        return requestCount(request, method) === 1
+          ? firstSave.promise
+          : { provider: "openai", profileIds };
+      }
+      return originalRequest(method);
+    });
+    const notice = "Billing route changed: subscription -> metered API key.";
+
+    page.view.props.onProfileOrderChange("openai", "openai", ["openai:two", "openai:one"]);
+    await vi.waitFor(() => expect(requestCount(request, "models.authOrderSet")).toBe(1));
+    page.view.props.onProfileOrderChange("openai", "openai", ["openai:one", "openai:two"]);
+    firstSave.resolve({
+      provider: "openai",
+      profileIds: ["openai:two", "openai:one"],
+      billingRouteWarnings: [notice],
+    });
+
+    await waitForSolid(() => expect(toast.toasts[0]?.options.message).toBe(notice));
+    await vi.waitFor(() => expect(requestCount(request, "models.authOrderSet")).toBe(2));
+    await vi.waitFor(() => expect(page.view.props.profileOrders.openai).toBeUndefined());
+    expect(toast.toasts).toHaveLength(1);
   });
 
   it("keeps the latest queued order through paused and resumed configuration work", async () => {
@@ -268,14 +342,14 @@ describe("ModelProvidersPage profile actions", () => {
         await waitForSolid(() =>
           expect(page.querySelectorAll(".model-providers__profile")).toHaveLength(2),
         );
-        click(page, '[aria-label="Log out work@example.com"]');
+        click(page, '[aria-label="Sign out of work@example.com?"]');
         await page.updateComplete;
         return getRenderedModalDialog(document.body);
       };
       const { modal: initialModal, dialog } = await openConfirmation();
       let modal = initialModal;
       expect(page.renderRoot.contains(modal)).toBe(false);
-      expect(dialog.getAttribute("aria-label")).toBe("Log out work@example.com");
+      expect(dialog.getAttribute("aria-label")).toBe("Sign out of work@example.com?");
       expectContent(modal, ["work@example.com"]);
       expect(requestCount(request, "models.authLogout")).toBe(0);
       click(modal, "button[autofocus]");
@@ -320,7 +394,7 @@ describe("ModelProvidersPage profile actions", () => {
       expectAbsent(document.body, "openclaw-modal-dialog");
       expect(requestCount(request, "models.authLogout")).toBe(1);
       await waitForSolid(() =>
-        expectDisabled(page, '[aria-label="Log out work@example.com"]', false),
+        expectDisabled(page, '[aria-label="Sign out of work@example.com?"]', false),
       );
 
       ({ modal } = await openConfirmation());
@@ -345,7 +419,7 @@ describe("ModelProvidersPage profile actions", () => {
       );
       expect(requestCount(request, "models.authLogout")).toBe(2);
       await waitForSolid(() =>
-        expectDisabled(page, '[aria-label="Log out personal@example.com"]', false),
+        expectDisabled(page, '[aria-label="Sign out of personal@example.com?"]', false),
       );
       expect(
         [...page.querySelectorAll<HTMLElement>(".model-providers__profile")].map(
@@ -353,8 +427,8 @@ describe("ModelProvidersPage profile actions", () => {
         ),
       ).toEqual(["personal"]);
       await toast.updateComplete;
-      expectContent(toast.querySelector('[role="status"]'), ["Logged out."]);
       await waitForSolid(() => expectContent(toast, ["Authentication refresh failed."]));
+      expect(toast.textContent).not.toContain("Signed out");
       expect(context.runtimeConfig.patch).not.toHaveBeenCalled();
     } finally {
       logout.resolve();
@@ -498,7 +572,7 @@ describe("Models account recovery", () => {
       await waitForProviders(page);
       expectAbsent(page, "[data-models-account-recovery]");
       await expandProvider(page, "example");
-      click(page, '[aria-label="Log out original@example.invalid"]');
+      click(page, '[aria-label="Sign out of original@example.invalid?"]');
       await page.updateComplete;
       const { modal } = await getRenderedModalDialog(document.body);
       click(modal, "button.danger");
@@ -583,7 +657,7 @@ describe("Models account recovery", () => {
         await waiting.promise;
         if (outcome === "cancel") {
           await waitForText(page, "openclaw-modal-dialog", "Checking your model setup");
-          click(page, ".model-setup-wizard__footer button");
+          click(page, ".model-setup-wizard .oc-dialog__close");
           await waitForSolid(() => expectAbsent(page, "openclaw-modal-dialog"));
         } else {
           h.setConfiguredModel(newSelection);
@@ -628,9 +702,9 @@ describe("Models account recovery", () => {
       if (outcome === "cancel") {
         await waitForSolid(() => {
           expect(requestCount(request, "wizard.next")).toBe(1);
-          expectPresent(page, ".model-setup-wizard__footer button");
+          expectPresent(page, ".model-setup-wizard .oc-dialog__close");
         });
-        click(page, ".model-setup-wizard__footer button");
+        click(page, ".model-setup-wizard .oc-dialog__close");
         await waitForSolid(() => expectAbsent(page, "openclaw-modal-dialog"));
         expect(requestCount(request, "wizard.cancel")).toBeGreaterThan(0);
       } else {

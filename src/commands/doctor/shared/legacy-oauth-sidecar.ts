@@ -1,4 +1,4 @@
-// Temporary #174343 OAuth upgrade dead-end repair; remove after 2026-11-29 with
+// Temporary OAuth upgrade dead-end repair; remove after 2026-11-29 with
 // Doctor compat record doctor-pre-july-retired-state.
 import * as childProcess from "node:child_process";
 import { createDecipheriv, hash } from "node:crypto";
@@ -120,20 +120,6 @@ export function resolveLegacyOAuthSecretKeyFiles(env: NodeJS.ProcessEnv): string
   );
 }
 
-function readLegacyOAuthSecretKeyFiles(env: NodeJS.ProcessEnv): string[] {
-  return normalizeUniqueTrimmedStringList(
-    resolveLegacyOAuthSecretKeyFiles(env).flatMap((keyPath) => {
-      let bytes: Buffer;
-      try {
-        bytes = fs.readFileSync(keyPath);
-      } catch {
-        return [];
-      }
-      return [decodeUtf8Input(bytes, `Legacy OAuth key ${keyPath}`)];
-    }),
-  );
-}
-
 function readLegacyMacOAuthSecretKeychainKey(params: {
   allowKeychainPrompt?: boolean;
   env: NodeJS.ProcessEnv;
@@ -148,7 +134,7 @@ function readLegacyMacOAuthSecretKeychainKey(params: {
     return undefined;
   }
   try {
-    // Read-only compatibility for #79006 sidecar OAuth profiles. Do not add
+    // Read-only compatibility for legacy sidecar OAuth profiles. Do not add
     // writes, creation, prompts, or new OS-level Keychain integrations here.
     // Doctor alone reads this retired source while importing into SQLite.
     return childProcess
@@ -197,7 +183,7 @@ function loadLegacyOAuthSidecarMaterial(params: {
     ): LegacyOAuthSecretMaterial | null => {
       let plaintext: Buffer;
       try {
-        // Legacy #79006 compatibility: existing sidecars were encrypted with this
+        // Legacy compatibility: existing sidecars were encrypted with this
         // SHA-256 key derivation, so changing it would strand affected users.
         const decipher = createDecipheriv(
           LEGACY_OAUTH_SECRET_ALGORITHM,
@@ -222,7 +208,17 @@ function loadLegacyOAuthSidecarMaterial(params: {
         return null;
       }
     };
-    const seeds = readLegacyOAuthSecretKeyFiles(env);
+    const seeds = normalizeUniqueTrimmedStringList(
+      resolveLegacyOAuthSecretKeyFiles(env).flatMap((keyPath) => {
+        let bytes: Buffer;
+        try {
+          bytes = fs.readFileSync(keyPath);
+        } catch {
+          return [];
+        }
+        return [decodeUtf8Input(bytes, `Legacy OAuth key ${keyPath}`)];
+      }),
+    );
     for (const seed of seeds) {
       const material = decryptLegacyOAuthSecretMaterialWithSeed(seed);
       if (material) {

@@ -12,12 +12,9 @@ import {
   defineChannelMessageAdapter,
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isTrustedProxyAddress } from "openclaw/plugin-sdk/core";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as writeJsonResponse } from "openclaw/plugin-sdk/http-response-runtime";
-import {
-  isHostNoticePayload,
-  isReplyPayloadTerminalContent,
-} from "openclaw/plugin-sdk/reply-payload";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   createComputedAccountStatusAdapter,
@@ -48,8 +45,9 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
+import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
-import { A2aTaskStore } from "./task-store.js";
+import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
@@ -109,13 +107,19 @@ function resolvePeerName(request: IncomingMessage, config: A2aChannelConfig): st
   return undefined;
 }
 
-function resolveRequestOrigin(request: IncomingMessage): string {
-  const encrypted = "encrypted" in request.socket && request.socket.encrypted;
+function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[]): string {
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  // Only a configured trusted proxy may report the client-facing scheme, and only to upgrade it.
+  const secure =
+    ("encrypted" in request.socket && request.socket.encrypted) ||
+    (typeof forwardedProto === "string" &&
+      forwardedProto.trim().toLowerCase() === "https" &&
+      isTrustedProxyAddress(request.socket.remoteAddress, trustedProxies));
+  const scheme = secure ? "https" : "http";
   try {
-    return new URL(`${encrypted ? "https" : "http"}://${request.headers.host ?? "localhost"}`)
-      .origin;
+    return new URL(`${scheme}://${request.headers.host ?? "localhost"}`).origin;
   } catch {
-    return `${encrypted ? "https" : "http"}://localhost`;
+    return `${scheme}://localhost`;
   }
 }
 
@@ -159,8 +163,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
   base: {
     ...a2aChannelSetupPlugin,
     messaging: {
-      transformReplyPayload: ({ payload }) =>
-        isHostNoticePayload(payload) || !isReplyPayloadTerminalContent(payload) ? null : payload,
+      transformReplyPayload: ({ payload }) => filterA2aReplyPayload(payload),
       normalizeTarget: normalizeA2aChannelTarget,
       inferTargetChatType: () => "direct",
       targetResolver: {
@@ -265,7 +268,8 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         const version = runtime.version;
         // SAFETY: Gateway injects its full runtime despite the narrowed public contract.
         const channelRuntime = (ctx.channelRuntime ?? runtime.channel) as PluginRuntime["channel"];
-        const store = new A2aTaskStore();
+        const store = new A2aTaskStore(openTerminalStore(runtime, account.accountId));
+        await store.restore();
         const unregisterRoutes: Array<() => void> = [];
         function createAgentCard(request: IncomingMessage) {
           // listAgentIds reads both the canonical `agents.entries` roster and the legacy
@@ -278,7 +282,14 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           const instanceName =
             (agentIds[0] ? resolveAgentConfig(config, agentIds[0])?.name?.trim() : undefined) ||
             "OpenClaw";
-          const advertisedOrigin = a2aConfig.advertisedUrl ?? resolveRequestOrigin(request);
+          let advertisedOrigin = a2aConfig.advertisedUrl;
+          if (advertisedOrigin == null) {
+            const trustedProxies = runtime.config.current().gateway?.trustedProxies;
+            advertisedOrigin = resolveRequestOrigin(
+              request,
+              trustedProxies ? [...trustedProxies] : undefined,
+            );
+          }
           return {
             name: instanceName,
             description: "OpenClaw agent gateway using the Agent2Agent protocol.",
@@ -421,7 +432,11 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
                       peerName,
                       text,
                     });
-                  }).catch((error: unknown) => store.fail(task.id, error));
+                  })
+                    .catch((error: unknown) => store.fail(task.id, error))
+                    .catch((error: unknown) => {
+                      ctx.log?.error(`A2A task persistence failed: ${String(error)}`);
+                    });
                 }
 
                 if (!send.data.configuration?.returnImmediately) {
@@ -586,7 +601,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }
-          store.stop();
+          await store.stop();
           ctx.setStatus(channelStoppedPatch({ accountId: account.accountId }));
         }
       },

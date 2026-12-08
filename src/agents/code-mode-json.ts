@@ -268,13 +268,27 @@ export class CodeModeOutputState {
       };
       const fits = (candidate: ReturnType<typeof project>) => {
         const rendered = renderToolSearchControlText(
-          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }, true),
+          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
           networkContent,
+          { budget: this.modelBudget },
         );
-        return !rendered.truncated && toolResultFitsBudget(rendered.text, this.modelBudget);
+        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
       };
-      const projection = project(this.maxBytes);
-      if ((this.modelBudget || networkContent) && !fits(projection)) {
+      // Small results need their decoded channels anyway; reject large sources before decoding.
+      const projection =
+        !networkContent &&
+        this.modelBudget &&
+        Math.max(
+          this.source.source.json.length,
+          channels.value?.json.length ?? 0,
+          channels.error?.length ?? 0,
+        ) > this.modelBudget.maxChars
+          ? undefined
+          : project(this.maxBytes);
+      if (
+        (this.modelBudget || networkContent) &&
+        !(projection ? fits(projection) : fitsTrial(this.maxBytes))
+      ) {
         let low = 0;
         let high = this.maxBytes - 1;
         let best: number | undefined;
@@ -289,7 +303,7 @@ export class CodeModeOutputState {
         }
         return best === undefined ? undefined : project(best);
       }
-      return projection;
+      return projection ?? project(this.maxBytes);
     };
     const original = fit(params);
     if (!original) {
@@ -431,7 +445,7 @@ export class CodeModeOutputState {
             ...(params.error === undefined ? {} : { error: null }),
           };
           const measured = jsonBudget(
-            serializeToolSearchControlResult({ ...metadata, ...placeholders }, true),
+            serializeToolSearchControlResult({ ...metadata, ...placeholders }),
           );
           const nullChars = Object.keys(placeholders).length * 4;
           envelopeBudget = {

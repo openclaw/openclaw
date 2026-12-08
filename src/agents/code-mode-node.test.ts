@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
@@ -115,10 +116,16 @@ const guestTimeout = {
 async function runNodeProbe(
   body: string,
   workerUrl = runtimeProcess.resolveRuntimeProcessEntrypointUrl("codeModeNode"),
+  traceThreads = false,
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
+    const trace = path.join(directory, "threads");
+    const fixture = new URL(workerUrl);
+    if (traceThreads) {
+      fixture.searchParams.set("threadTrace", trace);
+    }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
-      codeModeNode: workerUrl,
+      codeModeNode: fixture,
     });
     const probe = `
       import { nodeCodeModeExecutor } from ${JSON.stringify(new URL("./code-mode-node.ts", import.meta.url).href)};
@@ -146,8 +153,23 @@ async function runNodeProbe(
       }
     `;
     const { stdout } = await promisify(execFile)(
-      process.execPath,
+      traceThreads ? "strace" : process.execPath,
       [
+        ...(traceThreads
+          ? [
+              "-ff",
+              "-qq",
+              "--seccomp-bpf",
+              "-e",
+              "trace=clone,clone3",
+              "-e",
+              "status=successful",
+              "-o",
+              trace,
+              "--",
+              process.execPath,
+            ]
+          : []),
         "--import",
         fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
         "--input-type=module",
@@ -182,6 +204,25 @@ it.each([
   expect(onBoundary).toHaveBeenCalledTimes(calls);
 });
 
+it("bounds a worker that never acknowledges input and admits a healthy successor", async () => {
+  const resolver = vi
+    .spyOn(runtimeProcess, "resolveRuntimeProcessEntrypointUrl")
+    .mockReturnValue(new URL("./code-mode-node.stalled.test-support.ts", import.meta.url));
+  const started = performance.now();
+  try {
+    expect(await execute("return 1;", { config: { ...config, timeoutMs: 250 } })).toMatchObject({
+      status: "failed",
+      code: "timeout",
+      failurePhase: "host",
+      bridgeDispatchStarted: false,
+    });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  } finally {
+    resolver.mockRestore();
+  }
+  expectComplete(await execute("return 42;"), "42");
+});
+
 it("reuses healthy workers after rejected cells without retaining guest state", async () => {
   const before = workerStarts();
   for (const source of [
@@ -206,6 +247,68 @@ it("reuses healthy workers after rejected cells without retaining guest state", 
   expectComplete(await execute("return typeof failedCell;"), '"undefined"');
   expect(workerStarts() - before).toBe(1);
 });
+
+it("contains dynamic imports and late guest rejections in the owning cell", async () => {
+  const sources = [
+    "await import('node:fs')",
+    `await eval("import('node:fs')")`,
+    `await new Function("return import('node:fs')")()`,
+    `await (() => {}).constructor("return import('node:fs')")()`,
+    `Promise.resolve().then(() => eval("import('node:fs')")); return 1`,
+    `setTimeout(() => eval("import('node:fs')"), 0); return 1`,
+  ];
+  const observed = await runNodeProbe(`
+    const unhandled = [];
+    process.on('unhandledRejection', error => unhandled.push(String(error)));
+    const sibling = await run('await yield_control(); return 42');
+    const failures = [];
+    for (const source of ${JSON.stringify(sources)}) {
+      failures.push(await run(source, {}, { inlineHost: { onBoundary } }));
+    }
+    const caught = await run(${JSON.stringify(`try { await eval("import('node:fs')"); } catch (error) { return error.message; }`)});
+    const late = await run('Promise.resolve().then(() => { throw new Error("late failure"); }); return 1');
+    const resumed = await sibling.continuation.resume({ kind: 'resume', config,
+      settledRequests: sibling.pendingRequests.map(({ id }) => ({ id, ok: true, json: 'null' })),
+    }, { timeoutMs: 7000 });
+    const recovered = await run('return 7');
+    console.log(JSON.stringify({ failures, caught, late, resumed, recovered, unhandled }));
+  `);
+  expect(observed).toMatchObject({
+    failures: sources.map(() => ({
+      status: "failed",
+      error: expect.stringContaining("code mode module access is disabled"),
+    })),
+    caught: {
+      status: "completed",
+      value: { json: expect.stringContaining("code mode module access is disabled") },
+    },
+    late: { status: "failed", error: expect.stringContaining("late failure") },
+    resumed: { status: "completed", value: { json: "42" } },
+    recovered: { status: "completed", value: { json: "7" } },
+    unhandled: [],
+  });
+});
+
+it.skipIf(process.platform !== "linux")(
+  "runs cells without per-evaluation native threads",
+  async () => {
+    const observed = await runNodeProbe(
+      `
+        const cells = [];
+        for (let i = 0; i < 20; i++) cells.push(await run("return watchdogThreads();"));
+        console.log(JSON.stringify(cells));
+      `,
+      new URL("./code-mode-node.watchdog.test-support.ts", import.meta.url),
+      true,
+    );
+    expect(observed).toMatchObject(
+      Array.from({ length: 20 }, () => ({
+        status: "completed",
+        value: { kind: "complete", json: "[]" },
+      })),
+    );
+  },
+);
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
   // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
@@ -300,7 +403,7 @@ it.skipIf(Boolean(process.versions.bun))(
 
 it.each([
   ["alternating limits", 20, 1, [64, 96], 2],
-  ["concurrent continuations", 2, 4, [128, 160], 4],
+  ["concurrent continuations", 2, 8, [64, 96], 8],
 ] as const)(
   "keeps workers warm across %s",
   async (scenario, rounds, concurrency, limits, maxWorkers) => {

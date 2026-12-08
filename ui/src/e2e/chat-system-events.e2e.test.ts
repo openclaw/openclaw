@@ -38,10 +38,7 @@ function fallback(id: string, restored = false) {
 const events = [
   recovery("recovery-1", "Gateway restarted. The conversation has been restored."),
   fallback("fallback-1"),
-  {
-    ...message("custom", warningText, "delivery-1"),
-    customType: "session-send-recovery-blocked",
-  },
+  recovery("delivery-1", warningText),
   recovery("recovery-2", connectedText),
   fallback("fallback-2", true),
   recovery("recovery-3", "Recovery checks finished. Your conversation is ready."),
@@ -106,7 +103,6 @@ suite.define(() => {
             expect(await disclosure.getAttribute("open")).not.toBeNull();
           } else {
             expect(await disclosure.getAttribute("open")).toBeNull();
-            expect(await disclosure.locator(".chat-system-events__warning").isVisible()).toBe(true);
             await summary.click();
             await warning.waitFor();
             expect(await warning.isVisible()).toBe(true);
@@ -117,7 +113,7 @@ suite.define(() => {
           if (grouped) {
             await page.keyboard.press("ControlOrMeta+f");
             await page
-              .getByRole("textbox", { name: "Search messages", exact: true })
+              .getByRole("textbox", { name: "Search loaded messages", exact: true })
               .fill("workspace connection");
             await expect.poll(() => disclosure.count()).toBe(0);
             await expect
@@ -129,6 +125,52 @@ suite.define(() => {
     },
   );
 
+  it("shows a continuing fallback once without collapsing the commands between receipts", async () => {
+    const commands = [
+      "git status --short",
+      "git diff --stat",
+      "git diff --check",
+      "git log -1 --oneline",
+    ];
+    const trail = commands.flatMap((command, i) => {
+      const id = "check-" + i;
+      return [
+        fallback("receipt-" + i),
+        {
+          ...message("assistant", "", "call-" + i),
+          content: [{ type: "toolCall", id, name: "exec", arguments: { command } }],
+        },
+        {
+          ...message("toolResult", "Check completed.", "result-" + i),
+          toolCallId: id,
+          toolName: "exec",
+          isError: false,
+        },
+      ];
+    });
+    await suite.withPage(pageOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        historyMessages: [history[0]!, ...trail, fallback("last"), history.at(-1)!],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      const notice = thread.locator(".chat-divider").filter({
+        has: page.getByRole("separator", { name: "Model fallback: Primary → Backup", exact: true }),
+      });
+      for (const reload of [false, true]) {
+        if (reload) {
+          await page.reload();
+        }
+        await thread.getByText(answerText, { exact: true }).waitFor();
+        expect(await notice.count()).toBe(1);
+        expect(await notice.getByText("Reason: capacity", { exact: true }).isVisible()).toBe(true);
+        for (const command of commands) {
+          expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
+        }
+      }
+    });
+  });
+
   it("keeps operational history quiet, readable, keyboard accessible and responsive", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await installMockGateway(page, { historyMessages: history });
@@ -137,7 +179,6 @@ suite.define(() => {
       const summary = disclosure.locator("summary");
       await summary.waitFor();
       expect(await summary.textContent()).toContain("6 system events");
-      expect(await summary.textContent()).toContain("Updates not delivered");
       expect(await disclosure.getAttribute("open")).toBeNull();
       expect(await disclosure.locator(".chat-notice").count()).toBe(0);
       const prompt = page.getByText(promptText, { exact: true });
@@ -169,19 +210,18 @@ suite.define(() => {
         .locator(".chat-system-events__body > [data-chat-row-key]")
         .allTextContents();
       expect(contents.map((text) => text.replace(/\s+/gu, " ").trim())).toEqual([
-        "System · gateway restartedGateway restarted. The conversation has been restored.",
+        "System · Gateway restartedGateway restarted. The conversation has been restored.",
         "Model fallback: Primary → BackupReason: capacity",
-        warningText,
-        "System · gateway restartedThe workspace connection is available again.",
+        "System · Gateway restarted" + warningText,
+        "System · Gateway restartedThe workspace connection is available again.",
         "Returned to selected model: Backup → Primary",
-        "System · gateway restartedRecovery checks finished. Your conversation is ready.",
+        "System · Gateway restartedRecovery checks finished. Your conversation is ready.",
       ]);
       await summary.focus();
       await page.keyboard.press("Space");
       await expect.poll(() => disclosure.getAttribute("open")).toBeNull();
       await page.setViewportSize({ width: 390, height: 844 });
       await summary.scrollIntoViewIfNeeded();
-      expect(await summary.locator(".chat-system-events__warning").isVisible()).toBe(true);
       expect(await summary.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
         true,
       );

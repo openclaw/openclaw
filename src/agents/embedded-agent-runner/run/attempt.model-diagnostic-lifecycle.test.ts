@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -20,6 +22,7 @@ import {
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../../../infra/diagnostic-trace-propagation.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
+import { getModelTransportContext } from "../../../llm/model-transport-context.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -30,7 +33,9 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { forceFullGc } from "../../../test-utils/retention.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
@@ -114,6 +119,7 @@ async function completeSuppressedReasoning(params: {
   sessionKey?: string;
   model?: string;
   suppressed?: boolean;
+  reasoning?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -142,6 +148,7 @@ async function completeSuppressedReasoning(params: {
     provider: "ollama",
     id: params.model ?? "qwen3:4b",
     baseUrl: "http://localhost:11434",
+    reasoning: params.reasoning ?? false,
   });
   const stream = await wrap(source, {
     ...(params.sessionId === null ? {} : { sessionId: params.sessionId ?? "session-1" }),
@@ -158,6 +165,51 @@ async function completeSuppressedReasoning(params: {
 }
 
 describe("model diagnostic lifecycle", () => {
+  it.each(["completed", "failed"] as const)(
+    "releases request callbacks from retained transport frames after %s requests",
+    async (outcome) => {
+      async function settleRequest() {
+        const owner = { callId: "retention:1" };
+        let retainedFrame: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
+        const failure = new Error("provider failed");
+        const response = await wrap(
+          () => {
+            retainedFrame = AsyncLocalStorage.snapshot();
+            return {
+              async *[Symbol.asyncIterator]() {},
+              async result() {
+                if (outcome === "failed") {
+                  throw failure;
+                }
+                return makeAssistantMessageFixture();
+              },
+            };
+          },
+          { nextCallId: () => owner.callId },
+        )({} as never, { messages: [] });
+        const context = retainedFrame!(getModelTransportContext)!;
+        expect(context.onRateLimitWait).toBeTypeOf("function");
+        context.onRateLimitWait!(Date.now() + 1_000)();
+        if (outcome === "failed") {
+          await expect(response.result()).rejects.toBe(failure);
+        } else {
+          await response.result();
+        }
+        return { frame: retainedFrame!, owner: new WeakRef(owner) };
+      }
+      const completed = await Promise.all(Array.from({ length: 20 }, settleRequest));
+      const control = new WeakRef({});
+      await nextTurn();
+      forceFullGc();
+      expect(control.deref()).toBeUndefined();
+      expect(completed.filter(({ owner }) => owner.deref())).toHaveLength(0);
+      expect(completed[0]!.frame(getModelTransportContext)).toMatchObject({
+        requestId: "retention:1",
+        onRateLimitWait: undefined,
+      });
+    },
+  );
+
   beforeEach(() => {
     resetDiagnosticEventsForTest();
     resetDiagnosticSessionStateForTest();
@@ -425,13 +477,142 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it("reports only the kind of new output, not keepalives or cumulative snapshots", async () => {
+    const source = createAssistantMessageEventStream();
+    const partial = makeAssistantMessageFixture({
+      content: [{ type: "text", text: "already seen" }],
+    });
+    source.push({ type: "start", partial });
+    for (const type of ["thinking_delta", "text_delta", "toolcall_delta"] as const) {
+      source.push({ type, delta: "", contentIndex: 0, partial });
+      source.push({ type, delta: "private delta", contentIndex: 0, partial });
+    }
+    source.end(partial);
+    const onOutputDelta = vi.fn();
+    const stream = await wrap(() => source, { onOutputDelta })(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    await drain(stream);
+    expect(onOutputDelta.mock.calls).toEqual([
+      ["thinking_delta"],
+      ["text_delta"],
+      ["toolcall_delta"],
+    ]);
+  });
+
+  it("does not assimilate concrete event values as promises", async () => {
+    let assimilations = 0;
+    const chunk = new Proxy<AssistantMessageEvent>(
+      { type: "text_delta", contentIndex: 0, delta: "x" },
+      {
+        get(target, property, receiver) {
+          if (property === "then") {
+            assimilations++;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      },
+    );
+    const ready = Promise.resolve({ done: false as const, value: chunk });
+    const response = await wrap(() => ({
+      [Symbol.asyncIterator]: () => ({ next: () => ready }),
+      result: async () => makeAssistantMessageFixture(),
+    }))(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    const iterator = response[Symbol.asyncIterator]();
+    try {
+      for (let index = 0; index < 3; index++) {
+        const next = await iterator.next();
+        expect(assimilations).toBe(0);
+        expect(next.value).toBe(chunk);
+        expect(next.done).toBe(false);
+      }
+    } finally {
+      await iterator.return?.();
+    }
+  });
+
+  it.each(["return", "throw", "rejected return"] as const)(
+    "serializes overlapping reads before consumer %s and closes subsequent reads",
+    async (operation) => {
+      const first = createDeferredCore<IteratorResult<AssistantMessageEvent>>();
+      const chunks: AssistantMessageEvent[] = ["first", "second"].map((delta) => ({
+        type: "text_delta",
+        contentIndex: 0,
+        delta,
+      }));
+      const next = vi
+        .fn()
+        .mockImplementationOnce(() => first.promise)
+        .mockResolvedValue({ done: false, value: chunks[1] });
+      const close = vi.fn().mockResolvedValue({ done: true, value: undefined });
+      const failure = new Error("consumer stopped");
+      const events = await collect(async () => {
+        const response = await wrap(() => ({
+          [Symbol.asyncIterator]: () => ({ next, return: close }),
+          result: async () => makeAssistantMessageFixture(),
+        }))(
+          makeProviderModelFixture({
+            id: "synthetic",
+            provider: "synthetic",
+            api: "openai-responses",
+            baseUrl: "https://example.invalid",
+          }),
+          { messages: [] },
+        );
+        const iterator = response[Symbol.asyncIterator]();
+        const reads = [iterator.next(), iterator.next()];
+        const closing =
+          operation === "throw"
+            ? iterator.throw!(failure)
+            : iterator.return!(
+                operation === "rejected return" ? Promise.reject(failure) : "closed",
+              );
+        // Observe the rejected close before releasing the queued reads.
+        const closed =
+          operation === "return"
+            ? expect(closing).resolves.toEqual({ done: true, value: "closed" })
+            : expect(closing).rejects.toBe(failure);
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        first.resolve({ done: false, value: chunks[0]! });
+        expect(await Promise.all(reads)).toEqual(chunks.map((value) => ({ done: false, value })));
+        await closed;
+        if (operation !== "rejected return") {
+          expect(await iterator.next()).toEqual({ done: true, value: undefined });
+        } else {
+          await expect(iterator.next()).rejects.toBe(failure);
+        }
+        expect(next).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledTimes(operation === "return" ? 1 : 0);
+      });
+      expect(events.map((event) => event.type)).toEqual([
+        "model.call.started",
+        operation === "return" ? "model.call.completed" : "model.call.error",
+      ]);
+    },
+  );
+
   it("marks serialized request bytes before transport consumption without logging content", async () => {
     const wrapped = wrap(async (_model, _context, options) => {
       const request = await prepareModelRequestBody(options)({
         stream: true,
         input: [{ role: "user", content: "private preparation fixture" }],
       });
-      expect(await request.body.text()).toContain("private preparation fixture");
+      expect(await new Response(request.body).text()).toContain("private preparation fixture");
       return completedStream();
     });
     const events = await timeline(async () => {
@@ -804,6 +985,12 @@ describe("model diagnostic lifecycle", () => {
 });
 
 describe("suppressed reasoning diagnostics", () => {
+  it("does not report a configuration mismatch when a thinking model hides reasoning", async () => {
+    const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+    await completeSuppressedReasoning({ reasoning: true });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => resetDiagnosticSessionStateForTest());
   afterEach(() => {
     resetDiagnosticSessionStateForTest();

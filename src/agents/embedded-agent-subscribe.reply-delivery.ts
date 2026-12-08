@@ -12,8 +12,11 @@ import {
   type AgentAssistantProjection,
   type AgentAssistantSourceReceipt,
 } from "../infra/agent-events.js";
+import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible-text.js";
+import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
+import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   consumePendingAssistantReplyDirectivesIntoReply,
@@ -46,6 +49,7 @@ type AssistantStreamScope = {
   pending?: boolean;
   emitted?: boolean;
   nextPartialReplyAt?: number;
+  preview?: ReturnType<typeof createTextProjection>;
 };
 
 const isStreamAppend = ({ data, finalMessage }: AssistantStreamDelivery) =>
@@ -64,7 +68,7 @@ type ReplyDeliveryParams = {
 export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams) {
   const assistantTexts = state.assistantTexts;
   const deferredAssistantScopes: AssistantStreamScope[] = [];
-  const lastEmittedCommentaryByItem = new Map<string, string>();
+  const lastEmittedCommentaryByItem = new Map<string, { phase: "end" | "update"; text: string }>();
   const pendingBlockReplyTasks = new Set<Promise<void>>();
   const pendingPartialReplyTasks = new Set<Promise<void>>();
   let streamScope: AssistantStreamScope = {};
@@ -89,7 +93,20 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       return;
     }
     scope.nextPartialReplyAt = now + 75;
-    const data = scope.delivery.data;
+    let data = scope.delivery.data;
+    const preview = (scope.preview ??= createTextProjection([
+      plainToolCallPreviewTextFilter,
+      trimTextFilter("both", { preserveCodeIndentation: true }),
+    ]));
+    const wasFiltered = preview.source !== preview.text;
+    const projected =
+      !data.replace && data.text.length === preview.source.length + data.delta.length
+        ? preview.append(data.delta, data.text)
+        : preview.replace(data.text);
+    if (wasFiltered || projected.text !== data.text) {
+      // Only channel callbacks consume this view; raw/ACP events keep their append contract.
+      data = { ...data, text: projected.text, delta: projected.text, replace: true };
+    }
     scope.pending = false;
     // Reserve before invocation: callbacks may synchronously enqueue text or open another scope.
     scope.active = true;
@@ -181,34 +198,35 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     scope.emitted = true;
     scope.pending ||=
       delivery.emitPartialReply && Boolean(params.onPartialReply) && state.shouldEmitPartialReplies;
-    const itemId = eventData?.itemId ?? "";
-    const progressText = eventData?.phase === "commentary" ? eventData.text.trimEnd() : "";
-    const preamblePhase = delivery.finalMessage ? "end" : "update";
-    // Completion must survive an identical last delta: first-notification
-    // consumers wait for this boundary, not a timer or a repeated text snapshot.
-    const commentarySignature = `${preamblePhase}\0${progressText}`;
-    const event = progressText.trim()
-      ? {
-          stream: "item" as const,
-          data: {
-            kind: "preamble",
-            title: "Preamble",
-            phase: preamblePhase,
-            progressText,
-            ...(itemId ? { itemId } : {}),
+    if (eventData?.phase === "commentary") {
+      const itemId = eventData.itemId ?? "";
+      const progressText = eventData.text.trimEnd();
+      const phase = delivery.finalMessage ? "end" : "update";
+      const previous = lastEmittedCommentaryByItem.get(itemId);
+      // Completion must survive an identical last delta.
+      if (progressText && (previous?.phase !== phase || previous.text !== progressText)) {
+        lastEmittedCommentaryByItem.set(itemId, { phase, text: progressText });
+        publishAgentEvent(
+          {
+            stream: "item",
+            data: {
+              kind: "preamble",
+              title: "Preamble",
+              phase,
+              progressText,
+              ...(itemId ? { itemId } : {}),
+            },
           },
-        }
-      : !eventData || eventData.phase === "commentary"
-        ? undefined
-        : { stream: "assistant" as const, data: eventData };
-    if (
-      event &&
-      (event.stream !== "item" || lastEmittedCommentaryByItem.get(itemId) !== commentarySignature)
-    ) {
-      if (event.stream === "item") {
-        lastEmittedCommentaryByItem.set(itemId, commentarySignature);
+          delivery.assistantSource,
+          delivery.assistantProjection,
+        );
       }
-      publishAgentEvent(event, delivery.assistantSource, delivery.assistantProjection);
+    } else if (eventData) {
+      publishAgentEvent(
+        { stream: "assistant", data: eventData },
+        delivery.assistantSource,
+        delivery.assistantProjection,
+      );
     }
     drainPartialReply(scope);
   };
@@ -470,14 +488,15 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         assistantTranscriptSource: readAgentAssistantSource(state.lastAssistant),
       });
     }
+    const sourcePayload = withAssistantReplySource(blockPayload, state.assistantReplyToId);
     const taggedPayload =
       options?.assistantMessageIndex !== undefined
-        ? setReplyPayloadMetadata(blockPayload, {
+        ? setReplyPayloadMetadata(sourcePayload, {
             assistantMessageIndex: options.assistantMessageIndex,
             assistantMessageStartIndex: state.assistantMessageStartIndex,
             ...(assistantTranscriptMediaUrls.length > 0 ? { assistantTranscriptMediaUrls } : {}),
           })
-        : blockPayload;
+        : sourcePayload;
     if (blockPayload.text && options?.blockSourceText !== undefined) {
       setReplyPayloadMetadata(taggedPayload, {
         blockSourceText: options.blockSourceText,

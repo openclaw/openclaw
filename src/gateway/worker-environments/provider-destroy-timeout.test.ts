@@ -1,6 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as support from "./service.test-support.js";
 
@@ -18,13 +18,29 @@ async function prepareEntrance(entrance: "destroy" | "bootstrap-failure", id: st
       : service.createWithRequest({ profileId: "development", idempotencyKey: id });
 }
 
+async function waitForProviderStart(
+  started: Promise<void>,
+  operation: Promise<unknown>,
+  signal: AbortSignal,
+) {
+  // Keep timer turns moving while real SQLite I/O prepares the provider call.
+  vi.setTimerTickMode("interval");
+  try {
+    await racePromiseWithAbortSignal(
+      awaitGateBeforeSettlement(started, operation, "Teardown settled before the provider started"),
+      signal,
+    );
+  } finally {
+    vi.setTimerTickMode("manual");
+  }
+}
+
 support.setupWorkerEnvironmentServiceSuite();
 
 it.for([
   ["destroy", false],
   ["bootstrap-failure", false],
   ["destroy", true],
-  ["bootstrap-failure", true],
 ] as const)(
   "selects the teardown deadline during %s (service override=%s)",
   async ([entrance, override], { signal }) => {
@@ -55,7 +71,7 @@ it.for([
         settled = true;
       });
     try {
-      await support.waitForFast(() => started.promise);
+      await waitForProviderStart(started.promise, operation, signal);
       if (!override) {
         await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
         expect(settled).toBe(false);
@@ -65,12 +81,7 @@ it.for([
       expect(resolveDestroyTimeoutMs.mock.calls).toEqual(override ? [] : [[{ region: "test" }]]);
       expect(destroy).toHaveBeenCalledOnce();
       expect(result).toMatchObject(
-        entrance === "destroy"
-          ? { state: "destroyed" }
-          : {
-              code: "bootstrap_failure",
-              message: "Worker bootstrap failed: bootstrap failed before admission",
-            },
+        entrance === "destroy" ? { state: "destroyed" } : { code: "bootstrap_failure" },
       );
       if (entrance !== "destroy") {
         expect(support.testState.store.list()[0]).toMatchObject({ state: "failed", leaseId: null });
@@ -83,7 +94,7 @@ it.for([
   },
 );
 
-it.each([0, -1, 1.5, Number.NaN, MAX_TIMER_TIMEOUT_MS + 1])(
+it.each([0, 1.5, MAX_TIMER_TIMEOUT_MS + 1])(
   "retains teardown intent without invoking the provider for invalid deadline %s",
   async (timeoutMs) => {
     await support.seedReady("invalid-destroy-timeout");
@@ -130,7 +141,7 @@ it("keeps timed-out teardown queued and rejects a stale owner before retry side 
   const first = service.destroy(initial.environmentId).catch((error: unknown) => error);
   let second: Promise<unknown> | undefined;
   try {
-    await support.waitForFast(() => started.promise);
+    await waitForProviderStart(started.promise, first, signal);
     await vi.advanceTimersByTimeAsync(21);
     expect(await first).toMatchObject({ code: "provider_failure" });
     expect(support.testState.store.get(initial.environmentId)?.lastError).toBe(

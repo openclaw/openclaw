@@ -5,6 +5,7 @@
 // events are recorded at the mocked Lark SDK client and the mocked CardKit
 // HTTP fetch, so streaming-card entity calls are captured at the wire seam.
 // Refresh goldens with OPENCLAW_TRACE_UPDATE=1 (see delivery-trace harness docs).
+import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   deliveryTraceScenarios,
   expectDeliveryTraceMatchesGolden,
@@ -13,6 +14,7 @@ import {
   type DeliveryTraceScenarioName,
   type WireRecorder,
 } from "openclaw/plugin-sdk/channel-contract-testing";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FeishuConfigSchema } from "./config-schema.js";
@@ -32,6 +34,7 @@ type FeishuTraceState = {
   messageCount: number;
   reactionCount: number;
   cardCount: number;
+  cardContents: Map<string, string>;
   setupCount: number;
   loadedMedia: { buffer: Buffer; fileName: string; contentType: string } | null;
   omitNextMessageReceipt: boolean;
@@ -46,6 +49,7 @@ const traceState = vi.hoisted((): FeishuTraceState => ({
   messageCount: 0,
   reactionCount: 0,
   cardCount: 0,
+  cardContents: new Map(),
   setupCount: 0,
   loadedMedia: null,
   omitNextMessageReceipt: false,
@@ -135,6 +139,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
 
 let createFeishuReplyDispatcher: CreateFeishuReplyDispatcher;
 let feishuOutbound: typeof import("./outbound.js").feishuOutbound;
+let feishuPlugin: typeof import("./channel.js").feishuPlugin;
 let streamingStartBackoffUntilByAccount: StreamingStartBackoffMap;
 
 beforeAll(async () => {
@@ -143,6 +148,7 @@ beforeAll(async () => {
   vi.resetModules();
   ({ createFeishuReplyDispatcher } = await import("./reply-dispatcher.js"));
   ({ feishuOutbound } = await import("./outbound.js"));
+  ({ feishuPlugin } = await import("./channel.js"));
   ({ streamingStartBackoffUntilByAccount } = await import("./reply-dispatcher-state.js"));
 });
 
@@ -286,6 +292,13 @@ function createRecordingCardKitFetch(): typeof fetch {
       const record = (payload: unknown, result: unknown) => {
         traceState.recordWireCall({ method: `${method} ${wirePath}`, payload, result });
       };
+      const acceptCardContent = (content: unknown) => {
+        const cardId = wirePath.split("/")[4];
+        if (!cardId || !traceState.cardContents.has(cardId) || typeof content !== "string") {
+          throw new Error("Invalid CardKit content update");
+        }
+        traceState.cardContents.set(cardId, content);
+      };
       if (wirePath === "/auth/v3/tenant_access_token/internal") {
         // Recorded without the request body: credentials and token values never
         // belong in committed goldens, and the run-scoped app id must not leak
@@ -303,6 +316,7 @@ function createRecordingCardKitFetch(): typeof fetch {
       if (wirePath === "/cardkit/v1/cards") {
         traceState.cardCount += 1;
         const cardId = `card-${traceState.cardCount}`;
+        traceState.cardContents.set(cardId, "");
         const body = parseJsonRecord(init?.body);
         record({ type: body.type, card: parseJsonRecord(body.data) }, { code: 0, card_id: cardId });
         return jsonResponse({ code: 0, msg: "ok", data: { card_id: cardId } });
@@ -316,11 +330,13 @@ function createRecordingCardKitFetch(): typeof fetch {
             "retry-after": String(Math.ceil(fault.retryAfterMs / 1000)),
           });
         }
+        acceptCardContent(body.content);
         record(body, { code: 0 });
         return jsonResponse({ code: 0, msg: "ok" });
       }
       if (wirePath.endsWith("/elements/content")) {
         const body = parseJsonRecord(init?.body);
+        acceptCardContent(parseJsonRecord(body.element).content);
         record(
           { element: parseJsonRecord(body.element), sequence: body.sequence, uuid: body.uuid },
           { code: 0 },
@@ -390,6 +406,7 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
   traceState.messageCount = 0;
   traceState.reactionCount = 0;
   traceState.cardCount = 0;
+  traceState.cardContents.clear();
   traceState.wireFaults = [];
   traceState.account = makeTraceAccount(scenario);
   traceState.larkClient = createRecordingLarkClient();
@@ -452,20 +469,168 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
 
 const FEISHU_TRACE_SCENARIOS: readonly DeliveryTraceScenarioName[] = [
   "streaming-happy",
-  "final-only",
   "cancel-mid-stream",
   "rate-limit-during-preview",
   "overflow-pagination",
 ];
 
 describe("feishu delivery trace goldens", () => {
+  it("scopes message-tool streaming cards to active source replies", async () => {
+    const text = "The answer is ready.";
+    const sessionKey = "agent:main:feishu:direct:ou_peer";
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-message-tool-answer", steps: [{ kind: "final", text }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        const plan = createFeishuReplyDispatcher({
+          cfg: {},
+          agentId: "main",
+          runtime: { log: () => {}, error: () => {}, exit: () => {} },
+          chatId: "oc_chat",
+          sendTarget: "oc_chat",
+          sourceTarget: "user:ou_peer",
+          replyToMessageId: "om_inbound",
+          skipReplyToInMessages: true,
+          accountId: "main",
+          sessionKey,
+        });
+        const options: GetReplyOptions = plan.replyOptions;
+        const send = (to = "user:ou_peer", key = sessionKey, final = true, explicit = false) =>
+          feishuPlugin.actions!.handleAction!({
+            cfg: {},
+            channel: "feishu",
+            accountId: "main",
+            sessionKey: key,
+            action: "send",
+            params: { to, message: text, final },
+            ...(to === "user:ou_peer"
+              ? {
+                  reply: explicit
+                    ? { replyToId: "om_inbound", source: "explicit" }
+                    : { replyToId: "om_inbound", source: "implicit", mode: "first" },
+                }
+              : {}),
+            toolContext: { currentChannelProvider: "feishu", currentChannelId: "oc_chat" },
+          });
+        return async () => {
+          options.onPreparedAgentRunStart?.({ runId: "card-turn", transcriptStart: null });
+          await plan.dispatcherOptions.onReplyStart?.();
+          try {
+            await send("oc_chat", "agent:other:feishu:direct:ou_peer");
+            await send("oc_other");
+            await send("oc_chat", sessionKey, false);
+            await send("user:ou_peer", sessionKey, true, true);
+            const result = await send();
+            expect(result.details).toMatchObject({
+              ok: true,
+              messageId: "om-5",
+              chatId: "ou_peer",
+            });
+            options.onPreparedAgentRunStart?.({ runId: "no-answer-turn", transcriptStart: null });
+            options.onAgentRunTerminalOutcome?.("completed");
+            await send();
+          } finally {
+            options.onAgentRunTerminalOutcome?.("completed");
+            await plan.dispatcherOptions.onIdle?.();
+            plan.dispatcherOptions.onCleanup?.();
+          }
+        };
+      },
+    });
+    const sends = events.filter(
+      (event) => event.kind === "im.message.create" || event.kind === "im.message.reply",
+    );
+    expect(sends).toMatchObject([
+      { data: { target: "oc_chat", payload: { msg_type: "post" } } },
+      { data: { target: "oc_other", payload: { msg_type: "post" } } },
+      { data: { target: "oc_chat", payload: { msg_type: "post" } } },
+      { kind: "im.message.reply", data: { target: "om_inbound", payload: { msg_type: "post" } } },
+      {
+        data: {
+          target: "oc_chat",
+          payload: { msg_type: "interactive", content: { type: "card" } },
+        },
+      },
+      { kind: "im.message.reply", data: { target: "om_inbound", payload: { msg_type: "post" } } },
+    ]);
+    expect(events.find((event) => event.kind.endsWith("/settings"))).toMatchObject({
+      data: {
+        payload: { settings: { config: { streaming_mode: false, summary: { content: text } } } },
+      },
+    });
+  });
+
+  it("preserves group destinations and both parallel message-tool answers", async () => {
+    const sessionKey = "agent:main:feishu:group:oc_chat";
+    const events = await runDeliveryTraceScenario({
+      scenario: { name: "feishu-parallel-tool-answers", steps: [{ kind: "final" }] },
+      setup: (recorder) => {
+        setupFeishuTrace(recorder, "final-only");
+        const plan = createFeishuReplyDispatcher({
+          cfg: {},
+          agentId: "main",
+          accountId: "main",
+          sessionKey,
+          runtime: { log: () => {}, error: () => {}, exit: () => {} },
+          chatId: "oc_chat",
+          sendTarget: "oc_chat",
+          replyToMessageId: "om_inbound",
+        });
+        const options: GetReplyOptions = plan.replyOptions;
+        const send = (text: string, reply?: ChannelMessageActionContext["reply"]) =>
+          feishuPlugin.actions!.handleAction!({
+            cfg: {},
+            channel: "feishu",
+            accountId: "main",
+            sessionKey,
+            action: "send",
+            params: { to: "oc_chat", message: text, final: true },
+            reply,
+          });
+        return async () => {
+          options.onPreparedAgentRunStart?.({ runId: "group-turn", transcriptStart: null });
+          await plan.dispatcherOptions.onReplyStart?.();
+          try {
+            await send("Top-level answer");
+            await send("Other quote", { source: "explicit", replyToId: "om_other" });
+            const replies = await Promise.all(
+              ["first-parallel-answer", "second-parallel-answer"].map((text) =>
+                send(text, { source: "implicit", replyToId: "om_inbound", mode: "all" }),
+              ),
+            );
+            expect(replies).toMatchObject([
+              { details: { receipt: { parts: [{ kind: "card" }] } } },
+              { details: { ok: true } },
+            ]);
+          } finally {
+            options.onAgentRunTerminalOutcome?.("completed");
+            await plan.dispatcherOptions.onIdle?.();
+            plan.dispatcherOptions.onCleanup?.();
+          }
+        };
+      },
+    });
+    const sends = events.filter(
+      (event) => event.kind === "im.message.create" || event.kind === "im.message.reply",
+    );
+    expect(sends.slice(0, 2)).toMatchObject([
+      { kind: "im.message.create", data: { target: "oc_chat", payload: { msg_type: "post" } } },
+      { kind: "im.message.reply", data: { target: "om_other", payload: { msg_type: "post" } } },
+    ]);
+    const visible = JSON.stringify([...traceState.cardContents.values(), ...sends]);
+    for (const answer of ["first-parallel-answer", "second-parallel-answer"]) {
+      expect(visible.split(answer)).toHaveLength(2);
+    }
+  });
+
   it.each([
     { preFinal: true, withPartials: false },
     { preFinal: true, withPartials: true },
     { preFinal: false, withPartials: true },
+    { preFinal: false, withPartials: true, silentContinuation: true },
   ])(
-    "retains pre-tool prose in CardKit updates and close with preFinal=$preFinal, partials=$withPartials",
-    async ({ preFinal, withPartials }) => {
+    "retains pre-tool prose in CardKit updates and close for %o",
+    async ({ preFinal, withPartials, silentContinuation }) => {
       const expected = "I will check.\n\nFound the answer.";
       const events = await runDeliveryTraceScenario({
         scenario: { name: "feishu-pre-tool-text", steps: [{ kind: "final" }] },
@@ -474,7 +639,7 @@ describe("feishu delivery trace goldens", () => {
           const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
-            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onAssistantMessageStart?.(1);
             created.replyOptions.onPartialReply?.({ text: "I will check." });
             if (preFinal) {
               await created.delivery.deliver({ text: "I will check." }, { kind: "final" });
@@ -486,12 +651,19 @@ describe("feishu delivery trace goldens", () => {
               phase: "end",
               status: "completed",
             });
-            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onAssistantMessageStart?.(2);
             if (withPartials) {
               created.replyOptions.onPartialReply?.({ text: "Found" });
               created.replyOptions.onPartialReply?.({ text: "Found the answer." });
             }
-            await created.delivery.deliver({ text: "Found the answer." }, { kind: "final" });
+            if (silentContinuation) {
+              // A NO_REPLY continuation starts a message but emits no visible partial.
+              created.replyOptions.onAssistantMessageStart?.(3);
+            }
+            await created.delivery.deliver(
+              { text: "Found the answer." },
+              { kind: "final", assistantMessageIndex: 2 },
+            );
             await created.dispatcherOptions.onIdle?.();
             created.dispatcherOptions.onCleanup?.();
           };

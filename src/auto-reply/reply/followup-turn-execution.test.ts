@@ -2,25 +2,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
-import type { ReplyPayload } from "../types.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
+import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
-  createFollowupTurnTestTurn,
-  executeFollowupTurnForTest,
+  createFollowupTurnTestTurn as createTurn,
+  executeFollowupTurnForTest as executeFollowupTurn,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import { createQueueCase } from "./queue.case.test-support.js";
+import { clearFollowupQueue } from "./queue/state.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveReplyOperationAgentTurn } from "./reply-operation-run-state.test-support.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
+import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
 const state = getFollowupTurnTestState();
-const createTurn = createFollowupTurnTestTurn;
-const executeFollowupTurn = executeFollowupTurnForTest;
 function mockExecution(run: (params: AgentTurnParams) => void | Promise<void>) {
   state.execute.mockImplementation(async (params: AgentTurnParams) => {
     await run(params);
@@ -57,53 +58,101 @@ function executeTestTurn(
   });
 }
 
-async function runFastAutoProgressCase(params: {
-  verboseLevel?: "on" | "off";
-  sourceReplyDeliveryMode?: "message_tool_only";
-  callbackResult?: boolean;
-  opts?: NonNullable<Parameters<typeof executeFollowupTurn>[0]["defaults"]["opts"]>;
-}) {
-  const payload = {
-    text: "💨Fast: auto-on",
-    channelData: { openclawProgressKind: "fast-mode-auto" },
-  } satisfies ReplyPayload;
-  const onChannelToolResult = vi.fn(() => params.callbackResult);
-  const onDurableToolResult = vi.fn(async () => {});
-  const turn = sessionTurn(() => ({
-    sessionId: "session",
-    updatedAt: 1,
-    verboseLevel: params.verboseLevel ?? "on",
-  }));
-  turn.queued.run.sourceReplyDeliveryMode = params.sourceReplyDeliveryMode;
-  mockExecution(async (turnParams) => {
-    await turnParams.opts?.onToolResult?.(payload);
+describe("executeFollowupTurn queue overflow notice", () => {
+  it.each([
+    [
+      "old",
+      [
+        'Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Grace".',
+      ],
+    ],
+    ["summarize", []],
+    ["new", []],
+  ] as const)("tells the next queued turn about drop:%s evictions", async (dropPolicy, notices) => {
+    // No drain runs while the four messages arrive, as during an active turn.
+    const q = createQueueCase({ mode: "followup", cap: 2, dropPolicy });
+    const sessionKey = `agent:agent:${q.key}`;
+    for (const sender of ["Ada", "Grace", "Linus", "Ana"]) {
+      q.enqueue({ prompt: `private note from ${sender}` }, { sessionKey, senderName: sender });
+    }
+    const session: AdmittedFollowupTurn["session"] = {
+      kind: "session",
+      key: sessionKey,
+      current: () => ({ sessionId: "session", updatedAt: 1 }),
+      publish: () => {},
+    };
+    await executeTestTurn({ turn: createTurn({ session }) });
+    await executeTestTurn({ turn: createTurn({ session }) });
+    const modelContexts = state.execute.mock.calls.map(
+      ([params]) =>
+        (params as AgentTurnParams).followupRun.currentInboundContext?.fragments?.map((fragment) =>
+          fragment.text.replace(/^System: \[[^\]]+\] /, ""),
+        ) ?? [],
+    );
+    expect(modelContexts).toEqual([notices, []]);
+    clearFollowupQueue(q.key, "reset");
   });
-
-  const result = await executeTestTurn({
-    turn,
-    opts: { ...params.opts, onToolResult: onChannelToolResult },
-    onToolResult: onDurableToolResult,
-  });
-  await result.progress.drain();
-  return { onChannelToolResult, onDurableToolResult, payload };
-}
+});
 
 describe("executeFollowupTurn", () => {
-  it("retains the queued turn's restart restrictions over later runner defaults", async () => {
-    const turn = createTurn();
-    turn.queued.forceRestartSafeTools = true;
-    turn.queued.forceCodeModeTools = true;
-    await executeTestTurn({
-      turn,
-      defaults: { opts: { forceRestartSafeTools: false, forceCodeModeTools: false } },
+  it.each([
+    { typingMode: "instant", speaking: false },
+    { typingMode: "instant", speaking: true },
+    { typingMode: "message", speaking: false },
+    { typingMode: "never", speaking: true },
+  ] as const)(
+    "keeps automatic Goal typing text-driven (mode=$typingMode speaking=$speaking)",
+    async ({ typingMode, speaking }) => {
+      const turn = sessionTurn(() => ({
+        sessionId: "session",
+        updatedAt: 1,
+        verboseLevel: "off",
+      }));
+      turn.queued = buildTranscriptFollowupRun(turn.queued, {
+        prompt: "Continue the active goal",
+        sourceTool: "session_goal_continue",
+        expiredSkillAuthoringMessage: "Automatic continuation",
+      });
+      let active = false;
+      const typing = createMockTypingController({
+        startTypingOnText: vi.fn(async () => {
+          active = true;
+        }),
+        isActive: vi.fn(() => active),
+      });
+      mockExecution(async (params) => {
+        await params.typingSignals.signalRunStart();
+        await params.typingSignals.signalExecutionActivity?.();
+        await params.typingSignals.signalToolStart();
+        if (speaking) {
+          await params.typingSignals.signalTextDelta("Visible reply");
+          // After visible text, execution activity keeps typing alive.
+          await params.typingSignals.signalExecutionActivity?.();
+        }
+      });
+      const result = await executeTestTurn({ turn, defaults: { typing, typingMode } });
+      await result.progress.drain();
+      expect(typing.startTypingLoop).not.toHaveBeenCalled();
+      const typed = speaking && typingMode !== "never";
+      expect(typing.startTypingOnText).toHaveBeenCalledTimes(typed ? 1 : 0);
+      expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(typed ? 1 : 0);
+    },
+  );
+
+  // A person's queued turn in a group chat without a mention may work with tools for minutes
+  // before any text; message mode keeps showing typing for that activity.
+  it("starts message-mode typing on execution activity for a person's queued turn", async () => {
+    const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel: "off" }));
+    const typing = createMockTypingController();
+    mockExecution(async (params) => {
+      await params.typingSignals.signalExecutionActivity?.();
     });
-    expect(state.execute.mock.calls[0]?.[0]?.opts).toMatchObject({
-      forceRestartSafeTools: true,
-      forceCodeModeTools: true,
-    });
+    const result = await executeTestTurn({ turn, defaults: { typing, typingMode: "message" } });
+    await result.progress.drain();
+    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
   });
 
-  it("records preflight failure on source receipts without changing newer runner state", async () => {
+  it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
     const receipts: ReplyOperationRunState[] = [{}, {}];
     const newerReceipt: ReplyOperationRunState = {};
     const turn = createTurn();
@@ -117,8 +166,10 @@ describe("executeFollowupTurn", () => {
       },
     });
 
-    expect(receipts.map(resolveReplyOperationAgentTurn)).toEqual(["failed", "failed"]);
-    expect(resolveReplyOperationAgentTurn(newerReceipt)).toBeUndefined();
+    for (const receipt of receipts) {
+      expect(receipt.agentTurnOwner).toBe(turn.operation);
+    }
+    expect(newerReceipt).toEqual({});
     expect(state.execute).not.toHaveBeenCalled();
   });
 
@@ -310,61 +361,66 @@ describe("executeFollowupTurn", () => {
     });
     await result.progress.drain();
 
-    for (const callback of [
+    expectNoCalls(
       typing.startTypingLoop,
       typing.startTypingOnText,
       onToolResult,
       ...Object.values(callbacks),
-    ]) {
-      expect(callback).not.toHaveBeenCalled();
-    }
+    );
   });
 
-  it.each([
-    ["hidden at verbosity off", { verboseLevel: "off" }, false, false],
+  it.each<[string, "on" | "off", GetReplyOptions, boolean | undefined, [boolean, boolean]]>([
+    ["hidden at verbosity off", "off", {}, undefined, [false, false]],
     [
       "callback owns source-suppressed delivery",
+      "on",
       {
-        callbackResult: true,
         sourceReplyDeliveryMode: "message_tool_only",
-        opts: { allowProgressCallbacksWhenSourceDeliverySuppressed: true },
+        allowProgressCallbacksWhenSourceDeliverySuppressed: true,
       },
       true,
-      false,
+      [true, false],
     ],
     [
       "declined callback falls back once",
-      { callbackResult: false, opts: { forceToolResultProgress: true } },
-      true,
-      true,
+      "on",
+      { forceToolResultProgress: true },
+      false,
+      [true, true],
     ],
     [
       "explicit suppression hides callbacks",
+      "off",
       {
-        verboseLevel: "off",
-        callbackResult: false,
-        opts: {
-          forceToolResultProgress: true,
-          suppressToolProgressMessages: true,
-          allowToolLifecycleWhenProgressHidden: true,
-        },
+        forceToolResultProgress: true,
+        suppressToolProgressMessages: true,
+        allowToolLifecycleWhenProgressHidden: true,
       },
       false,
-      false,
+      [false, false],
     ],
-  ] as const)("queued fast auto progress: %s", async (_name, params, channel, durable) => {
-    const { onChannelToolResult, onDurableToolResult, payload } =
-      await runFastAutoProgressCase(params);
-    for (const [callback, delivered] of [
-      [onChannelToolResult, channel],
-      [onDurableToolResult, durable],
-    ] as const) {
-      if (delivered) {
-        expect(callback).toHaveBeenCalledExactlyOnceWith(payload);
-      } else {
-        expect(callback).not.toHaveBeenCalled();
-      }
-    }
+  ])("queued fast auto progress: %s", async (_name, verboseLevel, opts, accepted, deliveries) => {
+    const payload = {
+      text: "💨Fast: auto-on",
+      channelData: { openclawProgressKind: "fast-mode-auto" },
+    } satisfies ReplyPayload;
+    const onChannelToolResult = vi.fn(() => accepted);
+    const onDurableToolResult = vi.fn(async () => {});
+    const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel }));
+    const { sourceReplyDeliveryMode, ...progressOpts } = opts;
+    turn.queued.run.sourceReplyDeliveryMode = sourceReplyDeliveryMode;
+    mockExecution(async (params) => {
+      await params.opts?.onToolResult?.(payload);
+    });
+    const result = await executeTestTurn({
+      turn,
+      opts: { ...progressOpts, onToolResult: onChannelToolResult },
+      onToolResult: onDurableToolResult,
+    });
+    await result.progress.drain();
+    expect([onChannelToolResult.mock.calls, onDurableToolResult.mock.calls]).toEqual(
+      deliveries.map((delivered) => (delivered ? [[payload]] : [])),
+    );
   });
 
   it("keeps lifecycle-only progress separate from generic summaries", async () => {
@@ -389,9 +445,7 @@ describe("executeFollowupTurn", () => {
         await params.opts?.onApprovalEvent?.({ phase: "requested" }),
         await params.opts?.onPatchSummary?.({ phase: "end", modified: ["file.ts"] }),
       ]).toEqual([false, false, true, false, false, false, false]);
-      if (params.shouldEmitToolResult()) {
-        await params.opts?.onToolResult?.({ text: "Generic summary" });
-      }
+      await params.opts?.onToolResult?.({ text: "Generic summary" });
     });
 
     const result = await executeTestTurn({
@@ -407,11 +461,7 @@ describe("executeFollowupTurn", () => {
     await result.progress.drain();
 
     expect(onToolStart).toHaveBeenCalledOnce();
-    for (const callback of Object.values(hiddenCallbacks)) {
-      expect(callback).not.toHaveBeenCalled();
-    }
-    expect(onChannelToolResult).not.toHaveBeenCalled();
-    expect(onDurableToolResult).not.toHaveBeenCalled();
+    expectNoCalls(...Object.values(hiddenCallbacks), onChannelToolResult, onDurableToolResult);
   });
 });
 
@@ -512,25 +562,17 @@ describe("executeFollowupTurn lifecycle", () => {
   });
 
   it.each([
-    {
-      expectation: "required",
-      progress: "item",
-      accepted: undefined,
-      visible: true,
-      beforeStart: true,
-    },
-    { expectation: "required", progress: "none", accepted: false, visible: false },
-    { expectation: "result-required", progress: "none", accepted: false, visible: false },
-    { expectation: "optional", progress: "none", accepted: false, visible: false },
-    { expectation: "optional", progress: "item", accepted: false, visible: false },
-    { expectation: "optional", progress: "item", accepted: true, visible: true },
-    { expectation: "optional", progress: "item", accepted: undefined, visible: true },
-    { expectation: "optional", progress: "compaction", accepted: undefined, visible: true },
+    ["required", "item", undefined, true, true],
+    ["required", "none", false, false, false],
+    ["result-required", "none", false, false, false],
+    ["optional", "none", false, false, false],
+    ["optional", "item", false, false, false],
+    ["optional", "item", true, true, false],
+    ["optional", "item", undefined, true, false],
+    ["optional", "compaction", undefined, true, false],
   ] as const)(
-    "settles $expectation failure after $progress progress accepts $accepted (before start: $beforeStart)",
-    async (testCase) => {
-      const { expectation, progress, accepted, visible } = testCase;
-      const beforeStart = "beforeStart" in testCase && testCase.beforeStart;
+    "settles %s failure after %s progress accepts %s (visible: %s, before start: %s)",
+    async (expectation, progress, accepted, visible, beforeStart) => {
       const receipt: ReplyOperationRunState = {};
       const failure = new Error("execution failed after start");
       const { promise: progressBarrier, resolve: releaseProgress } = createDeferred();
@@ -587,7 +629,7 @@ describe("executeFollowupTurn lifecycle", () => {
             : { text: "" },
       });
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
-      expect(resolveReplyOperationAgentTurn(receipt)).toBe("failed");
+      expect(receipt.agentTurnOwner).toBe(operation);
     },
   );
 

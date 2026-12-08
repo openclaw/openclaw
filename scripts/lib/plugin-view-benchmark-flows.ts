@@ -11,17 +11,36 @@ type MeasureStep = (
   navigation?: boolean,
 ) => Promise<void>;
 
+const WHATSAPP_WAITING_FOR_SCAN = "Waiting for a scan. The code refreshes on its own.";
+
+/** Lets the fixture answer the view's pending wait as a phone scan would. */
+async function scanWhatsAppCode(page: Page) {
+  await page.waitForFunction(() => Reflect.has(globalThis, "__openclawBenchWhatsAppScan"));
+  await page.evaluate(() => {
+    const scan = Reflect.get(globalThis, "__openclawBenchWhatsAppScan");
+    if (typeof scan === "function") {
+      scan();
+    }
+  });
+}
+
 export async function remainingPluginReady(page: Page, fixture: RemainingFixture) {
   if (fixture.plugin === "x") {
+    const view = page.locator(".x-replies");
     await expect(page.locator('.x-replies__list[aria-busy="false"] tbody tr')).toHaveCount(
       fixture.count,
     );
     await expect(page.locator(".x-replies__github tbody tr")).toHaveCount(
       Math.ceil(fixture.count / 2),
     );
-    await expect(page.getByRole("combobox", { name: "Bot account" })).toHaveValue("primary");
-    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
-    await expect(page.getByText("@p_user_0000", { exact: true })).toBeVisible();
+    await expect(view.locator(".x-replies__field select")).toHaveValue("primary");
+    await expect(view.locator(".x-replies__header button")).toBeEnabled();
+    await expect(
+      view.locator(".x-replies__list[aria-busy] tbody tr").first().locator("strong"),
+    ).toHaveText("@p_user_0000");
+    await expect(
+      view.locator(".x-replies__list[aria-busy] tbody tr").first().locator("strong"),
+    ).toBeVisible();
   } else if (fixture.plugin === "clawrouter") {
     await expect(page.locator('.clawrouter-pool[aria-busy="false"]')).toBeVisible();
     await expect(page.locator(".clawrouter-pool__summary")).toBeVisible();
@@ -78,18 +97,28 @@ export async function exerciseRemainingPlugin(
   step: MeasureStep,
 ): Promise<Record<string, unknown>> {
   if (fixture.plugin === "x") {
-    const rows = page.locator(".x-replies__list[aria-busy] tbody tr");
+    const view = page.locator(".x-replies");
+    const rows = view.locator(".x-replies__list[aria-busy] tbody tr");
+    const refresh = view.locator(".x-replies__header button");
+    const input = view.locator('.x-replies__add input[name="username"]');
+    const guestMode = view.locator(".x-replies__switch");
+    const accountSelect = view.locator(".x-replies__field select");
+    const add = view.locator('.x-replies__add button[type="submit"]');
+    await expect(refresh).toHaveAccessibleName("Refresh");
+    await expect(input).toHaveAccessibleName("Add by X handle");
+    await expect(guestMode).toHaveAccessibleName("Guest mode");
+    // The benchmark also compares older plugin bundles.
+    await expect(accountSelect).toHaveAccessibleName(/^(X|Bot) account$/);
+    await expect(add).toHaveAccessibleName("Add account");
     const retained = await rows.first().elementHandle();
     await step("type-handle", async () => {
-      await page.getByRole("textbox", { name: "Add by X handle" }).fill("@fixture_new");
-      await expect(page.getByRole("textbox", { name: "Add by X handle" })).toHaveValue(
-        "@fixture_new",
-      );
+      await input.fill("@fixture_new");
+      await expect(input).toHaveValue("@fixture_new");
     });
     await step("refresh", async () => {
       const match = { accountId: "primary" };
       const before = (await gateway.getRequests("x.allowlist.list", match)).length;
-      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await refresh.click();
       await gateway.waitForRequest("x.allowlist.list", {
         after: before,
         match,
@@ -97,38 +126,38 @@ export async function exerciseRemainingPlugin(
       await remainingPluginReady(page, fixture);
     });
     await step("add-account", async () => {
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
+      await add.click();
       await gateway.waitForRequest("x.allowlist.add", {
         match: { accountId: "primary", username: "@fixture_new" },
       });
       await expect(rows).toHaveCount(fixture.count + 1);
-      await expect(
-        page.getByRole("button", { name: "Remove stored entry for @fixture_new", exact: true }),
-      ).toBeEnabled();
+      await expect(rows.last().locator("strong")).toHaveText("@fixture_new");
+      await expect(rows.last().locator("button")).toHaveAccessibleName(
+        "Remove stored entry for @fixture_new",
+      );
+      await expect(rows.last().locator("button")).toBeEnabled();
     });
     const rowRetained = await rows.first().evaluate((row, old) => row === old, retained);
     expect(rowRetained).toBe(true);
     await step("remove-account", async () => {
-      await page
-        .getByRole("button", { name: "Remove stored entry for @fixture_new", exact: true })
-        .click();
+      await rows.last().locator("button").click();
       await expect(rows).toHaveCount(fixture.count);
-      await expect(
-        page.getByText("Stored entry removed. Any other allowlist source still applies.", {
-          exact: true,
-        }),
-      ).toBeVisible();
+      await expect(view.locator('[aria-live="polite"]')).toHaveText(
+        "Stored entry removed. Any other allowlist source still applies.",
+      );
+      await expect(view.locator('[aria-live="polite"]')).toBeVisible();
     });
     await step("guest-mode", async () => {
-      await page.getByRole("switch", { name: "Guest mode" }).click();
-      await expect(page.getByRole("switch", { name: "Guest mode" })).toBeChecked();
-      await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+      await guestMode.click();
+      await expect(guestMode).toBeChecked();
+      await expect(refresh).toBeEnabled();
     });
     await step("switch-account", async () => {
-      await page.getByRole("combobox", { name: "Bot account" }).selectOption("secondary");
+      await accountSelect.selectOption("secondary");
       await expect(rows).toHaveCount(fixture.count);
-      await expect(page.getByText("@s_user_0000", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+      await expect(rows.first().locator("strong")).toHaveText("@s_user_0000");
+      await expect(rows.first().locator("strong")).toBeVisible();
+      await expect(refresh).toBeEnabled();
     });
     await step("scroll", async () => {
       const last = page.locator(".x-replies__github tbody tr").last();
@@ -441,17 +470,19 @@ export async function exerciseRemainingPlugin(
       force: false,
       timeoutMs: 30_000,
     });
-    await expect(page.getByRole("button", { name: "Wait for scan", exact: true })).toBeEnabled();
-  });
-  await step("complete-login", async () => {
-    await page.getByRole("button", { name: "Wait for scan", exact: true }).click();
-    await expect(page.getByRole("img", { name: "WhatsApp QR" })).toHaveCount(0);
-    await expect(detail.getByRole("button", { name: "Relink", exact: true })).toBeEnabled();
+    // The shown code is watched at once; there is no separate wait action.
+    await gateway.waitForRequest("web.login.wait");
     expect((await gateway.getRequests("web.login.wait")).at(-1)?.params).toEqual({
       channel: "whatsapp",
-      timeoutMs: 120_000,
+      timeoutMs: 180_000,
       currentQrDataUrl: fixture.qrDataUrl,
     });
+    await expect(detail.getByText(WHATSAPP_WAITING_FOR_SCAN, { exact: true })).toBeVisible();
+  });
+  await step("complete-login", async () => {
+    await scanWhatsAppCode(page);
+    await expect(page.getByRole("img", { name: "WhatsApp QR" })).toHaveCount(0);
+    await expect(detail.getByRole("button", { name: "Relink", exact: true })).toBeEnabled();
   });
   const linked = structuredClone(fixture);
   Object.assign(linked.status.channels.whatsapp, {
@@ -520,8 +551,8 @@ async function exerciseWhatsAppLocaleProof(
   const originalFact = await detail.locator(".settings-kv dt").first().elementHandle();
   const originalValue = await detail.locator(".settings-kv dd").first().elementHandle();
   const originalQr = await detail.getByRole("img", { name: "WhatsApp QR" }).elementHandle();
-  const originalWait = await detail
-    .getByRole("button", { name: "Wait for scan", exact: true })
+  const originalWaiting = await detail
+    .getByText(WHATSAPP_WAITING_FOR_SCAN, { exact: true })
     .elementHandle();
   const starts = (await gateway.getRequests("web.login.start")).length;
   const waits = (await gateway.getRequests("web.login.wait")).length;
@@ -547,7 +578,7 @@ async function exerciseWhatsAppLocaleProof(
     await gateway.waitForRequest("config.get", { after: before });
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
   }
-  async function retained(refresh: string, alt: string, wait: string) {
+  async function retained(refresh: string, alt: string) {
     await expect(detail.getByRole("button", { name: refresh, exact: true })).toBeEnabled();
     const qr = detail.getByRole("img", { name: alt, exact: true });
     await expect(qr).toHaveAttribute("src", fixture.qrDataUrl);
@@ -564,30 +595,30 @@ async function exerciseWhatsAppLocaleProof(
         .first()
         .evaluate((node, old) => node === old, originalValue),
     ).toBe(true);
+    // The waiting line has no translation yet, so every locale keeps the English node.
     expect(
       await detail
-        .getByRole("button", { name: wait, exact: true })
-        .evaluate((node, old) => node === old, originalWait),
+        .getByText(WHATSAPP_WAITING_FOR_SCAN, { exact: true })
+        .evaluate((node, old) => node === old, originalWaiting),
     ).toBe(true);
-    await expect(detail).toContainText("Scan this synthetic QR.");
     expect((await gateway.getRequests("web.login.start")).length).toBe(starts);
     expect((await gateway.getRequests("web.login.wait")).length).toBe(waits);
   }
   try {
     await step("locale-german", async () => {
       await publishLocale("de");
-      await retained("Aktualisieren", "WhatsApp-QR", "Auf Scan warten");
+      await retained("Aktualisieren", "WhatsApp-QR");
       await expect(detail.locator(".settings-kv dt").first()).toHaveText("Konfiguriert");
       expect(catalogRequests).toHaveLength(1);
     });
     await step("locale-english", async () => {
       await publishLocale("en");
-      await retained("Refresh", "WhatsApp QR", "Wait for scan");
+      await retained("Refresh", "WhatsApp QR");
       expect(catalogRequests).toHaveLength(1);
     });
     await step("locale-swedish", async () => {
       await publishLocale("sv");
-      await retained("Uppdatera", "QR-kod för WhatsApp", "Vänta på skanning");
+      await retained("Uppdatera", "QR-kod för WhatsApp");
       expect(catalogRequests).toHaveLength(1);
     });
     await publishLocale("de");
@@ -625,9 +656,7 @@ async function exerciseWhatsAppLocaleProof(
           await openDetail("Refresh", "Show QR");
           await detail.getByRole("button", { name: "Show QR", exact: true }).click();
           await expect(detail.getByRole("img", { name: "WhatsApp QR" })).toBeVisible();
-          await expect(
-            detail.getByRole("button", { name: "Wait for scan", exact: true }),
-          ).toBeEnabled();
+          await expect(detail.getByText(WHATSAPP_WAITING_FOR_SCAN, { exact: true })).toBeVisible();
           expect(abortedCatalogs).toBeGreaterThanOrEqual(1);
         },
         true,
@@ -640,7 +669,7 @@ async function exerciseWhatsAppLocaleProof(
         liveCatalogRequests: 1,
         germanNewDocumentCatalogRequests: 1,
         abortedCatalogs,
-        retainedFactsQrAndWaitControl: true,
+        retainedFactsQrAndWaitingStatus: true,
       },
     };
   } finally {

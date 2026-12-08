@@ -1,15 +1,8 @@
 import type { DiagnosticSessionActiveWorkKind } from "../infra/diagnostic-events.js";
-import {
-  type DiagnosticArgumentChurnActivity,
-  resolveArgumentChurnProgress,
-} from "./diagnostic-argument-churn-activity.js";
-import { resolveCurrentDiagnosticRun } from "./diagnostic-embedded-run-index.js";
-import {
-  type DiagnosticRepeatedRequestActivity,
-  resolveRepeatedRequestNoProgressAgeMs,
-} from "./diagnostic-repeated-request-activity.js";
+import type { AdmissionDiagnostics } from "../infra/diagnostics-timeline.js";
 
 export type DiagnosticSessionActivitySnapshot = {
+  admission?: AdmissionDiagnostics;
   activeWorkKind?: DiagnosticSessionActiveWorkKind;
   hasActiveEmbeddedRun?: boolean;
   activeToolName?: string;
@@ -27,93 +20,9 @@ export type DiagnosticSessionActivitySnapshot = {
   activeRetryWaitDeadlineAtMs?: number;
 };
 
-type SnapshotTool = {
-  runId?: string;
-  toolName: string;
-  toolCallId?: string;
-  startedAt: number;
-  deadlineAtMs?: number;
-};
-export function buildDiagnosticSessionActivitySnapshot(
-  activity: DiagnosticArgumentChurnActivity &
-    DiagnosticRepeatedRequestActivity & {
-      activeEmbeddedRuns: ReadonlyMap<
-        string,
-        { runId: string; sequence: number; generation?: object }
-      >;
-      activeModelCalls: ReadonlyMap<string, unknown>;
-      activeCoreModelCalls: ReadonlyMap<object, ReadonlyMap<string, { requestTimeoutMs?: number }>>;
-      activeTools: ReadonlyMap<string, SnapshotTool>;
-      lastProgressAt: number;
-      lastProgressReason?: string;
-    },
-  now: number,
-): DiagnosticSessionActivitySnapshot {
-  const currentOwner = resolveCurrentDiagnosticRun(activity.activeEmbeddedRuns.values());
-  const currentOwnerRunId = currentOwner?.runId;
-  let activeCoreModelCallCount = 0;
-  let activeModelCallRequestTimeoutMs: number | undefined;
-  for (const [generation, calls] of activity.activeCoreModelCalls) {
-    activeCoreModelCallCount += calls.size;
-    if (generation !== currentOwner?.generation) {
-      continue;
-    }
-    for (const call of calls.values()) {
-      if (call.requestTimeoutMs !== undefined) {
-        activeModelCallRequestTimeoutMs = Math.max(
-          activeModelCallRequestTimeoutMs ?? 0,
-          call.requestTimeoutMs,
-        );
-      }
-    }
-  }
-  const activeWorkKind: DiagnosticSessionActiveWorkKind | undefined =
-    activity.activeTools.size > 0
-      ? "tool_call"
-      : activity.activeModelCalls.size > 0 || activeCoreModelCallCount > 0
-        ? "model_call"
-        : activity.activeEmbeddedRuns.size > 0
-          ? "embedded_run"
-          : undefined;
-  let activeTool: SnapshotTool | undefined;
-  let activeToolDeadlineAtMs: number | undefined;
-  for (const tool of activity.activeTools.values()) {
-    if (!activeTool || tool.startedAt < activeTool.startedAt) {
-      activeTool = tool;
-    }
-    // Nested tool wrappers keep the oldest identity, but the current run's
-    // enforced waits own its allowance. Prior runs cannot extend that budget.
-    if (currentOwnerRunId !== undefined && tool.runId === currentOwnerRunId) {
-      const deadline = tool.deadlineAtMs;
-      if (deadline !== undefined) {
-        activeToolDeadlineAtMs = Math.max(activeToolDeadlineAtMs ?? deadline, deadline);
-      }
-    }
-  }
-  const churnProgress = resolveArgumentChurnProgress(activity, currentOwnerRunId, now);
-  return {
-    activeWorkKind,
-    ...(activity.activeEmbeddedRuns.size > 0 ? { hasActiveEmbeddedRun: true } : {}),
-    activeToolName: activeTool?.toolName,
-    activeToolCallId: activeTool?.toolCallId,
-    activeToolAgeMs: activeTool ? Math.max(0, now - activeTool.startedAt) : undefined,
-    activeToolDeadlineAtMs:
-      currentOwnerRunId === undefined ? activeTool?.deadlineAtMs : activeToolDeadlineAtMs,
-    lastProgressAgeMs: Math.max(0, now - churnProgress.lastProgressAt),
-    lastProgressReason: churnProgress.lastProgressReason,
-    repeatedRequestNoProgressAgeMs: resolveRepeatedRequestNoProgressAgeMs(
-      activity,
-      currentOwnerRunId,
-      now,
-    ),
-    activeModelCallRequestTimeoutMs,
-  };
-}
-
-// Quiet-but-alive tools are normal agent behavior; the CLI byte watchdog kills
-// truly silent children within its own deadline. This floor bounds every
-// staleness consumer (diagnostic recovery aborts, reply-run stale takeover,
-// steer gates): lowering it reopens #88870, removing it reopens #96168.
+// A shorter floor lets recovery, stale takeover or steering interrupt a healthy
+// long-running tool. An open tool call is not proof of progress, either: a heartbeat
+// can continue after its subprocess wedges. Keep the CLI byte watchdog's own deadline.
 export const BLOCKED_TOOL_CALL_ABORT_FLOOR_MS = 15 * 60_000;
 
 /** Process expiry starts cancellation; give its result the ordinary stalled-tool window. */

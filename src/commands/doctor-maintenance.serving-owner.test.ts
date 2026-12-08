@@ -4,17 +4,24 @@ import fs from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
-import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
+import * as gatewayService from "../daemon/service.js";
+import { createMockGatewayService, mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import * as stateReadonly from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -23,6 +30,9 @@ import {
 import { acquireOpenClawStateLeaseInTransaction } from "../state/openclaw-state-lease-store.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as updateAdmission from "./doctor-maintenance-admission.js";
+import * as inspection from "./doctor-maintenance-inspection.js";
+import * as staleService from "./doctor-maintenance-stale-service.js";
 import { beginDoctorRepair } from "./doctor-maintenance.admission.test-support.js";
 import { useDoctorMaintenanceRuntimeDirectory } from "./doctor-maintenance.test-support.js";
 
@@ -48,9 +58,11 @@ vi.mock("./doctor-update-refusal.js", async (original) => ({
   resolveUpdateDoctorGitRecovery: async () => undefined,
 }));
 
+const tty = createCliTtyMock([process.stdin]);
 const directories = useAutoCleanupTempDirTracker(afterEach);
 useDoctorMaintenanceRuntimeDirectory(() => directories.make("doctor-serving-owner-runtime-"));
 afterEach(async () => {
+  tty.restore();
   await closeOpenClawStateDatabaseAsync();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -64,6 +76,7 @@ it.each([
   "cancelled",
   "selected-source",
   "process-exited",
+  "startup-deadline",
 ] as const)("observes the serving Gateway off thread before a service stop: %s", async (kind) => {
   const servingProcess =
     kind === "process-exited"
@@ -78,7 +91,11 @@ it.each([
       { layout: "home", scenario: "minimal", label: "doctor-serving-owner" },
       async (state) => {
         mockSystemAccountHome();
-        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+        const startupDeadline = kind === "startup-deadline";
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", startupDeadline ? "1" : undefined);
+        if (startupDeadline) {
+          tty.set(true);
+        }
         vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
         vi.stubEnv("OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION", undefined);
         const databasePath = state.statePath("state", "openclaw.sqlite");
@@ -176,10 +193,36 @@ it.each([
               },
             );
           }
+          if (startupDeadline) {
+            const hold = new StateDatabaseOfflineMaintenanceError(
+              databasePath,
+              "startup maintenance",
+              servingPid,
+              true,
+            );
+            vi.spyOn(inspection, "readDoctorGatewayOwnerLease").mockRejectedValueOnce(hold);
+            vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+              createMockGatewayService({
+                readRuntime: async () => ({ status: "running", pid: servingPid }),
+              }),
+            );
+            const resolveAdmission = updateAdmission.resolveDoctorUpdateAdmission;
+            vi.spyOn(updateAdmission, "resolveDoctorUpdateAdmission").mockImplementationOnce(
+              (...args) => {
+                const admitted = resolveAdmission(...args);
+                vi.spyOn(admitted, "assertCurrent").mockImplementationOnce(() => {
+                  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 86_400_000);
+                  throw hold;
+                });
+                return admitted;
+              },
+            );
+          }
           const operation = withCommandProcessScope(
             () =>
               beginDoctorRepair({
                 root: state.root,
+                options: { repair: true, nonInteractive: !startupDeadline },
                 assertCurrent: () => {
                   if (!authorized) {
                     throw refused;
@@ -210,13 +253,15 @@ it.each([
               resume.resolve();
             }
             await expect(operation).rejects.toThrow(
-              live
-                ? reachedStop.message
-                : kind === "revoked" || kind === "cancelled"
-                  ? refused.message
-                  : kind === "missing"
-                    ? "Gateway lock owner identity could not be verified"
-                    : "OpenClaw state database is busy",
+              startupDeadline
+                ? "Timed out checking the Gateway service during startup maintenance"
+                : live
+                  ? reachedStop.message
+                  : kind === "revoked" || kind === "cancelled"
+                    ? refused.message
+                    : kind === "missing"
+                      ? "Gateway lock owner identity could not be verified"
+                      : "OpenClaw state database is busy",
             );
           } finally {
             resume.resolve();
@@ -227,7 +272,7 @@ it.each([
           expect(leaseQueries()).toEqual([]);
           expect(fs.existsSync(databasePath)).toBe(before !== undefined);
           if (before) {
-            expect(fs.readFileSync(databasePath)).toEqual(before);
+            expect(fs.readFileSync(databasePath).equals(before), databasePath).toBe(true);
           }
           expect(sourceFiles()).toEqual(beforeFiles);
         } finally {
@@ -242,3 +287,150 @@ it.each([
     }
   }
 });
+
+it.for([
+  { update: true, managed: true, interactive: false },
+  { update: true, managed: true, interactive: true },
+  { update: true, managed: false, interactive: false },
+  { update: false, managed: true, interactive: false },
+  { update: true, managed: true, interactive: false, interrupt: true },
+])(
+  "admits repair after startup maintenance only for its updating Gateway: %j",
+  async (mode, { signal }) => {
+    await withOpenClawTestState(
+      { layout: "home", scenario: "minimal", label: "doctor-startup-admission" },
+      async (state) => {
+        mockSystemAccountHome();
+        tty.set(mode.interactive);
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", mode.update ? "1" : undefined);
+        vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
+        vi.stubEnv("OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION", undefined);
+        const databasePath = state.statePath("state", "openclaw.sqlite");
+        openOpenClawStateDatabase({ env: state.env, path: databasePath });
+        await closeOpenClawStateDatabaseAsync();
+        const before = fs.readFileSync(databasePath);
+        const executable = resolveTestNodeExecPath();
+        const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+        const holder = spawn(
+          executable,
+          [
+            ...resolveRuntimeWorkerArgv(ownerUrl, executable).slice(0, -1),
+            "--input-type=module",
+            "-e",
+            `import { acquireGatewayStateOwner } from ${JSON.stringify(ownerUrl.href)};
+           const acquire = () => acquireGatewayStateOwner({
+             databasePath: ${JSON.stringify(databasePath)},
+             payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
+           });
+           let owner = acquire();
+           process.on("message", (action) => {
+             if (action === "acquire") owner = acquire();
+             else owner.release();
+             process.send(action);
+           });
+           process.send("ready");`,
+          ],
+          { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+        );
+        const ready = once(holder, "message");
+        const closed = once(holder, "close");
+        const changeLease = async (action: "acquire" | "release") => {
+          const changed = once(holder, "message");
+          holder.send(action);
+          await withinTest(
+            awaitGateBeforeSettlement(changed, closed, "Maintenance owner exited"),
+            signal,
+          );
+        };
+        const actual = await vi.importActual<typeof staleService>(
+          "./doctor-maintenance-stale-service.js",
+        );
+        vi.spyOn(staleService, "inspectStaleDoctorGateway").mockImplementationOnce(
+          async (params) => {
+            const stale = await actual.inspectStaleDoctorGateway(params);
+            if (mode.interactive) {
+              await changeLease("acquire");
+            }
+            return stale;
+          },
+        );
+        const interrupt = "interrupt" in mode && mode.interrupt === true;
+        let nativeReadCancelled = false;
+        let drained: Promise<unknown> | undefined;
+        let stopped = false;
+        const reachedStop = new Error("normal service stop reached after maintenance");
+        boundary.stop.mockReset().mockImplementation(async (params) => {
+          params.assertCurrent?.();
+          if (params.phase !== "inspect") {
+            stopped = true;
+            throw reachedStop;
+          }
+          return {
+            stopped: false,
+            inspected: true,
+            runtimeInspected: true,
+            running: true,
+            serviceEnv: state.env,
+            servicePid: holder.pid,
+            serviceUpdateVerdict: {
+              kind: "owned",
+              root: state.root,
+              fingerprint: "synthetic-starting-service",
+              refreshDefinition: false,
+            },
+          };
+        });
+        vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+          createMockGatewayService({
+            readCommand: async () => {
+              await changeLease("acquire");
+              return null;
+            },
+            readRuntime: async (_env, opts) => {
+              expect(fs.readFileSync(databasePath)).toEqual(before);
+              if (interrupt) {
+                drained = waitForSignalExitBarriers(undefined, "startup inspection").catch(
+                  (error: unknown) => error,
+                );
+                nativeReadCancelled = resolveCommandProcessSignal()?.aborted === true;
+              } else if (mode.managed && !mode.interactive) {
+                expect(opts?.timeoutMs).toBeLessThanOrEqual(30_000);
+              }
+              if (mode.managed) {
+                await changeLease("release");
+              }
+              return { status: "running", pid: mode.managed ? holder.pid : process.pid };
+            },
+          }),
+        );
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(ready, closed, "Maintenance owner exited before readiness"),
+            signal,
+          );
+          await expect(
+            beginDoctorRepair({
+              root: state.root,
+              options: { repair: true, nonInteractive: !mode.interactive },
+              serviceInspectionDeadlineAtMs: Date.now() + 30_000,
+            }),
+          ).rejects.toThrow(
+            interrupt
+              ? "Doctor interrupted"
+              : mode.update && mode.managed
+                ? reachedStop.message
+                : "undergoing offline maintenance",
+          );
+          expect(stopped).toBe(mode.update && mode.managed && !interrupt);
+          if (interrupt) {
+            expect(nativeReadCancelled).toBe(true);
+          }
+        } finally {
+          await stopChildProcess(holder, 1_000, { force: true });
+          await closed;
+          await drained;
+        }
+      },
+    );
+  },
+);

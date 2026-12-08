@@ -3,18 +3,24 @@
  * unsafe failed turns, maps tool-call ids across model boundaries, and fills
  * strict provider tool-result gaps when supported.
  */
-import type { AiTransformTransportMessages } from "@openclaw/ai";
-import { resolveModelBoundThinkingReplayMode } from "@openclaw/ai/internal/anthropic";
+import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  boundToolCallArgumentsForReplay,
   FAILED_ASSISTANT_REPLAY_TEXT,
   isReasoningOnlyLengthAssistantTurn,
+  projectLegacyRuntimeContextMessage,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isSyntheticMissingToolResult,
+  isToolUseResultPairingCanonical,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { Context } from "../llm/types.js";
@@ -40,6 +46,8 @@ export function transformTransportMessages(
     ? "aborted"
     : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
+  const thinkingReplay = prepareModelBoundThinkingReplay(model);
+  const immutable = getAiTransportHost().immutableData;
   let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
     if (msg.role === "toolResult") {
@@ -67,22 +75,17 @@ export function transformTransportMessages(
         ? { ...result, toolCallId: normalizedId }
         : result;
     }
+    if (msg.role === "user") {
+      return projectLegacyRuntimeContextMessage(msg, immutable);
+    }
     if (msg.role !== "assistant") {
       return msg;
     }
-    const modelBoundThinkingReplayMode = resolveModelBoundThinkingReplayMode({
-      source: {
-        provider: msg.provider,
-        api: msg.api,
-        modelId: msg.model,
-        responseModelId: msg.responseModel,
-      },
-      target: {
-        provider: model.provider,
-        api: model.api,
-        modelId: model.id,
-        modelParams: model.params,
-      },
+    const modelBoundThinkingReplayMode = thinkingReplay({
+      provider: msg.provider,
+      api: msg.api,
+      modelId: msg.model,
+      responseModelId: msg.responseModel,
     });
     const isSameModel =
       modelBoundThinkingReplayMode === "preserve" ||
@@ -108,14 +111,23 @@ export function transformTransportMessages(
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {
         content.push(block);
         continue;
       }
-      let normalizedToolCall = block;
+      let normalizedToolCall =
+        options?.toolArgumentReplay === "raw" ? block : boundToolCallArgumentsForReplay(block);
       if (!isSameModel && block.async) {
         hasCrossModelAsyncCalls = true;
         normalizedToolCall = { ...normalizedToolCall };
@@ -141,7 +153,14 @@ export function transformTransportMessages(
       }
       content.push(normalizedToolCall);
     }
-    return { ...msg, content };
+    // Mutable replay callers still own a detached shell and content array.
+    return Array.isArray(msg.content) &&
+      Object.isFrozen(msg) &&
+      Object.isFrozen(msg.content) &&
+      content.length === msg.content.length &&
+      content.every((block, index) => block === msg.content[index])
+      ? msg
+      : { ...msg, content };
   });
   // Pairing-aware transports must let shared repair see errored tool-call frames and
   // their adjacent results together; pre-filtering the call can misattribute its result
@@ -165,7 +184,7 @@ export function transformTransportMessages(
   });
   transformed.length = replayLength;
 
-  if (!requiresPairing) {
+  if (!requiresPairing || isToolUseResultPairingCanonical(transformed)) {
     return transformed;
   }
 

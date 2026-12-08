@@ -1,16 +1,17 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { childSessionListQuery } from "./child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+  fetchChildSessionRows,
+} from "./child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot, SessionRowObservation } from "./index.ts";
-import { fetchPagedSessionRows } from "./paged-session-rows.ts";
 import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "./session-key.ts";
-
-const SWARM_SESSION_PAGE_SIZE = 10_000;
 
 function readSwarmEnabled(value: unknown): boolean | undefined {
   if (typeof value === "boolean") {
@@ -53,29 +54,21 @@ export function mergeSwarmSessionRows(
 }
 
 export async function hydrateSwarmSessionRows(params: {
-  sessions: Pick<SessionCapability, "list" | "inheritRow">;
+  sessions: Pick<SessionCapability, "refreshList" | "listSnapshot" | "inheritRow">;
   parentKey: string;
   isCurrent: () => boolean;
   initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  return fetchPagedSessionRows({
-    list: (offset) =>
-      params.sessions.list({
-        ...childSessionListQuery(params.parentKey, SWARM_SESSION_PAGE_SIZE),
-        offset,
-      }),
-    initialResult: params.initialResult,
-    isCurrent: params.isCurrent,
-    missingResultError: "child session list returned no result",
-    mapPageRows: (rows) => {
-      const runtimeSampledAt = Date.now();
-      return rows.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row));
-    },
-  });
+  const rows = await fetchChildSessionRows({ ...params, pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE });
+  const runtimeSampledAt = Date.now();
+  return rows?.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row)) ?? null;
 }
 
 type SwarmHydrationParams = {
-  sessions: Pick<SessionCapability, "list" | "inheritRow" | "observeRow" | "observeList">;
+  sessions: Pick<
+    SessionCapability,
+    "refreshList" | "listSnapshot" | "inheritRow" | "observeRow" | "observeList"
+  >;
   agentId?: string;
   readParent: (refresh?: boolean) => Promise<GatewaySessionRow | null>;
   parentKey: string;
@@ -97,6 +90,8 @@ export class SwarmRosterHydrator {
    * re-read keeps it, so it marks when seeded ancestry has been replaced.
    */
   childrenRead = false;
+  /** A settled failed read must not keep cached activity ahead of live parent facts. */
+  childrenUnavailable = false;
   private key = "";
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -157,7 +152,9 @@ export class SwarmRosterHydrator {
     if (this.children || this.timer !== null) {
       return;
     }
-    this.timer = setTimeout(() => this.connect(), 250);
+    // Start the optional roster read after this publication, alongside rendering.
+    // A fixed dwell lets the read interrupt the first interaction in fast panes.
+    this.timer = setTimeout(() => this.connect(), 0);
   }
 
   dispose(): void {
@@ -192,7 +189,7 @@ export class SwarmRosterHydrator {
       },
     );
     this.children = params.sessions.observeList(
-      childSessionListQuery(params.parentKey, SWARM_SESSION_PAGE_SIZE),
+      childSessionListQuery(params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
       (snapshot) => {
         if (isCurrent()) {
           this.applyChildren(snapshot);
@@ -201,15 +198,20 @@ export class SwarmRosterHydrator {
     );
     // Parent counts remain independent of the optional child-name page.
     void this.readParent();
-    this.refreshChildren();
+    this.refreshChildren(true);
   }
 
-  private refreshChildren(): void {
+  private refreshChildren(join = false): void {
     const generation = this.generation;
-    // The list keeps one more read queued behind a read already in flight.
-    void this.children?.refresh().catch(() => {
+    const read =
+      join && this.params
+        ? this.params.sessions.refreshList(
+            childSessionListQuery(this.params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+          )
+        : this.children?.refresh();
+    void read?.catch(() => {
       if (generation === this.generation) {
-        this.retry("children");
+        this.childrenFailed();
       }
     });
   }
@@ -274,6 +276,14 @@ export class SwarmRosterHydrator {
     }
     retry.timer = null;
     retry.attempts = 0;
+  }
+
+  private childrenFailed(): void {
+    if (!this.childrenUnavailable) {
+      this.childrenUnavailable = true;
+      this.publish();
+    }
+    this.retry("children");
   }
 
   private retry(owner: SwarmRead): void {
@@ -362,8 +372,8 @@ export class SwarmRosterHydrator {
     this.childrenLoading = snapshot.loading;
     const params = this.params;
     const result = snapshot.result;
-    if (snapshot.error && !snapshot.loading) {
-      this.retry("children");
+    if ((snapshot.error || snapshot.readSucceeded === false) && !snapshot.loading) {
+      this.childrenFailed();
       return;
     }
     if (!params || snapshot.loading || !result || result === this.childResult) {
@@ -459,6 +469,7 @@ export class SwarmRosterHydrator {
         this.childRows = rows;
         this.rows = parent ? mergeSwarmSessionRows(this.childRows, [parent]) : [];
         this.childrenRead = true;
+        this.childrenUnavailable = false;
         this.hydrated = true;
         this.pendingChildRead = childReadVersion < this.requiredChildReadVersion;
         if (!this.pendingChildRead) {
@@ -470,7 +481,7 @@ export class SwarmRosterHydrator {
       })
       .catch(() => {
         if (isCurrent()) {
-          this.retry("children");
+          this.childrenFailed();
         }
       });
   }
@@ -495,6 +506,7 @@ export class SwarmRosterHydrator {
     this.parentRefreshQueued = false;
     this.parentRefreshForced = false;
     this.childrenRead = false;
+    this.childrenUnavailable = false;
     this.requestedChildren.clear();
     this.rows = [];
     this.hydrated = false;

@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
   validateCronAddParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
-import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import {
+  resolveCronJobEffectiveAgentId,
+  tryResolveCronJobEffectiveAgentId,
+} from "../../cron/agent-id.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
@@ -15,8 +21,9 @@ import { cronCreateRequiresStreamExecAuthority } from "../../cron/stream-exec-au
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
@@ -34,29 +41,43 @@ import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
-  assertCronDoesNotTargetAgentHarness,
+  prepareCronModelSelectionGuard,
+  assertValidCronSessionTarget,
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
-import type { GatewayRequestHandler } from "./types.js";
+import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
+
+// A title is optional. Share one short budget across setup and both model attempts.
+const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
 export const cronAddHandler: GatewayRequestHandler = async ({
   params: rawParams,
-  respond,
+  respond: send,
   context,
   client,
   signal,
   sessionMutationCommitGuard,
   hasCurrentClientAuthority,
 }) => {
-  assertActiveAgentRuntimeAuthority(client, context);
+  let beforeMutation = true;
+  const respond: RespondFn = (...args) => {
+    const error = args[2];
+    if (beforeMutation && error?.code === ErrorCodes.INVALID_REQUEST) {
+      args[2] = {
+        ...error,
+        details: { ...asOptionalObjectRecord(error.details), mutationAccepted: false },
+      };
+    }
+    send(...args);
+  };
   sessionMutationCommitGuard?.();
-  if (hasCurrentClientAuthority?.() === false) {
-    throw new Error("Automation caller authority is no longer active");
-  }
   const commandCreation = readPluginCommandCreation(rawParams);
   const params = commandCreation.params;
+  // Normalization fills a missing name from the prompt's first line; a model name replaces it below.
+  const rawName = asOptionalObjectRecord(params)?.name;
+  const nameProvided = typeof rawName === "string" && rawName.trim().length > 0;
   let candidate: unknown;
   let enabledExplicit: boolean;
   try {
@@ -77,7 +98,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     client,
     callerScope,
     sessionMutationCommitGuard,
-    hasCurrentClientAuthority,
     retainExecutionPolicy: cronCreateRequiresStreamExecAuthority(candidate),
   });
   if (commandCreation.creation) {
@@ -105,7 +125,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     execPolicy = resolveCronStreamExecPolicy(
       client,
       cronCreateRequiresStreamExecAuthority(candidate),
-      context,
     );
     if (execPolicy && !jobCreate.id) {
       jobCreate.id = randomUUID();
@@ -118,14 +137,14 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     sessionMutationCommitGuard,
     hasCurrentClientAuthority,
   });
-  if (
-    !cronCreateMatchesCallerScope({
-      job: jobCreate,
-      callerScope,
-      defaultAgentId: context.cron.getDefaultAgentId(),
-    })
-  ) {
-    respondInvalidCronParams(respond, "cron.add", "job agentId outside caller scope");
+  const defaultAgentId = context.cron.getDefaultAgentId();
+  if (!cronCreateMatchesCallerScope({ job: jobCreate, callerScope, defaultAgentId })) {
+    if (resolveCronJobEffectiveAgentId(jobCreate, defaultAgentId) !== callerScope?.agentId) {
+      const refusal = operatorRefusalText("automation-agent-admin-only", "create this automation");
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    } else {
+      respondInvalidCronParams(respond, "cron.add", "session target outside caller scope");
+    }
     return;
   }
   if (requiresExplicitAgentRuntimeToolsAllow({ job: jobCreate, callerScope })) {
@@ -150,42 +169,125 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     return;
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
+  let namingAuthority: AdmittedRunOperatorAuthority | undefined;
+  let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
     assertMutationCurrent?.();
     capture?.assertCurrent();
-    creatorOptions?.assertInferenceSelectionCurrent?.();
+    assertPersonalModelSelectionCurrent?.();
     assertCronModelJobAllowed(client, cfg, jobCreate);
-    creatorOptions?.assertOperatorSourceCurrent?.();
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
   try {
+    assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+      { client, context, signal },
+      jobCreate.payload,
+    );
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
     creatorOptions = await captureCronCreatorSession(
       jobCreate,
       callerScope,
-      { client, context, signal },
+      {
+        client,
+        context,
+        signal,
+        hasCurrentClientAuthority,
+        captureNativeStreamSource:
+          jobCreate.schedule.kind === "stream" && !execPolicy?.sandboxContext ? true : undefined,
+        onOperatorAuthority: (authority) => {
+          namingAuthority = authority;
+        },
+      },
       cfg,
-      runtimeAuthority !== undefined,
     );
-    await assertCronDoesNotTargetAgentHarness(jobCreate, cfg);
-    await assertValidCronCreateDelivery(cfg, jobCreate);
+    await assertValidCronSessionTarget(jobCreate, cfg);
+    await assertValidCronCreateDelivery(
+      cfg,
+      { ...jobCreate, createdActor: creatorOptions.createdActor },
+      context.cron.getDefaultAgentId(),
+    );
   } catch (err) {
-    creatorOptions?.disposeInferenceAuthorization?.();
+    creatorOptions?.disposeOperatorSource?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
+  const namingAgentId = tryResolveCronJobEffectiveAgentId(
+    jobCreate,
+    context.cron.getDefaultAgentId(),
+  );
+  const namingSource =
+    jobCreate.payload.kind === "agentTurn"
+      ? jobCreate.payload.message
+      : jobCreate.payload.kind === "systemEvent"
+        ? jobCreate.payload.text
+        : undefined;
+  // Only the interactive editor requests model naming. Other callers keep the
+  // deterministic name without disclosing the prompt to a title provider.
+  if (
+    !nameProvided &&
+    client?.internal?.authenticatedControlUi &&
+    !callerScope &&
+    !jobCreate.declarationKey &&
+    namingAgentId &&
+    namingSource &&
+    namingAuthority
+  ) {
+    const operatorAuthority = namingAuthority;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), CRON_ADD_NAMING_TIMEOUT_MS);
+    const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+    try {
+      const name = await racePromiseWithAbortSignal(async () => {
+        const { generateAutomationName } = await import("../dashboard-session-title.js");
+        namingSignal.throwIfAborted();
+        return generateAutomationName({
+          cfg,
+          agentId: namingAgentId,
+          message: namingSource,
+          abortSignal: namingSignal,
+          operatorAuthority,
+        });
+      }, namingSignal);
+      if (name) {
+        jobCreate.name = name;
+      }
+    } catch {
+      // Naming is best effort: keep the prompt-derived name.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // Resolve the preview before durable add so a preview failure cannot duplicate a retry.
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
+  const setupSession = creator.session;
+  const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
+  const keepDeclarationFor =
+    !commandCreation.creation &&
+    setupSession &&
+    callerScope &&
+    setupSession.entry.templateSetup?.requiredAutomationIds?.some(
+      (id) => jobCreate.declarationKey?.trim() === `template:${setupSession.agentId}:${id}`,
+    )
+      ? {
+          agentId: setupSession.agentId,
+          sessionKey: setupSession.sessionKey,
+          accountId: callerScope.accountId,
+        }
+      : undefined;
   let deliveryPreview: CronDeliveryPreview | undefined;
   let result: Awaited<ReturnType<typeof context.cron.add>>;
   try {
     deliveryPreview = await resolveCronDeliveryPreview({
       ...previewContext,
-      job: { ...jobCreate, sourceConversation: creatorOptions.sourceConversation },
+      job: {
+        ...jobCreate,
+        sourceConversation: creatorOptions.sourceConversation,
+        createdActor: creatorOptions.createdActor,
+      },
     });
     const streamSandbox = execPolicy?.sandboxContext
       ? (() => {
@@ -198,6 +300,8 @@ export const cronAddHandler: GatewayRequestHandler = async ({
           });
         })()
       : undefined;
+    // Once dispatched, only the scheduler can confirm that its initial plan was rejected.
+    beforeMutation = false;
     result = await withCronStreamExecApproval({
       context,
       client,
@@ -208,11 +312,16 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
           streamExecApproval,
+          onPlanRejected: () => {
+            beforeMutation = !streamExecApproval;
+          },
           streamSandbox,
           execPolicy,
           sessionEntryCurrent: creator.sessionEntryCurrent,
 
           enabledExplicit,
+          // Pending chat setup only fills verified slots. Ordinary adds still converge after setup.
+          keepDeclarationFor,
           ...creatorOptions,
           ...(commandCreation.creation
             ? {
@@ -227,6 +336,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
               job,
               input: jobCreate,
               callerScope,
+              creatorProfileId,
               defaultAgentId: context.cron.getDefaultAgentId(),
             }),
           ...(cronJobUsesToolRuntime(jobCreate)
@@ -264,7 +374,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   } finally {
-    creatorOptions.disposeInferenceAuthorization?.();
+    creatorOptions.disposeOperatorSource?.();
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);
@@ -275,13 +385,21 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   });
   respond(
     true,
-    cronAddResultReadView({
-      result,
-      deliveryPreview:
-        "job" in result && !result.created
-          ? await resolveCronDeliveryPreview({ ...previewContext, job })
-          : deliveryPreview,
-    }),
+    {
+      ...cronAddResultReadView({
+        result,
+        deliveryPreview:
+          "job" in result && !result.created
+            ? await resolveCronDeliveryPreview({ ...previewContext, job })
+            : deliveryPreview,
+      }),
+      ...(creatorOptions?.operatorSourceUnavailable && !job.operatorSource
+        ? {
+            warning:
+              "This automation cannot retain the initiating operator grant. Protected operator actions require an interactive turn; its ingress owner must support principal recovery to run them unattended.",
+          }
+        : {}),
+    },
     undefined,
   );
 };

@@ -85,7 +85,12 @@ Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment
 satisfies the allowlist (including safe bins or skill auto-allow). Redirections
 remain unsupported in allowlist mode. Command substitution (`$()` / backticks) is
 rejected during allowlist parsing, including inside double quotes; use single
-quotes if you need literal `$()` text.
+quotes if you need literal `$()` text. Standalone variable assignments whose
+value uses arithmetic (`$((...))`) or braced (`${...}`) expansion, or whose name
+or compound-array value has a subscript, are also rejected because bash can evaluate
+them recursively; plain `x=$HOME` and unkeyed arrays are still allowed. Leading environment assignments
+(`NAME=value cmd` and `NAME+=value cmd`) are never satisfied by the allowlist
+alone.
 
 On macOS companion-app approvals, raw shell text containing shell control or
 expansion syntax (`&&`, `||`, `;`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`) is
@@ -185,7 +190,7 @@ review behavior.
 Shell `-c` wrappers, `env` with assignments, `xcrun`, BusyBox/Toybox applets, shell
 `builtin`/`command`/`exec` dispatch, and anything else whose complete chain cannot be bound skip
 automatic review with `Exec auto-review skipped: dispatch chain cannot be bound`. When existing
-binding checks succeed, these forms take the one-shot human approval path. Plain commands and
+binding checks succeed, these forms take the human approval path. Plain commands and
 transparent `env` without assignments remain eligible when all executable identities are bound.
 A gateway reviewing a remote node command accepts a prepared pinned direct command, including
 the node's own built-in POSIX shell transport around one direct absolute executable with static

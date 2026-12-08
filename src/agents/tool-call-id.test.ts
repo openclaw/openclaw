@@ -2,7 +2,28 @@ import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { describe, expect, it } from "vitest";
 import { castAgentMessages } from "./test-helpers/agent-message-fixtures.js";
 import { sparseAssistant, textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
-import { sanitizeToolCallIdsForCloudCodeAssist as sanitize } from "./tool-call-id.js";
+import {
+  extractToolResultId,
+  sanitizeToolCallIdsForCloudCodeAssist as sanitize,
+} from "./tool-call-id.js";
+
+describe("tool result id aliases", () => {
+  it.each([
+    [{ toolCallId: " first ", toolUseId: "second" }, "first"],
+    [{ toolCallId: " ", toolUseId: " second ", call_id: "second" }, "second"],
+    [{ toolCallId: 42, toolUseId: null, tool_call_id: " third " }, "third"],
+    [{ toolCallId: "", tool_use_id: " fourth " }, "fourth"],
+    [{ toolCallId: "", callId: " fifth ", call_id: "sixth" }, "fifth"],
+    [{ toolCallId: "", call_id: " sixth " }, "sixth"],
+    [{ toolCallId: " ", toolUseId: 42, call_id: "\n" }, null],
+  ])("keeps first-id precedence for %j", (aliases, first) => {
+    const [message] = castAgentMessages([{ role: "toolResult", content: [], ...aliases }]);
+    if (message?.role !== "toolResult") {
+      throw new Error("expected tool result fixture");
+    }
+    expect(extractToolResultId(message)).toBe(first);
+  });
+});
 
 type Mode = "strict" | "strict9";
 const call = (id: string) => ({
@@ -38,7 +59,7 @@ function idAt(out: AgentMessage[], message = 0, block = 0): string {
 }
 const sanitizeId = (id: string, mode: Mode = "strict") => idAt(sanitize(transcript([id]), mode));
 
-function expectPair(out: AgentMessage[], mode: Mode, aliases = false) {
+function expectPair(out: AgentMessage[], mode: Mode, aliases: boolean) {
   const ids = [idAt(out, 0, 0), idAt(out, 0, 1)];
   expect(ids[0]).not.toBe(ids[1]);
   ids.forEach((id, i) => {

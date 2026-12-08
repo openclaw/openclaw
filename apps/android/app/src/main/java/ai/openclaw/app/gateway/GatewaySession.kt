@@ -1,8 +1,9 @@
 package ai.openclaw.app.gateway
 
-import ai.openclaw.app.node.asArrayOrNull
-import ai.openclaw.app.node.asObjectOrNull
-import ai.openclaw.app.node.asStringOrNull
+import ai.openclaw.app.asArrayOrNull
+import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asObjectOrNull
+import ai.openclaw.app.asStringOrNull
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -29,6 +30,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,6 +52,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
+import okio.utf8Size
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -137,6 +140,16 @@ sealed interface GatewayLoadedMedia {
   ) : GatewayLoadedMedia
 }
 
+// Match the Gateway's default frame/send-buffer byte ceilings; also bound tiny-frame overhead.
+private const val MAX_INBOUND_FRAME_BYTES = 25L * 1024 * 1024
+private const val MAX_INBOUND_BYTES = 50L * 1024 * 1024
+private const val MAX_INBOUND_FRAMES = 256
+
+private data class InboundGatewayMessage(
+  val text: String,
+  val bytes: Long,
+)
+
 private const val GATEWAY_PLAYBACK_PREPARATION_TIMEOUT_MS = 120_000L
 
 /** Shared bounded backoff for both buffered fetches and Media3's streaming HTTP path. */
@@ -201,34 +214,6 @@ private enum class GatewayConnectAuthSource {
   NONE,
 }
 
-/**
- * Structured gateway error details, preserved for reconnect, authorization, and UI decisions.
- */
-data class GatewayErrorDetails(
-  val code: String?,
-  val canRetryWithDeviceToken: Boolean,
-  val recommendedNextStep: String?,
-  val pauseReconnect: Boolean? = null,
-  val reason: String? = null,
-  val requestId: String? = null,
-  val retryable: Boolean = false,
-  val clientMinProtocol: Int? = null,
-  val clientMaxProtocol: Int? = null,
-  val expectedProtocol: Int? = null,
-  val minimumProbeProtocol: Int? = null,
-  val clawhubWarning: String? = null,
-  val missingScope: String? = null,
-  val requiredScopes: List<String> = emptyList(),
-  val retryAfterMs: Int? = null,
-)
-
-data class GatewayMissingScopeErrorDetails(
-  val missingScope: String,
-  val requiredScopes: List<String>,
-)
-
-private val legacyMissingScopePattern = Regex("\\bmissing scope:\\s*([a-z0-9._-]+)", RegexOption.IGNORE_CASE)
-
 private val gatewayApprovalRequestIdPattern = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 /** Keeps copied approval commands single-argument and safe for a gateway host shell. */
@@ -251,6 +236,7 @@ data class GatewayHelloSummary(
   val authSessionCap: String? = null,
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
+  val profileActivityViewerId: String? = null,
 )
 
 internal data class GatewaySessionRouting(
@@ -284,7 +270,7 @@ private data class SelectedConnectAuth(
 )
 
 private class GatewayConnectFailure(
-  val gatewayError: GatewaySession.ErrorShape,
+  val gatewayError: ErrorShape,
 ) : IllegalStateException(gatewayError.message)
 
 internal sealed class GatewayRequestDefinitiveFailure(
@@ -296,7 +282,7 @@ internal class GatewayRequestNotEnqueued(
 ) : GatewayRequestDefinitiveFailure(message)
 
 internal class GatewayRequestRejected(
-  val gatewayError: GatewaySession.ErrorShape,
+  val gatewayError: ErrorShape,
 ) : GatewayRequestDefinitiveFailure("${gatewayError.code}: ${gatewayError.message}")
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
@@ -312,7 +298,7 @@ internal enum class NodeEventSendOutcome {
 
 internal data class GatewayCanvasHostRoute(
   val url: String,
-  val tlsFingerprintSha256: String?,
+  val tls: GatewayTlsParams?,
 )
 
 /** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
@@ -358,54 +344,6 @@ class GatewaySession(
     private const val CONNECT_RPC_TIMEOUT_MS = 12_000L
   }
 
-  data class InvokeResult(
-    val ok: Boolean,
-    val payloadJson: String?,
-    val error: ErrorShape?,
-  ) {
-    companion object {
-      fun ok(payloadJson: String?) = InvokeResult(ok = true, payloadJson = payloadJson, error = null)
-
-      fun error(
-        code: String,
-        message: String,
-      ) = InvokeResult(ok = false, payloadJson = null, error = ErrorShape(code = code, message = message))
-    }
-  }
-
-  data class ErrorShape(
-    val code: String,
-    val message: String,
-    val details: GatewayErrorDetails? = null,
-  ) {
-    fun missingScopeDetails(): GatewayMissingScopeErrorDetails? {
-      val details = details ?: return null
-      val missingScope = details.missingScope?.trim().orEmpty()
-      val requiredScopes = details.requiredScopes.map { it.trim() }
-      if (details.code != "MISSING_SCOPE" || missingScope.isEmpty() || requiredScopes.any { it.isEmpty() }) {
-        return null
-      }
-      return requiredScopes.takeIf { it.isNotEmpty() }?.let {
-        GatewayMissingScopeErrorDetails(missingScope = missingScope, requiredScopes = it)
-      }
-    }
-
-    fun missingScope(): String? {
-      missingScopeDetails()?.let { return it.missingScope }
-      if (code != "FORBIDDEN" && code != "INVALID_REQUEST") return null
-      return legacyMissingScopePattern.find(message)?.groupValues?.getOrNull(1)
-    }
-  }
-
-  /**
-   * Structured RPC result used by callers that need error codes without exceptions.
-   */
-  data class RpcResult(
-    val ok: Boolean,
-    val payloadJson: String?,
-    val error: ErrorShape?,
-  )
-
   /** One ready physical WebSocket captured before queued work starts waiting. */
   internal class RequestLease internal constructor(
     val endpointStableId: String,
@@ -420,6 +358,8 @@ class GatewaySession(
     fun isCurrent(): Boolean = isCurrentImpl()
 
     fun supportsMethod(method: String): Boolean = method in advertisedMethods
+
+    fun supportsCapability(capability: String): Boolean = capability in advertisedCapabilities
 
     suspend fun closeTalkSession(
       sessionId: String,
@@ -457,6 +397,23 @@ class GatewaySession(
       timeoutMs: Long = 15_000,
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ): String = requestImpl(method, paramsJson, timeoutMs, withEnqueue)
+
+    /** Voice retains its original input while startup refuses admission on this socket. */
+    suspend fun requestAwaitingStartup(
+      method: String,
+      paramsJson: String?,
+      timeoutMs: Long = 15_000,
+      withEnqueue: (() -> Unit) -> Unit = { it() },
+    ): String {
+      while (true) {
+        try {
+          return request(method, paramsJson, timeoutMs, withEnqueue)
+        } catch (error: GatewayRequestRejected) {
+          val retryDelayMs = error.gatewayError.startupRetryDelayMs(method) ?: throw error
+          delay(retryDelayMs)
+        }
+      }
+    }
   }
 
   private val json =
@@ -647,20 +604,13 @@ class GatewaySession(
     synchronized(lifecycleLock) {
       val connection = readyConnection() ?: return@synchronized null
       val url = pluginSurfaceUrls["canvas"] ?: return@synchronized null
-      // TLS validation can learn the certificate during the WebSocket handshake. Read
-      // the live TLS config so the widget document inherits that exact trust.
-      val fingerprint =
-        connection.tlsConfig
-          ?.effectiveFingerprintSha256
-          ?.let(::normalizeGatewayTlsFingerprintInput)
       GatewayCanvasHostRoute(
         url = url,
-        tlsFingerprintSha256 =
-          gatewayTlsFingerprintForCanvasSurface(
-            fingerprint = fingerprint,
+        tls =
+          gatewayTlsParamsForCanvasSurface(
+            params = connection.tlsConfig?.params,
             surfaceUrl = url,
             endpoint = connection.target.endpoint,
-            isTlsConnection = connection.tlsConfig != null,
           ),
       )
     }
@@ -1088,7 +1038,31 @@ class GatewaySession(
     private val ingressRetirementStarted = AtomicBoolean(false)
     private val ingressCalls = ConcurrentHashMap.newKeySet<Call>()
     private val ingressAuthorization =
-      if (target.tls == null) null else ingressAuthorizationProvider?.invoke(target.endpoint)
+      if (target.tls == null) {
+        null
+      } else {
+        try {
+          ingressAuthorizationProvider?.invoke(target.endpoint)?.also { authorization ->
+            if (authorization.isProxyBasic && !target.tls.requireSystemTrust) {
+              throw GatewayExternalAuthorizationException(
+                "Proxy login requires a certificate and hostname verified by Android.",
+                "PROXY_AUTH_CONFIGURATION",
+              )
+            }
+          }
+        } catch (_: IllegalArgumentException) {
+          throw GatewayExternalAuthorizationException(
+            "The saved proxy login does not match this destination. Edit its proxy authentication settings.",
+            "PROXY_AUTH_CONFIGURATION",
+          )
+        } catch (_: IllegalStateException) {
+          throw GatewayExternalAuthorizationException(
+            "The saved proxy login does not match this destination. Edit its proxy authentication settings.",
+            "PROXY_AUTH_CONFIGURATION",
+          )
+        }
+      }
+    val hasBasicProxyAuthorization: Boolean get() = ingressAuthorization?.isProxyBasic == true
     private var ingressHeaders: Map<String, String> = emptyMap()
 
     @Volatile
@@ -1107,7 +1081,11 @@ class GatewaySession(
     private var socketCreationPending = false
     private var transportFinished = false
     private val loggerTag = "OpenClawGateway"
-    private val incomingMessages = Channel<String>(Channel.UNLIMITED)
+    private val incomingLock = Any()
+    private var incomingMessageCount = 0
+    private var incomingMessageBytes = 0L
+    private val incomingMessages =
+      Channel<InboundGatewayMessage>(MAX_INBOUND_FRAMES, onUndeliveredElement = ::releaseIncomingMessage)
     private var lastEventSequence: Long? = null
     private val liveTextProjection = GatewayLiveTextProjection()
 
@@ -1117,18 +1095,48 @@ class GatewaySession(
     private val pendingLock = Any()
     private val messagePumpJob =
       connectionScope.launch(Dispatchers.IO) {
-        for (text in incomingMessages) {
-          try {
-            handleMessage(text)
-          } catch (err: CancellationException) {
-            throw err
-          } catch (err: Throwable) {
-            Log.w(
-              loggerTag,
-              "gateway message handling failed: ${err.message ?: err::class.java.simpleName}",
-            )
+        try {
+          for (message in incomingMessages) {
+            try {
+              handleMessage(message.text)
+            } catch (err: CancellationException) {
+              throw err
+            } catch (err: Throwable) {
+              Log.w(
+                loggerTag,
+                "gateway message handling failed: ${if (hasBasicProxyAuthorization) err::class.java.simpleName else err.message ?: err::class.java.simpleName}",
+              )
+            } finally {
+              releaseIncomingMessage(message)
+            }
           }
+        } finally {
+          incomingMessages.cancel()
         }
+      }
+
+    private fun releaseIncomingMessage(message: InboundGatewayMessage) {
+      synchronized(incomingLock) {
+        incomingMessageCount -= 1
+        incomingMessageBytes -= message.bytes
+      }
+    }
+
+    private fun admitIncomingMessage(text: String): Boolean =
+      synchronized(incomingLock) {
+        if (state.get() == ConnectionState.CLOSED) return@synchronized true
+        val message = InboundGatewayMessage(text, text.utf8Size())
+        if (message.bytes > MAX_INBOUND_FRAME_BYTES || incomingMessageCount >= MAX_INBOUND_FRAMES ||
+          incomingMessageBytes + message.bytes > MAX_INBOUND_BYTES
+        ) {
+          // Keep admitted responses FIFO, but stop ingress before initiating the overload close.
+          incomingMessages.close()
+          return@synchronized false
+        }
+        incomingMessageCount += 1
+        incomingMessageBytes += message.bytes
+        if (incomingMessages.trySend(message).isFailure) releaseIncomingMessage(message)
+        true
       }
 
     val remoteAddress: String = formatGatewayAuthority(target.endpoint.host, target.endpoint.port)
@@ -1258,6 +1266,8 @@ class GatewaySession(
         hostname = hostname,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1276,6 +1286,8 @@ class GatewaySession(
         agentId = agentId,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1318,32 +1330,41 @@ class GatewaySession(
           val call = downloadClient.newCall(request.build())
           call.timeout().timeout(20, java.util.concurrent.TimeUnit.SECONDS)
           var retryDelayMs: Long? = null
-          call.execute().use { response ->
-            if (response.code == 202 && playbackRendition) {
-              retryDelayMs = retry.nextDelayMs()
-            } else {
-              if (!response.isSuccessful) return@withContext null
-              val body = response.body
-              val mimeType = body.contentType()?.toString()?.lowercase(Locale.ROOT) ?: return@withContext null
-              if (!kind.acceptsMimeType(mimeType)) return@withContext null
-              val maximumBytes = kind.maximumBufferedBytes
-              val declaredLength = body.contentLength()
-              if (declaredLength > maximumBytes) return@withContext null
-              val buffer = Buffer()
-              val source = body.source()
-              var total = 0L
-              while (true) {
-                val read = source.read(buffer, minOf(8192L, maximumBytes + 1L - total))
-                if (read == -1L) break
-                total += read
-                if (total > maximumBytes) return@withContext null
+          val media =
+            call.useCancellableResponse { response ->
+              if (response.code == 202 && playbackRendition) {
+                retryDelayMs = retry.nextDelayMs()
+                null
+              } else {
+                if (!response.isSuccessful) return@useCancellableResponse null
+                val body = response.body
+                val mimeType = body.contentType()?.toString()?.lowercase(Locale.ROOT) ?: return@useCancellableResponse null
+                if (!kind.acceptsMimeType(mimeType)) return@useCancellableResponse null
+                val maximumBytes = kind.maximumBufferedBytes
+                val declaredLength = body.contentLength()
+                if (declaredLength > maximumBytes) return@useCancellableResponse null
+                val buffer = Buffer()
+                val source = body.source()
+                var total = 0L
+                while (true) {
+                  val read = source.read(buffer, minOf(8192L, maximumBytes + 1L - total))
+                  if (read == -1L) break
+                  total += read
+                  if (total > maximumBytes) return@useCancellableResponse null
+                }
+                bufferedMedia(bytes = buffer.readByteArray(), mimeType = mimeType)
               }
-              return@withContext bufferedMedia(bytes = buffer.readByteArray(), mimeType = mimeType)
             }
-          }
-          delay(retryDelayMs ?: return@withContext null)
+          delay(retryDelayMs ?: return@withContext media)
         }
         null
+      }
+
+    private suspend fun <T> Call.useCancellableResponse(block: (Response) -> T): T =
+      suspendCancellableCoroutine { continuation ->
+        // Keep cancellation attached through body reads, not just until response headers arrive.
+        continuation.invokeOnCancellation { cancel() }
+        continuation.resumeWith(runCatching { execute().use(block) })
       }
 
     private fun resolveTicketedMediaRequest(
@@ -1418,7 +1439,7 @@ class GatewaySession(
               onError(ErrorShape("UNAVAILABLE", "request timeout"))
               return@launchDrainingWork
             } catch (err: GatewayRequestOutcomeUnknown) {
-              onError(ErrorShape("UNAVAILABLE", err.message ?: "request outcome unknown"))
+              onError(ErrorShape("UNAVAILABLE", if (hasBasicProxyAuthorization) "The Gateway request could not complete." else err.message ?: "request outcome unknown"))
               return@launchDrainingWork
             }
           if (!response.ok) {
@@ -1537,11 +1558,24 @@ class GatewaySession(
     private fun finishTransport(
       message: String,
       connectError: Throwable,
+      overloadedSocket: WebSocket? = null,
     ) {
       if (!terminalCallbackClaimed.compareAndSet(false, true)) return
+      val safeMessage =
+        if (hasBasicProxyAuthorization) {
+          when (connectError) {
+            is GatewayExternalAuthorizationException -> "Gateway error: ${connectError.message}"
+            else -> "The Gateway connection ended. Retry to reconnect."
+          }
+        } else {
+          message
+        }
       val shouldNotify = state.getAndSet(ConnectionState.CLOSED) != ConnectionState.CLOSED
       retireIngressRequests()
       incomingMessages.close()
+      if (overloadedSocket != null && !overloadedSocket.close(1013, "Gateway inbound backlog exceeded")) {
+        cancelSocket(overloadedSocket)
+      }
       // Completion handlers run synchronously and cannot own app-level disconnect cleanup.
       launchDrainingWork {
         try {
@@ -1552,9 +1586,14 @@ class GatewaySession(
             connectChallengeDeferred.completeExceptionally(connectError)
           }
           synchronized(notificationLock) {
-            if (shouldNotify && currentConnection === this@Connection && desired === target) onDisconnected(message)
+            // connectOnce owns failed-handshake diagnostics; a late transport drain must not erase them.
+            if (shouldNotify && !connectDeferred.isCancelled && currentConnection === this@Connection && desired === target) {
+              onDisconnected(safeMessage)
+            }
           }
         } finally {
+          // Overload is locally terminal: do not retain a peer that never acknowledges the close.
+          cancelSocket(overloadedSocket)
           connectDeferred.completeExceptionally(connectError)
           synchronized(lifecycleLock) {
             transportFinished = true
@@ -1670,7 +1709,10 @@ class GatewaySession(
         webSocket: WebSocket,
         text: String,
       ) {
-        incomingMessages.trySend(text)
+        if (!admitIncomingMessage(text)) {
+          val reason = "Gateway inbound backlog exceeded; reconnecting"
+          finishTransport(reason, IllegalStateException(reason), overloadedSocket = webSocket)
+        }
       }
 
       override fun onFailure(
@@ -1678,7 +1720,25 @@ class GatewaySession(
         t: Throwable,
         response: Response?,
       ) {
-        val error = response?.let { ingressAuthorization?.rejection(it) } ?: t
+        val error =
+          response?.let { ingressAuthorization?.rejection(it) }
+            ?: response
+              ?.takeIf {
+                target.tls != null && it.code == 401 && it.challenges().any { challenge -> challenge.scheme.equals("Basic", ignoreCase = true) }
+              }?.let { GatewayExternalAuthorizationException("This destination requires a proxy username and password.", "PROXY_AUTH_REQUIRED") }
+            // A proxy 5xx usually means the Gateway behind it is restarting; keep the normal retry backoff.
+            ?: if (hasBasicProxyAuthorization && response != null && response.code < 500) {
+              GatewayExternalAuthorizationException(
+                if (response.code in 300..399) {
+                  "The proxy redirected the connection. Confirm the Gateway destination before trying again."
+                } else {
+                  "The server rejected the connection before Gateway login. Contact its administrator."
+                },
+                if (response.code in 300..399) "PROXY_REDIRECT" else "HTTP_UPGRADE_REJECTED",
+              )
+            } else {
+              t
+            }
         finishTransport(
           message = "Gateway error: ${error.message ?: error::class.java.simpleName}",
           connectError = error,
@@ -1691,7 +1751,7 @@ class GatewaySession(
         reason: String,
       ) {
         // OkHttp requires the client to acknowledge a peer-initiated close before onClosed fires.
-        webSocket.close(code, reason)
+        webSocket.close(code, if (hasBasicProxyAuthorization) "" else reason)
       }
 
       override fun onClosed(
@@ -1701,7 +1761,7 @@ class GatewaySession(
       ) {
         finishTransport(
           message = "Gateway closed: $reason",
-          connectError = IllegalStateException("Gateway closed: $reason"),
+          connectError = if (hasBasicProxyAuthorization) IOException("The Gateway connection ended.") else IllegalStateException("Gateway closed: $reason"),
         )
       }
     }
@@ -1861,6 +1921,8 @@ class GatewaySession(
       val deviceToken = authObj?.get("deviceToken").asStringOrNull()
       val authRole = authObj?.get("role").asStringOrNull() ?: target.options.role
       val authSessionCap = authObj?.get("sessionCap").asStringOrNull()
+      // Resource credentials belong to the accepted physical socket. The HTTP composer
+      // preserves the separately admitted proxy login, including on older Gateways.
       controlUiReadCredentials =
         listOfNotNull(deviceToken, selectedAuth.authDeviceToken, selectedAuth.authToken, selectedAuth.authPassword)
           .map(String::trim)
@@ -1949,6 +2011,7 @@ class GatewaySession(
             authSessionCap = authSessionCap,
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
+            profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
           ),
       )
     }
@@ -2060,6 +2123,8 @@ class GatewaySession(
       val payloadJson = frame["payload"]?.toString()
       val error =
         response.error?.let { wireError ->
+          // retryAfterMs belongs to the error frame, independently of optional method details.
+          val retryAfterMs = wireError.retryAfterMs?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt()
           val detailObj = wireError.details.asObjectOrNull()
           val details =
             detailObj?.let {
@@ -2068,10 +2133,12 @@ class GatewaySession(
                 canRetryWithDeviceToken = it["canRetryWithDeviceToken"].asBooleanOrNull() == true,
                 recommendedNextStep = it["recommendedNextStep"].asStringOrNull(),
                 pauseReconnect = it["pauseReconnect"].asBooleanOrNull(),
-                reason = it["reason"].asStringOrNull(),
+                reason = it["reason"].asStringOrNull() ?: it["authReason"].asStringOrNull(),
+                endCause = it["endCause"].asStringOrNull(),
+                method = it["method"].asStringOrNull(),
                 requestId = normalizeGatewayApprovalRequestId(it["requestId"].asStringOrNull()),
                 retryable = it["retryable"].asBooleanOrNull() == true || wireError.retryable == true,
-                retryAfterMs = frame["error"].asObjectOrNull()?.get("retryAfterMs").asIntOrNull(),
+                retryAfterMs = retryAfterMs,
                 clientMinProtocol = it["clientMinProtocol"].asIntOrNull(),
                 clientMaxProtocol = it["clientMaxProtocol"].asIntOrNull(),
                 expectedProtocol = it["expectedProtocol"].asIntOrNull(),
@@ -2081,7 +2148,7 @@ class GatewaySession(
                 requiredScopes = it["requiredScopes"].asStringList(),
               )
             }
-          ErrorShape(wireError.code, wireError.message, details)
+          ErrorShape(wireError.code, wireError.message, details, retryable = wireError.retryable == true, retryAfterMs = retryAfterMs)
         }
       pending.remove(id)?.complete(RpcResult(response.ok, payloadJson, error))
     }
@@ -2242,7 +2309,7 @@ class GatewaySession(
       } catch (err: Throwable) {
         Log.w(
           loggerTag,
-          "node.invoke.result failed (ackTimeoutMs=$ackTimeoutMs): ${err.message ?: err::class.java.simpleName}",
+          "node.invoke.result failed (ackTimeoutMs=$ackTimeoutMs): ${if (hasBasicProxyAuthorization) err::class.java.simpleName else err.message ?: err::class.java.simpleName}",
         )
       }
     }
@@ -2332,18 +2399,47 @@ class GatewaySession(
         val conn = ownedConnection
         val error =
           when (err) {
-            is GatewayConnectFailure -> err.gatewayError
+            is GatewayConnectFailure -> {
+              if (conn?.hasBasicProxyAuthorization == true && err.gatewayError.code != "NETWORK_UNREACHABLE") {
+                err.gatewayError.copy(
+                  message =
+                    when (err.gatewayError.details?.code) {
+                      "PAIRING_REQUIRED" -> "This phone is waiting for Gateway pairing approval."
+                      "AUTH_BOOTSTRAP_TOKEN_INVALID" -> "The Gateway rejected this setup code. Request a new code."
+                      "AUTH_SCOPE_MISMATCH" -> "The Gateway rejected the requested role or permissions."
+                      "AUTH_VERIFIED_USER_REQUIRED" -> "The Gateway requires a verified user identity from its authenticated proxy or Tailscale. A setup code alone does not provide it."
+                      else -> "The Gateway rejected login. Review its authentication and pairing requirements."
+                    },
+                )
+              } else {
+                err.gatewayError
+              }
+            }
 
-            is GatewayExternalAuthorizationException -> ErrorShape("EXTERNAL_AUTH_REQUIRED", err.message.orEmpty())
+            is GatewayExternalAuthorizationException -> {
+              ErrorShape(err.code, err.message.orEmpty())
+            }
+
+            is javax.net.ssl.SSLException -> {
+              if (conn?.hasBasicProxyAuthorization == true) {
+                ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
+              } else {
+                null
+              }
+            }
 
             is ConnectException,
             is NoRouteToHostException,
             is UnknownHostException,
             is SocketException,
             is SocketTimeoutException,
-            -> gatewayNetworkConnectError()
+            -> {
+              gatewayNetworkConnectError()
+            }
 
-            else -> null
+            else -> {
+              if (conn?.hasBasicProxyAuthorization == true) gatewayNetworkConnectError() else null
+            }
           }
         val current =
           synchronized(lifecycleLock) {
@@ -2357,7 +2453,7 @@ class GatewaySession(
           }
         if (current) {
           conn?.retire()
-          onDisconnected("Gateway error: ${err.message ?: err::class.java.simpleName}")
+          onDisconnected("Gateway error: ${error?.message ?: err.message ?: err::class.java.simpleName}")
           if (error != null && synchronized(lifecycleLock) { job === loopJob && loopJob.isActive && desired === target }) {
             onConnectFailure(error, target.reconnectPausedForAuthFailure)
           }
@@ -2474,7 +2570,7 @@ class GatewaySession(
     target: DesiredConnection,
     error: ErrorShape,
   ): Boolean =
-    error.code == "EXTERNAL_AUTH_REQUIRED" ||
+    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED")) ||
       (
         !(target.recoveringStoredBootstrap && error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID") &&
           shouldPauseGatewayReconnectAfterAuthFailure(
@@ -2500,8 +2596,8 @@ class GatewaySession(
 internal fun gatewayNetworkConnectError(
   timedOut: Boolean = false,
   waitingForCleanup: Boolean = false,
-): GatewaySession.ErrorShape =
-  GatewaySession.ErrorShape(
+): ErrorShape =
+  ErrorShape(
     code = "NETWORK_UNREACHABLE",
     message =
       when {
@@ -2526,7 +2622,7 @@ internal fun gatewayNetworkConnectError(
 
 /** Decides whether auth failures should stop reconnect churn until the user changes credentials. */
 internal fun shouldPauseGatewayReconnectAfterAuthFailure(
-  error: GatewaySession.ErrorShape,
+  error: ErrorShape,
   hasBootstrapToken: Boolean,
   role: String?,
   scopes: List<String>,
@@ -2591,19 +2687,18 @@ private fun GatewayEndpoint.matchesGatewayAuthority(
     it == "http://${formatGatewayAuthority(surfaceHost.trim().trimEnd('.'), surfacePort)}".toHttpUrlOrNull()
   } == true
 
-/** Retains pins for the same TLS authority, canonicalizing numeric hosts without adding DNS aliases. */
-internal fun gatewayTlsFingerprintForCanvasSurface(
-  fingerprint: String?,
+/** Retains configured trust for the same TLS authority without adding DNS aliases. */
+internal fun gatewayTlsParamsForCanvasSurface(
+  params: GatewayTlsParams?,
   surfaceUrl: String,
   endpoint: GatewayEndpoint,
-  isTlsConnection: Boolean,
-): String? {
-  if (!isTlsConnection || fingerprint == null) return null
+): GatewayTlsParams? {
+  if (params == null) return null
   val surface = runCatching { java.net.URI(surfaceUrl) }.getOrNull() ?: return null
   if (!surface.scheme.equals("https", ignoreCase = true)) return null
   val surfaceHost = surface.host?.trim()?.trimEnd('.') ?: return null
   if (!surfaceHost.equals(endpoint.host.trim().trimEnd('.'), ignoreCase = true) && ':' !in surfaceHost && ':' !in endpoint.host) return null
-  return fingerprint.takeIf { endpoint.matchesGatewayAuthority(surfaceHost, surface.port.takeIf { it > 0 } ?: 443) }
+  return params.takeIf { endpoint.matchesGatewayAuthority(surfaceHost, surface.port.takeIf { it > 0 } ?: 443) }
 }
 
 internal fun buildGatewayWebSocketUrl(

@@ -2,7 +2,7 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
@@ -130,3 +130,89 @@ it.each<[string, boolean]>([
     expect(state.chatSessionMessageSubscription).toBeNull();
   }
 });
+
+it.each([false, true])(
+  "subscribes authenticated people with only session read (recipient capability: %s)",
+  async (advertised) => {
+    const key = "agent:main:creator";
+    const messages = [{ role: "assistant", content: "Readable conversation" }];
+    const state = makeChatHost({
+      sessionKey: key,
+      requestHandlers: {
+        "sessions.messages.subscribe": (params: { includeApprovals?: boolean }) => {
+          if (!advertised && params.includeApprovals) {
+            throw new Error("missing scope: operator.approvals");
+          }
+          return { key, includeApprovals: params.includeApprovals };
+        },
+        "chat.history": () => ({ messages }),
+      },
+    });
+    onTestFinished(() => state.sessions.dispose());
+    state.hello = {
+      ...state.hello!,
+      auth: { role: "operator", scopes: ["operator.sessions.read"] },
+      features: { capabilities: advertised ? ["session-approval-recipients-v1"] : [] },
+    };
+    state.selfUser = { id: "creator", identity: { type: "profile", id: "creator" } };
+    await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+    expect(requestCalls(state.request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject(
+      advertised ? { includeApprovals: true } : { key },
+    );
+    if (!advertised) {
+      expect(requestCalls(state.request, "sessions.messages.subscribe")[0]?.[1]).not.toMatchObject({
+        includeApprovals: true,
+      });
+    }
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.chatMessages).toEqual(messages);
+  },
+);
+
+it.each(["stay", "leave", "reopen"])(
+  "upgrades a pending sidebar stream only for an open chat (%s)",
+  async (view) => {
+    const key = "agent:main:selected";
+    const rpc = "sessions.messages.subscribe";
+    const requested = createDeferred();
+    const acknowledged = createDeferred<{ key: string }>();
+    const state = makeChatHost({
+      sessionKey: key,
+      requestHandlers: {
+        [rpc]: (params: { mode?: string }) => {
+          if (params.mode === "narration") {
+            requested.resolve();
+            return acknowledged.promise;
+          }
+          return { key };
+        },
+      },
+    });
+    onTestFinished(() => state.sessions.dispose());
+    const narration = state.sessions.subscribeMessages(key, { mode: "narration" });
+    await requested.promise;
+    const selected = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    if (view !== "stay") {
+      disposeSelectedSessionMessageSubscription(state);
+    }
+    const reopened =
+      view === "reopen"
+        ? syncSelectedSessionMessageSubscription(state, { initialHistory: true })
+        : null;
+    acknowledged.resolve({ key });
+    const observer = await narration;
+    await expect(selected).resolves.toBe(view === "stay");
+    if (reopened) {
+      await expect(reopened).resolves.toBe(true);
+    }
+    const calls = requestCalls(state.request, rpc);
+    expect(calls).toHaveLength(view === "leave" ? 1 : 2);
+    if (view !== "leave") {
+      expect(calls[1]?.[1]).toMatchObject({ initialHistory: expect.any(Object) });
+      disposeSelectedSessionMessageSubscription(state);
+    }
+    expect(requestCalls(state.request, "sessions.messages.unsubscribe")).toHaveLength(0);
+    await state.sessions.unsubscribeMessages(observer);
+    expect(requestCalls(state.request, "sessions.messages.unsubscribe")).toHaveLength(1);
+  },
+);

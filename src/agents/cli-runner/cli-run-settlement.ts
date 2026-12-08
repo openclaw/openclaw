@@ -19,7 +19,7 @@ import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
 } from "../cli-session.js";
-import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
@@ -27,7 +27,7 @@ import {
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { isFailoverError } from "../failover-error.js";
-import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../failover/retry-evidence.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -37,12 +37,16 @@ import {
 } from "../reply-completion.js";
 import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error.js";
-import { runCliCleanup } from "./cleanup.js";
+import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { projectCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
-import { resolveCliSourceReplyMirror, type PreparedCliRunTerminalReply } from "./terminal-reply.js";
+import {
+  resolveCliSourceReplyMirror,
+  shouldSuppressCliAutomaticFinal,
+  type prepareCliRunTerminalReply,
+} from "./terminal-reply.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -161,7 +165,7 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
-        retryAfterMs: resolveRetryAfterMs(formatErrorMessage(error), Date.now(), error),
+        ...readErrorRetrySignal(formatErrorMessage(error), error),
       });
     }
   } catch (error) {
@@ -263,17 +267,26 @@ export async function settlePreparedCliRun(params: {
     outcome = completed ? { result: completed } : { error };
   }
   let cleanupError: Error | undefined;
+  let requiredBackendCleanupFailed = false;
   const recordCleanupError = (error: unknown) => {
     recordAgentCleanupFailure();
     cleanupError ??= error instanceof Error ? error : new Error(formatErrorMessage(error));
   };
   try {
-    await runCliCleanup(runParams, "cli-backend-release", async () => {
-      await context.preparedBackend.cleanup?.();
-    });
+    await runCliCleanup(
+      runParams,
+      "cli-backend-release",
+      async () => {
+        await context.preparedBackend.cleanup?.();
+      },
+      "required",
+    );
   } catch (error) {
+    requiredBackendCleanupFailed = true;
     recordCleanupError(error);
   }
+  const preserveRequiredCleanupStop = (error: unknown) =>
+    requiredBackendCleanupFailed ? preserveCliRequiredCleanupStop(error) : error;
   if (runParams.cleanupCliLiveSessionOnRunEnd === true) {
     try {
       const { closeCliLiveSession } = await import("./cli-live-session-registry.js");
@@ -327,14 +340,14 @@ export async function settlePreparedCliRun(params: {
     }
   } catch (error) {
     if (!completed) {
-      throw error;
+      throw preserveRequiredCleanupStop(error);
     }
     warnAfterCommit(error);
   }
   if ("error" in outcome) {
-    throw outcome.error instanceof Error
-      ? outcome.error
-      : new Error(formatErrorMessage(outcome.error));
+    throw preserveRequiredCleanupStop(
+      outcome.error instanceof Error ? outcome.error : new Error(formatErrorMessage(outcome.error)),
+    );
   }
   if (cleanupError && !completed && !delivered) {
     throw cleanupError;
@@ -481,7 +494,7 @@ export function buildCliDeliveredFailure(params: {
 export function buildCliRunResult(params: {
   context: PreparedCliRunContext;
   output: CliOutput;
-  preparedReply: PreparedCliRunTerminalReply;
+  preparedReply: ReturnType<typeof prepareCliRunTerminalReply>;
   effectiveCliSessionId?: string;
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
@@ -489,7 +502,8 @@ export function buildCliRunResult(params: {
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
-  preparedContextAgentMeta: { contextTokens?: number };
+  /** Turn facts settled before the result: context size and the transcript-priced cost. */
+  preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
     assistantTranscriptOwned,
@@ -509,16 +523,17 @@ export function buildCliRunResult(params: {
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
   const text = preparedReply.text;
-  const finalAssistantVisibleText = text;
+  const finalAssistantVisibleText = preparedReply.finalMessageText ?? text;
   const payloads =
     sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
-      : sourceReplyMirror.delivered
+      : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
         : text
-          ? (output.textParts && text === output.text ? output.textParts : [text]).map(
-              (partText, assistantMessageIndex) =>
-                assistantTranscriptOwned || output.textParts
+          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
+              !partText
+                ? []
+                : assistantTranscriptOwned || output.textParts
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {
@@ -623,6 +638,11 @@ export function buildCliRunResult(params: {
     );
   }
 
+  const cliSessionBinding =
+    persistedCliSessionId &&
+    (runParams.controlOperation !== "compact" || output.resumeCheckpointId !== undefined)
+      ? buildCliSessionBinding(context, persistedCliSessionId, output, reseedReceipt)
+      : undefined;
   return {
     payloads: resultPayloads,
     meta: {
@@ -694,22 +714,17 @@ export function buildCliRunResult(params: {
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
-        ...(persistedCliSessionId
-          ? {
-              cliSessionBinding: buildCliSessionBinding(
-                context,
-                persistedCliSessionId,
-                output,
-                reseedReceipt,
-              ),
-            }
-          : {}),
+        ...output.nativeCompaction,
+        ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(cliSessionBindingCleared ? { clearCliSessionBinding: true } : {}),
       },
     },
     ...projectCliMessagingDeliveryEvidence(output),
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
+      : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
   };
 }

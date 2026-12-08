@@ -16,7 +16,7 @@ registerSessionOrganizationSharedEnglish();
 
 export type SessionNavigationTarget<TRouteId extends string> = {
   context: ApplicationContext<TRouteId>;
-  session: Pick<GatewaySessionRow, "key" | "sessionId">;
+  session: Pick<GatewaySessionRow, "key" | "sessionId" | "boardFace">;
   agentId?: string;
   sourceSessionKey?: string;
   isCurrent: () => boolean;
@@ -75,7 +75,7 @@ export async function runSessionNavigationAction<TRouteId extends string>(
           }),
         );
       if (!handled) {
-        showToast({ message: t("sessionsView.splitUnavailable") });
+        showToast({ severity: "error", message: t("sessionsView.splitUnavailable") });
       }
       return;
     }
@@ -98,20 +98,24 @@ export async function runSessionNavigationAction<TRouteId extends string>(
       } else {
         copied = await copyToClipboard(params.session.sessionId ?? "");
       }
-      showToast({ message: t(copied ? "common.copied" : "common.copyFailed") });
+      showToast({
+        severity: copied ? "success" : "error",
+        message: t(copied ? "common.copied" : "common.copyFailed"),
+      });
       return;
     }
-    const face = resolveSessionPreferredFaceForKey(
-      params.context,
-      params.session.key,
-      params.agentId,
-    );
+    const face =
+      params.session.boardFace ??
+      resolveSessionPreferredFaceForKey(params.context, params.session.key, params.agentId);
     const gateway = params.context.gateway;
     const copyLink = kind === "copy-session-link" || kind === "copy-session-preview-link";
     // Shared links belong to the Gateway; the UI document may be a local SSH
     // tunnel or a dev server with a different mount path. New windows stay local.
+    // A direct link from a claw member stays on the claw's address; preview links are for
+    // anonymous readers and keep the public one.
     const linkBase = copyLink
-      ? (gateway.snapshot.hello?.controlUiUrl ??
+      ? ((kind === "copy-session-link" ? gateway.snapshot.hello?.controlUiClawUrl : undefined) ??
+        gateway.snapshot.hello?.controlUiUrl ??
         gateway.snapshot.client?.gatewayUrl ??
         gateway.connection.gatewayUrl)
       : undefined;
@@ -130,7 +134,10 @@ export async function runSessionNavigationAction<TRouteId extends string>(
     const href = new URL(navigation.href, url.origin).href;
     if (copyLink) {
       const copied = await copyToClipboard(href);
-      showToast({ message: t(copied ? "common.copied" : "common.copyFailed") });
+      showToast({
+        severity: copied ? "success" : "error",
+        message: t(copied ? "common.copied" : "common.copyFailed"),
+      });
       return;
     }
     // Reserve an inert page so popup blocking remains observable, and detach
@@ -141,9 +148,9 @@ export async function runSessionNavigationAction<TRouteId extends string>(
     if (opened) {
       opened.location.replace(href);
     } else {
-      showToast({ message: t("sessionsView.openWindowBlocked") });
+      showToast({ severity: "error", message: t("sessionsView.openWindowBlocked") });
     }
   } catch (error) {
-    showToast({ message: formatUiError(error) });
+    showToast({ severity: "error", message: formatUiError(error) });
   }
 }

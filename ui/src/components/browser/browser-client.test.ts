@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { i18n } from "../../i18n/index.ts";
 import {
   scrollBrowserBy,
@@ -194,7 +195,7 @@ describe("downloadBrowserDocument", () => {
           "https://assets.example.test/report",
           new AbortController().signal,
         ),
-      ).rejects.toThrow("No file returned.");
+      ).rejects.toThrow("Couldn’t download this file. No file was returned. Try again.");
     },
   );
 });
@@ -217,7 +218,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
         authToken: null,
         path: "/tmp/missing.png",
       }),
-    ).rejects.toThrow("Screenshot fetch failed (404).");
+    ).rejects.toThrow("Couldn’t load the screenshot (404). Try again.");
     expect(cancel).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -263,7 +264,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
 
   it("aborts a stalled screenshot body after the request deadline", async () => {
     vi.useFakeTimers();
-    let bodyReadStarted = false;
+    const bodyReadStarted = createDeferred();
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
       const signal = init?.signal;
       if (!signal) {
@@ -272,7 +273,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
       return {
         ok: true,
         blob: async () => {
-          bodyReadStarted = true;
+          bodyReadStarted.resolve();
           return await new Promise<Blob>((_resolve, reject) => {
             const rejectWithAbortReason = () => reject(signal.reason as Error);
             if (signal.aborted) {
@@ -292,9 +293,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
       path: "/tmp/browser shot.png",
     });
     const [, init] = fetchMock.mock.calls[0] ?? [];
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(bodyReadStarted).toBe(true);
+    await bodyReadStarted.promise;
     expect(init?.signal?.aborted).toBe(false);
 
     const outcome = expect(request).rejects.toMatchObject({ name: "TimeoutError" });

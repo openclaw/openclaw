@@ -643,9 +643,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         record.name !== sessionKey ||
         record.acpSessionId !== (persistedHandle?.backendSessionId ?? decoded?.backendSessionId) ||
         (!record.agentCapabilities?.loadSession &&
-          !record.agentCapabilities?.sessionCapabilities?.resume) ||
-        record.lastPromptAt !== undefined ||
-        record.messages.some((message) => typeof message !== "string" && "User" in message))
+          !record.agentCapabilities?.sessionCapabilities?.resume))
     ) {
       return undefined;
     }
@@ -1142,7 +1140,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   }
 
   async setConfigOption(
-    input: Parameters<NonNullable<AcpRuntime["setConfigOption"]>>[0],
+    input: Parameters<CompleteAcpRuntime["setConfigOption"]>[0],
   ): ReturnType<NonNullable<AcpRuntime["setConfigOption"]>> {
     return await this.runWithOperationSnapshot(input.handle, (snapshot) =>
       this.setConfigOptionUnlocked(input, snapshot),
@@ -1150,7 +1148,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   }
 
   private async setConfigOptionUnlocked(
-    logicalInput: Parameters<NonNullable<AcpRuntime["setConfigOption"]>>[0],
+    logicalInput: Parameters<CompleteAcpRuntime["setConfigOption"]>[0],
     snapshot: AcpxHandleOperationSnapshot,
   ): ReturnType<NonNullable<AcpRuntime["setConfigOption"]>> {
     const { command } = snapshot;
@@ -1303,5 +1301,3 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     });
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

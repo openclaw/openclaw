@@ -9,6 +9,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import type { ControlUiSessionPullRequests as Snapshot } from "./control-ui-contract.js";
+import type { ControlUiSessionPrTarget } from "./control-ui-session-pr-read.js";
 import { parseControlUiSessionPullRequestsSubscribeParams as parse } from "./control-ui-session-pr-subscriptions.js";
 import {
   createTestControlUiSessionPrSubscriptions,
@@ -73,11 +74,50 @@ function expectSessions(keys: string[], refresh?: true, agentId = "main") {
 }
 
 describe("control UI session PR subscriptions", () => {
+  it("reacquires changed watcher targets and withdraws retired access", async () => {
+    const readSource = createTestSessionPrReadSource();
+    let revision = 0;
+    let visible = true;
+    const readCurrent = vi.fn(async (): Promise<ControlUiSessionPrTarget | undefined> => {
+      if (!visible) {
+        return undefined;
+      }
+      const captured = revision;
+      return {
+        params: { sessionKey: "session", agentId: "main" },
+        identity: `session-${captured}`,
+        readSource,
+        source: null,
+        taskReceipts: { sessions: [] },
+        assertCurrent: () => {
+          if (!visible || captured !== revision) {
+            throw new Error("Watcher grant changed");
+          }
+        },
+      };
+    });
+    const active = start({ prepareRead: async () => readCurrent });
+    await active.replace("reader", ["session"]);
+    broadcastToConnIds.mockClear();
+    revision++;
+    await active.pollNow();
+    expectPublication("reader");
+
+    visible = false;
+    readCurrent.mockClear();
+    broadcastToConnIds.mockClear();
+    await active.pollNow();
+    expect(readCurrent).toHaveBeenCalledOnce();
+    expect(broadcastToConnIds).not.toHaveBeenCalled();
+    readCurrent.mockClear();
+    await active.pollNow();
+    expect(readCurrent).not.toHaveBeenCalled();
+  });
+
   it.each([
     { facts: "category", invalidated: undefined, refresh: false },
     { facts: undefined, invalidated: "category", refresh: false },
-    { facts: "category", invalidated: true, refresh: true },
-    { facts: "unchanged", invalidated: true, refresh: true },
+    { facts: "participants", invalidated: true, refresh: true },
   ] as const)(
     "refreshes=$refresh for facts=$facts, invalidated=$invalidated",
     async ({ facts, invalidated, refresh }) => {
@@ -505,10 +545,8 @@ describe("control UI session PR subscriptions", () => {
   it("rejects replace-sets from inactive connections before loading", async () => {
     const active = start({ isConnectionActive: () => false });
 
-    const onAdmitted = vi.fn();
-    await active.replace("conn-closed", ["orphan"], undefined, onAdmitted);
+    await active.replace("conn-closed", ["orphan"]);
 
-    expect(onAdmitted).toHaveBeenCalledTimes(1);
     expect(load).not.toHaveBeenCalled();
     expect(broadcastToConnIds).not.toHaveBeenCalled();
   });

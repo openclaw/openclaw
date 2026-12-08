@@ -24,6 +24,7 @@ const project = (id: string, displayName = id, repoRoot = `/${id}`) => ({
   id,
   displayName,
   repoRoot,
+  source: "registered",
 });
 const nextTask = () =>
   new Promise<void>((resolve) => {
@@ -83,8 +84,6 @@ function createBrowser(
       data,
       isConnected: true,
       isAdmin: false,
-      canStartAsDraft: false,
-      visibility: "normal",
       cloudProfileId: "",
       pendingPlacement: { sessionKey: "", gatewayUrl: "", recoveryScope: "" },
       agentsHydrated: false,
@@ -95,7 +94,6 @@ function createBrowser(
       changed: vi.fn(),
       updateComplete: () => Promise.resolve(),
       onInvalidate,
-      onVisibilityRetired: vi.fn(),
       onCloudProfileCleared: vi.fn(),
       onCloudState: vi.fn(),
       onPendingPlacementReset: vi.fn(),
@@ -140,6 +138,48 @@ function createBrowser(
 }
 
 describe("DraftPlaceBrowser", () => {
+  it("deduplicates Gateway locations, caps newest-first, and ignores historical node folders", () => {
+    const { browser } = createBrowser(async () => ({ projects: [] }));
+    expect(
+      browser.resolveProjectRecents({
+        sessions: [
+          { execCwd: "/workspace" },
+          { execCwd: "/node/repo", execNode: "macbook" },
+          { spawnedCwd: "/device/alpha", deviceFolder: { deviceId: "d", path: "/device/alpha" } },
+          { spawnedCwd: "/gateway/repo" },
+          { execCwd: "/preferred/selected", worktree: { repoRoot: "/ignored/worktree" } },
+          { worktree: { repoRoot: "/worktree/one" } },
+          { execCwd: "  /cwd/two  " },
+          { worktree: { repoRoot: "/capped/out" } },
+        ],
+        workspace: "/workspace",
+        workspaceRoots: [],
+        isAdmin: true,
+      }),
+    ).toEqual([
+      { kind: "folder", folder: "/gateway/repo", displayName: "repo" },
+      { kind: "folder", folder: "/preferred/selected", displayName: "selected" },
+      { kind: "folder", folder: "/worktree/one", displayName: "one" },
+      { kind: "folder", folder: "/cwd/two", displayName: "two" },
+    ]);
+  });
+
+  it("filters Gateway recents through the viewer's folder boundary", () => {
+    const { browser } = createBrowser(async () => ({ projects: [] }));
+    expect(
+      browser.resolveProjectRecents({
+        sessions: [
+          { spawnedCwd: "/workspace/packages/app" },
+          { execCwd: "/workspace-other/private" },
+          { execCwd: "/node/repo", execNode: "macbook" },
+        ],
+        workspace: "/workspace",
+        workspaceRoots: ["/workspace"],
+        isAdmin: false,
+      }),
+    ).toEqual([{ kind: "folder", folder: "/workspace/packages/app", displayName: "app" }]);
+  });
+
   it.each(["current", "closed", "disconnected", "focus moved", "returned"] as const)(
     "focuses only the current project view after rendering (%s)",
     async (change) => {
@@ -400,7 +440,7 @@ describe("DraftPlaceBrowser", () => {
       const request = vi.fn(async () => ({ projects: [selected] }));
       const fixture = createBrowser(request);
       await fixture.browser.refreshProjects();
-      fixture.browser.selectProject({ kind: "local", id: selected.id });
+      fixture.browser.selectProject({ kind: "local", project: selected });
 
       if (unavailable === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -419,29 +459,6 @@ describe("DraftPlaceBrowser", () => {
       expect(fixture.onProjectMissing).toHaveBeenCalled();
     },
   );
-
-  it.each([
-    ["the Gateway omits recents", async () => ({ projects: [] })],
-    [
-      "projects.list fails",
-      async () => {
-        throw new Error("projects unavailable");
-      },
-    ],
-  ])("keeps roster recents when %s", async (_label, request) => {
-    const { browser } = createBrowser(request);
-
-    await browser.refreshProjects();
-
-    expect(
-      browser.resolveProjectRecents({
-        sessions: [{ execCwd: "/workspace/recent" }],
-        workspace: "/workspace",
-        workspaceRoots: ["/workspace"],
-        isAdmin: false,
-      }),
-    ).toEqual([{ kind: "folder", folder: "/workspace/recent", displayName: "recent" }]);
-  });
 });
 
 describe("DraftGatewayState", () => {
@@ -449,7 +466,11 @@ describe("DraftGatewayState", () => {
     const request = vi.fn(async () => ({ status: "ok", entries: {} }));
     const fixture = createBrowser(request);
     fixture.context.gateway.snapshot.selfUser = { id: "profile-one" };
-    fixture.hello.features.methods.push("users.prefs.get", "users.prefs.set");
+    fixture.hello.features.methods = [
+      ...fixture.hello.features.methods,
+      "users.prefs.get",
+      "users.prefs.set",
+    ];
     fixture.gateway.synchronize(fixture.context.gateway);
     expect(fixture.gateway.preferenceLoading).toBe(true);
     fixture.gateway.disconnect();
@@ -469,7 +490,7 @@ describe("DraftGatewayState", () => {
       const fixture = createBrowser(request);
       fixture.hello.auth.scopes.push("operator.write");
       fixture.update();
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
 
       if (change === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -505,7 +526,7 @@ describe("DraftGatewayState", () => {
       () => ({ environments: [], profiles: [] }),
     );
     const fixture = createBrowser(request, undefined, false);
-    fixture.hello.features.methods.push("system.info");
+    fixture.hello.features.methods = [...fixture.hello.features.methods, "system.info"];
     fixture.hello.auth.scopes.push("operator.write");
     fixture.browser.browser.setDraft("/draft-folder");
     fixture.update();
@@ -515,7 +536,7 @@ describe("DraftGatewayState", () => {
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
     await waitForFast(() => expect(fixture.browser.projects).toHaveLength(1));
     await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
-    fixture.browser.selectProject({ kind: "local", id: "project" });
+    fixture.browser.selectProject({ kind: "local", project: fixture.browser.projects[0]! });
 
     fixture.client.recoveryScope = "principal-a";
     fixture.client.recoveryScopeReady = true;
@@ -527,7 +548,7 @@ describe("DraftGatewayState", () => {
       projectId: "project",
     });
     expect(calls(request, "projects.list")).toBe(1);
-    expect(calls(request, "environments.list")).toBe(1);
+    expect(calls(request, "environments.list")).toBe(2);
 
     fixture.context.gateway.snapshot.phase = "reconnecting";
     fixture.client.recoveryScopeReady = false;
@@ -538,7 +559,7 @@ describe("DraftGatewayState", () => {
     fixture.client.recoveryScopeReady = true;
     fixture.update();
     expect(fixture.browser.projectId).toBe("project");
-    await waitForFast(() => expect(calls(request, "environments.list")).toBe(2));
+    await waitForFast(() => expect(calls(request, "environments.list")).toBe(4));
 
     fixture.hello.auth.recoveryScope = "principal-b";
     fixture.update();
@@ -552,7 +573,7 @@ describe("DraftGatewayState", () => {
     const fixture = createBrowser((method) =>
       method === "projects.list" ? Promise.resolve({ projects: [] }) : oldName.promise,
     );
-    fixture.hello.features.methods.push("system.info");
+    fixture.hello.features.methods = [...fixture.hello.features.methods, "system.info"];
     fixture.update();
     fixture.context.gateway.snapshot.client = createTestGatewayClient((method) =>
       method === "projects.list" ? Promise.resolve({ projects: [] }) : newName.promise,
@@ -591,7 +612,7 @@ describe("DraftGatewayState", () => {
         return result;
       });
       const fixture = createBrowser(request);
-      fixture.hello.features.methods.push("system.info");
+      fixture.hello.features.methods = [...fixture.hello.features.methods, "system.info"];
       await readSystemInfo(fixture.context.gateway);
       fixture.update();
       await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Current Gateway"));

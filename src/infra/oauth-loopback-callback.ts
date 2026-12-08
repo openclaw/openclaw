@@ -1,15 +1,18 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { oauthErrorHtml, renderOAuthPage } from "../shared/oauth-page.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { closeHttpServers } from "./http-server-lifecycle.js";
 import { OAUTH_PAGE_CSP } from "./oauth-page-csp.js";
 
-type OAuthLoopbackCallbackResult =
+export type OAuthLoopbackCallbackResult =
   | { type: "authorization_code"; code: string; state: string; parameters: URLSearchParams }
   | { type: "oauth_error"; error: string; errorDescription?: string };
 
 export type OAuthLoopbackCallbackServer = {
+  /** Bound redirect; differs from the requested one only when it asked for port 0. */
+  redirectUrl: string;
   waitForCallback: () => Promise<OAuthLoopbackCallbackResult>;
   complete: (response: RenderedResponse & { status: number }) => Promise<void>;
   close: () => Promise<void>;
@@ -76,14 +79,6 @@ function resolveBindAddresses(
   ]);
 }
 
-function resolveOAuthLoopbackPort(redirectUrl: URL): number {
-  const port = redirectUrl.port ? Number(redirectUrl.port) : 80;
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
-    throw new Error("OAuth callback redirect must use a valid TCP port");
-  }
-  return port;
-}
-
 function prepareResponse(
   request: IncomingMessage,
   response: ServerResponse,
@@ -126,6 +121,11 @@ export async function startOAuthLoopbackCallbackServer(params: {
   resolveCorsOrigin?: CorsOriginResolver;
   renderSuccess?: () => RenderedResponse;
   renderError?: (message: string) => RenderedResponse;
+  /**
+   * When set, a provider refusal (`error=`) keeps the listener open so the user can go back
+   * and allow access; the refusal is reported here instead of settling the wait.
+   */
+  onRefusal?: (error: string) => void;
 }): Promise<OAuthLoopbackCallbackServer> {
   const redirectUrl = new URL(params.redirectUrl);
   const redirectHostname = unbracket(redirectUrl.hostname);
@@ -161,7 +161,8 @@ export async function startOAuthLoopbackCallbackServer(params: {
         params.signal,
         () => new Error("OAuth callback cancelled"),
       );
-  const port = resolveOAuthLoopbackPort(redirectUrl);
+  // URL parsing bounds the port; 0 asks the first bind for a free one.
+  let port = redirectUrl.port ? Number(redirectUrl.port) : 80;
   const callbackPath = redirectUrl.pathname || "/";
   const { createServer } = await import("node:http");
   const servers: Server[] = [];
@@ -223,7 +224,7 @@ export async function startOAuthLoopbackCallbackServer(params: {
       body: renderOAuthPage({
         title: "Authorization received",
         heading: "Authorization received",
-        message: "Return to the terminal while OpenClaw finishes.",
+        message: "Return to OpenClaw while it finishes signing in.",
       }),
       contentType: "text/html; charset=utf-8",
     }));
@@ -283,6 +284,13 @@ export async function startOAuthLoopbackCallbackServer(params: {
           url.searchParams.get("state") !== params.expectedState
         ) {
           respond(response, 400, renderError("Invalid OAuth state."));
+        } else if (url.searchParams.has("error") && params.onRefusal) {
+          respond(
+            response,
+            400,
+            renderError("Sign-in was not allowed. Go back to the sign-in page and allow access."),
+          );
+          params.onRefusal(url.searchParams.get("error")!);
         } else if (url.searchParams.has("error")) {
           const error = url.searchParams.get("error")!;
           const errorDescription = url.searchParams.get("error_description") ?? undefined;
@@ -335,6 +343,15 @@ export async function startOAuthLoopbackCallbackServer(params: {
         server.once("error", reject);
         server.listen(port, address, resolve);
       });
+      if (port === 0) {
+        const bound = server.address();
+        if (!bound || typeof bound === "string") {
+          throw new Error("OAuth callback failed to bind a TCP port");
+        }
+        // Later loopback families must serve the same redirect as the first bind.
+        port = bound.port;
+        redirectUrl.port = String(port);
+      }
       server.removeAllListeners("error");
       server.on("error", settleError);
       if (settled) {
@@ -352,6 +369,7 @@ export async function startOAuthLoopbackCallbackServer(params: {
     timeout = setTimeout(() => settleError(new Error("OAuth callback timeout")), params.timeoutMs);
   }
   return {
+    redirectUrl: redirectUrl.toString(),
     waitForCallback: () => callback.promise,
     complete,
     close: async () => {
@@ -361,4 +379,53 @@ export async function startOAuthLoopbackCallbackServer(params: {
       await close();
     },
   };
+}
+
+/**
+ * Waits for the browser to return to the loopback listener and, at the same time, for the
+ * person to paste the address the browser ended on. The first answer wins and the paste is
+ * cancelled. Without a listener (busy port) only the paste answers; a failed listener leaves
+ * the paste open. A failed paste (the person cancelled) ends the wait. `paste` resolves only
+ * with input that answers this sign-in; the pasted address's parameters reach the caller.
+ */
+export async function waitForOAuthRedirect(params: {
+  server: Pick<OAuthLoopbackCallbackServer, "waitForCallback"> | undefined;
+  paste: ((signal: AbortSignal) => Promise<string>) | undefined;
+  expectedState: string;
+  signInUrl?: string;
+  signal?: AbortSignal;
+}): Promise<OAuthLoopbackCallbackResult> {
+  params.signal?.throwIfAborted();
+  const pasteAbort = new AbortController();
+  const pasteSignal = params.signal
+    ? AbortSignal.any([params.signal, pasteAbort.signal])
+    : pasteAbort.signal;
+  const pasted = params.paste?.(pasteSignal).then((input): OAuthLoopbackCallbackResult => {
+    const { code } = parseOAuthAuthorizationInput(input, {
+      state: params.expectedState,
+      ...(params.signInUrl ? { signInUrl: params.signInUrl } : {}),
+    });
+    const value = input
+      .trim()
+      .replace(/^(["'`“‘])([\s\S]*)["'`”’]$/u, "$2")
+      .trim();
+    const parameters = URL.parse(value)?.searchParams ?? new URLSearchParams(value.split("#")[0]);
+    return { type: "authorization_code", code, state: params.expectedState, parameters };
+  });
+  const listened = params.server?.waitForCallback();
+  // The losing wait settles after the winner; its rejection is expected.
+  void pasted?.catch(() => undefined);
+  void listened?.catch(() => undefined);
+  const answers = [
+    ...(pasted ? [pasted] : []),
+    ...(listened ? [pasted ? listened.catch(() => new Promise<never>(() => {})) : listened] : []),
+  ];
+  if (answers.length === 0) {
+    throw new Error("Sign-in needs a loopback listener or a paste prompt");
+  }
+  try {
+    return await racePromiseWithAbortSignal(Promise.race(answers), params.signal);
+  } finally {
+    pasteAbort.abort();
+  }
 }

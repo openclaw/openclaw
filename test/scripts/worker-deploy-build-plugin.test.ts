@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { encodePngRgba } from "rastermill";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { build } from "tsdown";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -60,6 +60,15 @@ describe("worker deploy build plugin", () => {
       expect.arrayContaining([
         fs.realpathSync(path.resolve("node_modules/@openclaw/fs-safe/package.json")),
         path.resolve("pnpm-lock.yaml"),
+        path.resolve("extensions/code-mode-quickjs/openclaw.plugin.json"),
+        fs.realpathSync(
+          path.resolve("extensions/code-mode-quickjs/node_modules/quickjs-wasi/quickjs.wasm"),
+        ),
+        fs.realpathSync(
+          path.resolve(
+            "extensions/code-mode-quickjs/node_modules/quickjs-wasi/extensions/encoding/encoding.so",
+          ),
+        ),
       ]),
     );
   });
@@ -71,7 +80,7 @@ describe("worker deploy build plugin", () => {
         path.resolve("node_modules/@openclaw/fs-safe/dist/native.js"),
       );
       expect(() =>
-        createWorkerDeployBuildPlugin().transform.call({ error: fail }, code, nativePath),
+        createWorkerDeployBuildPlugin().transform.handler.call({ error: fail }, code, nativePath),
       ).toThrow("fs-safe native manifest lookup changed");
     },
   );
@@ -155,7 +164,24 @@ describe("worker deploy build plugin", () => {
         outDir: path.join(root, "dist"),
         clean: false,
         dts: false,
-        logLevel: "silent",
+        logLevel: "warn",
+        inputOptions: async (...args) => {
+          const options =
+            (typeof config.inputOptions === "function"
+              ? await config.inputOptions(...args)
+              : config.inputOptions) ?? args[0];
+          return {
+            ...options,
+            onLog(level, log, defaultHandler) {
+              expect(log.code).not.toBe("INEFFECTIVE_DYNAMIC_IMPORT");
+              if (options.onLog) {
+                options.onLog(level, log, defaultHandler);
+              } else {
+                defaultHandler(level, log);
+              }
+            },
+          };
+        },
         plugins: [
           config.plugins,
           {
@@ -163,6 +189,9 @@ describe("worker deploy build plugin", () => {
             transform(code, id) {
               if (id === entrySource) {
                 return `${code}
+export { getLogger, setLoggerOverride } from "../logging/logger.js";
+export { fileLogTransport } from "../logging/logger-file-transport.js";
+export { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 export { highlight, supportsLanguage } from "../agents/utils/syntax-highlight.js";
 export { createOwnedStdioProcess, closeOwnedStdioProcess } from "../process/owned-stdio.js";
 export { explainShellCommand } from "../infra/command-explainer/extract.js";
@@ -175,6 +204,7 @@ export { readStableSqliteFileGeneration } from "../infra/sqlite-file-generation.
 export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 export { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
 export { readSecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
+export { createSessionTranscriptHistoryPool } from "../config/sessions/session-transcript-read-pools.js";
 export { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 export { WebSocket } from "../../packages/gateway-client/src/websocket.js";
 export { createComputerTool } from "../agents/tools/computer-tool.js";
@@ -194,7 +224,10 @@ export function readOwnerAndDaclBatch(paths: readonly string[]) {
   return readBatch(paths);
 }
 export { inspectDarwinAcl } from "@openclaw/fs-safe/permissions";
-export { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";`;
+export { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+export { applyCodeModeCatalog, createCodeModeTools } from "../agents/code-mode.js";
+export { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
+export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/tool-search-catalog.js";`;
               }
               if (id === highlightSource) {
                 return `globalThis[Symbol.for("worker-highlight-initializations")] = (globalThis[Symbol.for("worker-highlight-initializations")] ?? 0) + 1;\n${code}`;
@@ -228,12 +261,81 @@ export { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";`;
       }
     });
 
-    it("denies workspace exec without a Gateway transcript worker in the archive", async () => {
+    it("loads the prewarmed turn without thousands of module requests", async () => {
+      const root = tempDirs.make("openclaw-worker-loader-");
+      const result = await runNodeScript(
+        [
+          "--input-type=module",
+          "--eval",
+          `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+let loads = 0;
+const hook = registerHooks({ load(url, context, next) { loads++; return next(url, context); } });
+await import(pathToFileURL(entry).href);
+hook.deregister();
+assert.ok(loads < 1000, "first-turn module load budget: " + loads);
+console.log("first-turn module loads: " + loads);
+`,
+          path.join(preparedDist, "worker/worker.mjs"),
+        ],
+        workerEnv(root),
+        30_000,
+        { cwd: root },
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      console.log(result.stdout.trim());
+    });
+
+    it("persists logs through the file worker in a relocated archive", async () => {
+      const root = tempDirs.make("openclaw-worker-file-log-");
+      const relocated = path.join(root, "bundle");
+      fs.mkdirSync(relocated);
+      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const result = await runNodeScript(
+        [
+          "--input-type=module",
+          "--eval",
+          `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const { getLogger, setLoggerOverride, fileLogTransport, drainGlobalSingletonLifecycleState } = await import(pathToFileURL(entry).href);
+const file = path.join(process.cwd(), "portable.log");
+try {
+  setLoggerOverride({ level: "info", file });
+  getLogger().info("relocated file log persisted");
+  await fileLogTransport.flush();
+  assert.match(fs.readFileSync(file, "utf8"), /relocated file log persisted/);
+} finally {
+  await drainGlobalSingletonLifecycleState();
+}
+console.log("relocated file log persisted");
+`,
+          path.join(relocated, "worker.mjs"),
+        ],
+        workerEnv(root),
+        30_000,
+        { cwd: root },
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("relocated file log persisted");
+    });
+
+    it("denies workspace exec without the Gateway approval transport", async () => {
       const root = tempDirs.make("openclaw-worker-exec-permission-");
       const relocated = path.join(root, "bundle");
       fs.mkdirSync(relocated);
       await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(false);
+      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
           "--input-type=module",
@@ -261,7 +363,7 @@ try {
   // Without the Gateway approval transport, workers fail closed before review or execution.
   assert.match(JSON.stringify(result), /approval_required.*Worker exec approval is unavailable/is);
   assert.equal(result.details?.approvalReviewOutcome, "denied");
-  console.log("relocated worker exec permission denied without Gateway storage");
+  console.log("relocated worker exec permission denied without Gateway approval transport");
 } finally {
   await closeOpenClawStateDatabaseAsync();
 }
@@ -278,7 +380,7 @@ try {
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway storage",
+        "relocated worker exec permission denied without Gateway approval transport",
       );
     });
 
@@ -307,6 +409,7 @@ try {
                 "--eval",
                 `
 import assert from "node:assert/strict";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
@@ -316,6 +419,7 @@ const {
   updateExecApprovals,
   readExecApprovalsSnapshot,
   readSecretStoreExecEnvironment,
+  createSessionTranscriptHistoryPool,
   closeOpenClawStateDatabaseAsync,
   resolveOpenClawStateSqlitePath,
   readStableSqliteFileGeneration,
@@ -330,6 +434,19 @@ try {
   assert.deepEqual(loadOrCreateDeviceIdentity(), identity);
   await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
   assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
+  const transcriptPool = createSessionTranscriptHistoryPool(1);
+  const storePath = path.join(process.env.OPENCLAW_STATE_DIR, "transcript.sqlite");
+  try {
+    const reply = await transcriptPool.run(
+      { kind: "sqlite-target", storePath, env: process.env, registeredDatabases: [] },
+      { timeoutMs: 10_000 },
+      { storePaths: [storePath], admissionPaths: [storePath] },
+    );
+    assert.equal(reply.ok, true);
+    assert.equal(reply.value.target.path, storePath);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
   const assertCurrent = await commitExecAuthorizationLocked({
     agentId: "main", matches: [match], command, resolvedPath: process.execPath,
     authorization: { source: "current-policy", security: "full", ask: "off", allowlistSatisfied: true },
@@ -596,7 +713,7 @@ console.log("relocated worker facade activation follows the shared config snapsh
                 SystemRoot: process.env.SystemRoot,
                 WINDIR: process.env.WINDIR,
               },
-              30_000,
+              undefined, // The test signal bounds the full archive scan.
               { cwd: packageRoot, signal, requireProcessTreeExit: process.platform !== "win32" },
             ),
           );
@@ -885,12 +1002,83 @@ console.log("relocated worker WebSocket and transcription passed");
         });
       }
     });
+    it("executes QuickJS cells and tool calls with plugin policy in a relocated archive", async () => {
+      const root = tempDirs.make("openclaw-worker-quickjs-");
+      const relocated = path.join(root, "bundle");
+      fs.mkdirSync(relocated);
+      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const probe = `
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const { applyCodeModeCatalog, createCodeModeTools, disposeAllCodeModeRuns,
+  clearToolSearchCatalog, createToolSearchCatalogRef,
+  drainGlobalSingletonLifecycleState } = await import(pathToFileURL(entry).href);
+let hostCalls = 0;
+async function exec(executor, plugins, code) {
+  const config = { tools: { codeMode: { enabled: true, executor } }, plugins };
+  const ctx = { config, runtimeConfig: config, catalogRef: createToolSearchCatalogRef(),
+    sessionKey: "agent:main:main", sessionId: "quickjs-session", runId: "quickjs-run" };
+  try {
+    const tools = [...createCodeModeTools(ctx), {
+      name: "echo_host", label: "Echo", description: "Echo a value",
+      parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+      async execute(_id, params) {
+        hostCalls++;
+        return { content: [{ type: "text", text: params.value }], details: { echoed: params.value } };
+      },
+    }];
+    const visible = applyCodeModeCatalog({ ...ctx, tools });
+    const result = await visible.tools.find(tool => tool.name === "exec").execute("cell", { code });
+    return JSON.parse(result.content[0].text);
+  } finally { clearToolSearchCatalog(ctx); }
+}
+try {
+  for (const plugins of [undefined, { enabled: false }, { allow: ["unrelated-plugin"] }]) {
+    const cell = await exec("quickjs", plugins,
+      'return new TextDecoder().decode(new TextEncoder().encode("quickjs-cell-ok"));');
+    assert.equal(cell.status, "completed", JSON.stringify(cell));
+    assert.equal(cell.value, "quickjs-cell-ok");
+  }
+  const tool = await exec("quickjs", undefined, 'return await echo_host({ value: "from-guest" });');
+  assert.equal(tool.status, "completed", JSON.stringify(tool));
+  assert.deepEqual(tool.value, { echoed: "from-guest" });
+  assert.equal(hostCalls, 1);
+  for (const plugins of [{ deny: ["code-mode-quickjs"] },
+    { entries: { "code-mode-quickjs": { enabled: false } } }]) {
+    const refused = await exec("quickjs", plugins, 'return await echo_host({ value: "must-not-run" });');
+    assert.equal(refused.status, "failed");
+    assert.equal(refused.code, "runtime_unavailable");
+    assert.match(refused.error, /Enable its plugin or select another executor/u);
+  }
+  assert.equal(hostCalls, 1);
+  const node = await exec("node", undefined, "return 20 + 22;");
+  assert.equal(node.status, "completed", JSON.stringify(node));
+  assert.equal(node.value, 42);
+  console.log("relocated QuickJS execution passed");
+} finally {
+  await disposeAllCodeModeRuns();
+  await drainGlobalSingletonLifecycleState();
+}
+`;
+      const result = await runNodeScript(
+        ["--input-type=module", "--eval", probe, path.join(relocated, "worker.mjs")],
+        { ...workerEnv(root), NODE_DEBUG: "worker" },
+        30_000,
+        { cwd: relocated },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("relocated QuickJS execution passed");
+      expect(result.stderr).toContain("code-mode-quickjs.worker.mjs");
+      expect(result.stderr).toContain("code-mode-node.worker.mjs");
+    });
   });
 
   it("replaces optional host-native modules with a failing virtual module", () => {
     const plugin = createWorkerDeployBuildPlugin();
 
-    expect(plugin.load(WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID)).toContain(
+    expect(plugin.load.handler(WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID)).toContain(
       "optional host-native dependency unavailable",
     );
   });
@@ -900,7 +1088,7 @@ console.log("relocated worker WebSocket and transcription passed");
     const source = fs.readFileSync(bridgePath, "utf8");
     const plugin = createWorkerDeployBuildPlugin();
 
-    const transformed = plugin.transform.call({ error: fail }, source, bridgePath);
+    const transformed = plugin.transform.handler.call({ error: fail }, source, bridgePath);
     if (transformed === null) {
       throw new Error("Browser runtime source was not transformed");
     }
@@ -951,7 +1139,7 @@ export async function createAttachedBrowserToolRuntime(params) {
 
   it("embeds the Playwright package identity and browser registry", () => {
     const modulePath = path.resolve("node_modules/playwright-core/lib/coreBundle.js");
-    const transformed = createWorkerDeployBuildPlugin().transform.call(
+    const transformed = createWorkerDeployBuildPlugin().transform.handler.call(
       { error: fail },
       fs.readFileSync(modulePath, "utf8"),
       modulePath,
@@ -999,6 +1187,6 @@ export async function createAttachedBrowserToolRuntime(params) {
     const resolvedId = path.resolve(modulePath);
     const source = mutate(fs.readFileSync(resolvedId, "utf8"));
     const plugin = createWorkerDeployBuildPlugin();
-    expect(() => plugin.transform.call({ error: fail }, source, resolvedId)).toThrow(error);
+    expect(() => plugin.transform.handler.call({ error: fail }, source, resolvedId)).toThrow(error);
   });
 });

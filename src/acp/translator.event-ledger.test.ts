@@ -10,11 +10,20 @@ import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness(
   eventLedger: AcpEventLedger,
-  options: { load?: string; rejectSend?: boolean } = {},
+  options: { load?: string; rejectSend?: boolean; key?: string; messages?: unknown[] } = {},
 ) {
   const h = createPromptScenario({
     eventLedger,
     sessions: [],
+    request: (method, params) => {
+      const messages = options.messages ?? [];
+      if (method === "chat.history" && params?.sessionKey === options.key) {
+        return params?.cursor === "earlier"
+          ? { messages: messages.slice(0, 2) }
+          : { messages: messages.slice(2), olderCursor: "earlier" };
+      }
+      return method === "sessions.get" ? { messages: messages.slice(2) } : {};
+    },
     send: () => {
       if (options.rejectSend) {
         throw new Error("send failed before acceptance");
@@ -36,7 +45,6 @@ async function createHarness(
     h.event(name, { sessionKey: ref.sessionKey, ...payload });
   return {
     ref,
-    request: h.request,
     event,
     updates: () => h.sessionUpdate.mock.calls.map(([n]) => n.update),
     start: (text: string) => h.start(sessionId, text),
@@ -51,26 +59,7 @@ async function userPrompts(ledger: AcpEventLedger, ref: { sessionId: string; ses
   );
 }
 
-function expectReplay(harness: Awaited<ReturnType<typeof createHarness>>, runId: string) {
-  expect(harness.request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
-  expect(harness.updates()).toMatchObject([
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "available_commands_update" },
-    {
-      sessionUpdate: "user_message_chunk",
-      messageId: `user:${runId}`,
-      content: { type: "text", text: "Question" },
-    },
-    { sessionUpdate: "tool_call", toolCallId: "tool-1" },
-    { sessionUpdate: "tool_call_update", toolCallId: "tool-1" },
-    { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer" } },
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "session_info_update" },
-    { sessionUpdate: "available_commands_update" },
-  ]);
-}
-
-it("replays complete sessions by ACP ID and Gateway key into one canonical ledger", async () => {
+it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway key", async () => {
   const ledger = createTestAcpEventLedger();
   let recorded = createDeferred();
   const recordPrompt = ledger.recordUserPrompt.bind(ledger);
@@ -79,111 +68,58 @@ it("replays complete sessions by ACP ID and Gateway key into one canonical ledge
     recorded.resolve();
   });
   const first = await createHarness(ledger);
-  const ref = first.ref;
   const { result: prompt, sent } = first.start("Question");
   const runId = await sent;
   await recorded.promise;
-  for (const phase of ["start", "result"]) {
-    await first.event("agent", {
-      runId,
-      stream: "tool",
-      data: {
-        phase,
-        toolCallId: "tool-1",
-        name: "read",
-        args: { path: "src/app.ts" },
-        result: { content: [{ type: "text", text: "FILE:src/app.ts" }] },
-      },
-    });
-  }
-  await first.chat(runId, "delta", "Answer");
   await first.chat(runId, "final", "Answer");
   await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+  // Turns from before the editor attached and after it detached live only in the Gateway.
+  const messages = [
+    { role: "user", content: "Before attach" },
+    { role: "user", content: "Question" },
+    { role: "assistant", content: "Answer" },
+    { role: "user", content: "After detach" },
+  ];
+  const reopen = async (handle: string) => {
+    const loaded = await createHarness(ledger, {
+      load: handle,
+      key: first.ref.sessionKey,
+      messages,
+    });
+    expect(
+      loaded
+        .updates()
+        .flatMap((update) =>
+          (update.sessionUpdate === "user_message_chunk" ||
+            update.sessionUpdate === "agent_message_chunk") &&
+          update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+    ).toEqual(["Before attach", "Question", "Answer", "After detach"]);
+    return loaded;
+  };
+  await reopen(first.ref.sessionId);
+  const listed = await reopen(first.ref.sessionKey);
+  const keyHandle = { sessionId: first.ref.sessionKey };
+  await expect(ledger.readSessionBinding(keyHandle)).resolves.toBeUndefined();
 
-  const second = await createHarness(ledger, { load: ref.sessionId });
-  expectReplay(second, runId);
-  expect(await userPrompts(ledger, ref)).toHaveLength(1);
-
-  const listed = await createHarness(ledger, { load: ref.sessionKey });
-  expectReplay(listed, runId);
   recorded = createDeferred();
-  const { result: followUp, sent: followUpSent } = listed.start("Follow-up");
-  const followUpRun = await followUpSent;
+  const followUp = listed.start("Follow-up");
+  const followUpRun = await followUp.sent;
   await recorded.promise;
   await listed.chat(followUpRun, "final", "Follow-up answer");
-  await expect(followUp).resolves.toEqual({ stopReason: "end_turn" });
-  expect(await userPrompts(ledger, ref)).toHaveLength(2);
-  await expect(ledger.readReplayBySessionId({ sessionId: ref.sessionKey })).resolves.toEqual({
-    complete: false,
-    events: [],
-  });
+  await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
+  const { events } = await ledger.readReplay(first.ref);
+  expect(
+    events.filter((event) => event.runId === followUpRun).map(({ update }) => update),
+  ).toMatchObject([
+    { sessionUpdate: "user_message_chunk", content: { text: "Follow-up" } },
+    { sessionUpdate: "agent_message_chunk", content: { text: "Follow-up answer" } },
+    { sessionUpdate: "session_info_update" },
+  ]);
+  await expect(ledger.readSessionBinding(keyHandle)).resolves.toBeUndefined();
 });
-
-it.each(["recorded", "legacy"] as const)(
-  "replays %s prompt chunks with one identity per prompt",
-  async (kind) => {
-    const ledger = createTestAcpEventLedger();
-    const ref = { sessionId: "repeated-prompts", sessionKey: "agent:main:repeated-prompts" };
-    await ledger.startSession({ ...ref, cwd: "/tmp", complete: true });
-    const prompt = [
-      { type: "text" as const, text: "Try " },
-      { type: "text" as const, text: "again" },
-    ];
-    for (const runId of ["failed-run", "retry-run"]) {
-      if (kind === "recorded") {
-        await ledger.recordUserPrompt({ ...ref, runId, prompt });
-      } else {
-        for (const content of prompt) {
-          await ledger.recordUpdate({
-            ...ref,
-            runId,
-            update: { sessionUpdate: "user_message_chunk", content },
-          });
-        }
-      }
-    }
-    const stored = (await ledger.readReplay(ref)).events;
-    if (kind === "recorded") {
-      expect(
-        stored.map(({ update }) => ("messageId" in update ? update.messageId : undefined)),
-      ).toEqual(["user:failed-run", "user:failed-run", "user:retry-run", "user:retry-run"]);
-    }
-    // An existing explicit identity must survive mixed old/new ledger history.
-    await ledger.recordUpdate({
-      ...ref,
-      runId: "retry-run",
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        messageId: "answer-1",
-        content: { type: "text", text: "Answer" },
-      },
-    });
-    const loaded = await createHarness(ledger, { load: ref.sessionId });
-    const replay = loaded
-      .updates()
-      .filter((update) => update.sessionUpdate === "user_message_chunk");
-    expect(replay).toEqual(
-      ["failed-run", "retry-run"].flatMap((runId) =>
-        prompt.map((content) => ({
-          sessionUpdate: "user_message_chunk",
-          messageId: `user:${runId}`,
-          content,
-        })),
-      ),
-    );
-    expect(loaded.updates()).toContainEqual({
-      sessionUpdate: "agent_message_chunk",
-      messageId: "answer-1",
-      content: { type: "text", text: "Answer" },
-    });
-    const listed = await createHarness(ledger, { load: ref.sessionKey });
-    expect(listed.updates()).toEqual(loaded.updates());
-    expect((await ledger.readReplay(ref)).events).toEqual([
-      ...stored,
-      expect.objectContaining({ update: expect.objectContaining({ messageId: "answer-1" }) }),
-    ]);
-  },
-);
 
 it("does not replay prompts rejected before Gateway acceptance", async () => {
   const ledger = createTestAcpEventLedger();

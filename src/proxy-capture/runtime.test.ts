@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Headers as UndiciHeaders } from "undici";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import type { DebugProxySettings } from "./env.js";
@@ -230,6 +231,76 @@ it("redacts sensitive request and response headers before persistence", async ()
   });
 });
 
+it("masks a short request credential in both bodies and headers only for that exchange", async () => {
+  registerSecretValueForRedaction("mint");
+  const body = JSON.stringify({ error: "model 'local-mint' not found" });
+  for (const [flowId, headers] of [
+    ["credential", { Authorization: "Bearer mint", Accept: "model" }],
+    ["ordinary", { Accept: "mint" }],
+  ] as const) {
+    captureHttp({
+      url: "http://localhost/api/mint?route=mint",
+      meta: { route: "local-mint", attempts: 1 },
+      method: "POST",
+      flowId,
+      requestHeaders: {
+        "X-Trace-Id": "trace mint",
+        "Content-Type": "text/plain; id=mint",
+        ...headers,
+      },
+      requestBody: body,
+      response: new Response(body, {
+        status: 404,
+        headers: { "x-backend-note": "bad key mint", "content-type": "application/json; id=mint" },
+      }),
+    });
+  }
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.kind === "response")).toHaveLength(2),
+  );
+  for (const flowId of ["credential", "ordinary"]) {
+    const captured = events.filter((event) => event.flowId === flowId);
+    const request = captured.find((event) => event.kind === "request");
+    const response = captured.find((event) => event.kind === "response");
+    const value = flowId === "credential" ? "***" : "mint";
+    expect(JSON.parse(String(request?.headersJson))).toMatchObject({
+      "X-Trace-Id": `trace ${value}`,
+      "Content-Type": `text/plain; id=${value}`,
+    });
+    for (const event of captured) {
+      expect(event.path).toBe(`/api/${value}?route=${value}`);
+      expect(JSON.parse(String(event.metaJson))).toMatchObject({
+        route: `local-${value}`,
+        attempts: 1,
+      });
+    }
+    expect(request?.contentType).toBe(`text/plain; id=${value}`);
+    expect(JSON.parse(String(response?.headersJson))).toEqual({
+      "x-backend-note": `bad key ${value}`,
+      "content-type": `application/json; id=${value}`,
+    });
+    expect(response?.contentType).toBe(`application/json; id=${value}`);
+    expect(captured.map((event) => event.dataText)).toEqual(
+      Array(2).fill(body.replace("mint", value)),
+    );
+  }
+});
+
+it("redacts only stored URL fields, including values spanning path segments", async () => {
+  captureHttp({
+    url: "https://api.example/orders/north/west?keep=%2f",
+    method: "GET",
+    requestHeaders: { Cookie: "flag=t; region=north/west" },
+    response: new Response("ok"),
+  });
+  await vi.waitFor(() =>
+    expect(events.map((event) => event.kind)).toEqual(["request", "response"]),
+  );
+  for (const event of events) {
+    expect(event).toMatchObject({ host: "api.example", path: "/orders/***?keep=%2f" });
+  }
+});
+
 it("redacts registered values from every persisted WebSocket field", () => {
   const secret = 'mattermost-"capture\\secret\nline';
   registerSecretValueForRedaction(secret);
@@ -328,14 +399,10 @@ it("gives up on a stalled response body and lets the caller's cancellation settl
   try {
     initializeDebugProxyCapture("test", settings, deps);
     // A stalled tee holds caller cancellation open until capture cancels too.
-    const upstream = new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode("partial"));
-        },
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
+    const upstream = new Response(makeStallingStream([new TextEncoder().encode("partial")]), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
     // Capture must own the only clone; a third unread branch would never cancel.
     captureHttp({ url: "https://api.example.test/stalls", method: "GET", response: upstream });
 

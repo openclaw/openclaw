@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { formatCliCommand } from "../cli/command-format.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -8,6 +9,7 @@ import { captureGatewayServiceDefinitionBackup } from "./service-definition-back
 import {
   gatewayServiceCommandMatchesRoot,
   resolveGatewayServiceInstallationRefreshRoot,
+  resolveServiceEntrypoint,
 } from "./service-layout.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import { settleGatewayServiceRebind } from "./service-rebind.js";
@@ -83,7 +85,19 @@ export async function reconcileGatewayServiceDefinition(params: {
           roots.map((root) => gatewayServiceCommandMatchesRoot(root, command)),
         );
         assertCurrent();
-        if (!ownership.includes(true)) {
+        let matchesInstallation = ownership.includes(true);
+        const entrypoint = resolveServiceEntrypoint(command);
+        if (!matchesInstallation && params.root && entrypoint) {
+          // pnpm can delete the generation named by an older service definition.
+          const { isRetiredPnpmGenerationOfInstall } =
+            await import("../infra/update-global-pnpm-retired.js");
+          matchesInstallation = await isRetiredPnpmGenerationOfInstall({
+            entrypoint,
+            activeRoot: params.root,
+          });
+          assertCurrent();
+        }
+        if (!matchesInstallation) {
           const state = await readGatewayServiceState(resolveGatewayService(), {
             env: params.env,
             requireEffective: true,
@@ -137,9 +151,16 @@ export async function reconcileGatewayServiceDefinition(params: {
               .join(" "),
           );
         }
+        const preserveExecDelegation =
+          isUpdateOwnedGatewayServiceCommand() ||
+          isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
         keys =
           audit.definitionDrift
-            ?.filter((fact) => fact.kind === "outdated")
+            ?.filter(
+              (fact) =>
+                fact.kind === "outdated" &&
+                !(preserveExecDelegation && fact.key.startsWith("Service.Delegate")),
+            )
             .map((fact) => fact.key) ?? [];
       },
     }).catch((error: unknown) => {
@@ -162,12 +183,20 @@ export async function reconcileGatewayServiceDefinition(params: {
       try {
         return await withGatewayServiceInstallationRecovery(
           async () => {
+            const taskPolicy = transaction.receipt.task?.afterPolicySha256;
             await params.install({ ...transaction.hooks, preservePolicy });
             assertCurrent();
             const receipt = await transaction.finish();
-            warn(
-              `${keys.length ? `Reconciled Gateway service definition: ${keys.join(", ")}.` : "Refreshed Gateway service definition."} Backup: ${transaction.backupPaths.join(", ")}`,
-            );
+            // Staging a Scheduled Task rewrites only its scripts; the task's own settings stay.
+            const kept =
+              taskPolicy !== undefined && receipt.task?.afterPolicySha256 === taskPolicy
+                ? keys.filter((key) =>
+                    /^(?:RegistrationInfo|Triggers|Principals|Settings|Actions)\./u.test(key),
+                  )
+                : [];
+            const applied = keys.filter((key) => !kept.includes(key));
+            const outcome = `${applied.length ? `Reconciled Gateway service definition: ${applied.join(", ")}.` : "Refreshed Gateway service definition."}${kept.length ? ` Scheduled Task settings were left unchanged: ${kept.join(", ")}. Run ${formatCliCommand("openclaw doctor --fix", params.env)} from a terminal opened with Run as administrator to apply them.` : ""}`;
+            warn(`${outcome} Backup: ${transaction.backupPaths.join(", ")}`);
             return receipt;
           },
           async () => {

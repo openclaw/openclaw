@@ -16,7 +16,7 @@ import {
 } from "../config-revision.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
-import { removeStaleCronJobFamilyRows } from "../store.js";
+import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
@@ -47,7 +47,7 @@ import type {
   CronUpdateOptions,
   CronUpdatePrecondition,
 } from "./state.js";
-import { emit } from "./state.js";
+import { emit, prepareCronServiceStore } from "./state.js";
 import {
   captureCronJobMutationSource,
   captureCronServiceMutationSource,
@@ -81,7 +81,7 @@ export async function quiesceJobs(
       }
       cancelled = true;
       for (const job of jobs) {
-        requestActiveCronJobCancellation(job.id, "Claw agent removal.");
+        requestActiveCronJobCancellation(job.id, "Template agent removal.");
       }
     };
     await commitGuard(cancel);
@@ -95,6 +95,10 @@ export async function add(
   input: CronJobCreate,
   opts?: CronAddOptions,
 ): Promise<CronAddResult> {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   let pendingSessionCleanup: Promise<void> | undefined;
   return await locked(state, async () => {
@@ -134,10 +138,11 @@ export async function add(
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
         streamSandbox: opts?.streamSandbox,
+        streamOperatorSource: opts?.streamOperatorSource,
         enabledExplicit: opts?.enabledExplicit,
+        keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
-        inferenceBinding: opts?.inferenceBinding,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
         skillLibrarySelections: opts?.skillLibrarySelections,
@@ -151,12 +156,23 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
+      (error: unknown) => {
+        opts?.onPlanRejected?.();
+        throw error;
+      },
+    );
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
     const job = plan.job;
     const existing = plan.previous.jobs.find((entry) => entry.id === job.id);
+    if (existing && opts?.keepDeclarationFor) {
+      // No mutation: do not capture new runtime authority or republish the operator's job.
+      source.assertCurrent();
+      opts.commitGuard?.();
+      return { ...existing, created: false, updated: false, job: existing };
+    }
     const captured = consumeRuntimeAuthorityMutationOptions(opts);
     Object.assign(mutation.options, captured);
     if (!existing?.pluginCommand) {
@@ -249,7 +265,7 @@ export async function removeStaleJobFamily(
 ): Promise<number> {
   return await locked(state, async () => {
     await ensureLoadedForOperation(state);
-    return await removeStaleCronJobFamilyRows(state.deps.storePath, family, opts);
+    return await removeStaleCronJobFamilyRowsByKey(state.deps.storeKey, family, opts);
   });
 }
 
@@ -278,6 +294,7 @@ async function updateLoadedJob(params: {
     patch,
     options: {
       streamSandbox: opts?.streamSandbox,
+      streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
       inferenceBinding: opts?.inferenceBinding,
@@ -285,6 +302,12 @@ async function updateLoadedJob(params: {
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
+      watchedCommandExited: opts?.watchedCommandExited,
+      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      expectedOfferedOwner: opts?.expectedOfferedOwner,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      operatorSourceCaptured: opts?.operatorSourceCaptured,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };
@@ -334,6 +357,10 @@ export async function update(
   patch: CronJobPatch,
   opts?: CronUpdateOptions,
 ) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   return await locked(state, async () => await updateLoadedJob({ state, source, id, patch, opts }));
 }
@@ -346,6 +373,10 @@ export async function updateWithPrecondition(
   precondition: CronUpdatePrecondition,
   opts?: CronUpdateOptions,
 ) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   return await locked(
     state,
@@ -355,6 +386,10 @@ export async function updateWithPrecondition(
 
 /** Removes a cron job through its worker owner before canceling and cleaning up host work. */
 export async function remove(state: CronServiceState, id: string, opts?: CronRemoveOptions) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   let sessionCleanup:
     | {
@@ -494,6 +529,10 @@ export async function removeAgentJobsTransactional<T>(
   agentId: string,
   commit: () => Promise<T>,
 ): Promise<T> {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronServiceMutationSource(state);
   return await locked(state, async () => {
     source.assertCurrent();

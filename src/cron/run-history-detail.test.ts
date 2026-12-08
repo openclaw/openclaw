@@ -20,6 +20,7 @@ it.each([
   const entry = cronRunLogEntryFromEvent(
     { jobId: BASE.jobId, action: "finished", status: "ok", result },
     100,
+    undefined,
   );
   expect(entry.result).toEqual(result);
   expect(cronRunRecordToRunLogEntry(recordFromEntry(entry))?.result).toEqual(result);
@@ -91,6 +92,15 @@ it.each([
   );
 });
 
+it("keeps a failed condition check's unfired trigger through persisted history", () => {
+  const entry = cronRunLogEntryFromEvent(
+    { jobId: BASE.jobId, action: "finished", status: "error", error: "boom", triggerFired: false },
+    100,
+    undefined,
+  );
+  expect(cronRunRecordToRunLogEntry(recordFromEntry(entry))?.triggerFired).toBe(false);
+});
+
 it("keeps quiet-trigger recovery detail out of run history", () => {
   const record = recordFromEntry({ ...BASE, status: "ok" });
   const evaluation = { fired: false, stateChanged: true, state: { ready: false } } as const;
@@ -133,7 +143,7 @@ it.each([
   },
 );
 
-it("authors failure reasons on write and trusts stored values on read", () => {
+it("preserves prepared failure reasons through history storage", () => {
   const entry = cronRunLogEntryFromEvent(
     {
       jobId: BASE.jobId,
@@ -143,6 +153,7 @@ it("authors failure reasons on write and trusts stored values on read", () => {
       provider: "anthropic",
     },
     1,
+    "overloaded",
   );
   expect(entry.errorReason).toBe("overloaded");
   expect(parseCronRunLogEntryObject(entry)?.errorReason).toBe("overloaded");

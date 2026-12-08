@@ -5,7 +5,7 @@ import {
   clearEmbeddingProviders,
   registerEmbeddingProvider,
 } from "../plugins/embedding-providers.js";
-import type { MemoryEmbeddingProviderAdapter } from "../plugins/memory-embedding-providers.js";
+import type { MemoryEmbeddingProviderAdapter } from "../plugins/registry-contribution-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -52,11 +52,13 @@ function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolea
       id: "gemini",
       defaultModel: "gemini-embedding-001",
       transport: "remote",
-      supportsMultimodalEmbeddings: ({ model }) =>
+      mediaModalities: ({ model }) =>
         model
           .trim()
           .replace(/^models\//, "")
-          .replace(/^(gemini|google)\//, "") === "gemini-embedding-2-preview",
+          .replace(/^(gemini|google)\//, "") === "gemini-embedding-2-preview"
+          ? ["image", "audio"]
+          : [],
       create: async () => ({ provider: null }),
     };
     registerEmbeddingProvider(adapter);
@@ -166,10 +168,22 @@ describe("memory search config", () => {
       { sources: ["sessions"], searchSources: ["sessions"] },
     ],
     [
-      "legacy auto provider",
-      { provider: "auto" },
+      "mixed-case auto provider",
+      { provider: "Auto" },
       undefined,
       { provider: "openai", model: "text-embedding-3-small" },
+    ],
+    [
+      "mixed-case none provider and fallback",
+      { provider: "None", fallback: "NoNe" },
+      undefined,
+      { provider: "none", fallback: "none" },
+    ],
+    [
+      "agent mixed-case none override",
+      { provider: "openai" },
+      { provider: "NoNe" },
+      { provider: "none" },
     ],
     [
       "input type overrides",
@@ -196,6 +210,24 @@ describe("memory search config", () => {
       { queryInstruction: undefined },
     ],
     [
+      "literal input format inheritance",
+      { inputFormat: { query: "query: ", document: "passage: " } },
+      undefined,
+      { inputFormat: { query: "query: ", document: "passage: " } },
+    ],
+    [
+      "complete input format override",
+      { inputFormat: { query: "query: ", document: "passage: " } },
+      { inputFormat: { query: "Instruct: Retrieve notes\nQuery: ", document: "" } },
+      { inputFormat: { query: "Instruct: Retrieve notes\nQuery: ", document: "" } },
+    ],
+    [
+      "empty prefixes override inherited format",
+      { inputFormat: { query: "query: ", document: "passage: " } },
+      { inputFormat: { query: "", document: "" } },
+      { inputFormat: { query: "", document: "" } },
+    ],
+    [
       "session source exclusion",
       { provider: "openai", sources: ["memory", "sessions"] },
       { rememberAcrossConversations: false },
@@ -207,14 +239,15 @@ describe("memory search config", () => {
 
   it("resolves providers from the generic embedding provider registry", () => {
     registerEmbeddingProvider({
-      id: "generic-local",
+      id: "Tenant",
       defaultModel: "local-gguf-default",
       transport: "local",
       create: async () => ({ provider: null }),
     });
 
-    expect(resolve({ provider: "generic-local" })).toMatchObject({
-      provider: "generic-local",
+    expect(resolve({ provider: "Tenant", fallback: "FallbackTenant" })).toMatchObject({
+      provider: "Tenant",
+      fallback: "FallbackTenant",
       model: "local-gguf-default",
       remote: undefined,
     });
@@ -253,6 +286,90 @@ describe("memory search config", () => {
     expect(resolveMemorySearchSyncConfig(cfg, "main")).toStrictEqual(expected.sync);
   });
 
+  it.each<[string, Search, Search, string, number | undefined]>([
+    [
+      "a different provider uses its own model and dimensions",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama" },
+      "nomic-embed-text",
+      undefined,
+    ],
+    [
+      "explicit model and dimensions override a different provider",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama", model: "mxbai-embed-large", outputDimensionality: 512 },
+      "mxbai-embed-large",
+      512,
+    ],
+    [
+      "an empty override inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      {},
+      "text-embedding-3-large",
+      1024,
+    ],
+    [
+      "the same explicit provider inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      { provider: "openai" },
+      "text-embedding-3-large",
+      1024,
+    ],
+  ])("resolves provider-specific defaults: %s", (_name, defaults, overrides, model, dimensions) => {
+    expect(resolve(defaults, overrides)).toMatchObject({ model, outputDimensionality: dimensions });
+  });
+
+  it("does not inherit another provider's input labels or model prefixes", () => {
+    expect(
+      resolve(
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+        { provider: "ollama" },
+      ),
+    ).toMatchObject({
+      inputType: undefined,
+      queryInputType: undefined,
+      documentInputType: undefined,
+      queryInstruction: undefined,
+      inputFormat: undefined,
+    });
+  });
+
+  it("keeps explicit input labels and model prefixes when switching providers", () => {
+    expect(
+      resolve(
+        {
+          provider: "ollama",
+          inputType: "old-task",
+          queryInputType: "old-query",
+          documentInputType: "old-document",
+          queryInstruction: "old: ",
+          inputFormat: { query: "old: ", document: "old: " },
+        },
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+      ),
+    ).toMatchObject({
+      inputType: "retrieval",
+      queryInputType: "query",
+      documentInputType: "passage",
+      queryInstruction: "search_query: ",
+      inputFormat: { query: "query: ", document: "passage: " },
+    });
+  });
+
   it("merges defaults and overrides", () => {
     const resolved = resolve(
       {
@@ -280,6 +397,7 @@ describe("memory search config", () => {
           " docs ",
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
         ],
+        excludePaths: [" ./memory/dreaming/ ", "  ", "/archive/**"],
       },
       {
         extraPaths: [
@@ -287,6 +405,7 @@ describe("memory search config", () => {
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
           { path: "../team-notes", pattern: "decisions/**/*.md" },
         ],
+        excludePaths: ["memory/dreaming/**", "notes\\old\\"],
       },
     );
     expect(resolved?.extraPaths).toEqual([
@@ -295,6 +414,7 @@ describe("memory search config", () => {
       { path: "../team-notes", pattern: "runbooks/**/*.md" },
       { path: "../team-notes", pattern: "decisions/**/*.md" },
     ]);
+    expect(resolved?.excludePaths).toEqual(["memory/dreaming/**", "archive/**", "notes/old/**"]);
   });
 
   it("normalizes multimodal settings", () => {
@@ -314,19 +434,65 @@ describe("memory search config", () => {
     });
   });
 
-  it.each<[string, Search, RegExp]>([
+  it.each(["gemini-embedding-2-preview", "gemini-embedding-001"])(
+    "rejects a fallback with configured media even if %s skips them",
+    (model) => {
+      expect(() =>
+        resolve(
+          multimodalSearch({
+            model,
+            fallback: "openai",
+            multimodal: { enabled: true, allowPartial: true, modalities: ["image"] },
+          }),
+        ),
+      ).toThrow(/memory\.search\.multimodal does not support memory\.search\.fallback/);
+    },
+  );
+
+  it.each<[string, Search, string[], string[]]>([
     [
-      "unsupported provider",
+      "a text-only model",
       { provider: "openai", model: "text-embedding-3-small" },
-      /memory\.search\.multimodal requires a provider adapter that supports multimodal embeddings/,
+      [],
+      ["image", "audio"],
     ],
+    ["an image-only model", { provider: "vision", model: "vision-embed" }, ["image"], ["audio"]],
     [
-      "fallback",
-      { fallback: "openai" },
-      /memory\.search\.multimodal does not support memory\.search\.fallback/,
+      "a plugin with the deprecated boolean",
+      { provider: "legacy", model: "eg2" },
+      ["image", "audio"],
+      [],
     ],
-  ])("rejects multimodal memory with %s", (_name, overrides, error) => {
-    expect(() => resolve(multimodalSearch(overrides))).toThrow(error);
+  ])("indexes only the media %s embeds", (_name, overrides, modalities, skippedModalities) => {
+    registerEmbeddingProvider({
+      id: "vision",
+      transport: "remote",
+      mediaModalities: () => ["image"],
+      create: async () => ({ provider: null }),
+    });
+    const legacy: MemoryEmbeddingProviderAdapter = {
+      id: "legacy",
+      transport: "remote",
+      supportsMultimodalEmbeddings: () => true,
+      create: async () => ({ provider: null }),
+    };
+    registerEmbeddingProvider(legacy);
+    const resolved = resolve(
+      multimodalSearch({
+        ...overrides,
+        multimodal: {
+          enabled: true,
+          allowPartial: skippedModalities.length > 0,
+          modalities: ["all"],
+        },
+      }),
+    );
+    expect(resolved?.multimodal).toEqual({
+      enabled: true,
+      modalities,
+      maxFileBytes: 10 * 1024 * 1024,
+      ...(skippedModalities.length ? { skippedModalities } : {}),
+    });
   });
 
   it("accepts Gemini multimodal memory even when the runtime registry has not registered Gemini yet", () => {
@@ -365,6 +531,62 @@ describe("memory search config", () => {
         timeoutMinutes: 60,
       },
     });
+  });
+
+  it.each([
+    { sharedProvider: "openai", provider: "gemini", baseUrl: undefined },
+    { sharedProvider: "openai", provider: "gemini", baseUrl: "https://other.example/v1" },
+    { sharedProvider: "tenant-a", provider: "tenant-b", baseUrl: undefined },
+  ])(
+    "does not inherit another destination's credentials: $sharedProvider -> $provider",
+    ({ sharedProvider, provider, baseUrl }) => {
+      const resolved = resolve(
+        {
+          provider: sharedProvider,
+          remote: {
+            apiKey: "shared-owner-key",
+            headers: { Authorization: "Bearer shared-owner" },
+            batch: { enabled: true },
+          },
+        },
+        { provider, remote: { baseUrl } },
+      );
+      expect(resolved?.remote).toMatchObject({ batch: { enabled: true } });
+      expect(resolved?.remote?.apiKey).toBeUndefined();
+      expect(resolved?.remote?.headers).toBeUndefined();
+      expect(resolved?.remote?.baseUrl).toBe(baseUrl);
+    },
+  );
+
+  it.each([
+    { sharedProvider: "gemini", provider: "google" },
+    { sharedProvider: "google", provider: "gemini" },
+    { sharedProvider: "auto", provider: "openai" },
+    { sharedProvider: undefined, provider: "openai" },
+    { sharedProvider: "OpenAI", provider: "openai" },
+  ])(
+    "retains credentials for the same canonical provider: $sharedProvider -> $provider",
+    ({ sharedProvider, provider }) => {
+      expect(
+        resolve({ provider: sharedProvider, remote: { apiKey: "same-owner-key" } }, { provider })
+          ?.remote?.apiKey,
+      ).toBe("same-owner-key");
+    },
+  );
+
+  it("inherits a shared router and its credentials together across adapters", () => {
+    const remote = {
+      baseUrl: "https://router.example/v1",
+      apiKey: "router-owned-key",
+      headers: { "X-Router": "owner" },
+    };
+    expect(resolve({ provider: "openai", remote }, { provider: "gemini" })?.remote).toMatchObject(
+      remote,
+    );
+    expect(
+      resolve({ provider: "openai", remote }, { provider: "gemini", remote: { baseUrl: "" } })
+        ?.remote?.apiKey,
+    ).toBeUndefined();
   });
 
   it.each([

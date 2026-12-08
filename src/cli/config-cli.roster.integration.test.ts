@@ -8,24 +8,22 @@ import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-au
 import { readConfigFileSnapshot } from "../config/config.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import { formatCliCommand } from "./command-format.js";
 import { useConfigCliIntegrationHarness } from "./config-cli.integration.test-harness.js";
 
 const cronOwnerRefusal = await import("../config/io.cron-owner-refusal.js");
 const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
+  logs,
+  errors,
   runRegisteredConfigCommand: invoke,
-  withConfigFileHarness: withFile,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 describe("config cli roster integration", () => {
   it("preserves a shorthand subagent primary through an indexed roster edit", async () => {
@@ -389,31 +387,28 @@ describe("config cli roster integration", () => {
   });
 
   it.each([
-    { name: "entry recreated", removed: { main: null }, main: { name: "changed-main" } },
+    { name: "recreated", removed: { main: null, worker: null }, main: { name: "changed-main" } },
     { name: "leaf remains deleted", removed: { main: { name: null } }, main: {} },
   ])("honors mixed patch ordering when $name", async ({ removed, main }) => {
     const raw = JSON.stringify({ agents: { ownership: "explicit", entries: originalEntries } });
     await withConfig(raw, async ({ configPath, tempDir }) => {
       const patchPath = path.join(tempDir, "patch.json");
-      fs.writeFileSync(
-        patchPath,
-        JSON.stringify({
-          agents: {
-            entries: removed,
-            list: [
-              { id: "main", ...main },
-              { id: "worker", name: "original-worker" },
-            ],
-          },
-        }),
-      );
+      writeFixtureJsonSync(patchPath, {
+        agents: {
+          entries: removed,
+          list: [
+            { id: "main", ...main },
+            { id: "worker" in removed ? "replacement" : "worker", name: "original-worker" },
+          ],
+        },
+      });
       const args = ["config", "patch", "--file", patchPath];
       await invoke([...args, "--dry-run"]);
       expect(read(configPath)).toBe(raw);
       await invoke(args);
       expect(load(configPath).agents.entries).toEqual({
         main,
-        worker: originalEntries.worker,
+        ["worker" in removed ? "replacement" : "worker"]: originalEntries.worker,
       });
     });
   });
@@ -481,7 +476,7 @@ describe("config cli roster integration", () => {
     await withConfig(raw, async ({ configPath, tempDir }) => {
       const patchPath = path.join(tempDir, "replacement.json");
       if ("patch" in scenario) {
-        fs.writeFileSync(patchPath, JSON.stringify(scenario.patch));
+        writeFixtureJsonSync(patchPath, scenario.patch);
       }
       const args =
         "patch" in scenario

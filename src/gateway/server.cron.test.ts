@@ -8,10 +8,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCronTool } from "../agents/tools/cron-tool.js";
+import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
-import { loadCronStore, saveCronStore } from "../cron/store.js";
+import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -31,16 +33,17 @@ import {
   expectEnqueuedRunPayload,
   installCronSystemEventConsumer,
   makeCronJob,
+  runCronJobAndWaitForFailureAlert,
   runCronJobAndWaitForFinished,
   waitForCronEvent,
 } from "./server-cron.events.test-support.js";
+import { installCronRepairTurn } from "./server.cron-repair-turn.test-support.js";
 import { registerCronRepairCases } from "./server.cron-repair.cases.js";
 import {
   expectCronJobIdFromResponse,
   expectCronRows as rows,
 } from "./server.cron.assertions.test-support.js";
 import {
-  agentCommandMock,
   connectOk,
   cronIsolatedRun,
   installGatewayTestHooks,
@@ -50,6 +53,10 @@ import {
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
+import { gatewayReplyMock } from "./test-helpers.runtime-state.js";
+
+// mock-isolation: Synthetic model only; repair turns keep real session-event admission.
+vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
 
 const fetchWithSsrFGuardMock = vi.hoisted(() =>
   vi.fn(async (params: GuardedFetchOptions) => ({
@@ -126,7 +133,6 @@ async function setupCronTestRun() {
   testState.sessionConfig = undefined;
   testState.cronEnabled = false;
   testState.cronTriggersEnabled = undefined;
-  await saveCronStore(storePath, { version: 1, jobs: [] });
   caseDir = dir;
 }
 
@@ -299,6 +305,19 @@ function getWebhookCall(index: number) {
   };
 }
 
+function holdIsolatedRun() {
+  const entered = createDeferred();
+  const result = createDeferred<{ status: "ok"; summary: string }>();
+  cronIsolatedRun.mockImplementationOnce(() => {
+    entered.resolve();
+    return result.promise;
+  });
+  return {
+    entered: entered.promise,
+    finish: (summary: string) => result.resolve({ status: "ok", summary }),
+  };
+}
+
 describe("gateway server cron", () => {
   beforeAll(async () => {
     cronSuiteTempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-cron-suite-"));
@@ -334,6 +353,38 @@ describe("gateway server cron", () => {
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("saves one job after correcting a rejected schedule in its original plan", async ({
+    onTestFinished,
+  }) => {
+    const { ws } = await startCronClient();
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", ws.url);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tool = createCronTool({ requireCreationPlan: true });
+    const job = makeCronJob("Planned reminder", {
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    await tool.execute("plan", { action: "plan", names: [job.name] });
+    const add = (schedule: unknown) =>
+      tool.execute("add", { action: "add", job: { ...job, schedule } });
+    await expect(add({ date: "tomorrow", time: "09:00" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "at", at: "not-a-time" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "cron", expr: "0 0 30 2 *" })).rejects.toThrow(/no upcoming run time/);
+    const saved = await add(job.schedule);
+    expect(saved.details).toMatchObject({ automationCreation: { status: "created" } });
+    await expect(add(job.schedule)).rejects.toThrow(/unused position/);
+    expect(
+      (await loadCronStore(expectDefined(testState.cronStorePath, "cron store"))).jobs,
+    ).toEqual([
+      expect.objectContaining({ name: job.name, schedule: job.schedule, payload: job.payload }),
+    ]);
   });
 
   test("broadcasts cron attention state without repeating job definitions", async () => {
@@ -693,12 +744,7 @@ describe("gateway server cron", () => {
   });
 
   test("cron.run waitTimeoutMs returns the finished run, or only its runId when the wait ends first", async () => {
-    const runnerEntered = createDeferred();
-    const slowResult = createDeferred<{ status: "ok"; summary: string }>();
-    cronIsolatedRun.mockImplementationOnce(() => {
-      runnerEntered.resolve();
-      return slowResult.promise;
-    });
+    const held = holdIsolatedRun();
     const { request, add, waitForJob } = await startCronClient();
     const jobId = await add("waited job", {
       sessionTarget: "isolated",
@@ -714,9 +760,9 @@ describe("gateway server cron", () => {
       runId: expect.any(String),
       processInstanceId: getGatewayProcessInstanceId(),
     });
-    await runnerEntered.promise;
+    await held.entered;
     const slowFinished = waitForJob(jobId);
-    slowResult.resolve({ status: "ok", summary: "late report" });
+    held.finish("late report");
     await slowFinished;
 
     cronIsolatedRun.mockResolvedValueOnce({ status: "ok", summary: "waited report" });
@@ -729,18 +775,13 @@ describe("gateway server cron", () => {
   });
 
   test("returns already-running without starting background work", async () => {
-    const runnerEntered = createDeferred();
-    const runResult = createDeferred<{ status: "ok"; summary: string }>();
-    cronIsolatedRun.mockImplementationOnce(() => {
-      runnerEntered.resolve();
-      return runResult.promise;
-    });
+    const held = holdIsolatedRun();
 
     const { request, add, waitForJob } = await startCronClient();
 
     // Minimal Gateway startup skips cron recovery; finish it before the timed requests.
-    const { getGatewayRecoveryRuntime } = await import("./server-recovery-runtime-context.js");
-    const runtime = expectDefined(getGatewayRecoveryRuntime(), "Gateway runtime");
+    const { getGatewayLifecycleRuntime } = await import("./server-lifecycle-runtime-context.js");
+    const runtime = expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime");
     const resolveContext = expectDefined(getGatewayContextResolver(runtime), "Gateway context");
     await expectDefined(resolveContext(), "Gateway context").cron.start();
 
@@ -753,7 +794,7 @@ describe("gateway server cron", () => {
     const firstRunRes = await request("cron.run", { id: jobId, mode: "force" }, 1_000);
     expect(firstRunRes.ok).toBe(true);
     expectEnqueuedRunPayload(firstRunRes.payload);
-    await Promise.all([startedRun, runnerEntered.promise]);
+    await Promise.all([startedRun, held.entered]);
     expect(cronIsolatedRun).toHaveBeenCalledTimes(1);
 
     const secondRunRes = await request("cron.run", { id: jobId, mode: "force" }, 1_000);
@@ -767,7 +808,7 @@ describe("gateway server cron", () => {
     expect(cronIsolatedRun).toHaveBeenCalledTimes(1);
 
     const finishedRun = waitForJob(jobId);
-    runResult.resolve({ status: "ok", summary: "busy done" });
+    held.finish("busy done");
     await finishedRun;
   });
 
@@ -866,74 +907,57 @@ describe("gateway server cron", () => {
     expect(JSON.stringify(directCall.body)).not.toContain("ABCD-1234");
   }, 45_000);
 
-  test("persists settled failure-alert outcomes for cron get and list", async () => {
+  test("persists settled failure-alert outcomes for cron get and list", async ({ signal }) => {
     // Delivery persistence is independent of cold fallback-session creation and runtime preparation.
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     await writeSessionStore({
       entries: { main: { sessionId: "cron-failure-alert-session", updatedAt: Date.now() } },
     });
-    const { request, add, run } = await startCronClient();
+    const { request, add, ws } = await startCronClient();
     await prepareGatewayReplyRuntimeForTest({ force: true });
 
-    const expectOutcome = async (jobId: string, expected: Record<string, unknown>) => {
-      await vi.waitFor(async () => {
-        const getResult = await request("cron.get", { id: jobId });
-        expect(getResult.payload).toMatchObject(expected);
-        for (const compact of [false, true]) {
-          const listResult = await request("cron.list", {
-            compact,
-            includeDeliveryPreviews: false,
-          });
-          const listed = rows(listResult, "jobs").find((job) => job.id === jobId);
-          expect(listed).toMatchObject(expected);
-        }
-      });
-    };
-    const runFailureAlert = async (name: string, failureAlert: Record<string, unknown>) => {
+    for (const outcome of ["delivered", "failed", "unreached"] as const) {
+      const error = outcome === "failed" ? "alert transport rejected" : "adapter_returned_no_send";
+      if (outcome === "failed") {
+        fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error(error));
+      } else if (outcome === "unreached") {
+        sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
+          params.onDeliveryAttempt?.(false);
+          return { status: "suppressed", reason: "adapter_returned_no_send" };
+        });
+      }
       cronIsolatedRun.mockResolvedValueOnce({ status: "error", error: "job failed" });
-      const jobId = await add(name, {
+      const jobId = await add(`${outcome} failure alert`, {
         sessionTarget: "isolated",
         delivery: { mode: "none" },
-        failureAlert: { after: 1, ...failureAlert },
+        failureAlert:
+          outcome === "unreached"
+            ? { after: 1, mode: "announce", channel: "telegram", to: "123" }
+            : { after: 1, mode: "webhook", to: `https://example.invalid/${outcome}-failure-alert` },
       });
-      await run(jobId);
-      return jobId;
-    };
-
-    const deliveredJobId = await runFailureAlert("delivered failure alert", {
-      mode: "webhook",
-      to: "https://example.invalid/delivered-failure-alert",
-    });
-    await expectOutcome(deliveredJobId, {
-      lastFailureNotificationDelivered: true,
-      lastFailureNotificationDeliveryStatus: "delivered",
-    });
-
-    fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error("alert transport rejected"));
-    const failedJobId = await runFailureAlert("failed failure alert", {
-      mode: "webhook",
-      to: "https://example.invalid/failed-failure-alert",
-    });
-    await expectOutcome(failedJobId, {
-      lastFailureNotificationDelivered: false,
-      lastFailureNotificationDeliveryStatus: "not-delivered",
-      lastFailureNotificationDeliveryError: expect.stringContaining("alert transport rejected"),
-    });
-
-    sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
-      params.onDeliveryAttempt?.(false);
-      return { status: "suppressed", reason: "adapter_returned_no_send" };
-    });
-    const unreachedJobId = await runFailureAlert("unreached failure alert", {
-      mode: "announce",
-      channel: "telegram",
-      to: "123",
-    });
-    await expectOutcome(unreachedJobId, {
-      lastFailureNotificationDelivered: false,
-      lastFailureNotificationDeliveryStatus: "not-delivered",
-      lastFailureNotificationDeliveryError: expect.stringContaining("adapter_returned_no_send"),
-    });
+      await runCronJobAndWaitForFailureAlert(ws, jobId, {
+        fallback: outcome !== "delivered",
+        signal,
+      });
+      const expected = {
+        lastFailureNotificationDelivered: outcome === "delivered",
+        lastFailureNotificationDeliveryStatus:
+          outcome === "delivered" ? "delivered" : "not-delivered",
+        ...(outcome === "delivered"
+          ? {}
+          : { lastFailureNotificationDeliveryError: expect.stringContaining(error) }),
+      };
+      const getResult = await request("cron.get", { id: jobId });
+      expect(getResult.payload).toMatchObject(expected);
+      for (const compact of [false, true]) {
+        const listResult = await request("cron.list", {
+          compact,
+          includeDeliveryPreviews: false,
+        });
+        const listed = rows(listResult, "jobs").find((job) => job.id === jobId);
+        expect(listed).toMatchObject(expected);
+      }
+    }
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
   }, 45_000);
   test("rejects malformed cron payload and trigger scripts before persistence", async () => {
@@ -992,14 +1016,13 @@ describe("gateway server cron", () => {
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
   test.for(["success", "error"] as const)(
-    "keeps owner-topic repair pending through retries until the agent turn settles with %s",
+    "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
       testState.cronEnabled = true;
       const group = "-100155462274";
       const ownerSessionKey = `agent:main:telegram:group:${group}:topic:42`;
       const hour = new Date().getUTCHours();
-      testState.agentConfig = { timeoutSeconds: 91 };
       testState.sessionStorePath = path.join(caseDir, "sessions.json");
       await writeSessionStore({
         agentId: "main",
@@ -1037,12 +1060,12 @@ describe("gateway server cron", () => {
       await prepareGatewayReplyRuntimeForTest({ force: true });
       const repairTurnStarted = createDeferred();
       const finishRepairTurn = createDeferred();
-      agentCommandMock.mockImplementationOnce(async () => {
+      // A repair's runtime error stays out of the owner chat; the next alert escalates.
+      const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
+      const repairTurn = installCronRepairTurn(async () => {
         repairTurnStarted.resolve();
         await finishRepairTurn.promise;
-        if (outcome === "error") {
-          throw new Error("repair command failed");
-        }
+        return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
       });
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
       const added = await request(
@@ -1060,46 +1083,35 @@ describe("gateway server cron", () => {
 
       try {
         await run(jobId);
-        await run(jobId);
 
         await withinTest(repairTurnStarted.promise, signal);
-        expect(agentCommandMock).toHaveBeenCalledOnce();
-        // The owner topic's own session and route: no periodic-job session or runtime warnings.
-        expect(agentCommandMock.mock.calls[0]?.[0]).toMatchObject({
-          sessionKey: ownerSessionKey,
-          deliver: true,
-          channel: "telegram",
-          to: group,
-          threadId: 42,
-          message: expect.stringContaining("Automation repair request from the scheduler"),
-          internalDeliverySuppressErrors: true,
-        });
-
-        // Dispatch acceptance is not repair completion: a retry while the turn is held
-        // cannot verify its changes or consume the incident's one escalation.
-        await run(jobId);
-        const pending = await request("cron.get", { id: jobId });
-        expect(pending.ok).toBe(true);
-        expect(pending.payload).toMatchObject({
-          state: { lastFailureNotificationDeliveryStatus: "not-requested" },
+        expect(gatewayReplyMock).toHaveBeenCalledOnce();
+        // The owner topic's own session and route, as a host system turn: no periodic-job session.
+        expect(repairTurn.context()).toMatchObject({
+          SessionKey: ownerSessionKey,
+          InternalTurnSource: "event",
+          InputProvenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+          OriginatingChannel: "telegram",
+          OriginatingTo: group,
+          MessageThreadId: 42,
+          BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
         });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
-        expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(cronIsolatedRun).toHaveBeenCalledTimes(3);
-        expect(agentCommandMock.mock.calls[0]?.[0]).toMatchObject({ timeout: "91" });
+
+        // The next failure means the repair did not work: the user hears once, even while the
+        // repair turn still works (accepted edge for jobs that run faster than their repair).
+        await run(jobId);
+        await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
+        expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
       } finally {
         finishRepairTurn.resolve();
       }
-      await vi.waitFor(async () => {
-        const stored = await loadCronStore(path.join(caseDir, "cron", "jobs.json"));
-        const repair = stored.jobs.find((job) => job.id === jobId)?.state.failureAlertIncident
-          ?.repair;
-        expect(repair?.settledAtMs).toEqual(expect.any(Number));
-      });
-      await run(jobId);
-      await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
+      expect(chatDelivery).not.toHaveBeenCalled();
+      chatDelivery.mockRestore();
+      // Then the same failure stays quiet until its daily reminder.
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
+      expect(gatewayReplyMock).toHaveBeenCalledOnce();
     },
   );
 });

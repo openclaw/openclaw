@@ -1,9 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { AgentHarness, AgentHarnessRegistrationOptions } from "../agents/harness/types.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessRegistrationOptions,
+} from "../agents/harness/types.js";
 import { warnOnMissingCliBackendModelProvider } from "./cli-backend-registration.js";
 import { getCoreEmbeddingProvider } from "./core-embedding-providers.js";
 import type { EmbeddingProviderAdapter } from "./embedding-providers.js";
 import { getPluginInstance, getPluginValueInstance } from "./plugin-instance-scope.js";
+import { bindProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 import { invalidateProviderRegistryIndex } from "./provider-registry-index.js";
 import { normalizeRegisteredProvider } from "./provider-validation.js";
 import { canClaimReservedCommandOwnership } from "./registry-registrars-operations.js";
@@ -48,7 +52,10 @@ export function createProviderRegistrars(state: PluginRegistryState) {
     }
     registry.providers.push(
       createRegistration(record, {
-        provider: { ...normalizedProvider, pluginRoot: record.rootDir },
+        provider: bindProviderManifestModelDefaults(
+          { ...normalizedProvider, pluginRoot: record.rootDir },
+          record.manifestModelDefaults,
+        ),
       }),
     );
     invalidateProviderRegistryIndex(registry.providers);
@@ -63,7 +70,7 @@ export function createProviderRegistrars(state: PluginRegistryState) {
 
   const registerAgentHarness = (
     record: PluginRecord,
-    harness: AgentHarness,
+    harness: AgentHarnessImplementation,
     options?: AgentHarnessRegistrationOptions,
   ) => {
     const id = normalizeOptionalString(harness?.id) ?? "";
@@ -161,7 +168,7 @@ export function createProviderRegistrars(state: PluginRegistryState) {
     }
     const coreEntry = getCoreEmbeddingProvider(id);
     const existing =
-      coreEntry ?? registry.embeddingProviders.find((entry) => entry.provider.id === id);
+      coreEntry ?? registry.embeddingProviders.find((entry) => entry.provider.id.trim() === id);
     if (existing) {
       const ownerPluginId =
         "ownerPluginId" in existing
@@ -200,7 +207,7 @@ export function createProviderRegistrars(state: PluginRegistryState) {
         reportRegistrationError(record, `${kindLabel} registration missing id`);
         return params.catalogKinds ? undefined : false;
       }
-      const existing = params.registrations.find((entry) => entry.provider.id === id);
+      const existing = params.registrations.find((entry) => entry.provider.id.trim() === id);
       if (existing) {
         reportRegistrationError(
           record,

@@ -6,11 +6,6 @@ import type { FailoverReason } from "./failover/signal.js";
 import type { ModelFallbackAuthRuntime } from "./model-fallback-attempt.js";
 import type { ModelCandidate } from "./model-fallback.types.js";
 
-type CooldownAuthRuntime = Pick<
-  ModelFallbackAuthRuntime,
-  "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
->;
-
 const lastProbeAttempt = new Map<string, number>();
 const MIN_PROBE_INTERVAL_MS = 30_000;
 const PROBE_MARGIN_MS = 2 * 60 * 1000;
@@ -45,7 +40,10 @@ export function resolveCooldownDecision(params: {
   hasFallbackCandidates: boolean;
   now: number;
   probeThrottleKey: string;
-  authRuntime: CooldownAuthRuntime;
+  authRuntime: Pick<
+    ModelFallbackAuthRuntime,
+    "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
+  >;
   authStore: AuthProfileStore;
   profileIds: string[];
 }): CooldownDecision {
@@ -57,7 +55,7 @@ export function resolveCooldownDecision(params: {
     }) ?? "unknown";
   let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
   // Without fallbacks, probe on every open throttle slot: rolling caps can
-  // recover before the provider's reported reset, which may be days away (#90702).
+  // recover before the provider's reported reset, which may be days away.
   if (shouldProbe && params.hasFallbackCandidates) {
     const soonest = params.authRuntime.getSoonestCooldownExpiry(
       params.authStore,

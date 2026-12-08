@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { vi } from "vitest";
 import type { ToolsCatalogResult, ToolsEffectiveResult } from "../../api/types.ts";
 import { githubIdentityViewFixture } from "../../features/github-connections/github-identity.test-support.ts";
@@ -9,6 +10,15 @@ type Params = Parameters<typeof AgentTools>[0] & {
   effective: ToolsEffectiveResult | null;
 };
 
+/** Reveal the groups whose tool controls a test exercises. */
+export function openToolGroups(container: HTMLElement) {
+  for (const group of container.querySelectorAll<HTMLDetailsElement>(".agent-tools-group")) {
+    group.open = true;
+    group.dispatchEvent(new Event("toggle"));
+  }
+  flush();
+}
+
 export function createBaseParams(overrides: Partial<Params> = {}): Params {
   const githubIdentity = githubIdentityViewFixture();
   return {
@@ -16,7 +26,9 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
       return { ...createAgentViewTestProps().readData(), ...this };
     },
     agentId: "main",
+    targetAnchorId: "",
     canUpdateConfig: true,
+    canReadConfig: true,
     configForm: {
       agents: {
         entries: { main: { tools: { profile: "full" } } },
@@ -25,7 +37,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     configLoading: false,
     configSaving: false,
     configDirty: false,
-    presentationRetired: Promise.withResolvers<void>().promise,
+    rawDraftPending: false,
     catalog: null,
     readCatalog() {
       return this.catalog;
@@ -41,20 +53,19 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     },
     effectiveRequest: null,
     runtimeSessionKey: "main",
+    runtimeSessionTitle: undefined,
     runtimeSessionMatchesSelectedAgent: true,
     githubIdentity,
     onOpenGitHubConnections: vi.fn(),
     onProfileChange: () => undefined,
     onOverridesChange: () => undefined,
-    onConfigReload: async () => undefined,
-    onConfigSave: async () => undefined,
     ...overrides,
   };
 }
 
-export function createReadToolCatalog(): ToolsCatalogResult {
+export function createReadToolCatalog(agentId = "main", label = "read"): ToolsCatalogResult {
   return {
-    agentId: "main",
+    agentId,
     profiles: [{ id: "full", label: "Full" }],
     groups: [
       {
@@ -63,9 +74,9 @@ export function createReadToolCatalog(): ToolsCatalogResult {
         source: "core",
         tools: [
           {
-            id: "read",
-            label: "read",
-            description: "Read file contents",
+            id: label,
+            label,
+            description: label === "read" ? "Read file contents" : label,
             source: "core",
             defaultProfiles: ["full"],
           },

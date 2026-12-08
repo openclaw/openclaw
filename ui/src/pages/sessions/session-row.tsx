@@ -11,7 +11,9 @@ import {
 } from "../../../../src/shared/session-goal-display.js";
 import type { AgentIdentityResult, GatewaySessionRow, SessionRunStatus } from "../../api/types.ts";
 import { AgentRowChip } from "../../components/agent-row-chip.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
+import { IconButton, ROW_GLYPH_STROKE } from "../../components/solid/icon-button.tsx";
+import { sessionIconMask } from "../../components/solid/icon.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import {
   formatThinkingOverrideLabel,
@@ -26,7 +28,7 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { formatSessionTokens } from "../../lib/presenter.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
-import { resolveSessionDisplayKind } from "../../lib/session-display.ts";
+import { resolveSessionDisplayKind, resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import {
@@ -38,8 +40,8 @@ import { parseAgentSessionKey, parseSessionKeyParts } from "../../lib/sessions/s
 import type { JSX as SolidJSX } from "../../types/solid-elements.js";
 import { CategoryCell } from "./category-cell.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
-import type { SessionsProps } from "./view-types.ts";
 import "../../components/tooltip.ts";
+import type { SessionsProps } from "./view-types.ts";
 
 const SESSION_RUN_STATUS_LABELS = {
   queued: "sessionsView.statusQueued",
@@ -66,14 +68,16 @@ function SessionStatusBadge(props: { row: GatewaySessionRow }) {
             : (props.row.status && SESSION_RUN_STATUS_LABELS[props.row.status]) ||
               "sessionsView.statusUnknown",
     );
-  const kind = (): "ok" | "warn" | "muted" | "danger" =>
+  const kind = (): "running" | "ok" | "warn" | "muted" | "danger" =>
     props.row.status === "queued"
       ? "warn"
-      : active() || props.row.status === "done"
-        ? "ok"
-        : idle() || !props.row.status || props.row.status === "interrupted"
-          ? "muted"
-          : "danger";
+      : active()
+        ? "running"
+        : props.row.status === "done"
+          ? "ok"
+          : idle() || !props.row.status || props.row.status === "interrupted"
+            ? "muted"
+            : "danger";
   const detail = () => `${t("sessionsView.status")}: ${label()}`;
   // The tooltip needs a focusable trigger for keyboard access.
   return (
@@ -158,7 +162,7 @@ function sessionDetailItems(
     }
   };
   add("sessionsView.group", row.category);
-  add("sessionsView.status", row.status);
+  add("sessionsView.status", row.status && t(SESSION_RUN_STATUS_LABELS[row.status]));
   if (row.goal) {
     details.push({ key: "sessionsView.goal", value: formatGoalDetail(row.goal) });
   }
@@ -201,19 +205,22 @@ function isRowControlTarget(target: EventTarget | null): boolean {
   );
 }
 
-export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
+export function SessionRows(
+  props: SessionsProps & { row: GatewaySessionRow; rowIndex: number; categoryOptions: string[] },
+) {
   let menuTrigger: HTMLButtonElement | null = null;
-  let sessionLink: HTMLAnchorElement | undefined;
   const row = createMemo(() => props.row);
   const updated = createMemo(() =>
     row().updatedAt ? formatRelativeTimestamp(row().updatedAt) : t("common.na"),
   );
-  const isExpanded = () => props.expandedSessionKey === row().key;
+  const updatedWithPin = () =>
+    row().pinned ? `${updated()} · ${t("sessionsView.pinned")}` : updated();
+  const isExpanded = createMemo(() => props.expandedSessionKey === row().key);
+  const selectLabel = createMemo(() => t("sessionsView.selectSession"));
+  const menuLabel = createMemo(() => t("chat.sidebar.openSessionMenu"));
   const detailsId = () => `session-details-${encodeURIComponent(row().key)}`;
   const displayName = () => normalizeOptionalString(row().displayName) ?? null;
   const trimmedLabel = () => normalizeOptionalString(row().label) ?? "";
-  const showDisplayName = () =>
-    Boolean(displayName() && displayName() !== row().key && displayName() !== trimmedLabel());
   const keyParts = createMemo(() => parseSessionKeyParts(row().key));
   const agentIdentity = createMemo(() =>
     keyParts() ? getAgentIdentity(props.agentIdentityById, keyParts()!.agentId) : null,
@@ -224,7 +231,6 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
     identityName() && keyParts()
       ? `${identityEmoji() ? `${identityEmoji()} ` : ""}${identityName()} (${keyParts()!.channel})`
       : null;
-  const keyCellTitle = () => friendlyKeyLabel() ?? row().key;
   const canLink = createMemo(() => row().kind !== "global");
   const chatUrl = createMemo(() =>
     canLink()
@@ -239,6 +245,16 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
       : undefined,
   );
   const displayKind = createMemo(() => resolveSessionDisplayKind(row()));
+  const listTitle = createMemo(() => resolveSessionDisplayName(row().key, row()));
+  const primaryTitle = () =>
+    displayName() || trimmedLabel() || row().derivedTitle?.trim() || row().worktree
+      ? listTitle()
+      : (friendlyKeyLabel() ?? listTitle());
+  const rowTitle = () => (props.phoneLayout ? listTitle() : primaryTitle());
+  const secondaryTitle = () => {
+    const context = friendlyKeyLabel() ?? row().key;
+    return context !== rowTitle() ? context : null;
+  };
   const kindClass = () => ["session-kind", `session-kind--${displayKind()}`];
   const rowClass = () => [
     "session-data-row session-data-row--expandable",
@@ -249,15 +265,35 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
     },
   ];
   // The {count} placeholder predates the drawer redesign; it carries the session title.
-  const detailsToggleLabel = () =>
+  const detailsToggleLabel = createMemo(() =>
     isExpanded()
-      ? t("sessionsView.hideSessionDetails", { count: keyCellTitle() })
-      : t("sessionsView.showSessionDetails", { count: keyCellTitle() });
+      ? t("sessionsView.hideSessionDetails", { count: rowTitle() })
+      : t("sessionsView.showSessionDetails", { count: rowTitle() }),
+  );
   const categoryMode = () => props.groupBy === "category";
   // Dropping on a row targets that row's group so the whole section area accepts drops.
   const rowDrop = createMemo(() =>
     categoryDropHandlers(props, normalizeOptionalString(row().category) ?? null),
   );
+  const unreadDot = () =>
+    row().unread === true ? (
+      <span class="session-unread-dot" role="img" aria-label={t("sessionsView.unread")} />
+    ) : undefined;
+  function RowLink(link: { text: string }) {
+    return (
+      <Show when={canLink()} fallback={<span>{link.text}</span>}>
+        <a
+          href={chatUrl()}
+          class="session-link"
+          onClick={(e: MouseEvent) =>
+            handleNavigationClick(e, () => props.onNavigateToChat(row().key))
+          }
+        >
+          {link.text}
+        </a>
+      </Show>
+    );
+  }
   const openMenuFromEvent: SolidJSX.EventHandler<
     HTMLTableRowElement,
     MouseEvent | KeyboardEvent
@@ -273,6 +309,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
     <>
       <tr
         class={rowClass()}
+        aria-rowindex={props.rowIndex}
         tabindex="0"
         aria-controls={isExpanded() ? detailsId() : undefined}
         draggable={categoryMode() ? "true" : undefined}
@@ -308,54 +345,41 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
         }}
       >
         <td class="data-table-checkbox-col">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={props.selectedKeys.has(row().key)}
             onChange={() => props.onToggleSelect(row().key)}
-            aria-label={`${t("sessionsView.selectSession")}: ${row().key}`}
+            aria-label={`${selectLabel()}: ${rowTitle()}`}
           />
         </td>
         <td class="data-table-key-col">
-          <openclaw-tooltip
-            prop:content={keyCellTitle()}
-            prop:descriptionTarget={canLink() ? () => sessionLink ?? null : undefined}
-          >
-            <div class={["session-key-cell", { mono: !friendlyKeyLabel() }]}>
+          {props.phoneLayout ? (
+            <div class="session-list-cell">
+              <span class="session-list-cell__title">
+                {unreadDot()}
+                <RowLink text={rowTitle()} />
+              </span>
+              <span class="session-list-cell__meta">
+                <code class="session-list-cell__key">{row().key}</code>
+                <span aria-hidden="true">·</span>
+                <span class="session-list-cell__updated">{updatedWithPin()}</span>
+              </span>
+            </div>
+          ) : (
+            <div
+              class={["session-key-cell", { mono: primaryTitle() === row().key }]}
+              data-tooltip={rowTitle()}
+            >
               <div class="session-key-cell__text">
                 <span class="session-key-cell__primary">
-                  {row().unread === true ? (
-                    <span
-                      class="session-unread-dot"
-                      role="img"
-                      aria-label={t("sessionsView.unread")}
-                    />
-                  ) : undefined}
-                  {canLink() ? (
-                    <a
-                      ref={(element) => (sessionLink = element)}
-                      href={chatUrl()}
-                      class="session-link"
-                      onClick={(e: MouseEvent) =>
-                        handleNavigationClick(e, () => props.onNavigateToChat(row().key))
-                      }
-                    >
-                      {friendlyKeyLabel() ?? row().key}
-                    </a>
-                  ) : (
-                    <span>{friendlyKeyLabel() ?? row().key}</span>
-                  )}
-                  {trimmedLabel() ? (
-                    <span class="session-label-chip" title={trimmedLabel()}>
-                      {trimmedLabel()}
-                    </span>
-                  ) : undefined}
+                  {unreadDot()}
+                  <RowLink text={rowTitle()} />
                 </span>
-                {showDisplayName() ? (
-                  <span class="muted session-key-display-name">{displayName()}</span>
+                {secondaryTitle() ? (
+                  <span class="muted session-key-display-name">{secondaryTitle()}</span>
                 ) : undefined}
               </div>
             </div>
-          </openclaw-tooltip>
+          )}
         </td>
         {props.allAgentsScope ? (
           <td class="session-agent-col">
@@ -365,28 +389,43 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
           </td>
         ) : undefined}
         {categoryMode() ? <CategoryCell {...props} row={row()} /> : undefined}
-        <td>{updated()}</td>
+        {props.phoneLayout ? undefined : <td>{updatedWithPin()}</td>}
         <td class="session-actions-cell">
           <div class="session-actions">
-            <button
+            <IconButton
+              size={28}
+              glyph="row"
               class="session-details-toggle"
-              type="button"
+              label={detailsToggleLabel()}
+              tooltip={false}
+              icon={
+                <i
+                  class="session-css-icon"
+                  aria-hidden="true"
+                  style={{ "mask-image": sessionIconMask("chevronDown", ROW_GLYPH_STROKE) }}
+                />
+              }
               aria-expanded={isExpanded() ? "true" : "false"}
               aria-controls={isExpanded() ? detailsId() : undefined}
-              aria-label={detailsToggleLabel()}
               onClick={(e: MouseEvent) => {
                 e.stopPropagation();
                 props.onToggleDetails(row().key);
               }}
-            >
-              <Icon name="chevronDown" />
-            </button>
-            <button
-              ref={(element) => (menuTrigger = element)}
-              class="icon-btn"
-              type="button"
-              title={t("chat.sidebar.openSessionMenu")}
-              aria-label={`${t("chat.sidebar.openSessionMenu")}: ${row().key}`}
+            />
+            <IconButton
+              ref={(element: HTMLButtonElement) => (menuTrigger = element)}
+              size={28}
+              glyph="row"
+              class="session-row-menu-trigger"
+              label={`${menuLabel()}: ${rowTitle()}`}
+              tooltip={menuLabel()}
+              icon={
+                <i
+                  class="session-css-icon"
+                  aria-hidden="true"
+                  style={{ "mask-image": sessionIconMask("moreHorizontal", ROW_GLYPH_STROKE) }}
+                />
+              }
               aria-haspopup="menu"
               aria-expanded={props.sessionMenu?.key === row().key ? "true" : "false"}
               onClick={(event) => {
@@ -395,9 +434,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
                 const rect = trigger.getBoundingClientRect();
                 props.onOpenSessionMenu(row(), { x: rect.right, y: rect.bottom + 4 }, trigger);
               }}
-            >
-              <Icon name="moreHorizontal" />
-            </button>
+            />
           </div>
         </td>
       </tr>
@@ -535,8 +572,11 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
               {(item) => (
                 <div class="session-detail-stat">
                   <div class="session-detail-stat__label">{t(item().key)}</div>
-                  {/* Values clip at the column width, so the tooltip is the only full value: it needs a focusable trigger carrying the value it names. */}
-                  <openclaw-tooltip prop:content={item().value}>
+                  {/* The compact value needs both keyboard focus and an explicit touch reveal. */}
+                  <openclaw-tooltip
+                    prop:content={item().value}
+                    prop:openOnClick={props.phoneLayout}
+                  >
                     <div
                       class="session-detail-stat__value"
                       tabindex="0"
@@ -554,15 +594,15 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
     }
 
     return (
-      <tr id={detailsId()} class="session-details-row">
+      <tr id={detailsId()} class="session-details-row" aria-rowindex={props.rowIndex + 1}>
         <td colspan={sessionsTableColumnCount(props)}>
           <div class="session-details-panel">
             <div class="session-details-panel__hero">
               <div>
                 <div class="session-details-panel__eyebrow">{t("sessionsView.sessionDetails")}</div>
-                <div class="session-details-panel__title">{friendlyKeyLabel() ?? row().key}</div>
-                {showDisplayName() ? (
-                  <div class="muted session-details-panel__subtitle">{displayName()}</div>
+                <div class="session-details-panel__title">{rowTitle()}</div>
+                {secondaryTitle() ? (
+                  <div class="muted session-details-panel__subtitle">{secondaryTitle()}</div>
                 ) : undefined}
               </div>
               <div class="session-details-panel__badges">

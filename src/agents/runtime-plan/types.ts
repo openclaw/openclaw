@@ -1,5 +1,6 @@
 import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
 import type { TSchema } from "typebox";
+import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   ModelApi,
   ProviderModelRouteRuntimePolicy,
@@ -7,7 +8,11 @@ import type {
 } from "../../plugin-sdk/provider-model-types.js";
 import type { ReplyPayload as AgentRuntimeReplyPayload } from "../../shared/reply-payload.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
-import type { ModelFallbackResultClassification } from "../model-fallback-attempt.js";
+import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import type {
+  PreparedCandidateModelProfile,
+  PreparedModelProfile,
+} from "../model-profile.types.js";
 import type { EmbeddedRunTrigger } from "../run-trigger.js";
 import type { AgentTool } from "../runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
@@ -24,6 +29,8 @@ type AgentRuntimeModel = {
   api?: string;
   provider?: string;
   baseUrl?: string;
+  /** Runtime model metadata supplied by the selected catalog row. */
+  params?: Readonly<Record<string, unknown>>;
   reasoning?: boolean;
   input?: readonly string[];
   cost?: {
@@ -121,6 +128,37 @@ export type AgentRuntimeAuthPlan = {
   credentialSource?: AgentRuntimeCredentialSource;
 };
 
+export type PreparedAgentRuntimeAuthAttempt =
+  | {
+      kind: "profile";
+      plan: AgentRuntimeAuthPlan;
+      profileId: string;
+      allowAuthProfileFallback?: never;
+      requiresPriorProfileAttempt?: never;
+    }
+  | {
+      kind: "direct";
+      plan: AgentRuntimeAuthPlan;
+      profileId?: never;
+      /** Direct lookup cannot re-enter automatic profile discovery. */
+      allowAuthProfileFallback: false;
+      /** Fail closed when every prepared profile became cooldown-blocked before dispatch. */
+      requiresPriorProfileAttempt: boolean;
+    }
+  | {
+      kind: "implicit";
+      plan: AgentRuntimeAuthPlan;
+      profileId?: never;
+      allowAuthProfileFallback?: never;
+      requiresPriorProfileAttempt?: never;
+    };
+
+export type PreparedAgentRuntimeAuth = {
+  plan: AgentRuntimeAuthPlan;
+  /** Ordered physical attempts; every route/profile tuple was selected by this planner. */
+  attempts: readonly PreparedAgentRuntimeAuthAttempt[];
+};
+
 /** Prepared plugin metadata snapshot kept opaque to runtime-plan consumers. */
 type AgentRuntimePreparedMetadataSnapshot = object;
 
@@ -147,6 +185,8 @@ export type AgentRuntimeDeliveryPlan = {
 
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
+  /** Selected once for this attempt; native owners may intentionally leave it unresolved. */
+  readonly modelProfile?: PreparedModelProfile;
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
   auth: AgentRuntimeAuthPlan;
   prompt: {
@@ -156,8 +196,10 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** A supplied profile keeps native model selection separate from this provider hook owner. */
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
+      prepared?: { modelProfile: PreparedModelProfile | undefined },
     ): ProviderSystemPromptContribution | undefined;
     transformSystemPrompt(
       context: AgentRuntimeSystemPromptContributionContext & {
@@ -178,9 +220,7 @@ export type AgentRuntimePlan = {
   };
   transcript: {
     policy: TranscriptPolicy;
-    resolvePolicy(
-      params?: AgentRuntimeModelOverrides & { directApiKey?: boolean },
-    ): TranscriptPolicy;
+    resolvePolicy(params?: AgentRuntimeModelOverrides): TranscriptPolicy;
   };
   delivery: AgentRuntimeDeliveryPlan;
   outcome: {
@@ -219,6 +259,10 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
 };
 
 export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
+  /** Selected transport profile, including when native prompt selection remains deferred. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  /** An existing selection, or explicit undefined when the native owner has not selected yet. */
+  modelProfile?: PreparedModelProfile;
   /** Current transport/auth config; prompt and tool policy retain the admitted config. */
   transportConfig?: unknown;
   model?: AgentRuntimeModel;
@@ -238,6 +282,8 @@ export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & 
   agentId?: string;
   thinkingLevel?: AgentRuntimeThinkLevel;
   extraParamsOverride?: Record<string, unknown>;
+  /** Programs the selected account advertises for this model, route, and runtime; omit when unknown. */
+  cyberAccessPrograms?: readonly CyberAccessProgram[];
   resolvedTransport?: AgentRuntimeTransport;
   /** Omit only when a standalone caller intentionally resolves provider hooks lazily. */
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;

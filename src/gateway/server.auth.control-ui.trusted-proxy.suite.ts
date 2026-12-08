@@ -12,7 +12,6 @@ import {
   openWs,
   readConnectChallengeNonce,
   rpcReq,
-  testState,
   TRUSTED_PROXY_CONTROL_UI_HEADERS,
 } from "./server.auth.test-helpers.js";
 
@@ -32,6 +31,31 @@ export function registerControlUiTrustedProxySuite(): void {
         expect(res.ok).toBe(false);
         expect(res.error?.details).toMatchObject({
           code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          authReason: "trusted_proxy_loopback_source",
+        });
+      } finally {
+        ws.close();
+      }
+    });
+  });
+
+  test("reports the trusted-proxy reason when a required proxy header is missing", async () => {
+    await configureTrustedProxyControlUiAuth({ allowLoopback: true });
+    await withControlUiGatewayServer(async ({ port }) => {
+      const { "x-forwarded-proto": _omitted, ...headers } = TRUSTED_PROXY_CONTROL_UI_HEADERS;
+      const ws = await openWs(port, headers);
+      try {
+        const res = await connectReq(ws, {
+          skipDefaultAuth: true,
+          role: "operator",
+          scopes: ["operator.admin"],
+          device: null,
+          client: CONTROL_UI_CLIENT,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error?.details).toMatchObject({
+          code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          authReason: "trusted_proxy_missing_header",
         });
       } finally {
         ws.close();
@@ -70,29 +94,7 @@ export function registerControlUiTrustedProxySuite(): void {
   const withTrustedProxyControlUiServer = async (
     run: (port: number) => Promise<void>,
   ): Promise<void> => {
-    const { replaceConfigFile } = await import("../config/config.js");
-    testState.gatewayAuth = undefined;
-    testState.gatewayControlUi = {
-      ...testState.gatewayControlUi,
-      allowedOrigins: ["https://localhost"],
-    };
-    await replaceConfigFile({
-      nextConfig: {
-        gateway: {
-          auth: {
-            mode: "trusted-proxy",
-            trustedProxy: {
-              userHeader: "x-forwarded-user",
-              requiredHeaders: ["x-forwarded-proto"],
-              allowLoopback: true,
-            },
-          },
-          trustedProxies: ["127.0.0.1"],
-          controlUi: { allowedOrigins: ["https://localhost"] },
-        },
-      },
-      afterWrite: { mode: "auto" },
-    });
+    await configureTrustedProxyControlUiAuth({ allowLoopback: true });
     await withControlUiGatewayServer(async ({ port }) => await run(port));
   };
 

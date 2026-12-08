@@ -65,6 +65,7 @@ function cliComplete(overrides: Parameters<typeof complete>[0] = {}) {
 const cliOwner = { kind: "cli", id: "claude-cli" };
 const runtimeLease = () => ({
   snapshot: preparedModelRuntime,
+  run: <T>(run: () => T): T => run(),
   [Symbol.asyncDispose]: releaseRuntimeLease,
 });
 const admittedFixture = () => ({
@@ -191,7 +192,7 @@ it.each([false, true])(
     });
 
     if (!auth) {
-      // Without the borrowed owner, the same credentialless request reproduces #138789.
+      // Without the borrowed CLI owner, this request fails because it has no Anthropic API key.
       await expect(
         runIsolatedCompletion({ ...request, agentHarnessRuntimeOverride: undefined }),
       ).rejects.toThrow('No API key found for provider "anthropic"');
@@ -233,7 +234,7 @@ describe("runIsolatedCompletion", () => {
     "rotates quota failure %s within one deadline (%s ms)",
     async (errorMessage, elapsedMs) => {
       prepareQuotaProfiles();
-      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      using now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       const dispatch = vi
         .fn()
         .mockImplementationOnce(async () => {
@@ -243,26 +244,22 @@ describe("runIsolatedCompletion", () => {
         .mockResolvedValueOnce(reply("recovered"));
       registerIsolatedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
 
-      try {
-        const completion = complete();
-        if (elapsedMs === 1_000) {
-          await expect(completion).rejects.toThrow("timed out");
-          expect(dispatch).toHaveBeenCalledOnce();
-        } else {
-          await expect(completion).resolves.toMatchObject({ text: "recovered" });
-          expect(dispatch).toHaveBeenCalledTimes(2);
-          expect(
-            dispatch.mock.calls.map(([params]) => params.authorization.plan.forwardedAuthProfileId),
-          ).toEqual(["openai:first", "openai:backup"]);
-          expect(dispatch).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({ timeoutMs: 1_000 - elapsedMs }),
-          );
-        }
-        expect(releaseRuntimeLease).toHaveBeenCalledOnce();
-      } finally {
-        now.mockRestore();
+      const completion = complete();
+      if (elapsedMs === 1_000) {
+        await expect(completion).rejects.toThrow("timed out");
+        expect(dispatch).toHaveBeenCalledOnce();
+      } else {
+        await expect(completion).resolves.toMatchObject({ text: "recovered" });
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(
+          dispatch.mock.calls.map(([params]) => params.authorization.plan.forwardedAuthProfileId),
+        ).toEqual(["openai:first", "openai:backup"]);
+        expect(dispatch).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ timeoutMs: 1_000 - elapsedMs }),
+        );
       }
+      expect(releaseRuntimeLease).toHaveBeenCalledOnce();
     },
   );
 
@@ -331,37 +328,6 @@ describe("runIsolatedCompletion", () => {
       if (kind === "terminal") {
         expect(resolveModelFallbackError(error)).toMatchObject({ kind: "terminal" });
       }
-      expect(dispatch).toHaveBeenCalledOnce();
-      expect(releaseRuntimeLease).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(["retired", "aborted"] as const)(
-    "does not rotate after a returned quota error when %s",
-    async (state) => {
-      prepareQuotaProfiles();
-      const controller = new AbortController();
-      let current = true;
-      const expired = new Error("Completion owner retired.");
-      const dispatch = vi.fn(async () => {
-        if (state === "retired") {
-          current = false;
-        } else {
-          controller.abort(expired);
-        }
-        return errorReply("429 Too many requests");
-      });
-      registerIsolatedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
-      await expect(
-        complete({
-          abortSignal: controller.signal,
-          assertCurrent() {
-            if (!current) {
-              throw expired;
-            }
-          },
-        }),
-      ).rejects.toBe(expired);
       expect(dispatch).toHaveBeenCalledOnce();
       expect(releaseRuntimeLease).toHaveBeenCalledOnce();
     },

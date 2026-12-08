@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -9,8 +10,12 @@ import {
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
+import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   normalizeThinkingCatalogProviders,
+  resolveCandidateAgentRuntime,
   resolveCandidateThinkingLevel,
 } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -41,6 +46,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import { normalizeThinkLevel, resolveThinkingSelectionForModel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -185,21 +191,51 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
     : queued.messageId;
 }
 
-/** Remaps the original inline request without reusing a queued model's clamped level. */
-export function resolveRunThinkingLevelForFallbackCandidate(
+/** Preserves a pinned request while resolving defaults for the model actually attempted. */
+export function resolveRunThinkingForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    sessionThinkLevel?: SessionEntry["thinkingLevel"];
+    preparedModelProfile?: PreparedCandidateModelProfile;
   },
 ) {
-  const { run, ...candidate } = params;
-  return resolveCandidateThinkingLevel({
-    ...candidate,
-    // Reset and inherited choices already resolved defaults when this turn was admitted.
-    level:
-      run.thinkLevelOverride === "default"
-        ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
-  });
+  const { run, sessionThinkLevel, preparedModelProfile, ...candidate } = params;
+  const sameModel =
+    normalizeProviderId(candidate.provider) === normalizeProviderId(run.provider) &&
+    candidate.modelId === run.model;
+  if (sameModel && (run.thinkLevel !== undefined || run.thinkingExplicit !== false)) {
+    const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+    return {
+      level: resolveCandidateThinkingLevel({ ...candidate, level: override ?? run.thinkLevel }),
+      requestedLevel: run.thinkLevel,
+      thinkingExplicit: run.thinkingExplicit,
+    };
+  }
+
+  const pinnedLevel =
+    run.thinkLevelOverride === "default"
+      ? undefined
+      : (run.thinkLevelOverride ?? normalizeThinkLevel(sessionThinkLevel));
+  const { cfg = run.config, agentId, provider, modelId: model, catalog } = candidate;
+  const request =
+    pinnedLevel ?? resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
+  const row =
+    findModelInCatalog(catalog ?? [], provider, model) ??
+    findModelInCatalog(buildThinkingCatalog({ cfg, provider, model }), provider, model);
+  const agentRuntime = resolveCandidateAgentRuntime(candidate);
+  // Don't clamp a preference against a missing row. The embedded attempt has the provider's model.
+  const level =
+    !row && request !== undefined && agentRuntime === "openclaw"
+      ? request
+      : resolveThinkingSelectionForModel({
+          provider,
+          model,
+          level: request,
+          catalogResolver: () => row,
+          preparedModelProfile,
+          agentRuntime,
+        }).level;
+  return { level, requestedLevel: pinnedLevel, thinkingExplicit: request !== undefined };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {
@@ -308,6 +344,17 @@ function buildTemplateSenderContext(sessionCtx: TemplateContext) {
   };
 }
 
+/** Share the executed turn's conversation facts with preflight consumers. */
+export function buildEmbeddedRunContext(
+  params: Parameters<typeof buildEmbeddedContextFromTemplate>[0],
+) {
+  return {
+    ...buildEmbeddedContextFromTemplate(params),
+    ...buildTemplateSenderContext(params.sessionCtx),
+    ...buildReplyRunStateParams(params.run),
+  };
+}
+
 /** Reuse the candidate's channel and sender projection for early model routing. */
 export function buildModelResolveContext(
   params: Parameters<typeof buildEmbeddedContextFromTemplate>[0] & {
@@ -315,9 +362,7 @@ export function buildModelResolveContext(
   },
 ) {
   const context = {
-    ...buildEmbeddedContextFromTemplate(params),
-    ...buildTemplateSenderContext(params.sessionCtx),
-    ...buildReplyRunStateParams(params.run),
+    ...buildEmbeddedRunContext(params),
     trigger: params.trigger,
   };
   return {
@@ -332,8 +377,9 @@ export function mintReplyMessageActionTurnCapability(
   turn: Pick<AgentTurnParams, "followupRun" | "sessionCtx" | "opts" | "runtimePolicySessionKey">,
   runId: string,
 ): string | undefined {
-  // An event's captured delivery route is not a new trusted channel turn.
-  if (turn.followupRun.run.internalEventExecution) {
+  // An event's captured delivery route is not a new trusted channel turn, including
+  // for successors detached from the event occurrence.
+  if (turn.followupRun.run.internalEventExecution || turn.followupRun.run.sessionEventOrigin) {
     return undefined;
   }
   const channelIngress = isTrustedMessageActionTurnIngress(turn.sessionCtx.Provider);
@@ -428,8 +474,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   allowTransientCooldownProbe?: boolean;
 }) {
   const authProfile = resolveRunAuthProfile(params.run, params.provider);
-  const embeddedContext = buildEmbeddedContextFromTemplate(params);
-  const senderContext = buildTemplateSenderContext(params.sessionCtx);
+  const embeddedContext = buildEmbeddedRunContext(params);
   const config = params.run.config;
   const automation = params.run.scheduledAutomation;
   automation?.assertCurrent();
@@ -474,8 +519,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
   // Runtime policy keys may differ from session keys for direct-message scoped policy.
   return {
     ...embeddedContext,
-    ...senderContext,
-    ...buildReplyRunStateParams(params.run),
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
     permissionMode: params.run.permissionMode,
     sessionRoot: params.run.sessionRoot,
@@ -487,6 +530,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(authProfile.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }

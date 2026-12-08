@@ -3,18 +3,19 @@ import crypto from "node:crypto";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
-import { copyInternalToolResultState } from "../agents/runtime/internal-hooks.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
-  resolveToolResultFailureKind,
-} from "../agents/tool-result-error.js";
+} from "../agents/tool-execution-error.js";
+import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -132,10 +133,6 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
-      const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
-        tool,
-        params.hookContext?.config,
-      );
       const toolCallId = `mcp-${crypto.randomUUID()}`;
       const startedAt = Date.now();
       let executedToolArgs = toolArgs;
@@ -144,19 +141,21 @@ export async function handleMcpJsonRpc(params: {
         result: unknown,
         error?: string,
       ) => {
-        void runAgentHarnessAfterToolCallHook({
-          toolName,
-          toolCallId,
-          runId: params.hookContext?.runId,
-          agentId: params.hookContext?.agentId,
-          sessionId: params.hookContext?.sessionId,
-          sessionKey: params.hookContext?.sessionKey,
-          channelId: params.hookContext?.channelId,
-          startArgs: executedToolArgs,
-          result,
-          error,
-          startedAt,
-        }).catch(() => {});
+        if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+          void runAgentHarnessAfterToolCallHook({
+            toolName,
+            toolCallId,
+            runId: params.hookContext?.runId,
+            agentId: params.hookContext?.agentId,
+            sessionId: params.hookContext?.sessionId,
+            sessionKey: params.hookContext?.sessionKey,
+            channelId: params.hookContext?.channelId,
+            startArgs: executedToolArgs,
+            result,
+            error,
+            startedAt,
+          }).catch(() => {});
+        }
         try {
           params.onToolCallResult?.({
             toolName,
@@ -168,6 +167,21 @@ export async function handleMcpJsonRpc(params: {
         }
       };
       try {
+        if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+          const result = await tool.execute(toolCallId, toolArgs, params.signal);
+          reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
+          return copyInternalToolResultState(
+            result,
+            jsonRpcResult(id, {
+              content: normalizeToolCallContent(result),
+              isError: true,
+            }),
+          );
+        }
+        const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
+          tool,
+          params.hookContext?.config,
+        );
         const preparedToolArgs = tool.prepareBeforeToolCallParams
           ? await tool.prepareBeforeToolCallParams(toolArgs, {
               toolCallId,
@@ -235,13 +249,17 @@ export async function handleMcpJsonRpc(params: {
             ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
             : error;
         }
-        const failureKind = resolveToolResultFailureKind(result);
+        const refusal = readToolExecutionRefusal(result);
+        const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
         reportToolCallResult(
           failureKind === "blocked"
             ? { outcome: "blocked", deniedReason: "tool_result_blocked" }
             : { outcome: failureKind ?? "completed", result },
           result,
-          failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined,
+          refusal?.reason ??
+            (failureKind
+              ? (extractToolErrorMessage(result) ?? "Tool execution failed")
+              : undefined),
         );
         return copyInternalToolResultState(
           result,

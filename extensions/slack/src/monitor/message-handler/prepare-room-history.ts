@@ -1,4 +1,5 @@
 import { toInboundMediaFactsWithMetadata } from "openclaw/plugin-sdk/channel-inbound";
+import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -70,14 +71,30 @@ export async function resolveSlackRoomHistory(params: {
         })
       : await resolveSlackChannelHistory(request);
     params.assertCurrent();
+    const history = messages.filter(
+      (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
+    );
+    const userIds = [
+      ...new Set(history.flatMap((message) => (message.userId ? [message.userId] : []))),
+    ];
+    // Keep the thread-history lookup bound and drain admitted readers before omission.
+    const users = await runTasksWithConcurrency({
+      tasks: userIds.map((userId) => async () => {
+        params.assertCurrent();
+        const user = await params.ctx.resolveUserName(userId, params.eventScope);
+        params.assertCurrent();
+        return [userId, user] as const;
+      }),
+      limit: 4,
+      errorMode: "stop",
+    });
+    if (users.hasError) {
+      throw users.firstError;
+    }
+    const userNames = new Map(users.results);
     const permitted: Array<{ message: (typeof messages)[number]; sender: string }> = [];
-    for (const message of messages) {
-      if (isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message })) {
-        continue;
-      }
-      const user = message.userId
-        ? await params.ctx.resolveUserName(message.userId, params.eventScope)
-        : undefined;
+    for (const message of history) {
+      const user = message.userId ? userNames.get(message.userId) : undefined;
       params.assertCurrent();
       const senderAllowed = resolveSlackUserAllowed({
         allowList: params.allowFromLower,
@@ -100,64 +117,15 @@ export async function resolveSlackRoomHistory(params: {
         sender: user?.name ?? message.userId ?? `Bot (${message.botId ?? "unknown"})`,
       });
     }
-    async function resolveSlackHistoryMedia(message: SlackThreadStarter, maxAttachments: number) {
-      const { ctx, eventScope, assertCurrent, abortSignal } = params;
-      const files = sliceSlackImageFileCandidates(message.files, maxAttachments);
-      const attachments: SlackAttachment[] = [];
-      let remaining = Math.max(0, maxAttachments - files.length);
-      if (remaining > 0 && message.attachments?.length) {
-        for (const attachment of message.attachments) {
-          if (attachment.is_share !== true) {
-            continue;
-          }
-          const hasImageUrl = Boolean(normalizeOptionalString(attachment.image_url));
-          const attachmentFiles = sliceSlackImageFileCandidates(
-            attachment.files,
-            remaining - (hasImageUrl ? 1 : 0),
-          );
-          if (!hasImageUrl && attachmentFiles.length === 0) {
-            continue;
-          }
-          attachments.push({ ...attachment, files: attachmentFiles });
-          remaining -= (hasImageUrl ? 1 : 0) + attachmentFiles.length;
-          if (remaining <= 0) {
-            break;
-          }
-        }
-      }
-      if (files.length === 0 && attachments.length === 0) {
-        return { media: [], attempted: 0 };
-      }
-      const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
-      const content = await resolveSlackAttachmentContent({
-        files,
-        attachments,
-        client: eventScope?.client ?? ctx.app.client,
-        token: ctx.botToken,
-        maxBytes: Math.min(ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
-        readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
-        totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
-        assertCurrent,
-        abortSignal,
-      });
-      return {
-        media: await toInboundMediaFactsWithMetadata(content?.media, {
-          kind: "image",
-          messageId: message.ts,
-        }),
-        attempted: maxAttachments - remaining,
-      };
-    }
     const entries: HistoryEntry[] = [];
-    let mediaRemaining = SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS;
+    const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
       // Keep media on the same native snapshot as text, including edits and deletions.
-      const { media, attempted } =
-        mediaRemaining > 0 && (message.files?.length || message.attachments?.length)
-          ? await resolveSlackHistoryMedia(message, mediaRemaining)
-          : { media: [], attempted: 0 };
+      const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
+        kind: "image",
+        messageId: message.ts,
+      });
       params.assertCurrent();
-      mediaRemaining -= attempted;
       entries.push({
         sender,
         body: message.text,
@@ -171,6 +139,61 @@ export async function resolveSlackRoomHistory(params: {
     warnOmission(formatErrorMessage(error));
     return [];
   }
+}
+
+export function createSlackHistoryMediaResolver(params: {
+  ctx: SlackMonitorContext;
+  eventScope?: SlackEventScope;
+  assertCurrent?: () => void;
+  abortSignal?: AbortSignal;
+}) {
+  let mediaRemaining = SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS;
+  return async (message: SlackThreadStarter) => {
+    if (mediaRemaining <= 0) {
+      return [];
+    }
+    const { ctx, eventScope, assertCurrent, abortSignal } = params;
+    const files = sliceSlackImageFileCandidates(message.files, mediaRemaining);
+    const attachments: SlackAttachment[] = [];
+    let remaining = Math.max(0, mediaRemaining - files.length);
+    if (remaining > 0 && message.attachments?.length) {
+      for (const attachment of message.attachments) {
+        if (attachment.is_share !== true) {
+          continue;
+        }
+        const hasImageUrl = Boolean(normalizeOptionalString(attachment.image_url));
+        const attachmentFiles = sliceSlackImageFileCandidates(
+          attachment.files,
+          remaining - (hasImageUrl ? 1 : 0),
+        );
+        if (!hasImageUrl && attachmentFiles.length === 0) {
+          continue;
+        }
+        attachments.push({ ...attachment, files: attachmentFiles });
+        remaining -= (hasImageUrl ? 1 : 0) + attachmentFiles.length;
+        if (remaining <= 0) {
+          break;
+        }
+      }
+    }
+    mediaRemaining = remaining;
+    if (files.length === 0 && attachments.length === 0) {
+      return [];
+    }
+    const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
+    const content = await resolveSlackAttachmentContent({
+      files,
+      attachments,
+      client: eventScope?.client ?? ctx.app.client,
+      token: ctx.botToken,
+      maxBytes: Math.min(ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
+      readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
+      totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
+      assertCurrent,
+      abortSignal,
+    });
+    return content?.media ?? [];
+  };
 }
 
 function isSlackImageFileCandidate(file: SlackFile): boolean {

@@ -1,17 +1,20 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { readGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
-  getRpcSourceIdentity,
   listRpcSourceEntriesForSession,
-  isRpcSourceQueued,
   type RpcSourceRef,
   type RpcSourceAdapter,
-  type RpcSourceIdentity,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import { chatRunBelongsToAgent, resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { ADMIN_SCOPE } from "../method-scopes.js";
 import { createChatAbortMarker } from "../server-chat-state.js";
 import {
@@ -19,7 +22,10 @@ import {
   pendingChatSendDedupeKey,
   type DedupeEntry,
 } from "../server-shared.js";
+import { canManageSessionSharing, prepareSessionSharingRole } from "../session-sharing-policy.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandlerOptions,
@@ -30,12 +36,41 @@ export type ChatAbortRequester = {
   connId?: string;
   deviceId?: string;
   isAdmin: boolean;
+  participationOnly?: boolean;
+  /** Current personal requester, independently authorized for this exact session. */
+  personalAuthority?: {
+    profileId: string;
+    target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
+    assertCurrent: () => void;
+  };
   /** Host-only tool authority for the exact session admitted by the router. */
   sessionAuthority?: {
     target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
     assertCurrent: () => void;
   };
+  /** Whether the caller created or administers a loaded session; Stop binds it once per plan. */
+  managesSession?: (snapshot: {
+    cfg: OpenClawConfig;
+    canonicalKey: string;
+    entry: SessionEntry;
+  }) => boolean;
+  /** The caller created or administers the session this Stop loaded and selects work from. */
+  managesLoadedSession?: true;
 };
+
+/** Bind the session-wide Stop's loaded session when the caller may manage it. */
+export function bindChatAbortManagedSession(
+  requester: ChatAbortRequester,
+  session: ChatAbortSessionSnapshot | undefined,
+): ChatAbortRequester {
+  const value = session?.ok ? session.value : undefined;
+  const entry = value?.entry;
+  return value &&
+    entry &&
+    requester.managesSession?.({ cfg: value.cfg, canonicalKey: value.canonicalKey, entry })
+    ? { ...requester, managesLoadedSession: true }
+    : requester;
+}
 
 export function captureSessionAbortRequestOrigin(
   params: {
@@ -53,7 +88,7 @@ export function captureSessionAbortRequestOrigin(
     ? {
         target: {
           agentId: session.agentId,
-          storePath: session.storePath,
+          storePath: session.readSource?.path ?? session.storePath,
           sessionKey: session.canonicalKey,
           sessionId: session.entry.sessionId,
           lifecycleRevision: session.entry.lifecycleRevision ?? null,
@@ -104,6 +139,7 @@ export function buildAbortedChatSendPayload(params: {
 export function resolveChatAbortRequester(
   client: GatewayRequestHandlerOptions["client"],
   authorization?: SessionMutationAuthorization,
+  assertRequesterCurrent?: () => void,
 ): ChatAbortRequester {
   const scopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
   const caller = client?.internal?.syntheticClient ? client.internal.agentToolCaller : undefined;
@@ -114,88 +150,164 @@ export function resolveChatAbortRequester(
       ? composeSessionSourceAssertion([assertCallerCurrent, authorization.assertCurrent])
       : undefined;
   assertCurrent?.();
+  const profileId = resolveAuthenticatedPersonalGatewayProfileId(client);
+  const personalAuthority =
+    profileId && sessionTarget && authorization && assertRequesterCurrent
+      ? {
+          profileId,
+          target: sessionTarget,
+          assertCurrent: composeSessionSourceAssertion(
+            [assertRequesterCurrent, authorization.assertCurrent],
+            (assertSource) => {
+              assertSource();
+              if (resolveAuthenticatedPersonalGatewayProfileId(client) !== profileId) {
+                throw new Error("Gateway requester identity changed");
+              }
+            },
+          ),
+        }
+      : undefined;
+  personalAuthority?.assertCurrent();
   return {
     connId: normalizeOptionalString(client?.connId),
     deviceId: normalizeOptionalString(client?.connect?.device?.id),
     isAdmin: scopes.includes(ADMIN_SCOPE),
+    participationOnly: authorization?.participationCeiling !== undefined,
+    ...(personalAuthority ? { personalAuthority } : {}),
     ...(assertCurrent && sessionTarget
       ? { sessionAuthority: { target: sessionTarget, assertCurrent } }
       : {}),
+    managesSession: ({ cfg, canonicalKey, entry }) =>
+      canManageSessionSharing(
+        prepareSessionSharingRole({ cfg, client })({ canonicalKey, entry }, false),
+      ),
   };
 }
 
-type ChatRunAbortAuthority = Partial<RpcSourceIdentity> & {
+/** Both Stop RPCs capture the same requester identity, current guard and session scope. */
+export function captureChatAbortAuthority(options: GatewayRequestHandlerOptions) {
+  const { client, sessionMutationAuthorization } = options;
+  const authority = readGatewayRequestMutationAuthority(options);
+  const requester = resolveChatAbortRequester(
+    client,
+    sessionMutationAuthorization,
+    authority.assertCurrent,
+  );
+  return {
+    requester,
+    narrow:
+      requester.participationOnly === true ||
+      authority.sessionScope === "operator.sessions.write" ||
+      requester.sessionAuthority !== undefined,
+    assertRequesterCurrent: authority.assertCurrent,
+  };
+}
+
+export type ChatRunAbortAuthority = {
   requester?: RpcSourceAdapter["requester"];
+  initiatingPersonalOperator?: RpcSourceAdapter["initiatingPersonalOperator"];
 };
 
+/** Initiating-person evidence on the captured source; selection already placed it in the chat. */
+export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuthority {
+  return {
+    requester: source.adapter.requester,
+    initiatingPersonalOperator: source.adapter.initiatingPersonalOperator,
+  };
+}
+
+/** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
+export function inputStartedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
+  const goal = input.source?.goalContinuation;
+  const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
+  return goal
+    ? readGoalStarter({ sessionKey, goalId: goal.goalId })
+    : adapter?.initiatingPersonalOperator;
+}
+
+/**
+ * Callers select work by membership in the chat the request was admitted for, so the
+ * work's own key, transcript id and agent are not compared again here.
+ */
 export function canRequesterAbortChatRun(
   entry: ChatRunAbortAuthority,
   requester: ChatAbortRequester,
   options: { requireOwnerMatch?: boolean } = {},
 ): boolean {
-  if (requester.sessionAuthority) {
+  if (requester.sessionAuthority && !requester.participationOnly) {
     requester.sessionAuthority.assertCurrent();
-    const { target } = requester.sessionAuthority;
-    return (
-      entry.sessionKey === target.sessionKey &&
-      entry.sessionId === target.sessionId &&
-      resolveChatRunOwnerAgentId(entry) === target.agentId
-    );
+    return true;
   }
   if (requester.isAdmin) {
     return true;
   }
+  const personal = requester.personalAuthority;
+  const initiator = entry.initiatingPersonalOperator;
+  if (personal && initiator) {
+    assertAdmittedRunOperatorAuthority(initiator);
+    personal.assertCurrent();
+    // The initiating socket may have closed. Its captured identity is a fact;
+    // the new request's current access authorizes the effect.
+    if (initiator.profileId === personal.profileId) {
+      return true;
+    }
+  }
+  if (requester.participationOnly) {
+    return false;
+  }
   const ownerDeviceId = normalizeOptionalString(entry.requester?.deviceId);
   const ownerConnId = normalizeOptionalString(entry.requester?.connectionId);
+  if (!ownerDeviceId && !ownerConnId) {
+    // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
+    // only that session's creator or an administrator stops it, never another member. The
+    // Stop already selected this work by the loaded session's key and scope.
+    return !options.requireOwnerMatch && requester.managesLoadedSession === true;
+  }
   return Boolean(
-    (!options.requireOwnerMatch && !ownerDeviceId && !ownerConnId) ||
     (ownerDeviceId && requester.deviceId && ownerDeviceId === requester.deviceId) ||
     (ownerConnId && requester.connId && ownerConnId === requester.connId),
   );
 }
 
-/** Returns the protocol-facing rejection for one exact run target, if any. */
-export function resolveChatAbortTargetRejection(params: {
-  target: ChatRunAbortAuthority;
-  requester: ChatAbortRequester;
-  requestedSessionKey: string;
-  canonicalSessionKey: string;
-  requestedAgentId: string;
-  defaultAgentId?: string;
-  requiredSessionId?: string;
+/** Bind explicit physical targets and scoped callers before cancellation selects work. */
+export function resolveChatAbortSessionRestriction(params: {
+  requestedSessionId?: string;
+  runId?: string;
   discardPendingInput?: boolean;
   narrow: boolean;
-}): string | undefined {
-  const { target } = params;
-  const matchesSessionKey =
-    target.sessionKey === params.requestedSessionKey ||
-    target.sessionKey === params.canonicalSessionKey;
-  if (params.discardPendingInput && !matchesSessionKey) {
-    return "discarded input runId does not match sessionKey";
+  admittedTarget: SessionMutationAuthorization["admittedTarget"];
+  sessionKey: string;
+  agentId: string;
+}): { ok: false; message: string } | { ok: true; requiredSessionId?: string } {
+  const { requestedSessionId, admittedTarget, narrow } = params;
+  if (requestedSessionId && !params.runId) {
+    return { ok: false, message: "sessionId requires an exact runId" };
   }
-  if (params.narrow && target.sessionId !== params.requiredSessionId) {
-    return "runId does not match session incarnation";
+  if (params.discardPendingInput && !params.runId) {
+    return { ok: false, message: "discardPendingInput requires an exact runId" };
+  }
+  if (params.discardPendingInput && isIncognitoSessionKey(params.sessionKey)) {
+    return {
+      ok: false,
+      message:
+        "Removing accepted queued input is unavailable in incognito sessions. Use Stop to cancel it.",
+    };
   }
   if (
-    !matchesSessionKey &&
-    (params.narrow ||
-      !canRequesterAbortChatRun(target, params.requester, { requireOwnerMatch: true }))
+    narrow &&
+    (!admittedTarget?.sessionId.trim() ||
+      admittedTarget.sessionKey !== params.sessionKey ||
+      admittedTarget.agentId !== params.agentId)
   ) {
-    return "runId does not match sessionKey";
+    return { ok: false, message: "session target is unavailable" };
   }
-  if (
-    !chatRunBelongsToAgent(
-      {
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        defaultAgentId: params.defaultAgentId,
-      },
-      params.requestedAgentId,
-    )
-  ) {
-    return "runId does not match agentId";
+  if (narrow && requestedSessionId && requestedSessionId !== admittedTarget?.sessionId) {
+    return { ok: false, message: "session incarnation changed" };
   }
-  return canRequesterAbortChatRun(target, params.requester) ? undefined : "unauthorized";
+  return {
+    ok: true,
+    requiredSessionId: requestedSessionId ?? (narrow ? admittedTarget?.sessionId : undefined),
+  };
 }
 
 export function readPreRegisteredRun(params: {
@@ -261,9 +373,10 @@ export function writePreRegisteredChatAbort(params: {
   return true;
 }
 
-type AuthorizedRpcSourceRun = RpcSourceIdentity & { runId: string; entry: RpcSourceRef };
+type AuthorizedRpcSourceRun = { runId: string; entry: RpcSourceRef };
 
-function selectAuthorizedRpcSourceRuns(
+/** Splits the chat's selected sources by the requester's stop authority. */
+export function selectAuthorizedRpcSourceRuns(
   entries: ReadonlyArray<{ runId: string; entry: RpcSourceRef }>,
   params: {
     requester: ChatAbortRequester;
@@ -280,9 +393,8 @@ function selectAuthorizedRpcSourceRuns(
   };
   for (const { runId, entry } of entries) {
     const { adapter } = entry;
-    const identity = getRpcSourceIdentity(entry);
     const requesterCanAbort = canRequesterAbortChatRun(
-      { ...identity, requester: adapter.requester },
+      getChatRunAbortAuthority(entry),
       params.requester,
     );
     matchedRunIds.add(runId);
@@ -295,7 +407,7 @@ function selectAuthorizedRpcSourceRuns(
       authorization.hasProtectedRuns = true;
       authorization.hasUnauthorizedProtectedRuns ||= !requesterCanAbort;
     } else if (requesterCanAbort) {
-      authorizedByRunId.set(runId, { runId, ...identity, entry });
+      authorizedByRunId.set(runId, { runId, entry });
     } else {
       authorization.hasUnauthorizedRuns = true;
     }
@@ -305,51 +417,6 @@ function selectAuthorizedRpcSourceRuns(
     matchedRunIds: [...matchedRunIds],
     ...authorization,
   };
-}
-
-export function resolveAuthorizedRunsForSessionKeys(params: {
-  sessionKeys: Iterable<string>;
-  sessionIds?: Iterable<string | undefined>;
-  requiredSessionId?: string;
-  agentId?: string;
-  defaultAgentId?: string;
-  requester: ChatAbortRequester;
-  preserveSideRuns?: boolean;
-  includeProtectedRuns?: boolean;
-  matchesScope: (entry: RpcSourceRef) => boolean;
-}) {
-  return selectAuthorizedRpcSourceRuns(
-    listRpcSourceEntriesForSession(params).filter(
-      ({ entry }) => params.matchesScope(entry) && !isRpcSourceQueued(entry),
-    ),
-    params,
-  );
-}
-
-export function resolveAuthorizedQueuedTurnsForSession(params: {
-  sessionKeys: string[];
-  sessionId?: string;
-  requiredSessionId?: string;
-  agentId?: string;
-  defaultAgentId?: string;
-  requester: ChatAbortRequester;
-  preserveSideRuns?: boolean;
-  includeProtectedRuns?: boolean;
-  matchesScope: (entry: RpcSourceRef) => boolean;
-}) {
-  const matches = listRpcSourceEntriesForSession({
-    queuedOnly: true,
-    sessionKeys: params.sessionKeys,
-    sessionIds: [params.sessionId],
-    requiredSessionId: params.requiredSessionId,
-    agentId: params.agentId,
-    defaultAgentId: params.defaultAgentId,
-  });
-  const { authorizedRuns, ...result } = selectAuthorizedRpcSourceRuns(
-    matches.filter(({ entry }) => params.matchesScope(entry)),
-    params,
-  );
-  return { authorized: authorizedRuns, ...result };
 }
 
 /** Competing active, pending, or queued Gateway owner for an exact session. */

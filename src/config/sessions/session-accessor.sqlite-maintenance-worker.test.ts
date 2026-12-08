@@ -1,10 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { statSync, symlinkSync } from "node:fs";
+import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import * as mcpCleanup from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import * as workerCpu from "../../infra/worker-cpu.js";
+import * as logging from "../../logging/logger.js";
 import {
   beginSessionEffect,
   runSessionMutation,
@@ -15,20 +22,25 @@ import {
 } from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
+  runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as databaseExecution from "../../state/openclaw-agent-execution.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
 import { loadSessionEntry, replaceSessionEntrySync } from "./session-accessor.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
+import * as deletion from "./session-accessor.sqlite-deletion.js";
+import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import type {
   SessionEntryMaintenancePlan,
@@ -38,6 +50,7 @@ import { observeSessionMaintenanceCompletion } from "./session-accessor.sqlite-m
 import * as maintenanceKick from "./session-accessor.sqlite-maintenance-kick.js";
 import { registerSessionMaintenancePreparationTests } from "./session-accessor.sqlite-maintenance-preparation.test-support.js";
 import { registerSessionMaintenanceProtectionTests } from "./session-accessor.sqlite-maintenance-protection.test-support.js";
+import * as maintenance from "./session-accessor.sqlite-maintenance.js";
 import {
   maintenanceFixture,
   maintenancePolicy,
@@ -49,6 +62,10 @@ import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcrip
 import { registerSessionMaintenancePreserveKeysProvider } from "./store-maintenance-preserve.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+function cleanup(...callbacks: Array<() => void>) {
+  return { [Symbol.dispose]: () => callbacks.forEach((callback) => callback()) };
+}
 
 function withMaintenanceFixture(
   run: (fixture: ReturnType<typeof maintenanceFixture>) => Promise<void>,
@@ -77,12 +94,104 @@ async function maintain(
   return completed;
 }
 
+it("reclaims expired sessions when writes reach the same database through two directories", async ({
+  signal,
+}) => {
+  await withMaintenanceFixture(async ({ state, seed, databaseOptions }) => {
+    const first = seed("agent:main:first", "first");
+    const second = seed("agent:main:second", "second");
+    const locked = seed("agent:main:locked", "locked", 1);
+    const keys = Array.from(
+      { length: 70 },
+      (_, i) => `agent:main:expired-${String(i).padStart(2, "0")}`,
+    );
+    runOpenClawAgentWriteTransaction((database) => {
+      for (const sessionKey of keys) {
+        writeSessionEntry(database, sessionKey, { sessionId: sessionKey.slice(11), updatedAt: 1 });
+      }
+    }, databaseOptions);
+    first.storePath = resolveOpenClawAgentSqlitePath(databaseOptions);
+    const alias = path.join(state.root, "alias");
+    symlinkSync(path.dirname(first.storePath), alias, "junction");
+    second.storePath = path.join(alias, path.basename(first.storePath));
+    const real = statSync(first.storePath, { bigint: true });
+    const linked = statSync(second.storePath, { bigint: true });
+    expect([real.dev, real.ino]).toEqual([linked.dev, linked.ino]);
+    const protection = await beginSessionEffect({
+      scope: second.storePath,
+      identities: [locked.sessionKey, "locked"],
+    });
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const warn = vi.spyOn(logger, "warn");
+    const releases = vi.spyOn(maintenance, "releaseSessionEntryMaintenanceExecution");
+    const captures = vi.spyOn(databaseExecution, "captureOpenClawAgentDatabaseExecutionAsync");
+    const settled = createDeferredCore();
+    const options = { workerGuard: {}, maintenanceConfig: maintenancePolicy("7d") };
+    let aliasWritten = false;
+    observeSessionMaintenancePlanningWorker({
+      async afterPrepare() {
+        if (!aliasWritten) {
+          aliasWritten = true;
+          await patchSessionEntryCore(second, () => ({ label: "alias write" }), options);
+          const beforeImmediate = captures.mock.calls.length;
+          await yieldToEventLoop();
+          // Only wait for a second pass if the alias actually started its own executor.
+          if (
+            captures.mock.calls
+              .slice(beforeImmediate)
+              .some(([o, c]) => o.path === second.storePath && c?.expectedIdentity)
+          ) {
+            await racePromiseWithAbortSignal(settled.promise, signal);
+          }
+        }
+      },
+      afterExecute: () => settled.resolve(),
+    });
+    try {
+      await patchSessionEntryCore(first, () => ({ label: "direct write" }), options);
+      const archived = () =>
+        keys.filter(
+          (sessionKey) =>
+            loadSessionEntry({ storePath: first.storePath, sessionKey })?.archiveReason ===
+            "age-retention",
+        ).length;
+      const failures = () =>
+        warn.mock.calls.filter(
+          ([message]) => message === "SQLite automatic session maintenance failed",
+        );
+      await vi.waitFor(
+        () => {
+          expect(releases.mock.calls.some(([pathname]) => pathname === first.storePath)).toBe(true);
+          if (failures().length === 0) {
+            expect(
+              loadSessionEntry({ storePath: first.storePath, sessionKey: keys[keys.length - 1]! })
+                ?.archiveReason,
+            ).toBe("age-retention");
+          }
+        },
+        { timeout: 30_000 },
+      );
+      expect(failures()).toEqual([]);
+      expect(archived()).toBe(keys.length);
+      expect(loadSessionEntry(locked)).toMatchObject({ sessionId: "locked" });
+      expect(loadSessionEntry(locked)?.archivedAt).toBeUndefined();
+      expect(loadSessionEntry(first)?.label).toBe("direct write");
+      expect(loadSessionEntry(second)?.label).toBe("alias write");
+    } finally {
+      protection.release();
+      settled.resolve();
+    }
+  });
+}, 60_000);
+
 it.for(["cold", "warm-cap", "removal"] as const)(
   "runs automatic maintenance row planning off-thread (%s)",
   async (scenario, { signal }) => {
     const remove = scenario === "removal" || scenario === "warm-cap";
     await withMaintenanceFixture(async ({ state, scope, seed }) => {
       const active = seed("agent:main:maintenance-worker-active", "active");
+      let databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
       const stale = scope("agent:main:subagent:maintenance-worker-stale");
       const locked = scope("agent:main:maintenance-worker-locked");
       const protectedEntry = scope("agent:main:maintenance-worker-protected");
@@ -93,13 +202,15 @@ it.for(["cold", "warm-cap", "removal"] as const)(
       };
       if (scenario === "removal") {
         seedStale(1);
+        const alias = path.join(state.root, "agent-alias");
+        symlinkSync(path.dirname(databasePath), alias, "junction");
+        databasePath = path.join(alias, path.basename(databasePath));
+        active.storePath = databasePath;
       }
       const policy = maintenancePolicy("1h", { maxEntries: scenario === "warm-cap" ? 3 : 100 });
       if (scenario === "warm-cap") {
         await maintain(active, "warm", policy, { workerGuard: {} });
         vi.restoreAllMocks();
-      }
-      if (scenario === "warm-cap") {
         seed(locked.sessionKey, "locked", Date.now() - 3, { modelSelectionLocked: true });
         seed(protectedEntry.sessionKey, "protected", Date.now() - 2);
         seedStale(Date.now() - 1);
@@ -133,7 +244,8 @@ it.for(["cold", "warm-cap", "removal"] as const)(
           writeOutcomes.push({ kind: result.kind, admitted: writeAdmitted });
         },
       });
-      const completed = observeMaintenance();
+      const spawned = vi.spyOn(workerCpu, "createCpuTrackedWorker");
+      const completed = observeSessionMaintenanceCompletion(databasePath);
       const observation = new AsyncLocalStorage<boolean>();
       const kick = maintenanceKick.kickSessionEntryMaintenanceAfterWrite;
       vi.spyOn(maintenanceKick, "kickSessionEntryMaintenanceAfterWrite").mockImplementation(
@@ -149,18 +261,18 @@ it.for(["cold", "warm-cap", "removal"] as const)(
         capture: () => (scenario === "warm-cap" ? [protectedEntry.sessionKey] : []),
         dispose() {},
       }));
-      const result = await (async () => {
-        try {
-          await patchSessionEntryCore(active, () => ({ label: "updated" }), {
-            maintenanceConfig: policy,
-            workerGuard: {},
-          });
-          return await racePromiseWithAbortSignal(completed, signal);
-        } finally {
-          unregister();
-          sql.restore();
-        }
-      })();
+      using filesystem = observeMainThreadFs();
+      let result: Awaited<typeof completed>;
+      try {
+        await patchSessionEntryCore(active, () => ({ label: "updated" }), {
+          maintenanceConfig: policy,
+          workerGuard: {},
+        });
+        result = await racePromiseWithAbortSignal(completed, signal);
+      } finally {
+        unregister();
+        sql.restore();
+      }
       expect(
         parentSql.filter((query) =>
           /(?:from|update|into) "(?:session_nodes|session_transcript_archives)"/iu.test(query),
@@ -188,11 +300,13 @@ it.for(["cold", "warm-cap", "removal"] as const)(
         expect(scenario === "warm-cap" ? result.capped : result.pruned).toBe(1);
         expect(loadSessionEntry(stale)).toBeUndefined();
         expect(result.archivedTranscripts).toHaveLength(1);
-        expect(
-          readSessionArchiveContentSync(result.archivedTranscripts[0]!.archivedPath)
-            .trim()
-            .split("\n"),
-        ).toEqual([JSON.stringify(staleEvent)]);
+        const archived = readSessionArchiveText(result.archivedTranscripts[0]!.archivedPath);
+        expect(archived.trim()).toBe(JSON.stringify(staleEvent));
+        const archiveStarts = spawned.mock.calls.filter(([, options]) => {
+          const data: unknown = options?.workerData;
+          return isRecord(data) && data.operation === "materialize";
+        });
+        expect(archiveStarts).toHaveLength(0);
       }
       const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
@@ -200,6 +314,23 @@ it.for(["cold", "warm-cap", "removal"] as const)(
       if (remove) {
         expect(loadSessionEntry(stale)).toBeUndefined();
       }
+      // Attribute the first source owner, not asynchronous ancestor frames or fixture reads.
+      const maintenanceFilesystemCalls = filesystem.stacks().filter(({ stack }) => {
+        const owner = stack
+          .replaceAll("\\", "/")
+          .split("\n")
+          .find(
+            (frame) =>
+              frame.includes("/src/") &&
+              !/\/(?:sqlite-worker-identity|main-thread-fs-spies\.test-support)\.[cm]?[jt]s:/u.test(
+                frame,
+              ),
+          );
+        return /\/session-accessor\.sqlite-(?:maintenance-kick|reclamation-run)\.[cm]?[jt]s:/u.test(
+          owner ?? "",
+        );
+      });
+      expect(maintenanceFilesystemCalls).toEqual([]);
     });
   },
 );
@@ -221,8 +352,7 @@ describe("automatic worker planning protections", () => {
 
   it.each([
     "registry",
-    "recovery-cycle",
-    "recovery-run",
+    "resume-marker",
     "provider",
     "work-key",
     "work-id",
@@ -235,38 +365,21 @@ describe("automatic worker planning protections", () => {
       `agent:main:maintenance-protection-active-${protection}`,
       `active-${protection}`,
     );
-    const protectedKey = protection.startsWith("recovery")
-      ? `agent:main:hook:maintenance-protected-${protection}`
-      : `agent:main:subagent:maintenance-protected-${protection}`;
+    const protectedKey =
+      protection === "resume-marker"
+        ? `agent:main:hook:maintenance-protected-${protection}`
+        : `agent:main:subagent:maintenance-protected-${protection}`;
     const protectedId = `maintenance-protected-id-${protection}`;
     const aliasKey = `agent:main:subagent:maintenance-protected-alias-${protection}`;
     const sibling = `agent:main:subagent:maintenance-unprotected-${protection}`;
-    const recovery = (
-      terminal: boolean,
-    ): Partial<Parameters<typeof replaceSessionEntrySync>[1]> => {
-      if (protection === "recovery-cycle") {
-        return {
-          mainRestartRecovery: {
-            cycleId: terminal ? "finished" : "waiting",
-            revision: 1,
-            chargedAttempts: 0,
-            ...(terminal ? { tombstone: { reason: "exhausted" } } : {}),
-          },
-        };
-      }
-      const runId = terminal ? "terminal" : "awaiting-recovery";
-      return protection === "recovery-run"
-        ? {
-            restartRecoveryRuns: [{ runId, lifecycleGeneration: "previous-gateway" }],
-            ...(terminal ? { restartRecoveryTerminalRunIds: [runId] } : {}),
-          }
-        : {};
-    };
-    seed(protectedKey, protectedId, 1, recovery(false));
+    seed(protectedKey, protectedId, 1);
+    if (protection === "resume-marker") {
+      seed(protectedKey, protectedId, 1, { resumeAfterRestart: {} });
+    }
     if (protection.endsWith("-id")) {
       seed(aliasKey, protectedId, 1);
     }
-    seed(sibling, `unprotected-${protection}`, 1, recovery(true));
+    seed(sibling, `unprotected-${protection}`, 1);
     const run = async () => {
       const completed = observeMaintenance();
       await patchSessionEntryCore(
@@ -321,11 +434,8 @@ describe("automatic worker planning protections", () => {
       });
       release = () => lease.release();
     }
-    try {
-      await run();
-    } finally {
-      release();
-    }
+    using _ = cleanup(release);
+    await run();
   });
 });
 
@@ -356,14 +466,11 @@ it("rolls back archive metadata when a run registers at planning commit", async 
         }
       },
     });
-    try {
-      await maintain(active, "updated", maintenancePolicy());
-      expect(protectedNow).toBe(true);
-      expect(loadSessionEntry(scope(protectedKey))?.archivedAt).toBeUndefined();
-      expect(loadSessionEntry(scope(staleKey))?.archivedAt).toEqual(expect.any(Number));
-    } finally {
-      clearAgentRunContext("maintenance-live-run");
-    }
+    using _ = cleanup(() => clearAgentRunContext("maintenance-live-run"));
+    await maintain(active, "updated", maintenancePolicy());
+    expect(protectedNow).toBe(true);
+    expect(loadSessionEntry(scope(protectedKey))?.archivedAt).toBeUndefined();
+    expect(loadSessionEntry(scope(staleKey))?.archivedAt).toEqual(expect.any(Number));
   });
 });
 
@@ -470,20 +577,17 @@ it("retains a managed backdate during synchronous maintenance publication reentr
       replaceSessionEntrySync(victim, { sessionId: "victim", updatedAt: 1 });
       observed.push({ before, after: loadSessionEntry(victim)?.updatedAt });
     });
-    try {
-      await maintain(
-        active,
-        "publish",
-        policy,
-        {},
-        (result) => result.archived === 1 && loadSessionEntry(victim)?.archivedAt !== undefined,
-      );
-      expect(observed).toEqual([{ before: undefined, after: 1 }]);
-      expect(loadSessionEntry(victim)?.archivedAt).toEqual(expect.any(Number));
-      expect(loadSessionEntry(stale)?.archivedAt).toEqual(expect.any(Number));
-    } finally {
-      unsubscribe();
-    }
+    using _ = cleanup(unsubscribe);
+    await maintain(
+      active,
+      "publish",
+      policy,
+      {},
+      (result) => result.archived === 1 && loadSessionEntry(victim)?.archivedAt !== undefined,
+    );
+    expect(observed).toEqual([{ before: undefined, after: 1 }]);
+    expect(loadSessionEntry(victim)?.archivedAt).toEqual(expect.any(Number));
+    expect(loadSessionEntry(stale)?.archivedAt).toEqual(expect.any(Number));
   });
 });
 
@@ -528,18 +632,8 @@ it("publishes exact archived keys without worktrees after Worker planning", asyn
 
 it("publishes only committed removal keys after Worker finalization", async () => {
   await withMaintenanceFixture(async ({ seed, databaseOptions }) => {
-    const removedEntry = { sessionId: "removed", updatedAt: 1 };
-    const previousEntry = { sessionId: "changed", updatedAt: 1 };
-    const removed = seed(
-      "agent:main:keyed-removed",
-      removedEntry.sessionId,
-      removedEntry.updatedAt,
-    );
-    const changed = seed(
-      "agent:main:keyed-changed",
-      previousEntry.sessionId,
-      previousEntry.updatedAt,
-    );
+    const removed = seed("agent:main:keyed-removed", "removed", 1);
+    const changed = seed("agent:main:keyed-changed", "changed", 1);
     const database = openOpenClawAgentDatabase(databaseOptions);
     const entries = [
       { sessionKey: removed.sessionKey, expectedEntry: loadSessionEntry(removed) },
@@ -551,7 +645,11 @@ it("publishes only committed removal keys after Worker finalization", async () =
       entries,
       materializedPlans: [],
     });
-    replaceSessionEntrySync(changed, { ...previousEntry, label: "changed after planning" });
+    replaceSessionEntrySync(changed, {
+      sessionId: "changed",
+      updatedAt: 1,
+      label: "changed after planning",
+    });
     const published: SessionRowChange[] = [];
     const unsubscribe = sessionChanges.subscribe((change) => published.push(change));
     const identities: SessionIdentityMutation[] = [];
@@ -600,7 +698,7 @@ it("publishes only committed removal keys after Worker finalization", async () =
         expect.objectContaining({
           kind: "delete",
           agentId: "main",
-          previous: { sessionId: removedEntry.sessionId, sessionKeys: [removed.sessionKey] },
+          previous: { sessionId: "removed", sessionKeys: [removed.sessionKey] },
         }),
       ]);
       expect(loadSessionEntry(removed)).toBeUndefined();
@@ -610,6 +708,56 @@ it("publishes only committed removal keys after Worker finalization", async () =
       unsubscribeIdentities();
       unsubscribe();
     }
+  });
+});
+
+it("retires the committed MCP generation after a deletion companion rejects", async () => {
+  await withMaintenanceFixture(async ({ seed, databaseOptions }) => {
+    const removed = seed("agent:main:postcommit-mcp", "postcommit-mcp", 1);
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const source = readOpenClawAgentDatabaseIdentity(database);
+    let companionReleased = false;
+    let drainedAfterCompanion = false;
+    const retire = vi.fn(async () => {
+      drainedAfterCompanion = companionReleased;
+    });
+    vi.spyOn(mcpCleanup, "captureSessionMaintenanceMcpRuntimes").mockReturnValue({
+      sessionIds: ["postcommit-mcp"],
+      retire,
+    });
+    const original = deletion.withSqliteSessionDeletions;
+    const companion = vi
+      .spyOn(deletion, "withSqliteSessionDeletions")
+      .mockImplementation(async (...args) => {
+        await original(...args);
+        companionReleased = true;
+        throw new Error("companion failed after committed deletion");
+      });
+    await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+      { ...databaseOptions, path: database.path },
+      [
+        {
+          archived: 0,
+          capArchived: 0,
+          capped: 0,
+          pruned: 0,
+          modelRunPruned: 0,
+          archivedEntries: [],
+          stateDeletePlans: [],
+          entryRemovals: [
+            { sessionKey: removed.sessionKey, expectedEntry: loadSessionEntry(removed) },
+          ],
+        },
+      ],
+    );
+    expect(companion).toHaveBeenCalledOnce();
+    expect(drainedAfterCompanion).toBe(true);
+    expect(retire).toHaveBeenCalledExactlyOnceWith(["postcommit-mcp"], {
+      agentId: "main",
+      databaseIdentity: source.identity,
+      databaseBirthtime: source.birthtime,
+    });
+    expect(loadSessionEntry(removed)).toBeUndefined();
   });
 });
 

@@ -4,7 +4,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
+import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import {
   ClientCredentialMigrationRequiredError,
@@ -16,23 +19,26 @@ import { withEngineStoreAdmission } from "../infra/database-engine/admission-sco
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import {
-  seedDeviceAuthToken,
-  readDeviceAuthTokenForTest,
-} from "../infra/device-auth-store.test-support.js";
+  storeDeviceAuthToken as seedDeviceAuthToken,
+  loadDeviceAuthToken as readDeviceAuthTokenForTest,
+} from "../infra/device-auth-store.js";
+import { generateStoredDeviceIdentity } from "../infra/device-identity-material.js";
 import {
   loadDeviceIdentityIfPresent,
   loadOrCreateDeviceIdentity,
 } from "../infra/device-identity.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
-import { ExecApprovalsMigrationRequiredError } from "../infra/exec-approvals-migration-gate.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import {
   acquireGatewayStateOwner,
   GatewayStateOwnerContentionError,
 } from "../infra/gateway-state-owner.js";
+import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { stateV24Schema } from "../state/openclaw-historical-imports.test-support.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -41,7 +47,10 @@ import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-s
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import * as doctorMaintenance from "./doctor-maintenance.js";
-import { prepareStartupClientCredentials } from "./startup-client-credentials.js";
+import {
+  prepareLegacyMacIdentityCredentials,
+  prepareStartupClientCredentials,
+} from "./startup-client-credentials.js";
 
 describe("automatic client credential preparation", () => {
   const dirs = useStateDatabaseTempDirs();
@@ -75,17 +84,84 @@ describe("automatic client credential preparation", () => {
       ) => prepareStartupClientCredentials({ env, runtime, ...options }),
     };
   }
+  it("preserves released macOS shared credentials without using the selected Gateway", async () => {
+    const { env, root } = target();
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared));
+    fs.copyFileSync(
+      new URL(
+        "../../test/fixtures/state-corpus-populated/2026.8.35/state/state/openclaw.sqlite",
+        import.meta.url,
+      ),
+      shared,
+    );
+    let expected;
+    {
+      using db = new DatabaseSync(shared);
+      expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(15);
+      expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+      db.exec(
+        "UPDATE device_identities SET private_key_pem = replace(private_key_pem, ' PRIVATE_KEY-----', ' PRIVATE KEY-----')",
+      );
+      expected = db.prepare("SELECT * FROM device_identities WHERE identity_key='primary'").get();
+      db.exec(
+        "INSERT INTO device_auth_tokens SELECT device_id, 'node', 'synthetic-retained', '[]', 123 FROM device_identities WHERE identity_key='primary'",
+      );
+    }
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({
+        database: { engine: "postgres", postgres: { connection: "postgresql://localhost/test" } },
+      }),
+    );
+    await expect(prepareLegacyMacIdentityCredentials(env, runtime)).rejects.toThrow(/non-SQLite/);
+    expect(fs.existsSync(resolveClientCredentialStorePath(env))).toBe(false);
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+    await prepareLegacyMacIdentityCredentials(env, runtime);
+    using owner = openClientCredentialCustody(env, { inspect: true })!;
+    expect(readClientCredentialReceipt(owner.database)).toMatchObject({
+      phase: "complete",
+      receipt: { source: { kind: "canonical", engine: "sqlite" } },
+    });
+    expect(
+      owner.database.prepare("SELECT * FROM device_identities WHERE identity_key='primary'").get(),
+    ).toEqual(expected);
+    expect(
+      owner.database.prepare("SELECT token FROM device_auth_tokens WHERE role='node'").get()?.token,
+    ).toBe("synthetic-retained");
+  });
+
+  it("does not migrate a foreign versioned database as a macOS identity root", async () => {
+    const { root, env } = target();
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared));
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE unrelated(value TEXT); PRAGMA user_version=15",
+      );
+    }
+    const before = fs.readFileSync(shared);
+    await expect(prepareLegacyMacIdentityCredentials(env, runtime)).rejects.toThrow(
+      /expected global/,
+    );
+    expect(fs.readFileSync(shared).equals(before)).toBe(true);
+    expect(fs.existsSync(resolveClientCredentialStorePath(env))).toBe(false);
+  });
+
   async function bootstrap(postgresConnection?: string) {
     const fixture = target();
     const identity = loadOrCreateDeviceIdentity({ env: fixture.env });
-    const token = seedDeviceAuthToken({
+    const tokenClock = vi.spyOn(Date, "now").mockReturnValueOnce(123);
+    const tokenWrite = seedDeviceAuthToken({
       env: fixture.env,
       deviceId: identity.deviceId,
       role: "node",
       token: "synthetic-startup-token",
       scopes: ["node.invoke"],
-      updatedAtMs: 123,
     });
+    tokenClock.mockRestore();
+    const token = await tokenWrite;
     const shared = path.join(fixture.root, "state", "openclaw.sqlite");
     if (postgresConnection) {
       const config = {
@@ -117,10 +193,10 @@ describe("automatic client credential preparation", () => {
     };
   }
   type Fixture = Awaited<ReturnType<typeof bootstrap>>;
-  function expectCredentials(fixture: Fixture) {
+  async function expectCredentials(fixture: Fixture) {
     expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
     expect(
-      readDeviceAuthTokenForTest({
+      await readDeviceAuthTokenForTest({
         env: fixture.env,
         deviceId: fixture.identity.deviceId,
         role: "node",
@@ -139,9 +215,9 @@ describe("automatic client credential preparation", () => {
       writeClientCredentialReceipt(owner.database, stored.receipt, phase ?? stored.phase),
     );
   }
-  function changeRecordedDevice(env: NodeJS.ProcessEnv) {
+  function changeRecordedFile(env: NodeJS.ProcessEnv, field: "dev" | "ino") {
     editReceipt(env, (receipt) => {
-      receipt.sharedFile!.dev = String(BigInt(receipt.sharedFile!.dev) + 1000n);
+      receipt.sharedFile![field] = String(BigInt(receipt.sharedFile![field]) + 1000n);
     });
   }
   function restoreLegacyBootstrapReceipt(env: NodeJS.ProcessEnv) {
@@ -169,7 +245,7 @@ describe("automatic client credential preparation", () => {
     { filename: "identity/node-device-auth.json", claim: "auth:node", kind: "auth" },
     { filename: "exec-approvals.json", claim: undefined, kind: "approvals" },
   ] as const)(
-    "preserves all files before refusing malformed required $kind",
+    "preserves malformed $kind without importing it",
     async ({ filename, claim, kind }) => {
       const fixture = await bootstrap();
       if (claim) {
@@ -185,11 +261,15 @@ describe("automatic client credential preparation", () => {
       fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
       fs.writeFileSync(sourcePath, '{"retiredCredential":"preserve for recovery"}');
       const before = snapshotFiles(fixture.root);
-      await expect(fixture.prepare({ config: {} })).rejects.toThrow(
-        kind === "approvals"
-          ? ExecApprovalsMigrationRequiredError
-          : ClientCredentialMigrationRequiredError,
-      );
+      if (kind === "approvals") {
+        await expect(fixture.prepare({ config: {} })).resolves.toBeUndefined();
+        expect(readStartupMigrationWarning()).toContain("legacy-exec-approvals-invalid");
+        expect(readStartupMigrationWarning()).not.toContain("preserve for recovery");
+      } else {
+        await expect(fixture.prepare({ config: {} })).rejects.toThrow(
+          ClientCredentialMigrationRequiredError,
+        );
+      }
       expect(snapshotFiles(fixture.root)).toEqual(before);
     },
   );
@@ -225,9 +305,9 @@ describe("automatic client credential preparation", () => {
     });
     fs.writeFileSync(sourcePath, source);
     await fixture.prepare({ config: {} });
-    expectCredentials(fixture);
+    await expectCredentials(fixture);
     expect(
-      readDeviceAuthTokenForTest({
+      await readDeviceAuthTokenForTest({
         env: fixture.env,
         deviceId: fixture.identity.deviceId,
         role: "operator",
@@ -264,6 +344,139 @@ describe("automatic client credential preparation", () => {
     expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
   });
 
+  it.each([false, true])(
+    "settles runtime intent before native startup after credential cutover (pin=%s)",
+    async (pinned) => {
+      const fixture = target();
+      const shared = path.join(fixture.root, "state", "openclaw.sqlite");
+      const identity = generateStoredDeviceIdentity(123);
+      const pin = {
+        state_key: "daemon-runtime-pin:" + "a".repeat(64),
+        value_json:
+          ' { "version": 1, "pin": { "runtime": "node", "path": "/fixture/operator-node" }, "definition": "retained" }\n',
+        updated_at_ms: 456,
+      };
+      fs.mkdirSync(path.dirname(shared), { recursive: true });
+      {
+        using database = new DatabaseSync(shared);
+        database.exec(stateV24Schema());
+        database.exec(
+          "PRAGMA user_version = 24; INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at) VALUES ('primary', 'global', 24, 1, 1)",
+        );
+        database
+          .prepare("INSERT INTO device_identities VALUES (?,?,?,?,?,?)")
+          .run(
+            "primary",
+            identity.deviceId,
+            identity.publicKeyPem,
+            identity.privateKeyPem,
+            123,
+            123,
+          );
+        database
+          .prepare("INSERT INTO device_auth_tokens VALUES (?,?,?,?,?)")
+          .run(identity.deviceId, "node", "synthetic-upgrade-token", '["node.invoke"]', 123);
+        if (pinned) {
+          database
+            .prepare("INSERT INTO config_machine_state VALUES (?,?,?)")
+            .run(pin.state_key, pin.value_json, pin.updated_at_ms);
+        }
+      }
+      const status = () =>
+        inspectServiceRuntimeIntent({
+          kind: "gateway",
+          service: createMockGatewayService(),
+          command: null,
+          env: fixture.env,
+          serviceEnv: fixture.env,
+          inspectionKnown: true,
+        });
+      expect((await status()).runtimeIntent.status).toBe("migrationPending");
+      await fixture.prepare({ config: {}, prepareRuntimePins: true });
+      await closeOpenClawStateDatabaseAsync();
+      {
+        using database = new DatabaseSync(shared, { readOnly: true });
+        expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
+          OPENCLAW_STATE_SCHEMA_VERSION,
+        );
+        expect(database.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+      }
+      expect(loadDeviceIdentityIfPresent({ env: fixture.env })?.deviceId).toBe(identity.deviceId);
+      expect(
+        await readDeviceAuthTokenForTest({
+          env: fixture.env,
+          deviceId: identity.deviceId,
+          role: "node",
+        }),
+      ).toMatchObject({ token: "synthetic-upgrade-token" });
+      expect((await status()).runtimeIntent.status).toBe("known");
+      expect(
+        withDaemonRuntimePinStore(fixture.env, false, (db) =>
+          db.prepare("SELECT * FROM daemon_runtime_pins").all(),
+        ),
+      ).toEqual(pinned ? [pin] : []);
+      // A second native launch must not re-import or replace explicit runtime intent.
+      await fixture.prepare({ config: {}, prepareRuntimePins: true });
+      expect((await status()).runtimeIntent.status).toBe("known");
+    },
+  );
+
+  it("admits a released prompt permission for native startup and leaves its migration to Doctor", async () => {
+    const fixture = await bootstrap();
+    const config = JSON.stringify({
+      plugins: { entries: { "memory-core": { hooks: { allowPromptInjection: false } } } },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await fixture.prepare({ prepareRuntimePins: true });
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
+  it("refuses native startup when the retired permission conflicts with the current grant", async () => {
+    const fixture = target();
+    const config = JSON.stringify({
+      plugins: {
+        entries: {
+          "memory-core": { hooks: { allowPromptInjection: false, allowPromptModification: true } },
+        },
+      },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+      /allowPromptInjection must be a boolean and must agree/,
+    );
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
+  it("refuses conflicting runtime intent even when credential preparation already completed", async () => {
+    const fixture = await bootstrap();
+    const key = "daemon-runtime-pin:" + "b".repeat(64);
+    {
+      using database = new DatabaseSync(fixture.shared);
+      database.prepare("INSERT INTO config_machine_state VALUES (?,?,?)").run(key, "source", 1);
+    }
+    withDaemonRuntimePinStore(fixture.env, true, (db) => {
+      db.prepare("INSERT INTO daemon_runtime_pins VALUES (?,?,?)").run(key, "target", 2);
+    });
+    await expect(fixture.prepare({ config: {}, prepareRuntimePins: true })).rejects.toThrow(
+      "migration conflict",
+    );
+    expect(
+      withDaemonRuntimePinStore(fixture.env, false, (db) =>
+        db.prepare("SELECT value_json FROM daemon_runtime_pins WHERE state_key = ?").get(key),
+      ),
+    ).toEqual({ value_json: "target" });
+    await closeOpenClawStateDatabaseAsync();
+    {
+      using database = new DatabaseSync(fixture.shared, { readOnly: true });
+      expect(
+        database
+          .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+          .get(key),
+      ).toEqual({ value_json: "source" });
+    }
+    await expectCredentials(fixture);
+  });
+
   it("leaves a fresh profile empty", async () => {
     const fixture = target();
     await fixture.prepare();
@@ -287,14 +500,14 @@ describe("automatic client credential preparation", () => {
     expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
   });
 
-  it("recovers a remounted fresh bootstrap without changing credentials or another root", async () => {
+  it("recovers a rebound fresh bootstrap without changing credentials or another root", async () => {
     const fixture = await bootstrap();
     const other = target();
     vi.stubEnv("OPENCLAW_STATE_DIR", other.root);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", other.env.OPENCLAW_CONFIG_PATH);
-    changeRecordedDevice(fixture.env);
+    changeRecordedFile(fixture.env, "ino");
     await fixture.prepare();
-    expectCredentials(fixture);
+    await expectCredentials(fixture);
     expect(fs.readdirSync(other.root)).toEqual([]);
     expect(process.env.OPENCLAW_STATE_DIR).toBe(other.root);
     const bytes = fs.readFileSync(fixture.local);
@@ -304,7 +517,7 @@ describe("automatic client credential preparation", () => {
 
   it("preserves the local credentials when the source generation does not match", async () => {
     const fixture = await bootstrap();
-    changeRecordedDevice(fixture.env);
+    changeRecordedFile(fixture.env, "ino");
     {
       using source = new DatabaseSync(fixture.shared);
       source
@@ -316,13 +529,22 @@ describe("automatic client credential preparation", () => {
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
 
-  it("upgrades a healthy legacy bootstrap before its next filesystem remount", async () => {
+  it("stays ready without Doctor maintenance after the shared device is renumbered", async () => {
+    const fixture = await bootstrap();
+    changeRecordedFile(fixture.env, "dev");
+    const maintenance = vi.spyOn(doctorMaintenance, "beginDoctorMaintenance");
+    await fixture.prepare();
+    expect(maintenance).not.toHaveBeenCalled();
+    await expectCredentials(fixture);
+  });
+
+  it("upgrades a healthy legacy bootstrap before its shared file is next rebound", async () => {
     const fixture = await bootstrap();
     restoreLegacyBootstrapReceipt(fixture.env);
     await fixture.prepare();
-    changeRecordedDevice(fixture.env);
+    changeRecordedFile(fixture.env, "ino");
     await fixture.prepare();
-    expectCredentials(fixture);
+    await expectCredentials(fixture);
   });
 
   it("keeps healthy legacy credentials readable while a Gateway owns shared state", async () => {
@@ -343,7 +565,7 @@ describe("automatic client credential preparation", () => {
     try {
       await fixture.prepare();
       expect(fs.readFileSync(fixture.local)).toEqual(before);
-      expectCredentials(fixture);
+      await expectCredentials(fixture);
     } finally {
       serving.release();
     }
@@ -376,7 +598,7 @@ describe("automatic client credential preparation", () => {
           const originalConfig = fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH);
           restoreLegacyBootstrapReceipt(fixture.env);
           if (required) {
-            changeRecordedDevice(fixture.env);
+            changeRecordedFile(fixture.env, "ino");
           }
           const before = fs.readFileSync(fixture.local);
           const error = vi.fn();
@@ -389,7 +611,7 @@ describe("automatic client credential preparation", () => {
             expect(error).toHaveBeenCalledWith(
               "Client credential metadata upgrade deferred; existing credentials remain available. Startup will retry automatically.",
             );
-            expectCredentials(fixture);
+            await expectCredentials(fixture);
           }
           expect(fs.readFileSync(fixture.local)).toEqual(before);
           expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH)).toEqual(originalConfig);
@@ -405,7 +627,7 @@ describe("automatic client credential preparation", () => {
     "preserves %s outcome after another startup completes migration",
     async (failureKind) => {
       const fixture = await bootstrap();
-      changeRecordedDevice(fixture.env);
+      changeRecordedFile(fixture.env, "ino");
       const contention = new GatewayStateOwnerContentionError(fixture.shared);
       const controller = new AbortController();
       const cleanup = new Error("Synthetic maintenance release failure");
@@ -432,7 +654,7 @@ describe("automatic client credential preparation", () => {
       } else {
         await expect(preparation).rejects.toBe(failure);
       }
-      expectCredentials(fixture);
+      await expectCredentials(fixture);
     },
   );
 
@@ -445,7 +667,7 @@ describe("automatic client credential preparation", () => {
     });
     let refusedBytes: Buffer | undefined;
     vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockImplementationOnce(async () => {
-      changeRecordedDevice(fixture.env);
+      changeRecordedFile(fixture.env, "ino");
       refusedBytes = fs.readFileSync(fixture.local);
       throw refusal;
     });

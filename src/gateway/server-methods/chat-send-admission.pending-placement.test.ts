@@ -11,16 +11,23 @@ import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import * as sessionLifecycle from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { sharingPolicyClient } from "../session-sharing.test-utils.js";
-import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
-import { stagePlacementTurnClaimWorkerPublication } from "../worker-environments/placement-turn-authority.js";
 import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
+
+const logMocks = vi.hoisted(() => ({ info: vi.fn() }));
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "gateway/chat-abort" ? { ...logger, info: logMocks.info } : logger;
+    },
+  };
+});
 
 it.aroundEach((runTest) =>
   withOpenClawTestState({ label: "chat-admission" }, async () => {
@@ -98,7 +105,7 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
           reason === "restart"
             ? createAgentRunRestartAbortError()
             : reason === "stop"
-              ? createAgentRunDirectAbortError()
+              ? createAgentRunDirectAbortError("rpc")
               : reason === "timeout"
                 ? Object.assign(new Error("Session work timed out"), { name: "TimeoutError" })
                 : new Error("Session effect interrupted"),
@@ -140,94 +147,51 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
   },
 );
 
-it.each([
-  // name, external, initially required, finally required, allowed, reload during read
-  ["ineligible internal backend", false, false, false, true, false],
-  ["required-profile external backend", true, true, true, true, false],
-  ["local-to-required policy reload", true, false, true, true, false],
-  ["local-to-required during placement preparation", true, false, true, true, true],
-  ["required-to-local policy reload", true, true, false, false, false],
-] as const)(
-  "preserves pending placement fences for %s",
-  async (_name, external, initialRequired, required, allowed, reloadDuringRead) => {
-    let cfg: OpenClawConfig = {
-      agents: mainAgents(),
-      ...(initialRequired ? { cloudWorkers: { requiredProfile: "native" } } : {}),
-    };
-    setRuntimeConfigSnapshot(cfg, cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:backend-pending-placement",
-      sessionId: "backend-pending-placement",
-    };
-    const runId = "backend-pending-placement-send";
-    seedSession(scope.sessionKey, scope.sessionId);
-    const placements = createWorkerSessionPlacementStore();
-    const requested = await placements.startDispatch(scope);
-    const client = sharingPolicyClient({
-      scopes: ["operator.admin", "operator.read", "operator.write"],
-    });
-    client.connect.client = {
-      id: "gateway-client",
-      version: "test",
-      platform: "test",
-      mode: "backend",
-    };
-    const context = createDirectChatContext({
-      getRuntimeConfig: () => cfg,
-      workerSessionPlacementService: placements,
-    });
-    const { request, prepared, session } = await prepareChatAdmission({
-      client,
-      params: { sessionKey: scope.sessionKey, message: "Hello", idempotencyKey: runId },
-      context,
-      isDirectExternalUser: external,
-    });
-    expect(Boolean(prepared.restartSafeRequest)).toBe(external);
-    const reloadPolicy = () => {
-      cfg = { ...cfg, cloudWorkers: required ? { requiredProfile: "native" } : undefined };
-      setRuntimeConfigSnapshot(cfg, cfg);
-    };
-    if (required !== initialRequired && !reloadDuringRead) {
-      reloadPolicy();
-    }
-    const read = await placements.prepareSessionPlacement(scope.sessionId);
-    const pending = stagePlacementTurnClaimWorkerPublication(
-      requireOpenClawStateDatabaseIdentity({ db: openOpenClawStateDatabase().db }),
-      requested,
-      undefined,
-      requested.state,
-      requested,
-    );
-    const preparePlacement = placements.prepareSessionPlacement.bind(placements);
-    const reloadingRead = reloadDuringRead
-      ? vi
-          .spyOn(placements, "prepareSessionPlacement")
-          .mockImplementationOnce(async (sessionId) => {
-            const facts = await preparePlacement(sessionId);
-            reloadPolicy();
-            return facts;
-          })
-      : undefined;
-    const respond = vi.fn();
-    let admitted: Awaited<ReturnType<typeof admitChatSend>> | undefined;
-    try {
-      expect(() => read.current()).toThrow("placement authority changed");
-      admitted = await admitChatSend({ request, session, client, context, respond });
-      expect(admitted.ok, JSON.stringify(respond.mock.calls)).toBe(allowed);
-      expect(rpcSourceTesting.has(runId)).toBe(allowed);
-      if (!allowed) {
-        expect(respond.mock.calls[0]?.[2]?.message).toContain("placement authority changed");
-      }
-      expect(() => read.current()).toThrow("placement authority changed");
-    } finally {
-      reloadingRead?.mockRestore();
-      pending.rollback();
-      read.release();
-      cleanupAdmission(admitted, runId);
-    }
-  },
-);
+// A reservation that expires while admission waits cancels the run as a timeout, and says so.
+it("names the timeout when a pending chat reservation expires before admission", async () => {
+  const cfg: OpenClawConfig = { agents: mainAgents() };
+  const params = await prepareLocalAdmission("pending-expiry", () => cfg);
+  const { session, sessionKey, runId } = params;
+  const target = { scope: session.storePath, identities: [sessionKey, session.backingSessionId] };
+  const entered = createDeferred();
+  const release = createDeferred();
+  const blocker = sessionLifecycle.runSessionMutation({
+    ...target,
+    prepare: async () => {
+      entered.resolve();
+      await release.promise;
+    },
+    run: async () => {},
+  });
+  await entered.promise;
+  const queued = createDeferred();
+  const begin = sessionLifecycle.beginSessionEffect;
+  using observation = vi.spyOn(sessionLifecycle, "beginSessionEffect");
+  observation.mockImplementationOnce((effect) => {
+    const admission = begin(effect);
+    queued.resolve();
+    return admission;
+  });
+  logMocks.info.mockClear();
+  const pending = admitChatSend(params);
+  try {
+    await awaitGateBeforeSettlement(queued.promise, pending, "chat skipped pending admission");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60_000);
+    release.resolve();
+    await blocker;
+    expect(await pending).toMatchObject({ ok: false });
+    expect(logMocks.info.mock.calls).toEqual([
+      [`chat run cancelled cause=timeout sessionKey=${sessionKey} runId=${runId}`],
+    ]);
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await blocker;
+    await pending;
+    cleanupAdmission(undefined, runId);
+  }
+});
 
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
   [

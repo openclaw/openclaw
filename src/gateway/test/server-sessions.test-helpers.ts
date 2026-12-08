@@ -470,6 +470,7 @@ export function expectActiveRunCleanup(
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledTimes(1);
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledWith(
     expect.arrayContaining(expectedQueueKeys),
+    "reset",
     expect.objectContaining({
       agentId: requesterAgentId,
       aliases: expect.arrayContaining(expectedQueueKeys),
@@ -508,6 +509,7 @@ export async function directSessionReq<TPayload = unknown>(
     sessionMutationAuthorization?: SessionsHandlerOptions["sessionMutationAuthorization"];
     hasCurrentClientAuthority?: SessionsHandlerOptions["hasCurrentClientAuthority"];
     coercePayload?: (payload: unknown) => TPayload;
+    onResponse?: (response: SessionResponse<TPayload>) => void;
   },
 ): Promise<SessionResponse<TPayload>> {
   const sessionsHandlers = await getSessionsHandlers();
@@ -564,6 +566,7 @@ export async function directSessionReq<TPayload = unknown>(
               : (payload as TPayload),
         error,
       };
+      opts?.onResponse?.(result);
     },
     context,
     client: opts?.client ?? null,

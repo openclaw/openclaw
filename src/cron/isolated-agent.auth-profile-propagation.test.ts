@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { removeAuthProfilesAcrossOwnerStores } from "../agents/auth-profiles/profiles.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
+import { hasAnyAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import {
@@ -19,7 +19,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   makeIsolatedAgentJobFixture,
   makeIsolatedAgentParamsFixture,
@@ -31,28 +30,27 @@ import type { CronStoredJob } from "./types.js";
 
 const runCronIsolatedAgentTurn = await h.loadRunCronIsolatedAgentTurn();
 const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
-// Install the harness before capture loads the shared scheduled-model selector.
-const { captureCronInferenceBinding } = await import("./inference-binding.runtime.js");
-const { captureCronUpdatedInferenceBinding } =
-  await import("../gateway/server-methods/cron-input-validation.js");
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
 const claudeProfile = "anthropic:default";
 const claudeModel = "claude-opus-4-6";
 const claudeRef = `anthropic/${claudeModel}`;
-const capture = (cfg: OpenClawConfig, model?: string, sessionEntry?: SessionEntry) =>
-  captureCronInferenceBinding({ cfg, agentId: "main", model, sessionEntry });
 const cliReply = (model: string) => ({
   payloads: [{ text: "account reply" }],
   meta: { agentMeta: { provider: "claude-cli", model } },
 });
 
-const makeAuthJob = (overrides: Partial<CronStoredJob> = {}): CronStoredJob =>
+const makeAuthJob = (
+  overrides: Omit<Partial<CronStoredJob>, "inferenceBinding"> & {
+    inferenceBinding?: CronStoredJob["inferenceBinding"] | null;
+  } = {},
+): CronStoredJob =>
   makeIsolatedAgentJobFixture({
     agentId: "main",
     delivery: { mode: "none" },
     payload: { kind: "agentTurn", message: "check status" },
     ...overrides,
+    inferenceBinding: overrides.inferenceBinding ?? undefined,
   });
 
 function runWithConfig(cfg: OpenClawConfig, job = makeAuthJob(), trigger?: "cron" | "event") {
@@ -153,51 +151,30 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it("leases the creator's account through settlement and releases it after the turn", async () => {
-    const profileId = platformId;
+  it("honors an explicit legacy account pin over changed defaults", async () => {
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
-    const cfg = config();
-    const creator: SessionEntry = {
-      sessionId: "creator-session",
-      updatedAt: 1,
-      modelProvider: "openai",
-      model: "gpt-4.1",
-      authProfileOverride: profileId,
-      authProfileOverrideSource: "auto",
-    };
-    const binding = await capture(cfg, undefined, creator);
-    const other = subscriptionId;
-    let assertLease: (() => void) | undefined;
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       expect(request).toMatchObject({
-        authProfileId: profileId,
-        authProfileIdSource: "auto",
-        authProfileBinding: { profileId, authRequirement: "api-key" },
+        authProfileId: platformId,
+        authProfileIdSource: "user",
         allowAuthProfileFallback: false,
-        authProfileFailurePolicy: "local_transient",
       });
-      const { authProfileBinding, onSuccessfulAuthProfile } = request;
-      if (!authProfileBinding || !onSuccessfulAuthProfile) {
-        throw new Error("Expected live binding and account settlement guard");
-      }
-      const assertCurrent = () => authProfileBinding.assertCurrent();
-      expect(() => assertCurrent()).not.toThrow();
-      expect(() => onSuccessfulAuthProfile(profileId)).not.toThrow();
-      expect(() => onSuccessfulAuthProfile(other)).toThrow(/inference account changed/i);
-      assertLease = assertCurrent;
       request.userTurnTranscriptRecorder?.markBlocked();
-      return { payloads: [{ text: "same authorized account" }], meta: { agentMeta: {} } };
+      return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
-    // Persistence and changed defaults are covered through real HTTP in auth-continuity.integration.
     const result = await runWithConfig(
-      config(`openai/gpt-4.1@${other}`),
-      makeAuthJob({ inferenceBinding: binding }),
+      config(`openai/gpt-4.1@${subscriptionId}`),
+      makeAuthJob({
+        inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
+      }),
     );
     expect(result.status, result.error).toBe("ok");
-    expect(h.resolveSessionAuthSelectionMock).not.toHaveBeenCalled();
-    expect(assertLease).toBeTypeOf("function");
-    expect(() => assertLease!()).toThrow(/disconnected|replaced/i);
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 
@@ -228,7 +205,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       expect(request.scheduledRuntimeAuthority).toEqual(runtimeAuthority);
       expect(request.authProfileId).toBeUndefined();
-      expect(request.authProfileBinding).toBeUndefined();
       request.userTurnTranscriptRecorder?.markBlocked();
       return { payloads: [{ text: "native authorized account" }], meta: { agentMeta: {} } };
     });
@@ -255,7 +231,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   });
 
   it.each(["cron", "event"] as const)(
-    "keeps %s CLI fallback on its account boundary (#144047)",
+    "selects the live CLI fallback account for %s (#144047)",
     async (trigger) => {
       setupClaudeCliBackend();
       h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
@@ -284,66 +260,49 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       const result = await runWithConfig(cfg, undefined, trigger);
 
       expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
-      if (trigger === "cron") {
-        expect(result.status).toBe("error");
-        expect(result.error).toContain("Automation has no recorded inference account");
-        expect(h.runCliAgentMock).not.toHaveBeenCalled();
-      } else {
-        expect(result.status, result.error).toBe("ok");
-        expect(h.runCliAgentMock).toHaveBeenCalledOnce();
-        expect(h.runCliAgentMock.mock.lastCall?.[0].trigger).toBe("event");
-        expect(h.runCliAgentMock.mock.lastCall?.[0].nativeAuthOnly).toBeUndefined();
-        expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).toBe("claude-cli:personal");
-      }
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+      expect(h.runCliAgentMock.mock.lastCall?.[0].trigger).toBe(trigger);
+      expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).toBe("claude-cli:personal");
     },
   );
 
-  it.each([
-    { trigger: "cron", cli: true },
-    { trigger: "event", cli: true },
-    { trigger: "cron", cli: false },
-  ] as const)(
-    "explains a bound account refusal for $trigger with cli=$cli (#144047)",
-    async ({ trigger, cli }) => {
-      await saveProfiles({ "openai:work": apiKey(), "claude-cli:personal": oauth("claude-cli") });
-      const cfg = config();
-      const binding = await capture(cfg, "openai/gpt-4.1@openai:work");
-      expect(binding).toMatchObject({ profileId: "openai:work", source: "user" });
-      const storePath = state.statePath("cron", "jobs.json");
-      await saveCronJobsStore(storePath, {
-        version: 1,
-        jobs: [makeAuthJob({ inferenceBinding: binding })],
-      });
-      setupClaudeCliBackend();
-      const provider = cli ? "openai" : "anthropic";
-      const model = cli ? "gpt-4o" : "claude-sonnet-4-5";
-      h.resolveConfiguredModelRefMock.mockReturnValue({ provider, model });
-      cfg.agents!.defaults!.model = `${provider}/${model}`;
-      if (cli) {
-        cfg.agents!.defaults!.models = { "openai/gpt-4o": { agentRuntime: { id: "claude-cli" } } };
-      }
-      cfg.auth!.order = { "claude-cli": ["claude-cli:personal"] };
-      clearRuntimeAuthProfileStoreSnapshots();
-      await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-      const reloaded = (await loadCronJobsStore(storePath)).jobs[0];
-      if (!reloaded) {
-        throw new Error("Expected the persisted automation");
-      }
-      const result = await runWithConfig(cfg, reloaded, trigger);
+  it("does not hand a pinned account to a fallback CLI on another provider", async () => {
+    setupClaudeCliBackend();
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
+    h.resolveSessionAuthSelectionMock.mockResolvedValue({ profileId: platformId, source: "user" });
+    await saveProfiles({ [platformId]: apiKey(), [claudeProfile]: claudeToken() });
+    h.runWithModelFallbackMock.mockImplementation(async (params: TestModelFallbackRunnerParams) => {
+      await runInitialModelFallbackAttempt(params);
+      return {
+        result: await runFallbackModelAttempt(params, "anthropic", claudeModel, "unknown"),
+        provider: "anthropic",
+        model: claudeModel,
+        attempts: [],
+      };
+    });
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+    cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: "claude-cli" } } };
+    cfg.auth!.profiles![claudeProfile] = { provider: "anthropic", mode: "token" };
+    cfg.auth!.order = { ...cfg.auth!.order, anthropic: [claudeProfile] };
+    h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
 
-      expect(result.status).toBe("error");
-      expect(result.error).toContain("incompatible with its recorded inference account and route");
-      expect(result.error).toContain(cli ? "CLI login" : "different provider");
-      expect(result.error).toContain(
-        "openclaw automations edit <jobId> --model <provider/model>@<profileId>",
-      );
-      expect(reloaded.inferenceBinding).toEqual(binding);
-      expect((await loadCronJobsStore(storePath)).jobs[0]?.inferenceBinding).toEqual(binding);
-      expect(h.resolveSessionAuthSelectionMock).not.toHaveBeenCalled();
-      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-      expect(h.runCliAgentMock).not.toHaveBeenCalled();
-    },
-  );
+    const result = await runWithConfig(
+      cfg,
+      makeAuthJob({
+        payload: {
+          kind: "agentTurn",
+          message: "check status",
+          model: `openai/gpt-4.1@${platformId}`,
+        },
+      }),
+    );
+
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
+  });
 
   // Claude CLI forwards a stored Anthropic account the same way interactive chat does.
   const claudeCliConfig = async (): Promise<OpenClawConfig> => {
@@ -365,29 +324,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     return cfg;
   };
 
-  it.each([
-    { model: undefined, source: "auto" },
-    { model: `${claudeRef}@${claudeProfile}`, source: "user" },
-  ] as const)(
-    "records and runs the stored account a Claude CLI runtime forwards (model=$model)",
-    async ({ model, source }) => {
+  it.each([undefined, `${claudeRef}@${claudeProfile}`])(
+    "runs the stored account a Claude CLI runtime forwards (model=%s)",
+    async (model) => {
       const cfg = await claudeCliConfig();
-      const binding = await capture(cfg, model);
-      expect(binding).toMatchObject({
-        provider: "anthropic",
-        profileId: claudeProfile,
-        authRequirement: "subscription",
-        source,
-      });
-      let assertCurrent: (() => void) | undefined;
-      h.runCliAgentMock.mockImplementation(async (request) => {
-        assertCurrent = request.assertCurrent;
-        expect(assertCurrent).toBeTypeOf("function");
-        assertCurrent?.();
-        return cliReply(claudeModel);
-      });
+      const { resolveSessionAuthSelection } = await vi.importActual<
+        typeof import("../agents/auth-profiles/session-override.js")
+      >("../agents/auth-profiles/session-override.js");
+      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+      h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
 
-      const result = await runWithConfig(cfg, makeAuthJob({ inferenceBinding: binding }));
+      const result = await runWithConfig(
+        cfg,
+        makeAuthJob({ payload: { kind: "agentTurn", message: "check status", model } }),
+      );
 
       expect(result.status, result.error).toBe("ok");
       expect(h.runCliAgentMock).toHaveBeenCalledOnce();
@@ -395,72 +345,144 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         provider: "claude-cli",
         authProfileId: claudeProfile,
       });
-      expect(h.runCliAgentMock.mock.lastCall?.[0].nativeAuthOnly).toBeUndefined();
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-      expect(() => assertCurrent?.()).toThrow(/disconnected|replaced|settlement/i);
     },
   );
 
-  it.each(["removed", "reconnected"] as const)(
-    "rejects a %s account during CLI preparation before credential use",
-    async (change) => {
-      const cfg = await claudeCliConfig();
-      const binding = await capture(cfg);
-      const credentialUse = vi.fn();
-      h.runCliAgentMock.mockImplementation(async (request) => {
-        expect(request.assertCurrent).toBeTypeOf("function");
-        request.assertCurrent?.();
-        await removeAuthProfilesAcrossOwnerStores({
-          profileIds: [claudeProfile],
-          agentDir: state.agentDir(),
-        });
-        if (change === "reconnected") {
-          await saveProfiles({ [claudeProfile]: claudeToken() });
-        }
-        request.assertCurrent?.();
-        credentialUse();
-        return { payloads: [{ text: "must not run" }], meta: {} };
-      });
-      const result = await runWithConfig(cfg, makeAuthJob({ inferenceBinding: binding }));
-      expect(result.status).toBe("error");
-      expect(result.error).toMatch(/disconnected|replaced/i);
-      expect(credentialUse).not.toHaveBeenCalled();
-    },
-  );
-
-  it("leaves a native Claude CLI login unbound and rejects a missing explicit account", async () => {
-    const cfg = await claudeCliConfig();
-
-    await expect(capture(cfg, `${claudeRef}@anthropic:claude-cli`)).resolves.toBeUndefined();
-    await expect(capture(cfg, `${claudeRef}@anthropic:missing`)).rejects.toThrow(
-      /No credentials found for profile "anthropic:missing"/,
-    );
-  });
-
-  it("binds an unbound Claude CLI job from an explicit model@profile update", async () => {
-    const cfg = await claudeCliConfig();
-    const update = async (model: string) => {
-      const payload = { kind: "agentTurn" as const, message: "check status", model };
-      return await captureCronUpdatedInferenceBinding(
-        makeAuthJob({ payload }),
-        { payload },
-        cfg,
-        {} as Parameters<typeof captureCronUpdatedInferenceBinding>[3],
-      );
-    };
-
-    const selected = await update(`${claudeRef}@${claudeProfile}`);
-    try {
-      expect(selected?.inferenceBinding).toMatchObject({
+  // Hook events use the same account selection as interactive turns.
+  it.each([
+    { source: "payload", profile: "anthropic:missing", runtime: "claude-cli" },
+    { source: "session", profile: "anthropic:missing", runtime: "claude-cli" },
+    { source: "payload", profile: undefined, runtime: "claude-cli" },
+    { source: "session", profile: undefined, runtime: "claude-cli" },
+    { source: "session", profile: "anthropic:claude-cli", runtime: "claude-cli" },
+    { source: "session", profile: "anthropic:claude-cli", runtime: "openclaw" },
+  ] as const)(
+    "honors $source account selection without a credential store (profile=$profile, runtime=$runtime)",
+    async ({ source, profile, runtime }) => {
+      setupClaudeCliBackend();
+      const selectedRef = profile ? `${claudeRef}@${profile}` : claudeRef;
+      const cfg = config(source === "session" ? selectedRef : claudeRef);
+      delete cfg.auth;
+      cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: runtime } } };
+      h.resolveConfiguredModelRefMock.mockReturnValue({
         provider: "anthropic",
-        profileId: claudeProfile,
-        authRequirement: "subscription",
-        source: "user",
+        model: claudeModel,
       });
-    } finally {
-      selected?.disposeInferenceAuthorization?.();
-    }
-    // The native login stays the CLI's own and leaves the job unbound.
-    await expect(update(`${claudeRef}@anthropic:claude-cli`)).resolves.toBeUndefined();
-  });
+      h.resolveAllowedModelRefMock.mockReturnValue({
+        ref: { provider: "anthropic", model: claudeModel },
+      });
+      const { resolveEffectiveAgentRuntime } = await vi.importActual<
+        typeof import("../agents/thinking-runtime.js")
+      >("../agents/thinking-runtime.js");
+      h.resolveEffectiveAgentRuntimeMock.mockImplementation(resolveEffectiveAgentRuntime);
+      const { resolveSessionAuthSelection } = await vi.importActual<
+        typeof import("../agents/auth-profiles/session-override.js")
+      >("../agents/auth-profiles/session-override.js");
+      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+      if (source === "session") {
+        // The same-model session preference must retain the configured account choice.
+        h.resolveCronSessionMock.mockReturnValue(
+          h.makeCronSession({
+            isNewSession: false,
+            sessionEntry: h.makeCronSessionEntry({
+              providerOverride: "anthropic",
+              modelOverride: claudeModel,
+              modelOverrideSource: "user",
+            }),
+          }),
+        );
+      }
+      h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
+      expect(await hasAnyAuthProfileStoreSourceAsync(state.agentDir())).toBe(false);
+
+      const run = runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          cfg,
+          job: makeAuthJob({
+            sessionTarget: source === "session" ? "session:hook-existing" : "isolated",
+            payload: {
+              kind: "agentTurn",
+              message: "check status",
+              model: source === "payload" ? selectedRef : undefined,
+            },
+          }),
+          trigger: "event",
+          message: "check status",
+          sessionKey: source === "session" ? "hook-existing" : "cron:job-1",
+          lane: "cron",
+        }),
+      );
+
+      if (source === "payload" && profile === "anthropic:missing") {
+        // The job's own pin refuses once, with the next step.
+        await expect(run).rejects.toMatchObject({
+          refusal: "automation-account-missing",
+          cause: { code: "selected_auth_profile_unavailable", profileId: profile },
+        });
+        expect(h.runCliAgentMock).not.toHaveBeenCalled();
+      } else if (profile === "anthropic:missing" || runtime === "openclaw") {
+        // An agent-configured pin keeps its own error; callers own reporting it.
+        await expect(run).rejects.toMatchObject({
+          code: "selected_auth_profile_unavailable",
+          profileId: profile,
+          message: `Selected auth profile "${profile}" is unavailable.`,
+        });
+        expect(h.runCliAgentMock).not.toHaveBeenCalled();
+      } else {
+        const result = await run;
+        expect(result.status, result.error).toBe("ok");
+        expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+        expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).toBeUndefined();
+      }
+      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["unavailable stored profile", "native login default"])(
+    "keeps a session account pin above a configured %s",
+    async (selection) => {
+      const cfg = await claudeCliConfig();
+      if (selection === "native login default") {
+        cfg.agents!.defaults!.model = `${claudeRef}@anthropic:claude-cli`;
+      }
+      const { resolveSessionAuthSelection } = await vi.importActual<
+        typeof import("../agents/auth-profiles/session-override.js")
+      >("../agents/auth-profiles/session-override.js");
+      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+      const { resolveCronAuthSelection } = await import("./isolated-agent/run-prepare-runtime.js");
+      const sessionKey = "agent:main:cron:account-pin";
+      const sessionEntry: SessionEntry = {
+        sessionId: "account-pin-session",
+        updatedAt: 1,
+        lifecycleRevision: "account-pin-revision",
+        authProfileOverride: claudeProfile,
+        authProfileOverrideSource: "user",
+      };
+      const resolved = await resolveCronAuthSelection({
+        cfg,
+        agentId: "main",
+        agentDir: state.agentDir(),
+        provider: "anthropic",
+        modelId: claudeModel,
+        agentRuntime: "claude-cli",
+        configuredProfileId:
+          selection === "unavailable stored profile" ? "anthropic:missing" : "anthropic:claude-cli",
+        cronSession: {
+          sessionEntry,
+          store: { [sessionKey]: sessionEntry },
+          storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+          lifecycleRevision: "account-pin-revision",
+          systemSent: false,
+          isNewSession: false,
+          previousSessionId: undefined,
+          resetBoundaryPending: undefined,
+          initialSessionEntry: sessionEntry,
+        },
+        sessionKey,
+        isNewSession: false,
+      });
+      expect(resolved).toMatchObject({ profileId: claudeProfile, source: "user" });
+    },
+  );
 });

@@ -1,8 +1,18 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ElementHandle, Page } from "playwright";
 import { buildWidgetDocument } from "../../src/canvas/wrap.ts";
-import type { ConfigSchemaResponse, CronJob, GatewaySessionRow } from "../../ui/src/api/types.ts";
+import type {
+  ConfigSchemaResponse,
+  CronJob,
+  GatewaySessionRow,
+  SessionsListResult,
+} from "../../ui/src/api/types.ts";
 import { pathForAgentPanel, pathForRoute } from "../../ui/src/app-route-paths.ts";
 import { createSkill } from "../../ui/src/pages/skills/view.test-support.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../../ui/src/test-helpers/control-ui-e2e-context.ts";
 import type {
   MockGatewayControls,
   MockGatewayWindow,
@@ -14,6 +24,7 @@ import {
   type ControlUiMockGatewayScenario,
   waitForControlUiRoute,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { NativeControlUiMockGatewayScenario } from "../../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import type { ProjectionFamily } from "../../ui/src/test-helpers/control-ui-projection-fixture-contract.ts";
 import { mcpResourceHtml } from "../../ui/src/test-helpers/control-ui-team-scale-widget-html.ts";
 import { cronListResponseFixture } from "../../ui/src/test-helpers/cron.ts";
@@ -22,10 +33,12 @@ import {
   browserResourceMethodResponses,
   createBrowserResourceScenarios,
 } from "./control-ui-browser-resource-scenarios.ts";
+import { dataActivityLiveScenarios } from "./control-ui-data-activity-live-scenarios.ts";
 import { dataActivityScenarios } from "./control-ui-data-activity-scenarios.ts";
 import { dataBoardScenarios } from "./control-ui-data-board-scenarios.ts";
 import { dataCatalogScenarios } from "./control-ui-data-catalog-scenarios.ts";
 import { dataLogScenarios } from "./control-ui-data-log-scenarios.ts";
+import { dataUsageDetailScenarios } from "./control-ui-data-usage-detail-scenarios.ts";
 import { dataUsageScenarios } from "./control-ui-data-usage-scenarios.ts";
 import { heavyContentScenarios } from "./control-ui-heavy-content-scenarios.ts";
 import {
@@ -34,9 +47,12 @@ import {
   openInteractionPanel,
   openNavigationDrawer,
   prepareChat,
+  scrollTranscriptToTop,
 } from "./control-ui-interaction-navigation.ts";
+import { logbookReadinessScenarios } from "./control-ui-logbook-readiness-scenarios.ts";
 import { runProjectionFixture } from "./control-ui-projection-fixtures.ts";
 import type { ControlUiResourceCounts } from "./control-ui-resource-counts.ts";
+import { skillsReadinessScenarios } from "./control-ui-skills-readiness-scenarios.ts";
 import {
   exerciseWorkboardResourceFixture,
   idleWorkboardResourceFixture,
@@ -47,6 +63,11 @@ import {
 } from "./control-ui-workboard-resource-fixture.ts";
 
 const sessionKeys = ["agent:main:interaction-a", "agent:main:interaction-b"] as const;
+const expandedSidebarParentKey = "agent:main:background-parent";
+const liveLineageOwners: NonNullable<SessionsListResult["owners"]> = [
+  { type: "human", id: "interaction-viewer", label: "Benchmark owner" },
+  { type: "human", id: "interaction-other", label: "Other owner" },
+];
 const sessionQuery = "Interaction 0999";
 const modelQuery = "Warm model 0999";
 const cronQuery = "Warm automation 0499";
@@ -60,6 +81,7 @@ const progressClockSessions = Array.from(
 const progressClocks =
   'openclaw-session-progress-widget [data-progress-card-placement="board"] time';
 const initialProgressClocks = new WeakMap<Page, { count: number; labels: string[] }>();
+const graphStreamingRuns = new WeakMap<Page, string>();
 
 const nativeBoardSessions = Array.from(
   { length: 6 },
@@ -79,15 +101,23 @@ export type InteractionEvidence = Record<string, number | boolean>;
 type InteractionSession = GatewaySessionRow &
   NonNullable<ControlUiMockGatewayScenario["sessions"]>[number];
 export type InteractionFixtureOverrides = Omit<
-  Partial<ControlUiMockGatewayScenario>,
+  Partial<NativeControlUiMockGatewayScenario>,
   "sessions"
 > & {
   sessions?: InteractionSession[];
 };
 
 type InteractionFixtureOptions = {
+  expandedSidebarPins?: boolean;
+  expandedSidebarSubagents?:
+    | "distributed"
+    | "off-page-parent"
+    | "archived-parent-events"
+    | "sidebar-parent-events"
+    | "live-lineage";
   workboardResources?: boolean;
   heavyContent?: boolean;
+  compactHistory?: boolean;
   runningSessions?: boolean;
   longSessionLabels?: boolean;
   longUserMessages?: boolean;
@@ -117,10 +147,18 @@ export type InteractionScenario = {
   expected: string;
   /** Deliberately perturbs execution; exclude its timing from performance comparisons. */
   diagnostic?: string;
+  /** Run only when its ID is explicitly named in --steps. */
+  explicitOnly?: boolean;
   fixture?: InteractionFixtureOptions;
+  sessionOwners?: SessionsListResult["owners"];
   /** Large-data campaigns replace only their domain's synthetic Gateway responses. */
-  fixtureOverrides?: (sandbox?: InteractionSandbox) => InteractionFixtureOverrides;
-  createRequestHandlers?: () => Record<string, (params: unknown) => unknown>;
+  fixtureOverrides?: (
+    sandbox: InteractionSandbox | undefined,
+    base: ReturnType<typeof createInteractionFixture>,
+  ) => InteractionFixtureOverrides;
+  createRequestHandlers?: (
+    defaults: Readonly<Record<string, (params: unknown) => unknown>>,
+  ) => Record<string, (params: unknown) => unknown>;
   dataPage?: string;
   /** Resource campaigns opt into the longer inventory and idle scenarios. */
   resourceOnly?: boolean;
@@ -141,9 +179,9 @@ export function createScenarioFixture(
   version: string,
   scenario: InteractionScenario,
   sandbox?: InteractionSandbox,
-): ControlUiMockGatewayScenario & { sessions: InteractionSession[] } {
+): NativeControlUiMockGatewayScenario & { sessions: InteractionSession[] } {
   const base = createInteractionFixture(buildId, version, scenario.fixture, sandbox);
-  const overrides = scenario.fixtureOverrides?.(sandbox);
+  const overrides = scenario.fixtureOverrides?.(sandbox, base);
   return {
     ...base,
     ...overrides,
@@ -266,6 +304,29 @@ function progressClockResponses(updatedAt: number, revision = 1) {
   };
 }
 
+function createInteractionConfig() {
+  return {
+    transcripts: {
+      enabled: true,
+      autoStart: ["Alpha", "Beta"].map((title) => ({
+        providerId: "test-voice",
+        guildId: "guild",
+        channelId: title.toLowerCase(),
+        title,
+      })),
+    },
+  };
+}
+
+function createInteractionModels() {
+  return Array.from({ length: 1_000 }, (_, index) => ({
+    id: `model-${index}`,
+    name: `Warm model ${String(index).padStart(4, "0")}`,
+    provider: "example",
+    contextWindow: 128_000,
+  }));
+}
+
 export function createInteractionFixture(
   buildId: string,
   version: string,
@@ -278,29 +339,80 @@ export function createInteractionFixture(
   ) {
     throw new Error("Frame resource fixtures require the native sandbox descriptor");
   }
-  const captureSources = ["Alpha", "Beta"].map((title) => ({
-    providerId: "test-voice",
-    guildId: "guild",
-    channelId: title.toLowerCase(),
-    title,
-  }));
-  const config = { transcripts: { enabled: true, autoStart: captureSources } };
-  const keyForIndex = (index: number) => sessionKeys[index] ?? `agent:main:interaction-${index}`;
+  const config = createInteractionConfig();
+  const captureSources = config.transcripts.autoStart;
+  const offPageParent =
+    options.expandedSidebarSubagents !== undefined &&
+    options.expandedSidebarSubagents !== "distributed";
+  const keyForIndex = (index: number) =>
+    offPageParent && index === 5_000
+      ? expandedSidebarParentKey
+      : options.expandedSidebarSubagents && index >= 100
+        ? `agent:main:subagent:interaction-${index}`
+        : (sessionKeys[index] ?? `agent:main:interaction-${index}`);
   const startedAt = options.runningSessions ? Date.now() - 5_000 : undefined;
-  const sessions = Array.from({ length: 1_000 }, (_, index) => {
+  const sessionCount = offPageParent
+    ? 5_001
+    : options.expandedSidebarPins || options.expandedSidebarSubagents
+      ? 5_000
+      : 1_000;
+  const sessions = Array.from({ length: sessionCount }, (_, index) => {
     const runningChild = options.runningSessions && index > 0 && index <= 200;
+    const hiddenChild = options.expandedSidebarSubagents && index >= 100 && index < 5_000;
+    const worker = index - 100;
+    const hiddenParent = hiddenChild
+      ? offPageParent
+        ? worker < 8
+          ? sessionKeys[0]
+          : worker < 4_208
+            ? expandedSidebarParentKey
+            : keyForIndex(2 + ((worker - 4_208) % 98))
+        : keyForIndex(worker % 100)
+      : undefined;
+    const recentRoot = index < 2 ? index : index >= 12 && index < 18 ? index - 10 : undefined;
+    const order =
+      options.expandedSidebarSubagents === "live-lineage" && index < 5_000
+        ? (recentRoot ?? (hiddenChild ? index - 92 : index < 12 ? 4_906 + index : 4_900 + index))
+        : index;
     return {
       key: keyForIndex(index),
       sessionId: `interaction-session-${index}`,
       agentId: "main",
       kind: "direct" as const,
+      ...(options.expandedSidebarSubagents === "live-lineage"
+        ? { owner: { actor: liveLineageOwners[0]! } }
+        : {}),
+      ...((options.expandedSidebarSubagents === "sidebar-parent-events" ||
+        options.expandedSidebarSubagents === "live-lineage") &&
+      index < 5_000
+        ? { rowMode: "sidebar" as const }
+        : {}),
+      ...((options.expandedSidebarSubagents === "archived-parent-events" ||
+        options.expandedSidebarSubagents === "sidebar-parent-events" ||
+        options.expandedSidebarSubagents === "live-lineage") &&
+      index === 5_000
+        ? { archived: true }
+        : {}),
+      ...(options.expandedSidebarPins &&
+      index < 12 &&
+      (!options.expandedSidebarSubagents || index >= 2)
+        ? { createdActor: { type: "system" as const, id: "interaction-system" } }
+        : {}),
       label:
         `Interaction ${String(index).padStart(4, "0")}` +
         (options.longSessionLabels
           ? " — investigate the synthetic deployment and review the complete verification record"
           : ""),
-      updatedAt: 1_800_000_000_000 - index * 1_000,
-      childOwnerSessionKeys: runningChild ? [sessionKeys[0]] : [],
+      updatedAt: 1_800_000_000_000 - order * 1_000,
+      childOwnerSessionKeys: hiddenParent ? [hiddenParent] : runningChild ? [sessionKeys[0]] : [],
+      ...(hiddenParent
+        ? {
+            spawnedBy: hiddenParent,
+            parentSessionKey: hiddenParent,
+            status: "done" as const,
+            hasActiveRun: false,
+          }
+        : {}),
       ...(options.canvasFrameRetention && index === 0
         ? { hasActiveRun: true, activeRunIds: [canvasRunId], startedAt: 1_800_000_400_000 }
         : {}),
@@ -323,6 +435,31 @@ export function createInteractionFixture(
         : {}),
     };
   });
+  if (options.expandedSidebarSubagents) {
+    const children = new Map<string, string[]>();
+    for (const row of sessions) {
+      if (row.spawnedBy) {
+        const keys = children.get(row.spawnedBy) ?? [];
+        keys.push(row.key);
+        children.set(row.spawnedBy, keys);
+      }
+    }
+    for (const row of sessions) {
+      row.childSessions = children.get(row.key);
+    }
+  }
+  if (options.expandedSidebarSubagents === "live-lineage") {
+    sessions.push({
+      ...sessions[0]!,
+      key: "agent:main:archived-other-owner",
+      sessionId: "archived-other-owner",
+      label: "Archived other owner",
+      archived: true,
+      childSessions: undefined,
+      childOwnerSessionKeys: [],
+      owner: { actor: liveLineageOwners[1]! },
+    });
+  }
   const jobs: CronJob[] = Array.from({ length: 500 }, (_, index) => ({
     id: `interaction-job-${index}`,
     name: `Warm automation ${String(index).padStart(4, "0")}`,
@@ -403,6 +540,9 @@ export function createInteractionFixture(
         .map((key) => [
           key,
           {
+            ...(options.compactHistory
+              ? { hasMore: true, olderCursor: `older-${key}-376`, totalMessages: 400 }
+              : {}),
             messages: Array.from({ length: options.heavyContent ? 0 : 400 }, (_, index) => ({
               role: index % 2 === 0 ? "user" : "assistant",
               content: `Transcript ${sessionKeys.indexOf(key)} message ${index}.\n${"Synthetic transcript detail.\n".repeat(
@@ -413,16 +553,11 @@ export function createInteractionFixture(
                 id: `interaction-${sessionKeys.indexOf(key)}-${index}`,
                 seq: index + 1,
               },
-            })),
+            })).slice(options.compactHistory ? -24 : 0),
           },
         ]),
     ),
-    models: Array.from({ length: 1_000 }, (_, index) => ({
-      id: `model-${index}`,
-      name: `Warm model ${String(index).padStart(4, "0")}`,
-      provider: "example",
-      contextWindow: 128_000,
-    })),
+    models: createInteractionModels(),
     methodResponses: {
       ...(options.browserResources ? browserResourceMethodResponses() : {}),
       ...(options.mcpAppResources
@@ -1162,15 +1297,7 @@ async function runTranscriptPlatformEvents(page: Page): Promise<InteractionEvide
     activePane,
   );
   try {
-    const thread = page.locator(`${activePane} .chat-thread`);
-    await thread.hover();
-    await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
-    await thread.getByText("Transcript 0 message 0.", { exact: false }).waitFor();
-    await page.waitForFunction(
-      (selector) => document.querySelector(selector)?.scrollTop === 0,
-      `${activePane} .chat-thread`,
-    );
-    await frames(page);
+    const scroll = await scrollTranscriptToTop(page);
     const retirement = await original.evaluate((nodes) => ({
       initialDisclosureNodes: nodes.length,
       initialDisclosureNodesStillConnected: nodes.filter((node) => node.isConnected).length,
@@ -1182,6 +1309,7 @@ async function runTranscriptPlatformEvents(page: Page): Promise<InteractionEvide
       syntheticFontEvents: 9,
       nativeViewportChanges: 2,
       nativeReducedMotionChanges: 2,
+      ...scroll,
       ...platformTranscriptEvidence("before", before),
       ...platformTranscriptEvidence("afterPlatformEvents", afterPlatformEvents),
       ...platformTranscriptEvidence("after", await platformTranscriptSnapshot(page)),
@@ -1286,6 +1414,129 @@ async function prepareSessionSwitch(page: Page) {
   await switchSession(page, 0);
 }
 
+async function prepareExpandedSessionSwitch(page: Page, offPagePin?: string, sidebarRows = false) {
+  await prepareChat(page);
+  await evaluateControlUiContext(
+    page,
+    async ({ navigation: nav, sessions }, options) => {
+      nav.update({ sidebarEntries: options.entries });
+      await sessions.refresh({
+        agentId: "main",
+        limit: 5_000,
+        force: true,
+        ...(options.sidebarRows ? { rowMode: "sidebar" } : {}),
+      });
+      if (sessions.state.result?.sessions.length !== 5_000) {
+        throw new Error("Expanded sidebar must hold all 5,000 fixture sessions");
+      }
+    },
+    {
+      sidebarRows,
+      entries: Array.from(
+        { length: 12 },
+        (_, index) =>
+          `session:${index === 11 && offPagePin ? offPagePin : (sessionKeys[index] ?? `agent:main:interaction-${index}`)}`,
+      ),
+    },
+  );
+  await prepareSessionSwitch(page);
+  await settleSidebarBackgroundWork(page);
+}
+
+async function prepareLiveLineageSwitch(page: Page) {
+  await prepareChat(page);
+  await evaluateControlUiContext(
+    page,
+    ({ navigation: nav }, entries) => nav.update({ sidebarEntries: entries }),
+    Array.from(
+      { length: 12 },
+      (_, index) =>
+        `session:${index === 11 ? expandedSidebarParentKey : (sessionKeys[index] ?? `agent:main:interaction-${index}`)}`,
+    ),
+  );
+  if ((await page.locator(".shell--mobile-nav").count()) > 0) {
+    await openNavigationDrawer(page);
+  }
+  await page.locator("#sidebar-session-owner-title").click();
+  await page.locator('[role="option"][data-value="owner:interaction-viewer"]').click();
+  const context = await getControlUiContextHandle(page);
+  const capture = await context.evaluateHandle(({ sessions }) => {
+    const original = sessions.refreshList;
+    const state: { query?: Parameters<typeof original>[0]; reads: number } = { reads: 0 };
+    sessions.refreshList = (options) => {
+      if (options?.append && !options.spawnedBy) {
+        state.query = options;
+        state.reads += 1;
+      }
+      return original(options);
+    };
+    return {
+      sessions,
+      state,
+      restore: () => {
+        sessions.refreshList = original;
+      },
+    };
+  });
+  let scope: Awaited<ReturnType<typeof capture.jsonValue>>["state"];
+  try {
+    await page
+      .locator("openclaw-app-sidebar")
+      .getByRole("button", { name: "Show more", exact: true })
+      .click();
+    await page.waitForFunction(
+      ({ sessions, state }) =>
+        state.query && sessions.listSnapshot(state.query).result?.hasMore === false,
+      capture,
+    );
+    scope = await capture.evaluate(({ state }) => state);
+  } finally {
+    await capture.evaluate(({ restore }) => restore());
+    await capture.dispose();
+    await context.dispose();
+  }
+  if (!scope.query?.ownerId || scope.reads < 24) {
+    throw new Error("Expected native Show more to page through the hidden workers");
+  }
+  await prepareSessionSwitch(page);
+  await settleSidebarBackgroundWork(page);
+  const facts = await evaluateControlUiContext(
+    page,
+    ({ sessions }, input) => {
+      const primary = sessions.state.result?.sessions ?? [];
+      const managed = sessions.listSnapshot(input.query).result?.sessions ?? [];
+      return {
+        primary: primary.length,
+        managed: managed.length,
+        workers: managed.filter((row) => row.key.includes(":subagent:")).length,
+        rootsReady: input.keys.every((key) => {
+          const left = primary.find((row) => row.key === key);
+          const right = managed.find((row) => row.key === key);
+          return Boolean(
+            left?.sessionId &&
+            right?.sessionId === left.sessionId &&
+            [left, right].every(
+              (row) =>
+                row && !row.spawnedBy && !row.parentSessionKey && !row.controlOwnerSessionKey,
+            ),
+          );
+        }),
+      };
+    },
+    { query: scope.query, keys: sessionKeys },
+  );
+  if (
+    facts.primary !== 200 ||
+    facts.managed !== 5_000 ||
+    facts.workers !== 4_900 ||
+    !facts.rootsReady
+  ) {
+    throw new Error(
+      `Expected owner-filtered primary/sidebar windows and admitted roots: ${JSON.stringify(facts)}`,
+    );
+  }
+}
+
 async function prepareSidebarInventory(page: Page, gateway: MockGatewayControls) {
   await prepareChat(page);
   await navigation(page, "sessions");
@@ -1307,20 +1558,58 @@ async function settleSidebarCapture(page: Page) {
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
-        setTimeout(() => requestIdleCallback(() => resolve(), { timeout: 1000 }), 500);
+        setTimeout(() => {
+          if (typeof requestIdleCallback === "function") {
+            requestIdleCallback(() => resolve(), { timeout: 1000 });
+          } else {
+            setTimeout(resolve, 0);
+          }
+        }, 500);
       }),
   );
 }
 
-export async function settleSidebarBackgroundWork(page: Page) {
-  // The prefetch owner automatically warms New Session; other groups require navigation intent.
-  const prefetchAssets = await page.evaluate(async () => {
+type InteractionPreloadWindow = Window & {
+  openclawInteractionPreloadState?: WeakMap<HTMLLinkElement, "load" | "error">;
+};
+
+export type InteractionNavigationPreloads = {
+  group: string | undefined;
+  assets: Array<{
+    href: string;
+    linkStates: Array<"load" | "error" | "pending">;
+    resourceComplete: boolean;
+  }>;
+};
+
+export function installInteractionNavigationPreloadObserver() {
+  const settled = new WeakMap<HTMLLinkElement, "load" | "error">();
+  Object.assign(window, { openclawInteractionPreloadState: settled });
+  for (const type of ["load", "error"] as const) {
+    document.addEventListener(
+      type,
+      (event) => {
+        if (event.target instanceof HTMLLinkElement) {
+          settled.set(event.target, type);
+        }
+      },
+      true,
+    );
+  }
+}
+
+export async function settleInteractionNavigationPreloads(
+  page: Page,
+): Promise<InteractionNavigationPreloads> {
+  // Headless Chromium can strand the shell's idle callback until another frame runs.
+  await frames(page);
+  const expected = await page.evaluate(async () => {
     const descriptor = document
       .getElementById("openclaw-navigation-preloads")
       ?.getAttribute("content");
     const route = window.openclawControlUi?.snapshot().route?.matches[0]?.routeId;
     if (!descriptor || !route) {
-      throw new Error("Warm sidebar measurement requires the built navigation prefetch manifest");
+      throw new Error("Warm interaction requires the built navigation prefetch manifest");
     }
     // The fixture server mounts resources at /; deep-link entry-script aliases differ.
     const base = new URL("/", location.origin);
@@ -1329,30 +1618,67 @@ export async function settleSidebarBackgroundWork(page: Page) {
       throw new Error("Could not read the built navigation prefetch manifest");
     }
     const manifest: Record<string, string[]> = await response.json();
-    return [...new Set(route === "new-session" ? [] : (manifest["new-session"] ?? []))].map(
-      (file) => new URL(file, base).href,
-    );
+    // Match the idle owner's automatic group; explicit navigation intent remains native.
+    const next = `${route}-next`;
+    const group = manifest[next] ? next : route === "new-session" ? undefined : "new-session";
+    if (group && !manifest[group]?.length) {
+      throw new Error(`Navigation prefetch manifest has no ${group} assets`);
+    }
+    return {
+      group,
+      assets: [...new Set(group ? manifest[group] : [])].map((file) => new URL(file, base).href),
+    };
   });
+  const ready = await page.waitForFunction(
+    ({ group, assets }) => {
+      // SAFETY: the page's initialization script installs this diagnostic map before navigation.
+      const settled = (window as InteractionPreloadWindow).openclawInteractionPreloadState;
+      if (!settled) {
+        throw new Error("Navigation prefetch observer must be installed before navigation");
+      }
+      const links = [
+        ...document.querySelectorAll<HTMLLinkElement>(
+          'link[rel="preload"], link[rel="modulepreload"]',
+        ),
+      ];
+      const observations = assets.map((href) => {
+        const matching = links.filter((link) => link.href === href);
+        const linkStates = matching.map((link) => settled.get(link) ?? ("pending" as const));
+        if (linkStates.includes("error")) {
+          throw new Error(`Navigation prefetch failed: ${href}`);
+        }
+        return {
+          href,
+          linkStates,
+          resourceComplete: performance
+            .getEntriesByName(href, "resource")
+            .some((entry) => entry instanceof PerformanceResourceTiming && entry.responseEnd > 0),
+        };
+      });
+      return observations.every((asset) =>
+        asset.linkStates.length
+          ? asset.linkStates.every((state) => state === "load")
+          : asset.resourceComplete,
+      )
+        ? { group, assets: observations }
+        : false;
+    },
+    expected,
+    { timeout: 60_000, polling: 100 },
+  );
   try {
-    await page.waitForFunction(
-      (assets) => {
-        const fetched = new Set(
-          performance.getEntriesByType("resource").map((entry) => entry.name),
-        );
-        return assets.every((asset) => fetched.has(asset));
-      },
-      prefetchAssets,
-      { timeout: 60_000, polling: 100 },
-    );
-  } catch (error) {
-    const missing = await page.evaluate((assets) => {
-      const fetched = new Set(performance.getEntriesByType("resource").map((entry) => entry.name));
-      return assets.filter((asset) => !fetched.has(asset));
-    }, prefetchAssets);
-    throw new Error(`Warm navigation prefetch did not finish: ${missing.join(", ")}`, {
-      cause: error,
-    });
+    const evidence = await ready.jsonValue();
+    if (!evidence) {
+      throw new Error("Navigation prefetch did not complete");
+    }
+    return evidence;
+  } finally {
+    await ready.dispose();
   }
+}
+
+export async function settleSidebarBackgroundWork(page: Page) {
+  await settleInteractionNavigationPreloads(page);
   await settleSidebarCapture(page);
   await page.waitForLoadState("networkidle");
   await frames(page);
@@ -1405,7 +1731,11 @@ async function inventoryReady(
       .getByText("Interaction 0000", { exact: true })
       .waitFor();
     await page.waitForFunction(
-      () => document.querySelectorAll(".sessions-table tbody .session-data-row").length === 25,
+      () =>
+        Number(
+          document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
+            document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
+        ) === 26,
     );
   } else {
     await gateway.waitForRequest("cron.list", { match: { offset: 0 } });
@@ -1413,11 +1743,14 @@ async function inventoryReady(
       .locator(".cron-table__row")
       .getByText("Warm automation 0000", { exact: true })
       .waitFor();
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll(".cron-table__row").length === 50 &&
-        document.querySelector(".cron-table")?.getAttribute("aria-busy") !== "true",
-    );
+    await page.waitForFunction(() => {
+      const row = document.querySelector(".cron-table__row");
+      const size = row?.getAttribute("aria-setsize");
+      return (
+        (size ? Number(size) : document.querySelectorAll(".cron-table__row").length) === 50 &&
+        document.querySelector(".cron-table")?.getAttribute("aria-busy") !== "true"
+      );
+    });
   }
 }
 
@@ -1446,12 +1779,20 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
     match: { source: "sessions-page", limit: 1000 },
   });
   await page.locator(".data-table-pagination__info").getByText(/1000/).waitFor();
-  await toggle.click();
+  if ((await filters.getAttribute("aria-modal")) === "true") {
+    await filters.locator(".oc-sheet__close").click();
+  } else {
+    await toggle.click();
+  }
   await filters.waitFor({ state: "hidden" });
-  // The owner sorts 1,000 rows, while the product deliberately renders at most 100 per page.
+  // The owner sorts 1,000 rows; the logical page has 100 even when its DOM is windowed.
   await page.locator(".data-table-pagination__size").selectOption("100");
   await page.waitForFunction(
-    () => document.querySelectorAll(".sessions-table tbody .session-data-row").length === 100,
+    () =>
+      Number(
+        document.querySelector(".sessions-table")?.getAttribute("aria-rowcount") ??
+          document.querySelectorAll(".sessions-table tbody .session-data-row").length + 1,
+      ) === 101,
   );
   await frames(page);
 }
@@ -1466,19 +1807,32 @@ async function refreshSessions(page: Page, gateway: MockGatewayControls) {
   await frames(page);
 }
 
+// Inventory cardinality is independent of the number of materialized rows.
+// The fallback lets the same harness compare production bundles before windowing.
+export async function cronLoadedJobCount(page: Page) {
+  return page.evaluate(() => {
+    const size = document.querySelector(".cron-table__row")?.getAttribute("aria-setsize");
+    return size ? Number(size) : document.querySelectorAll(".cron-table__row").length;
+  });
+}
+
 async function prepareCron(page: Page) {
   await page.locator(".cron-table__row").first().waitFor();
   const more = page.getByRole("button", { name: "Load more", exact: true });
   for (let count = 100; count <= 500; count += 50) {
-    await more.click();
-    await page.waitForFunction(
-      (expected) => document.querySelectorAll(".cron-table__row").length === expected,
-      count,
-    );
+    // Measured rows can move the footer between pointer down and pointer up.
+    await more.press("Enter");
+    await page.waitForFunction((expected) => {
+      const row = document.querySelector(".cron-table__row");
+      const size = row?.getAttribute("aria-setsize");
+      return (
+        (size ? Number(size) : document.querySelectorAll(".cron-table__row").length) === expected
+      );
+    }, count);
   }
 }
 
-async function settingsSection(
+export async function settingsSection(
   page: Page,
   path: string,
   routeId: "appearance" | "connection" | "notifications",
@@ -1493,13 +1847,126 @@ async function settingsSection(
 }
 
 async function prepareModelPicker(page: Page) {
-  await prepareChat(page);
-  await page.locator(`${activePane} .agent-chat__input textarea`).first().click();
+  await prepareFirstModelPicker(page);
   const trigger = page.locator(`${activePane} [data-chat-model-select]`);
-  await trigger.waitFor({ state: "visible" });
   await trigger.click();
   await page.locator("[data-chat-model-search]").waitFor();
   await trigger.click();
+}
+
+async function prepareFirstModelPicker(page: Page) {
+  await prepareChat(page);
+  await page.locator(`${activePane} .agent-chat__input textarea`).first().click();
+  await page
+    .locator(`${activePane} [data-chat-model-select][aria-disabled="false"][aria-busy="false"]`)
+    .waitFor();
+  if (await page.locator(".chat-controls__model-menu, [data-chat-model-search]").count()) {
+    throw new Error("First-open measurement requires an unopened picker");
+  }
+}
+
+async function runFirstModelPicker(page: Page, recordPhases = false): Promise<InteractionEvidence> {
+  const recorder = recordPhases
+    ? await page.evaluateHandle((pane) => {
+        const events: Array<{
+          target: string;
+          type: string;
+          eventMs: number;
+          observedMs: number;
+        }> = [];
+        const eventTypes = [
+          "pointerdown",
+          "pointerup",
+          "touchstart",
+          "touchend",
+          "click",
+          "focus",
+          "focusin",
+          "keydown",
+          "keyup",
+          "beforeinput",
+          "input",
+        ];
+        const record = (event: Event) => {
+          if (!(event.target instanceof Element)) {
+            return;
+          }
+          const target = event.target.closest(`${pane} [data-chat-model-select]`)
+            ? "trigger"
+            : event.target.closest("[data-chat-model-search]")
+              ? "search"
+              : undefined;
+          if (!target) {
+            return;
+          }
+          events.push({
+            target,
+            type: event.type,
+            eventMs: event.timeStamp,
+            observedMs: performance.now(),
+          });
+        };
+        for (const type of eventTypes) {
+          document.addEventListener(type, record, true);
+        }
+        return {
+          finish(startedAt: number) {
+            const evidence: Record<string, number> = {
+              timeOriginMs: performance.timeOrigin,
+              startedAtMs: startedAt,
+            };
+            for (const event of events) {
+              if (event.observedMs < startedAt) {
+                continue;
+              }
+              const key = `native_${event.target}_${event.type}`;
+              const index = evidence[`${key}_count`] ?? 0;
+              evidence[`${key}_${index}_event_ms`] = event.eventMs - startedAt;
+              evidence[`${key}_${index}_observed_ms`] = event.observedMs - startedAt;
+              evidence[`${key}_count`] = index + 1;
+            }
+            return evidence;
+          },
+          dispose() {
+            for (const type of eventTypes) {
+              document.removeEventListener(type, record, true);
+            }
+          },
+        };
+      }, activePane)
+    : undefined;
+  try {
+    const started = await page.evaluate(() => performance.now());
+    const trigger = page.locator(`${activePane} [data-chat-model-select]`);
+    if ((page.viewportSize()?.width ?? 1440) < 600) {
+      await trigger.tap();
+    } else {
+      await trigger.click();
+    }
+    await page.locator("[data-chat-model-search]").waitFor();
+    await page.waitForFunction(
+      () => document.activeElement === document.querySelector("[data-chat-model-search]"),
+    );
+    const firstOpenReadyMs = await page.evaluate((start) => performance.now() - start, started);
+    await searchModels(page);
+    if (!(await page.locator('[data-chat-model-option="example/model-999"]').isEnabled())) {
+      throw new Error("First-open search result is not selectable");
+    }
+    return recorder
+      ? {
+          firstOpenReadyMs,
+          ...(await recorder.evaluate((value, start) => value.finish(start), started)),
+        }
+      : { firstOpenReadyMs };
+  } finally {
+    if (recorder) {
+      try {
+        await recorder.evaluate((value) => value.dispose());
+      } finally {
+        await recorder.dispose();
+      }
+    }
+  }
 }
 
 async function searchModels(page: Page) {
@@ -1553,11 +2020,96 @@ async function prepareProviderUsage(page: Page) {
   await page.locator(".provider-usage__window").first().waitFor();
 }
 
+const providerModelPickerSelector = ".model-providers__defaults openclaw-select-picker";
+const providerModelValue = "example/model-999";
+
+function providerModelPicker(page: Page) {
+  return page.locator(providerModelPickerSelector).first();
+}
+
+async function openProviderModelPicker(page: Page) {
+  await providerModelPicker(page).locator(".picker-select__trigger").click();
+  await page.waitForFunction((selector) => {
+    const picker = document.querySelector(selector);
+    return (
+      picker?.querySelector(".picker-select__trigger")?.getAttribute("aria-expanded") === "true" &&
+      picker.querySelector(
+        ".picker-select__search:focus, .picker-select__options:focus, .picker-select__back:focus",
+      ) &&
+      picker
+        .querySelector<HTMLElement>('[role="option"][data-value^="example/model-"]')
+        ?.checkVisibility()
+    );
+  }, providerModelPickerSelector);
+}
+
+async function focusProviderModelSearch(page: Page) {
+  const picker = providerModelPicker(page);
+  const toggle = picker.locator(".header-search__toggle");
+  // Bundles with a collapsed header search expose a Search action; the rest focus search on open.
+  if (await toggle.isVisible()) {
+    await toggle.click();
+  }
+  await page.waitForFunction(
+    (selector) =>
+      document.querySelector(selector)?.querySelector(".picker-select__search") ===
+      document.activeElement,
+    providerModelPickerSelector,
+  );
+  return picker.locator(".picker-select__search");
+}
+
+async function closeProviderModelPicker(page: Page) {
+  const host = providerModelPicker(page);
+  const search = host.locator(".picker-select__search");
+  if (await search.isVisible()) {
+    await search.press("Escape");
+    await search.waitFor({ state: "hidden" });
+  }
+  if ((await host.locator(".picker-select__trigger").getAttribute("aria-expanded")) === "true") {
+    await page.keyboard.press("Escape");
+  }
+  await page.waitForFunction((selector) => {
+    const picker = document.querySelector(selector);
+    const trigger = picker?.querySelector(".picker-select__trigger");
+    return (
+      trigger?.getAttribute("aria-expanded") === "false" &&
+      trigger === document.activeElement &&
+      picker?.querySelectorAll('[role="option"]').length === 0
+    );
+  }, providerModelPickerSelector);
+}
+
+async function prepareProviderModelPicker(page: Page) {
+  await prepareProviderUsage(page);
+  await openProviderModelPicker(page);
+  await closeProviderModelPicker(page);
+}
+
+async function searchProviderModels(page: Page) {
+  const search = await focusProviderModelSearch(page);
+  await search.pressSequentially(modelQuery);
+  await page.waitForFunction(
+    ({ selector, value }) => {
+      const picker = document.querySelector(selector);
+      const rows = [...(picker?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].filter(
+        (option) => option.checkVisibility(),
+      );
+      return rows.length === 1 && rows[0]?.dataset.value === value;
+    },
+    { selector: providerModelPickerSelector, value: providerModelValue },
+  );
+}
+
 export const interactionScenarios: readonly InteractionScenario[] = [
+  ...skillsReadinessScenarios,
+  ...dataActivityLiveScenarios,
   ...dataActivityScenarios,
   ...dataBoardScenarios,
   ...dataCatalogScenarios,
   ...dataLogScenarios,
+  ...logbookReadinessScenarios,
+  ...dataUsageDetailScenarios,
   ...dataUsageScenarios,
   ...(
     ["tooltips", "link-providers", "link-metadata", "ci-pairs", "clawhub-cards"] as const
@@ -1669,7 +2221,10 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       "1,000 actual native Workboard cards preserve cancelled/coalesced popover transitions, pending hover cancellation, placement and independent resource retirement. Requires --resource-counts; diagnostic waits are not CPU timing.",
     rowSelector: ".workboard-card",
     prepare: (page) => prepareWorkboardResourceFixture(page, settleSidebarBackgroundWork),
-    run: (page, gateway) => exerciseWorkboardResourceFixture(page, gateway, frames),
+    run: (page, gateway) =>
+      exerciseWorkboardResourceFixture(page, gateway, async (target) => {
+        await frames(target);
+      }),
   },
   {
     id: "workboard-events-cpu",
@@ -1681,7 +2236,9 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       "1,000 closed cards receive eight actual viewport changes and eight native column scrolls with no diagnostic listeners; measure CPU without --resource-counts.",
     prepare: (page) => prepareWorkboardResourceFixture(page, settleSidebarBackgroundWork),
     run: async (page) => {
-      const evidence = await runWorkboardEventsCpu(page, frames);
+      const evidence = await runWorkboardEventsCpu(page, async (target) => {
+        await frames(target);
+      });
       await settleSidebarCapture(page);
       return evidence;
     },
@@ -1696,7 +2253,9 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       "Retire 1,000 actual cards, then mount 1,000 through real paginated responses inside the warm CPU interval; measure without --resource-counts.",
     prepare: (page) => prepareWorkboardResourceFixture(page, settleSidebarBackgroundWork),
     run: async (page, gateway) => {
-      const evidence = await runWorkboardRemountCpu(page, gateway, frames);
+      const evidence = await runWorkboardRemountCpu(page, gateway, async (target) => {
+        await frames(target);
+      });
       await settleSidebarCapture(page);
       return evidence;
     },
@@ -2094,68 +2653,15 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     route: pathForRoute("model-providers"),
     expected:
       "The generic 1,000-model primary picker filters to Warm model 0999, closes without saving, and returns focus.",
-    prepare: async (page) => {
-      await prepareProviderUsage(page);
-      const picker = page.locator(".model-providers__defaults openclaw-select-picker").first();
-      const trigger = picker.locator(".picker-select__trigger");
-      await trigger.click();
-      await picker.locator(".picker-select__search").waitFor();
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector(".model-providers__defaults openclaw-select-picker")
-            ?.querySelectorAll('[role="option"][data-value^="example/model-"]').length === 1_000,
-      );
-      await picker.locator(".picker-select__search").press("Escape");
-      await page.waitForFunction(() => {
-        const hostElement = document.querySelector(
-          ".model-providers__defaults openclaw-select-picker",
-        );
-        const triggerElement = hostElement?.querySelector(".picker-select__trigger");
-        return (
-          triggerElement?.getAttribute("aria-expanded") === "false" &&
-          triggerElement === document.activeElement
-        );
-      });
-    },
+    prepare: prepareProviderModelPicker,
     run: async (page, gateway) => {
-      const picker = page.locator(".model-providers__defaults openclaw-select-picker").first();
+      const picker = providerModelPicker(page);
       const trigger = picker.locator(".picker-select__trigger");
       const selected = await trigger.getAttribute("aria-label");
       const saves = (await gateway.getRequests("config.patch")).length;
-      await trigger.click();
-      const search = picker.locator(".picker-select__search");
-      await search.waitFor();
-      await page.waitForFunction(
-        () =>
-          document.querySelector(
-            ".model-providers__defaults openclaw-select-picker .picker-select__search",
-          ) === document.activeElement,
-      );
-      await search.pressSequentially(modelQuery);
-      await picker.locator('[role="option"][data-value="example/model-999"]').waitFor();
-      await page.waitForFunction(() => {
-        const hostElement = document.querySelector(
-          ".model-providers__defaults openclaw-select-picker",
-        );
-        return (
-          [...(hostElement?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].filter(
-            (option) => option.checkVisibility(),
-          ).length === 1
-        );
-      });
-      await search.press("Escape");
-      await page.waitForFunction(() => {
-        const hostElement = document.querySelector(
-          ".model-providers__defaults openclaw-select-picker",
-        );
-        const triggerElement = hostElement?.querySelector(".picker-select__trigger");
-        return (
-          triggerElement?.getAttribute("aria-expanded") === "false" &&
-          triggerElement === document.activeElement &&
-          hostElement?.querySelectorAll('[role="option"]').length === 0
-        );
-      });
+      await openProviderModelPicker(page);
+      await searchProviderModels(page);
+      await closeProviderModelPicker(page);
       if (
         (await trigger.getAttribute("aria-label")) !== selected ||
         (await gateway.getRequests("config.patch")).length !== saves
@@ -2167,14 +2673,123 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     },
   },
   {
+    id: "provider-model-picker-long-name",
+    route: pathForRoute("model-providers"),
+    resourceOnly: true,
+    expected:
+      "The generic picker preserves its intrinsic popup width for a long synthetic model name and leaves its filtered choice visible.",
+    fixtureOverrides: () => {
+      const models = createInteractionModels();
+      models[998]!.name =
+        "Warm model 0998 — Synthetic extended-context reasoning model with a deliberately wide provider name";
+      return { models };
+    },
+    prepare: prepareProviderModelPicker,
+    run: async (page) => {
+      await openProviderModelPicker(page);
+      const picker = providerModelPicker(page);
+      const search = await focusProviderModelSearch(page);
+      await search.fill("model 0998");
+      await picker.locator('[role="option"][data-value="example/model-998"]').waitFor({
+        state: "visible",
+      });
+      await frames(page);
+    },
+  },
+  {
+    id: "provider-model-picker-first-open",
+    route: pathForRoute("model-providers"),
+    resourceOnly: true,
+    expected: "The generic model picker loads visible choices on first open.",
+    prepare: prepareProviderUsage,
+    run: openProviderModelPicker,
+  },
+  {
+    id: "provider-model-picker-open",
+    route: pathForRoute("model-providers"),
+    resourceOnly: true,
+    expected: "The warm generic model picker opens with visible choices.",
+    prepare: prepareProviderModelPicker,
+    run: openProviderModelPicker,
+  },
+  {
+    id: "provider-model-picker-search",
+    route: pathForRoute("model-providers"),
+    resourceOnly: true,
+    expected: "The already-open generic model picker filters to Warm model 0999.",
+    prepare: async (page) => {
+      await prepareProviderModelPicker(page);
+      await openProviderModelPicker(page);
+      await frames(page);
+    },
+    run: searchProviderModels,
+  },
+  {
+    id: "provider-model-picker-select",
+    route: pathForRoute("model-providers"),
+    resourceOnly: true,
+    expected:
+      "Enter selects Warm model 0999 once, persists its exact reference, and returns focus to the updated trigger.",
+    fixtureOverrides: () => ({
+      methodResponses: {
+        "config.patch": {
+          config: {
+            ...createInteractionConfig(),
+            agents: { defaults: { model: providerModelValue } },
+          },
+          hash: "interaction-selected-model",
+        },
+      },
+    }),
+    prepare: async (page) => {
+      await prepareProviderModelPicker(page);
+      await openProviderModelPicker(page);
+      await searchProviderModels(page);
+      await frames(page);
+    },
+    run: async (page, gateway) => {
+      const saves = (await gateway.getRequests("config.patch")).length;
+      await providerModelPicker(page).locator(".picker-select__search").press("Enter");
+      const request = await gateway.waitForRequest("config.patch", { after: saves });
+      const params = request.params;
+      const patch: unknown =
+        isRecord(params) && typeof params.raw === "string" ? JSON.parse(params.raw) : undefined;
+      if (
+        !isRecord(patch) ||
+        !isRecord(patch.agents) ||
+        !isRecord(patch.agents.defaults) ||
+        patch.agents.defaults.model !== providerModelValue
+      ) {
+        throw new Error("The provider picker must persist the exact selected model reference");
+      }
+      await page.waitForFunction(
+        ({ selector, label }) => {
+          const picker = document.querySelector(selector);
+          const trigger = picker?.querySelector<HTMLButtonElement>(".picker-select__trigger");
+          return (
+            trigger?.getAttribute("aria-expanded") === "false" &&
+            !trigger.disabled &&
+            trigger === document.activeElement &&
+            trigger.getAttribute("aria-label")?.includes(label) &&
+            picker?.querySelectorAll('[role="option"]').length === 0
+          );
+        },
+        { selector: providerModelPickerSelector, label: modelQuery },
+      );
+      if ((await gateway.getRequests("config.patch")).length !== saves + 1) {
+        throw new Error("Selecting a provider model must issue exactly one config patch");
+      }
+    },
+  },
+  {
     id: "storage-refresh",
     route: `${pathForRoute("ai-agents")}?section=session#settings-session-storage`,
     expected: "An unchanged storage refresh retains both agent rows and the open disclosure.",
-    rowSelector: "openclaw-session-storage-settings details > .settings-row",
+    rowSelector: "#settings-session-storage details .settings-row:not(summary)",
     prepare: async (page) => {
-      const details = page.locator(
-        "openclaw-session-storage-settings details.settings-row--stacked",
-      );
+      const details = page.locator("#settings-session-storage details").filter({
+        has: page.getByText("research", { exact: true }),
+      });
       await details.locator("summary").click();
       await details.getByText("research", { exact: true }).waitFor();
     },
@@ -2184,6 +2799,8 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await section.getByRole("button", { name: "Refresh", exact: true }).click();
       await gateway.waitForRequest("sessions.storage.status", { after });
       await section.getByRole("button", { name: "Refresh", exact: true }).waitFor();
+      await section.getByText("main", { exact: true }).waitFor();
+      await section.getByText("research", { exact: true }).waitFor();
       await frames(page);
     },
   },
@@ -2199,6 +2816,117 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await page.locator(".session-detail-stat").first().waitFor();
     },
     run: refreshSessions,
+  },
+  {
+    id: "graph-stream-100-deltas",
+    route: controlUiSessionPath(sessionKeys[0]),
+    explicitOnly: true,
+    expected:
+      "One hundred separately flushed chat deltas render the complete reply, which remains visible after finalization.",
+    prepare: async (page, gateway) => {
+      await prepareChat(page);
+      const after = (await gateway.getRequests("chat.send")).length;
+      await page
+        .locator(`${activePane} .agent-chat__composer-combobox textarea`)
+        .fill("Produce the synthetic graph measurement reply.");
+      await page.locator(`${activePane} .chat-send-btn--send`).click();
+      const request = await gateway.waitForRequest("chat.send", { after });
+      if (!isRecord(request.params) || typeof request.params.idempotencyKey !== "string") {
+        throw new Error("Graph streaming fixture did not start a chat run");
+      }
+      graphStreamingRuns.set(page, request.params.idempotencyKey);
+      await page.locator(`${activePane} .chat-send-btn--stop`).waitFor();
+      await frames(page);
+    },
+    run: async (page, gateway) => {
+      const runId = graphStreamingRuns.get(page);
+      if (!runId) {
+        throw new Error("Graph streaming fixture has no prepared run");
+      }
+      const text = await page.evaluate(
+        async ({ sessionKey, runId: targetRunId }) => {
+          const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
+          let reply = "";
+          for (let index = 1; index <= 100; index++) {
+            reply += `Graph streaming checkpoint ${index}.\n\n`;
+            mock.emit("chat", {
+              sessionKey,
+              runId: targetRunId,
+              seq: index,
+              state: "delta",
+              message: { role: "assistant", content: [{ type: "text", text: reply }] },
+            });
+            // Give every event its own reactive flush and native presentation turn.
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            });
+          }
+          return reply;
+        },
+        { sessionKey: sessionKeys[0], runId },
+      );
+      const liveReply = page.locator(`${activePane} .chat-bubble.streaming`);
+      await liveReply.getByText("Graph streaming checkpoint 100.", { exact: true }).waitFor();
+      await liveReply.getByText("Graph streaming checkpoint 1.", { exact: true }).waitFor();
+      await gateway.emitChatFinal({ sessionKey: sessionKeys[0], runId, text });
+      const reply = page.locator(`${activePane} .chat-bubble:not(.streaming)`);
+      await reply.getByText("Graph streaming checkpoint 100.", { exact: true }).waitFor();
+      await reply.getByText("Graph streaming checkpoint 1.", { exact: true }).waitFor();
+      const rendered =
+        (await reply.filter({ hasText: "Graph streaming checkpoint 100." }).textContent()) ?? "";
+      if (
+        text
+          .trim()
+          .split("\n\n")
+          .some((checkpoint) => !rendered.includes(checkpoint))
+      ) {
+        throw new Error("Graph streaming lost content during finalization");
+      }
+      // Empty mobile composers show voice input instead of the disabled Send button.
+      await page.locator(`${activePane} .chat-send-btn--send`).waitFor({ state: "attached" });
+      await page.locator(`${activePane} .chat-send-btn--stop`).waitFor({ state: "detached" });
+      return { deltas: 100, finalized: true };
+    },
+  },
+  {
+    id: "graph-sidebar-live-update",
+    route: controlUiSessionPath(sessionKeys[0]),
+    explicitOnly: true,
+    expected:
+      "An existing sidebar session adopts its live title while the selected transcript stays visible.",
+    prepare: async (page) => {
+      await prepareChat(page);
+      await navigation(page, "sessions");
+      await page
+        .locator(`.sidebar-recent-session[data-session-key="${sessionKeys[1]}"]`)
+        .getByText("Interaction 0001", { exact: true })
+        .waitFor();
+      await settleSidebarBackgroundWork(page);
+    },
+    run: async (page, gateway) => {
+      const row = await gateway.getSessionRow(sessionKeys[1]);
+      const updatedAt = Math.max(Date.now(), (row.updatedAt ?? 0) + 1);
+      const label = "Graph sidebar live update witness";
+      await gateway.emitGatewayEvent("sessions.changed", {
+        sessionKey: row.key,
+        sessionId: row.sessionId,
+        agentId: "main",
+        reason: "patch",
+        ts: updatedAt,
+        session: { ...row, label, displayName: label, updatedAt, snapshotAt: updatedAt },
+        ancestorSessions: [],
+      });
+      await page
+        .locator(`.sidebar-recent-session[data-session-key="${sessionKeys[1]}"]`)
+        .getByText(label, { exact: true })
+        .waitFor();
+      await page
+        .locator(activePane)
+        .getByText("Transcript 0 message 399.", { exact: false })
+        .waitFor();
+      await frames(page);
+      return { updatedRows: 1 };
+    },
   },
   {
     id: "chat-typing",
@@ -2230,27 +2958,206 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     },
   },
   {
+    id: "session-switch-expanded-pins",
+    explicitOnly: true,
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      "Both retained transcripts stay navigable with 5,000 held sessions and 12 saved pins.",
+    fixture: { expandedSidebarPins: true },
+    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+    prepare: (page) => prepareExpandedSessionSwitch(page),
+    run: async (page) => {
+      await switchSession(page, 1);
+      await switchSession(page, 0);
+    },
+  },
+  ...(
+    ["off-page-parent", "distributed", "archived-parent-events", "sidebar-parent-events"] as const
+  ).map((shape) => ({
+    id:
+      shape === "off-page-parent"
+        ? "session-switch-expanded-subagents"
+        : shape === "distributed"
+          ? "session-switch-distributed-subagents"
+          : shape === "archived-parent-events"
+            ? "session-switch-full-row-worker-events"
+            : "session-switch-live-worker-events",
+    explicitOnly: true,
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      shape === "off-page-parent"
+        ? "Both retained transcripts stay navigable with 5,000 held rows and a saved off-page parent of 4,200 hidden workers."
+        : shape === "distributed"
+          ? "Both retained transcripts stay navigable with 100 conversations, 4,900 distributed hidden workers and 12 pins."
+          : `Both retained transcripts and worker facts stay current across two live worker updates, with 5,000 ${shape === "sidebar-parent-events" ? "sidebar-shaped" : "full"} held rows and an archived off-page parent of 4,200 workers.`,
+    fixture: { expandedSidebarPins: true, expandedSidebarSubagents: shape },
+    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+    prepare: async (page: Page) => {
+      const parent = shape !== "distributed" ? expandedSidebarParentKey : undefined;
+      const workerEvents = shape === "archived-parent-events" || shape === "sidebar-parent-events";
+      await prepareExpandedSessionSwitch(page, parent, shape === "sidebar-parent-events");
+      const facts = await evaluateControlUiContext(
+        page,
+        ({ sessions }, parentKey) => ({
+          hidden: sessions.state.result?.sessions.filter((row) => row.key.includes(":subagent:"))
+            .length,
+          parentHeld: Boolean(
+            parentKey && sessions.state.result?.sessions.some((row) => row.key === parentKey),
+          ),
+          sidebarRows: sessions.state.result?.sessions.filter((row) => row.rowMode === "sidebar")
+            .length,
+          permissionFields: sessions.state.result?.sessions.filter((row) =>
+            Object.hasOwn(row, "permissionMode"),
+          ).length,
+        }),
+        parent,
+      );
+      if (facts.hidden !== 4_900 || facts.parentHeld) {
+        throw new Error(
+          "Expected 4,900 retained hidden workers and an off-page parent outside the held window",
+        );
+      }
+      if (
+        shape === "sidebar-parent-events" &&
+        ((facts.sidebarRows ?? 0) < 4_900 || facts.permissionFields !== 0)
+      ) {
+        throw new Error(
+          "Expected at least 4,900 sidebar-shaped rows with no permission field before worker events",
+        );
+      }
+      if (parent && !workerEvents) {
+        await page
+          .locator(`[data-session-key="${parent}"] a`)
+          .first()
+          .waitFor({ state: "attached" });
+        await settleSidebarBackgroundWork(page);
+      }
+      if (workerEvents) {
+        const archived = await evaluateControlUiContext(
+          page,
+          async ({ sessions }, key) => {
+            const result = await sessions.describe({ key });
+            return (
+              result.session?.archived === true && result.session.childSessions?.length === 4_200
+            );
+          },
+          expandedSidebarParentKey,
+        );
+        if (!archived) {
+          throw new Error("Expected the off-page reference to be archived with 4,200 workers");
+        }
+        await settleSidebarBackgroundWork(page);
+      }
+    },
+    run: async (page: Page) => {
+      for (const index of [1, 0] as const) {
+        if (shape === "archived-parent-events" || shape === "sidebar-parent-events") {
+          const witness = await page.evaluate((switchIndex) => {
+            const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
+            const key = `agent:main:subagent:interaction-${switchIndex === 1 ? 100 : 4308}`;
+            const parentKey =
+              switchIndex === 1 ? "agent:main:interaction-a" : "agent:main:interaction-2";
+            const row = gateway.getSessionRow(key);
+            if (row.spawnedBy !== parentKey) {
+              throw new Error("Worker fixture parent changed");
+            }
+            const parent = gateway.getSessionRow(parentKey);
+            const updatedAt = Math.max(
+              Date.now(),
+              (row.updatedAt ?? 0) + 1,
+              (parent.updatedAt ?? 0) + 1,
+            );
+            const label = `Worker update ${switchIndex}`;
+            const worker = {
+              ...row,
+              label,
+              displayName: label,
+              updatedAt,
+              snapshotAt: updatedAt,
+              permissionMode: "guarded" as const,
+              hasActiveRun: true,
+              status: "running" as const,
+              activeRunIds: [`worker-run-${switchIndex}`],
+            };
+            const ancestor = {
+              ...parent,
+              updatedAt,
+              snapshotAt: updatedAt,
+              hasActiveSubagentRun: true,
+            };
+            gateway.setSessionRow(worker);
+            gateway.setSessionRow(ancestor);
+            gateway.emit("sessions.changed", {
+              sessionKey: key,
+              sessionId: worker.sessionId,
+              agentId: "main",
+              reason: "update",
+              ts: updatedAt,
+              session: worker,
+              ancestorSessions: [ancestor],
+            });
+            return { key, label };
+          }, index);
+          await switchSession(page, index);
+          const accepted = await evaluateControlUiContext(
+            page,
+            ({ sessions }, expected) =>
+              sessions.state.result?.sessions.some(
+                (row) =>
+                  row.key === expected.key &&
+                  row.label === expected.label &&
+                  row.hasActiveRun === true,
+              ),
+            witness,
+          );
+          if (!accepted) {
+            throw new Error("A worker event did not reach the retained roster");
+          }
+        } else {
+          await switchSession(page, index);
+        }
+      }
+    },
+  })),
+  {
+    id: "session-switch-live-lineage",
+    explicitOnly: true,
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
+    fixture: {
+      expandedSidebarPins: true,
+      expandedSidebarSubagents: "live-lineage",
+      compactHistory: true,
+    },
+    sessionOwners: liveLineageOwners,
+    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+    prepare: prepareLiveLineageSwitch,
+    run: async (page: Page, gateway: MockGatewayControls) => {
+      const before = (await gateway.getRequests("chat.history")).length;
+      await switchSession(page, 1);
+      await switchSession(page, 0);
+      const reads = (await gateway.getRequests("chat.history")).slice(before);
+      if (reads.some((read) => isRecord(read.params) && typeof read.params.cursor === "string")) {
+        throw new Error("Switching compact retained transcripts must not page older history");
+      }
+    },
+  },
+  {
     id: "transcript-scroll-top",
     route: controlUiSessionPath(sessionKeys[0]),
     expected: "The first message of the 400-message transcript enters the viewport.",
     prepare: prepareChat,
-    run: async (page) => {
-      const thread = page.locator(`${activePane} .chat-thread`);
-      await thread.hover();
-      await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
-      await thread.getByText("Transcript 0 message 0.", { exact: false }).waitFor();
-      await page.waitForFunction(
-        (selector) => document.querySelector(selector)?.scrollTop === 0,
-        `${activePane} .chat-thread`,
-      );
-      await frames(page);
-    },
+    run: scrollTranscriptToTop,
   },
   {
     id: "sidebar-toggle",
     route: controlUiSessionPath(sessionKeys[0]),
     expected: "The 1,000-session sidebar closes and reopens.",
-    prepare: prepareSidebarInventory,
+    prepare: async (page, gateway) => {
+      await prepareSidebarInventory(page, gateway);
+      await settleSidebarBackgroundWork(page);
+    },
     run: async (page) => {
       const mobile = (await page.locator(".shell--mobile-nav").count()) > 0;
       if (mobile) {
@@ -2327,6 +3234,23 @@ export const interactionScenarios: readonly InteractionScenario[] = [
         throw new Error("Warm Settings tabs must retain the loaded config schema");
       }
     },
+  },
+  {
+    id: "model-picker-first-open-search",
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected: "The unopened 1,000-model picker focuses search and filters to Warm model 0999.",
+    prepare: prepareFirstModelPicker,
+    run: (page) => runFirstModelPicker(page),
+  },
+  {
+    id: "model-picker-first-open-phases",
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      "The first-open picker exposes native input timestamps with the original action cadence.",
+    diagnostic: "Native event listeners and post-action collection perturb timing.",
+    explicitOnly: true,
+    prepare: prepareFirstModelPicker,
+    run: (page) => runFirstModelPicker(page, true),
   },
   {
     id: "model-picker-open-search",
@@ -2411,12 +3335,33 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     id: "sessions-sort",
     route: "/sessions",
     expected: "Sorting the 1,000-session result reverses its Updated order.",
-    prepare: prepareSessions,
+    prepare: async (page, gateway) => {
+      await prepareSessions(page, gateway);
+      if (
+        !(await page
+          .locator(".sessions-table")
+          .getByRole("button", { name: "Updated", exact: true })
+          .isVisible())
+      ) {
+        await page.getByRole("button", { name: "Filters", exact: true }).click();
+        await page
+          .locator(".sessions-filter-popover:popover-open")
+          .getByLabel("Direction")
+          .waitFor();
+      }
+    },
     run: async (page) => {
-      await page
+      const header = page
         .locator(".sessions-table")
-        .getByRole("button", { name: "Updated", exact: true })
-        .click();
+        .getByRole("button", { name: "Updated", exact: true });
+      if (await header.isVisible()) {
+        await header.click();
+      } else {
+        await page
+          .locator(".sessions-filter-popover:popover-open")
+          .getByLabel("Direction")
+          .selectOption("asc");
+      }
       await page
         .locator(".sessions-table tbody .session-data-row")
         .first()
@@ -2430,12 +3375,19 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Gateway filtering replaces the 1,000-session result with Interaction 0999.",
     prepare: prepareSessions,
     run: async (page, gateway) => {
-      await page.getByRole("button", { name: "Filters", exact: true }).click();
+      let search = page.locator(".sessions-search input");
+      if (!(await search.isVisible())) {
+        await page.getByRole("button", { name: "Filters", exact: true }).click();
+        const filters = page.locator(".sessions-filter-popover:popover-open");
+        await filters.waitFor({ state: "visible" });
+        const searchToggle = filters.locator(".header-search__toggle");
+        if (await searchToggle.isVisible()) {
+          await searchToggle.click();
+        }
+        search = filters.locator(".sessions-filter-popover__search input");
+      }
       const after = (await gateway.getRequests("sessions.list", { search: sessionQuery })).length;
-      await page
-        .locator(".sessions-filter-popover:popover-open input")
-        .first()
-        .pressSequentially(sessionQuery);
+      await search.pressSequentially(sessionQuery);
       await gateway.waitForRequest("sessions.list", { after, match: { search: sessionQuery } });
       await page
         .locator(".sessions-table tbody .session-data-row")
@@ -2463,7 +3415,7 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await frames(page);
       if (
         (await search.inputValue()) !== cronQuery ||
-        (await page.locator(".cron-table__row").count()) !== 500 ||
+        (await cronLoadedJobCount(page)) !== 500 ||
         (await page.locator(".cron-table").getAttribute("aria-busy")) !== "true" ||
         (await gateway.getRequests("cron.list")).length - before !== 1
       ) {
@@ -2474,7 +3426,7 @@ export const interactionScenarios: readonly InteractionScenario[] = [
   {
     id: "cron-menu-open",
     route: pathForRoute("cron"),
-    expected: "The first of 500 jobs opens its enabled Run if due, Clone, and Remove actions.",
+    expected: "The first of 500 jobs opens its enabled due-run, clone, and remove actions.",
     prepare: prepareCron,
     run: async (page) => {
       const trigger = page.locator(".cron-table__row").first().locator(".cron-job-menu__trigger");
@@ -2485,11 +3437,11 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await trigger.click();
       const menu = page.locator(`[id=${JSON.stringify(menuId)}][role="menu"]`);
       await menu.waitFor({ state: "visible" });
-      for (const name of ["Run if due", "Clone", "Remove"]) {
-        const item = menu.getByRole("menuitem", { name, exact: true });
+      for (const action of ["run-if-due", "clone", "remove"]) {
+        const item = menu.locator(`[role="menuitem"][data-value="${action}"]`);
         await item.waitFor({ state: "visible" });
         if (!(await item.isEnabled())) {
-          throw new Error(`Automation action is disabled: ${name}`);
+          throw new Error(`Automation action is disabled: ${action}`);
         }
       }
       if ((await menu.getByRole("menuitem").count()) !== 3) {

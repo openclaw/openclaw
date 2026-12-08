@@ -8,19 +8,19 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { isSupportedOpenClawNodeVersion } from "../../node-version.mjs";
 import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
-import { NODE_RELEASE_VERSION_CASES } from "../helpers/node-version-cases.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeNpmLifecycleFixture } from "./install-npm-fixtures.js";
-import { findDarwinReexecBash } from "./install-reexec-fixtures.js";
+import { findDarwinReexecBash, runStreamedInstallerHelp } from "./install-reexec-fixtures.js";
 import {
   defineInstallerNpmConfigContract,
   defineInstallerNpmFreshnessContract,
@@ -38,6 +38,7 @@ function runShell(script: string, env: NodeJS.ProcessEnv = {}) {
     encoding: "utf8",
     env: {
       ...process.env,
+      ZDOTDIR: undefined,
       OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
       ...env,
       BASH_ENV: "",
@@ -120,6 +121,94 @@ function runNpmPolicy(spec: string) {
 
 describe("install-cli.sh", () => {
   const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
+
+  it.each(["--install-method npn", "--method npn", ""])(
+    "rejects invalid methods without switching the active runtime (%s)",
+    (args) => {
+      const f = makeFixture("invalid-method");
+      f.runtime("prefix/tools/node-v24.22.1/bin");
+      f.runtime("prefix/tools/previous/bin");
+      const activeNode = join(f.root, "prefix/tools/node");
+      symlinkSync("previous", activeNode);
+      const result = f.run(
+        `
+        main --json --node-version 24.22.1 --prefix "$ROOT/prefix" ${args}
+        `,
+        { OPENCLAW_INSTALL_METHOD: "npn" },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(readlinkSync(activeNode)).toBe("previous");
+      expect(JSON.parse(result.stdout)).toEqual({
+        event: "error",
+        message: "Unknown install method: npn (use npm or git)",
+      });
+    },
+  );
+
+  it.each(["npm", "git"])("allows --%s to override an invalid method", (method) => {
+    const result = runInstallCliShell(
+      `prepare_tmpdir() { printf '%s' "$INSTALL_METHOD"; exit 0; }; main --install-method npn --${method}`,
+      { OPENCLAW_INSTALL_METHOD: "invalid" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(method);
+  });
+
+  it.each(["24.21.0", "24.22.1", "26.12.0", "26.12.1"])(
+    "reuses compatible private Node %s with one stderr security warning when needed",
+    (version) => {
+      const f = makeFixture("node-security-warning");
+      f.node(`prefix/tools/node-v${version}/bin/node`, `v${version}`);
+      f.shell(`prefix/tools/node-v${version}/bin/npm`, "exit 0");
+      const result = f.run(`
+        PREFIX="$ROOT/prefix" NODE_VERSION=${version} NODE_VERSION_REQUESTED=1 JSON=1
+        download_file() { echo 'unexpected runtime download' >&2; exit 91; }
+        install_node darwin arm64
+        install_node darwin arm64
+      `);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(
+        result.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toMatchObject([
+        { event: "step", name: "node", status: "skip" },
+        { event: "step", name: "node", status: "skip" },
+      ]);
+      const expectedWarnings = ["24.21.0", "26.12.0"].includes(version) ? 1 : 0;
+      expect(result.stderr.match(/SECURITY WARNING:/g) ?? []).toHaveLength(expectedWarnings);
+      if (expectedWarnings) {
+        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
+        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+      }
+    },
+  );
+
+  it.each([undefined, ".config/zsh"])("persists npm prefix PATH with ZDOTDIR=%s", (suffix) => {
+    const home = tempDirs.make("openclaw-cli-zdotdir-");
+    const zshDir = suffix ? join(home, suffix) : home;
+    mkdirSync(zshDir, { recursive: true });
+    const profiles = [join(home, ".bashrc"), join(zshDir, ".zshrc")];
+    for (const rc of profiles) {
+      writeFileSync(rc, "# existing\n");
+    }
+    const result = runInstallCliShell(
+      `
+      os_detect() { echo linux; }
+      npm_fixture() { [[ "$*" != "config get prefix --global" ]] || echo "$HOME/missing/prefix"; }
+      npm_bin() { echo npm_fixture; }
+      fix_npm_prefix_if_needed
+      fix_npm_prefix_if_needed
+    `,
+      { HOME: home, ZDOTDIR: suffix ? zshDir : undefined },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(profiles.map((rc) => readFileSync(rc, "utf8"))).toEqual(
+      Array(2).fill(`# existing\nexport PATH="${home}/.npm-global/bin:$PATH"\n`),
+    );
+    expect(existsSync(join(home, ".zshrc"))).toBe(!suffix);
+  });
   const installerContract = {
     scriptPath: SCRIPT_PATH,
     runShell,
@@ -152,6 +241,147 @@ describe("install-cli.sh", () => {
       "--version",
     ]);
     expect(result.stdout).toContain('"event":"done"');
+  });
+
+  it.each([
+    { id: "T1", args: "", shell: "/bin/bash", pathReady: false },
+    { id: "T2", args: "", shell: "/bin/bash", pathReady: true },
+    { id: "T3", args: "--json", shell: "/bin/bash", pathReady: false },
+    { id: "T4", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    { id: "T5", args: "", shell: "/usr/bin/fish", pathReady: false },
+    { id: "T6", args: "--onboard --runtime-only", shell: "/bin/bash", pathReady: false },
+    { id: "T7", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    { id: "T8", args: "--set-npm-prefix", shell: "/bin/bash", pathReady: false },
+    { id: "T9", args: "--install-method git", shell: "/bin/bash", pathReady: false },
+  ])("$id: verifies the PATH handoff", ({ id, args, shell, pathReady }) => {
+    const f = makeFixture(`path-handoff-${id}`);
+    f.shell(
+      "cli",
+      `
+case "$*" in
+  --version) printf '2026.11.5\\n' ;;
+  "onboard --help") printf 'onboard-fixture-help\\n' ;;
+  onboard) printf 'called\\n' > "$ROOT/onboard-called" ;;
+  *) exit 64 ;;
+esac
+`,
+    );
+    const prefix = join(f.root, "it's home", "open claw");
+    const binDir = join(prefix, "bin");
+    const originalPath = pathReady ? `${binDir}:/usr/bin:/bin` : "/usr/bin:/bin";
+    const result = f.run(
+      `
+      install_node() { :; }; ensure_git() { :; }
+      install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+      install_openclaw_from_git() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+      preflight_fresh_git_disk_space() { :; }
+      ${
+        id === "T8"
+          ? `os_detect() { printf 'linux\\n'; }
+      npm_bin() { printf 'npm_fixture\\n'; }
+      npm_fixture() {
+        if [[ "$*" == "config get prefix --global" ]]; then
+          printf '%s\\n' "$ROOT/read-only-npm-prefix"
+        fi
+      }`
+          : ""
+      }
+      refresh_gateway_service_if_loaded() { :; }
+      main ${args} --prefix "$PREFIX_ARG"
+      ${id === "T8" ? `printf '%s\\n' "$PATH" > "$ROOT/path-after"` : ""}
+    `,
+      {
+        HOME: f.root,
+        OPENCLAW_NO_ONBOARD: id === "T7" ? "1" : "0",
+        SHELL: shell,
+        PATH: originalPath,
+        PREFIX_ARG: prefix,
+        OPENCLAW_INSTALL_METHOD: undefined,
+        OPENCLAW_PREFIX: undefined,
+        OPENCLAW_HOME: undefined,
+      },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+
+    if (id === "T6" || id === "T7") {
+      expect(existsSync(join(f.root, "onboard-called"))).toBe(false);
+    }
+    if (id === "T8") {
+      expect(readFileSync(join(f.root, "path-after"), "utf8").split(":")[0]).toBe(
+        join(f.root, ".npm-global", "bin"),
+      );
+    }
+
+    if (id === "T2") {
+      expect(result.stdout).toBe(
+        "OpenClaw installed (2026.11.5).\nSupport: https://community.openclaw.ai/\n",
+      );
+      return;
+    }
+    if (id === "T3") {
+      const events = result.stdout
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(events).toEqual([{ event: "done", ok: true, version: "2026.11.5" }]);
+      expect(result.stderr).toBe("");
+      return;
+    }
+
+    const warning = `Warning: PATH missing prefix bin dir: ${binDir}`;
+    expect(result.stdout).toContain(warning);
+    const lines = result.stdout.trimEnd().split("\n");
+    const successIndex = lines.indexOf("OpenClaw installed (2026.11.5).");
+    const pathLines = lines.slice(successIndex);
+    expect(pathLines.slice(0, 4)).toEqual([
+      "OpenClaw installed (2026.11.5).",
+      "",
+      warning,
+      "  This directory was not on PATH when the installer started.",
+    ]);
+    expect(lines.at(-1)).toBe("Support: https://community.openclaw.ai/");
+    const quotedBinDir = `'${binDir.replaceAll("'", "'\\''")}'`;
+    const bashRepair = `    export PATH=${quotedBinDir}:"$PATH"; hash -r`;
+    const futureHint = "  For future shells, check your shell startup file.";
+
+    if (id === "T5") {
+      expect(pathLines.slice(4, 8)).toEqual([
+        "  For this shell, run:",
+        `    set -gx PATH "${binDir}" $PATH`,
+        futureHint,
+        expect.stringMatching(/^Run .+ onboard to finish setup\.$/),
+      ]);
+      expect(result.stdout).not.toContain("export PATH=");
+      return;
+    }
+
+    expect(pathLines.slice(4, 7)).toEqual(["  For this shell, run:", bashRepair, futureHint]);
+    if (id === "T4") {
+      expect(pathLines).toHaveLength(8);
+      expect(result.stdout).not.toContain("finish setup");
+      return;
+    }
+    expect(pathLines[7]).toMatch(/^Run .+ onboard to finish setup\.$/);
+    expect(pathLines).toHaveLength(9);
+
+    if (id === "T1") {
+      const repair = result.stdout.match(/ {2}For this shell, run:\n {4}(.+)\n/)?.[1];
+      expect(repair, result.stdout).toBeTruthy();
+      const repaired = runShell(`${repair}; command -v openclaw; openclaw --version`, {
+        HOME: f.root,
+        PATH: "/usr/bin:/bin",
+      });
+      expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+      expect(repaired.stdout).toBe(`${join(binDir, "openclaw")}\n2026.11.5\n`);
+      const handoff = result.stdout.match(/Run (.+) onboard to finish setup\./)?.[1];
+      expect(handoff, result.stdout).toBeTruthy();
+      const onboard = runShell(`${handoff} onboard --help`, {
+        HOME: f.root,
+        PATH: "/usr/bin:/bin",
+      });
+      expect(onboard.status, onboard.stdout + onboard.stderr).toBe(0);
+      expect(onboard.stdout).toBe("onboard-fixture-help\n");
+    }
   });
 
   it.each([
@@ -213,7 +443,7 @@ fs.writeFileSync(path.join(process.env.ROOT, "temporary-storage.json"), JSON.str
               *) cp "$ROOT/node.tgz" "$2" ;;
             esac
           }
-          main --json --node-only --git --onboard --node-version 24.22.1 --prefix "$ROOT/nested/state"
+          main --json --node-only --install-method npn --onboard --node-version 24.22.1 --prefix "$ROOT/nested/state"
           `,
           {
             HOME: root,
@@ -281,6 +511,8 @@ fi
         ensure_git() { :; }
         install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
         refresh_gateway_service_if_loaded() { printf '%s' "\${TMPDIR-<unset>}" > "$ROOT/refresh-temp"; }
+        has_controlling_tty() { return 0; }
+        controlling_tty_path() { printf '%s\\n' /dev/null; }
         main --onboard --prefix "$ROOT/prefix"
         printf '%s' "\${TMPDIR-<unset>}" > "$ROOT/caller-temp"
       `,
@@ -302,6 +534,124 @@ fi
     },
   );
 
+  it.each(["redirected", "json", "inherited"])(
+    "gives onboarding interactive input and output (%s)",
+    (mode) => {
+      const f = makeFixture("onboard-tty");
+      f.shell(
+        "cli",
+        `
+if [[ "$1" == --version ]]; then
+  echo 2026.9.12
+else
+  [[ "$1" == onboard && -t 0 && -t 1 ]] || exit 41
+  echo "wizard output"
+  touch "$ROOT/onboarded"
+fi
+`,
+      );
+      const launcher = f.shell(
+        "run-onboard",
+        `
+source "$INSTALLER"
+install_node() { :; }
+ensure_git() { :; }
+install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+refresh_gateway_service_if_loaded() { :; }
+main ${mode === "json" ? "--json" : ""} --onboard --prefix "$ROOT/prefix"
+`,
+      );
+      const log = join(f.root, "output");
+      // A session can inherit terminal descriptors without owning a controlling terminal.
+      const result = spawnSync(
+        "python3",
+        [
+          "-c",
+          `
+import fcntl, os, pty, subprocess, sys, termios
+launcher, mode, log = sys.argv[1:]
+master, slave = pty.openpty()
+os.setsid()
+inherited = mode == "inherited"
+if not inherited:
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+with open(log, "wb") as output:
+    child = subprocess.run([launcher], stdin=slave if inherited else subprocess.DEVNULL,
+                           stdout=slave if inherited else output, timeout=15)
+sys.exit(child.returncode)
+`,
+          launcher,
+          mode,
+          log,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ROOT: f.root,
+            HOME: f.root,
+            INSTALLER: join(process.cwd(), SCRIPT_PATH),
+            OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+            BASH_ENV: "",
+            ENV: "",
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(f.root, "onboarded"))).toBe(true);
+      const output = readFileSync(log, "utf8");
+      expect(output).not.toContain("wizard output");
+      if (mode === "json") {
+        const events = output
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(events.at(-1)).toEqual({ event: "done", ok: true, version: "2026.9.12" });
+      }
+    },
+  );
+
+  it("defers onboarding without a terminal and keeps exit status and JSON output clean", () => {
+    const f = makeFixture("onboard-no-tty");
+    f.shell(
+      "cli",
+      `
+printf '%s\\n' "$*" >> "$ROOT/commands"
+if [[ "$1" == --version ]]; then
+  printf '2026.9.12\\n'
+fi
+`,
+    );
+    const result = f.run(
+      `
+      install_node() { :; }
+      ensure_git() { :; }
+      install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+      refresh_gateway_service_if_loaded() { :; }
+      has_controlling_tty() { return 1; }
+      main --json --onboard --prefix "$ROOT/prefix"
+    `,
+      { HOME: f.root },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readFileSync(join(f.root, "commands"), "utf8").trim().split("\n")).toEqual([
+      "--version",
+    ]);
+    const events = result.stdout
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events).toContainEqual({
+      event: "step",
+      name: "onboarding",
+      status: "skip",
+      reason: "no-terminal",
+    });
+    expect(events[events.length - 1]).toEqual({ event: "done", ok: true, version: "2026.9.12" });
+    expect(result.stderr).toContain("openclaw onboard");
+    expect(result.stderr).toContain("No terminal available");
+  });
+
   it("re-execs a streamed installer on Darwin Bash 5.3+ without leaving a temp file", (context) => {
     const bash = findDarwinReexecBash();
     if (!bash) {
@@ -309,20 +659,7 @@ fi
       return;
     }
     const tmp = tempDirs.make("openclaw-install-reexec-");
-    const result = spawnSync(bash, ["-s", "--", "--help"], {
-      input: script,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: {
-        ...process.env,
-        HOME: tmp,
-        TMPDIR: tmp,
-        BASH_ENV: "",
-        ENV: "",
-        OPENCLAW_INSTALL_SH_NO_RUN: "0",
-        OPENCLAW_INSTALL_CLI_SH_NO_RUN: "0",
-      },
-    });
+    const result = runStreamedInstallerHelp(bash, script, tmp);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("Usage: install-cli.sh [options]");
     expect(result.stderr).not.toContain("Run this installer with /bin/bash");
@@ -436,6 +773,111 @@ fi
     expect(JSON.parse(failure.stdout)).toEqual({ event: "error", message: dynamicValue });
   });
 
+  it.each([
+    { tool: "npm", method: "npm", json: true },
+    { tool: "npm", method: "npm", json: false },
+    { tool: "pnpm", method: "git", json: true },
+  ] as const)(
+    "keeps $tool output out of JSON stdout without changing human output (json=$json)",
+    ({ tool, method, json }) => {
+      const f = makeFixture(`${tool}-output`);
+      f.runtime(
+        "prefix/tools/node-v24.22.1/bin",
+        `
+case "$1" in
+  --version) printf '11.15.0\\n' ;;
+  config) printf 'null\\n' ;;
+  install)
+    [[ "$2 $3" == "-g --prefix" ]] || exit 64
+    mkdir -p "$4/lib/node_modules/openclaw/dist"
+    printf 'console.log("2026.11.6");\\n' > "$4/lib/node_modules/openclaw/dist/entry.js"
+    printf '\\nchanged 1 package in 1s\\n'
+    ;;
+  *) exit 64 ;;
+esac
+`,
+      );
+      symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
+      if (method === "git") {
+        // The real run_pnpm runs this stub as a child process that prints pnpm-style progress.
+        f.shell(
+          "bin/pnpm",
+          `
+case "$1" in
+  config) printf 'undefined\\n' ;;
+  install | ui:build | build) printf 'pnpm %s output\\n' "$1" ;;
+  *) exit 64 ;;
+esac
+`,
+        );
+        mkdirSync(join(f.root, "repo/.git"), { recursive: true });
+        f.write("repo/dist/entry.js", 'console.log("2026.11.6");\n');
+      }
+      const result = f.run(
+        `
+        install_node() { :; }
+        ${
+          method === "git"
+            ? `resolve_git_openclaw_ref() { printf 'main\\n'; }
+        checkout_git_openclaw_ref() { :; }
+        ensure_pnpm() { set_pnpm_cmd "$ROOT/bin/pnpm"; }
+        git() { return 0; }`
+            : ""
+        }
+        main ${json ? "--json " : ""}--${method} --runtime-only --node-version 24.22.1 --version latest --prefix "$ROOT/prefix"${method === "git" ? ' --git-dir "$ROOT/repo"' : ""}
+      `,
+        { HOME: f.root },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      if (!json) {
+        expect(result.stdout).toContain(
+          "Installing OpenClaw (latest)...\n\nchanged 1 package in 1s\nOpenClaw installed (2026.11.6).\n",
+        );
+        expect(result.stderr).not.toContain("changed 1 package in 1s");
+        return;
+      }
+      const isEvent = (line: string) => {
+        try {
+          const value: unknown = JSON.parse(line);
+          return value !== null && typeof value === "object" && "event" in value;
+        } catch {
+          return false;
+        }
+      };
+      // Strip only the final newline so blank lines still count as stray output.
+      const lines = result.stdout.replace(/\n$/, "").split("\n");
+      const events = lines
+        .filter((line) => isEvent(line))
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(events.filter((event) => event.name === "openclaw")).toEqual(
+        method === "npm"
+          ? [
+              { event: "step", name: "openclaw", status: "start", version: "latest" },
+              { event: "step", name: "openclaw", status: "ok", version: "latest" },
+            ]
+          : [
+              {
+                event: "step",
+                name: "openclaw",
+                status: "start",
+                method: "git",
+                repo: "https://github.com/openclaw/openclaw.git",
+              },
+              { event: "step", name: "openclaw", status: "ok", method: "git" },
+            ],
+      );
+      expect(events.at(-1)).toEqual({ event: "done", ok: true, version: "2026.11.6" });
+      const nonEventLines = lines.filter((line) => !isEvent(line));
+      expect(
+        nonEventLines,
+        `stdout lines outside the NDJSON event stream: ${JSON.stringify(nonEventLines)}`,
+      ).toEqual([]);
+      expect(result.stderr).toContain(
+        method === "npm" ? "changed 1 package in 1s" : "pnpm build output",
+      );
+    },
+  );
+
   it("keeps the full Git install on the canonical checkout after an alias is retargeted", () => {
     const root = tempDirs.make("openclaw-install-cli-retargeted-alias-");
     const result = runInstallCliShell(
@@ -502,25 +944,36 @@ fi
     expect(result.stdout).toContain("wget-status=4");
   });
 
-  it("matches the canonical release-label contract for installed Node runtimes", () => {
-    const result = runShell(
-      [
-        "set -euo pipefail",
-        `source ${JSON.stringify(SCRIPT_PATH)}`,
-        "set +e",
-        ...NODE_RELEASE_VERSION_CASES.flatMap((version, index) => [
-          `node_release_version_is_supported ${JSON.stringify(version)}`,
-          `printf '${index}=%s\\n' "$?"`,
-        ]),
-      ].join("\n"),
-    );
-
-    expect(result.status).toBe(0);
-    for (const [index, version] of NODE_RELEASE_VERSION_CASES.entries()) {
-      const expectedStatus = isSupportedOpenClawNodeVersion(version) ? 0 : 1;
-      expect(result.stdout, version).toContain(`${index}=${expectedStatus}`);
-    }
-  });
+  it.each(["9999.9.9-beta.1.tgz", "9999.9.9+build.TAR", "./payload.tgz"])(
+    "rejects resolved npm source %s before replacing the managed CLI",
+    (answer) => {
+      const f = makeFixture("compatible-target");
+      const openclaw = f.write("prefix/bin/openclaw", "existing-managed-cli\n");
+      const result = f.run(
+        `
+        PREFIX="$ROOT/prefix"
+        OPENCLAW_VERSION=latest
+        REQUIRED_COMPATIBLE_VERSION=2026.7.2
+        npm_bin() { printf 'npm\\n'; }
+        npm_config_has_raw_key() { return 1; }
+        npm() {
+          if [[ "$1" == view ]]; then printf '%s\\n' "$FIXTURE_ANSWER"; return 0; fi
+          if [[ "$1" == config ]]; then printf 'null\\n'; return 0; fi
+          printf 'unexpected mutation: %s\\n' "$*" >&2
+          return 99
+        }
+        install_openclaw
+      `,
+        { FIXTURE_ANSWER: answer },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        "Could not resolve OpenClaw latest before compatibility checking.",
+      );
+      expect(result.stderr).not.toContain("unexpected mutation");
+      expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
+    },
+  );
 
   it.each(["npm", "git"])("rejects incompatible %s before replacing the managed CLI", (method) => {
     const f = makeFixture("compatible");
@@ -559,35 +1012,151 @@ fi
     expect(result.stderr).not.toContain("unexpected mutation");
     expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
   });
-
-  it("reports runtime replacement without leaking paths or restarting again", () => {
+  it.each([
+    ["prefix", "npm"],
+    ["prefix", "runtime-unknown"],
+    ["prefix", "release"],
+    ["prefix", "resident"],
+    ["prefix-other", "resident"],
+    ["prefix", "resident-custom"],
+    ["prefix", "resident-pinned-elsewhere"],
+    ["prefix", "resident-foreign-release"],
+    ["prefix", "resident-to-resident"],
+    ["prefix", "resident-git"],
+    ["prefix-other", "resident-git"],
+    ["prefix", "resident-git-other-checkout"],
+    ["prefix", "resident-git-kept-release"],
+    ["prefix-other", "npm"],
+    ["prefix", "unknown"],
+    ["prefix", "git"],
+    ["prefix-other", "git"],
+    ["prefix", "git-missing-node"],
+    ["prefix-other", "git-missing-node"],
+  ])("refreshes only its own loaded package (%s, %s)", (servicePrefix, layout) => {
     const f = makeFixture("refresh");
+    f.runtime("prefix/tools/node/bin");
+    const home = realpathSync(f.root);
+    const repo = join(home, "repo");
+    mkdirSync(repo);
+    const resident = layout.startsWith("resident");
+    const residentGit = layout.startsWith("resident-git");
+    const keptRelease = layout === "resident-git-kept-release";
+    const runtimePrefix =
+      layout === "resident-pinned-elsewhere"
+        ? "prefix-other"
+        : resident && !residentGit
+          ? "prefix"
+          : servicePrefix;
+    const runtime = join(runtimePrefix, "tools/node-v22.23.1");
+    const gitCheckout = layout.startsWith("git") || residentGit;
+    const runner =
+      layout === "git-missing-node"
+        ? join(home, runtime, "bin/node")
+        : f.write(join(runtime, "bin/node"), "");
+    let pkg = gitCheckout
+      ? repo
+      : join(
+          home,
+          runtime,
+          layout === "release" ? "releases/previous" : "",
+          "lib/node_modules/openclaw",
+        );
+    let serviceEntry = join(pkg, "dist/index.js");
+    let entrypoint = serviceEntry;
+    if (resident) {
+      const stateDir = layout === "resident-custom" || residentGit ? "separate-state" : "prefix";
+      const state = join(home, stateDir, "git-install");
+      const slot = join(state, "openclaw");
+      const target = "releases/selected/openclaw";
+      pkg =
+        layout === "resident-foreign-release"
+          ? join(home, "prefix-other/git-install", target)
+          : join(state, target);
+      mkdirSync(dirname(slot), { recursive: true });
+      mkdirSync(pkg, { recursive: true });
+      symlinkSync(pkg, slot);
+      serviceEntry = join(state, "openclaw-launcher.mjs");
+      entrypoint = join(slot, "dist/index.js");
+      let previous =
+        layout === "resident-to-resident"
+          ? join(state, "releases/previous/openclaw")
+          : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      if (keptRelease) {
+        previous = join(state, "releases/previous/openclaw");
+        symlinkSync(previous, join(home, "selected-git-dir"));
+      } else if (residentGit) {
+        previous = layout === "resident-git-other-checkout" ? join(home, "other-checkout") : repo;
+        serviceEntry = join(previous, "dist/index.js");
+      }
+      mkdirSync(previous, { recursive: true });
+      f.write(
+        join(stateDir, "git-install/releases/.trial"),
+        JSON.stringify({ v: 2, phase: "committed", target, previous }),
+      );
+    }
+    f.write(
+      "status.json",
+      JSON.stringify({
+        gateway: { port: 28789, portSource: "service args" },
+        service: {
+          loaded: true,
+          runtime: { state: layout === "runtime-unknown" ? undefined : "active" },
+          layout:
+            layout === "unknown"
+              ? undefined
+              : { entrypoint, packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
+          command: {
+            programArguments: [
+              runner,
+              "--max-old-space-size=2048",
+              serviceEntry,
+              "--profile",
+              "dev",
+              "gateway",
+              "--port",
+              "28789",
+            ],
+          },
+        },
+      }),
+    );
     f.shell(
       "prefix/bin/openclaw",
       `
-      printf '%s\\n' "$*" >> "$ROOT/commands"
-      if [[ "$*" == "gateway install --force" ]]; then
-        printf '%s\\n' incidental-output-canary
-        printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
-      fi
-    `,
+        printf '%s\\n' "$*" >> "$ROOT/commands"
+        if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
+        if [[ "$1 $2" == "gateway install" ]]; then
+          printf '%s\\n' incidental-output-canary
+          printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
+        fi
+      `,
     );
     const result = f.run(
-      `
-      PREFIX="$ROOT/prefix"
-      is_gateway_daemon_loaded() { return 0; }
-      refresh_gateway_service_if_loaded
-    `,
+      `PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/${keptRelease ? "selected-git-dir" : "repo"}"; refresh_gateway_service_if_loaded`,
     );
     expect(result.status).toBe(0);
+    const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
+    if (
+      servicePrefix !== "prefix" ||
+      (layout === "runtime-unknown" && process.platform === "linux") ||
+      layout === "unknown" ||
+      layout === "resident-foreign-release" ||
+      layout === "resident-to-resident" ||
+      layout === "resident-git-other-checkout" ||
+      keptRelease
+    ) {
+      expect(calls).toEqual(["gateway status --json"]);
+      return;
+    }
+    expect(calls).toEqual([
+      "gateway status --json",
+      "gateway install --force --port 28789",
+      "gateway status --json",
+    ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");
     for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {
       expect(result.stdout + result.stderr).not.toContain(privateValue);
     }
-    expect(readFileSync(join(f.root, "commands"), "utf8").trim().split("\n")).toEqual([
-      "gateway install --force",
-      "gateway status --probe --json",
-    ]);
   });
 
   it.each([
@@ -612,7 +1181,7 @@ fi
     const result = f.run(
       [
         "install_node() { :; }; ensure_git() { :; }; install_openclaw() { :; }",
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_scope() { echo owned; }",
         "set -x",
         `main ${args} --prefix "$ROOT/prefix"`,
       ].join("\n"),
@@ -814,8 +1383,8 @@ fi
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("umask=0002");
     expect(lstatSync(root).mode & 0o777).toBe(0o775);
-    expect(readFileSync(join(root, "bad.log"), "utf8")).toBe("--version\n");
-    expect(readFileSync(join(root, "good.log"), "utf8")).toBe("--version\n");
+    expect(readFileSync(join(root, "bad.log"), "utf8")).toBe("--version --global\n");
+    expect(readFileSync(join(root, "good.log"), "utf8")).toBe("--version --global\n");
     expect(readFileSync(join(root, "node.log"), "utf8")).toContain("npm --version");
     const bin = join(prefix, "tools", "node-v24.22.1", "bin");
     for (const directory of [
@@ -965,6 +1534,75 @@ fi
     expect(result.stdout).toBe("");
   });
 
+  it("keeps the same-version CLI runnable through failed Node repairs and a clean retry", () => {
+    const f = makeFixture("same-version-repair");
+    const runtime = "prefix/tools/node-v24.22.1";
+    const runNode = 'if [[ "$1" == -v ]]; then echo v24.22.1; else exec "$FIXTURE_NODE" "$@"; fi';
+    const activeNode = f.shell(`${runtime}/bin/node`, runNode);
+    const original = readFileSync(activeNode, "utf8");
+    symlinkSync("missing-npm", join(f.root, runtime, "bin/npm"));
+    symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
+    f.write(`${runtime}/lib/node_modules/openclaw/dist/entry.js`, 'console.log("installed-cli");');
+    const cli = f.run(`
+      publish_executable_wrapper "$ROOT/prefix/bin/openclaw" "$ROOT/prefix/tools/node/bin/node" \
+        "$ROOT/${runtime}/lib/node_modules/openclaw/dist/entry.js"
+    `);
+    expect(cli.status, cli.stderr).toBe(0);
+    const expectCli = () => {
+      const result = f.run('"$ROOT/prefix/bin/openclaw" --version');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe("installed-cli\n");
+    };
+    expectCli();
+
+    const candidate = f.shell("payload/bin/node", `# candidate node\n${runNode}`);
+    const npmPackage = "payload/lib/node_modules/npm";
+    f.shell(
+      `${npmPackage}/bin/npm-cli.js`,
+      'if (process.argv[2] === "--version") console.log("11.19.1"); else require("../lib/install.cjs");',
+      "/usr/bin/env node",
+    );
+    symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(f.root, "payload/bin/npm"));
+    const repair = (truncate = false) => {
+      const tar = spawnSync("tar", ["-cf", "-", "-C", f.root, "payload"]);
+      expect(tar.status, tar.stderr.toString()).toBe(0);
+      // Keep the gzip stream and checksum valid, but end the tar inside bin/node.
+      const offset = tar.stdout.indexOf(readFileSync(candidate));
+      expect(offset).toBeGreaterThan(0);
+      const archive = gzipSync(truncate ? tar.stdout.subarray(0, offset + 5) : tar.stdout);
+      writeFileSync(join(f.root, "node.tgz"), archive);
+      return f.run(
+        `
+        is_musl_linux() { return 1; }
+        download_file() {
+          case "$1" in
+            */SHASUMS256.txt) printf '%s  node-v24.22.1-%s-%s.tar.gz\\n' "$DIGEST" "$(os_detect)" "$(arch_detect)" > "$2" ;;
+            *) cp "$ROOT/node.tgz" "$2" ;;
+          esac
+        }
+        main --node-only --node-version 24.22.1 --prefix "$ROOT/prefix"
+      `,
+        { DIGEST: createHash("sha256").update(archive).digest("hex") },
+      );
+    };
+    for (const truncated of [true, false]) {
+      // The intact archive can report an npm version but cannot load the install command.
+      const failed = repair(truncated);
+      expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
+      expect(readFileSync(activeNode, "utf8")).toBe(original);
+      expectCli();
+    }
+    f.write(`${npmPackage}/lib/install.cjs`, 'console.log("install-ready");');
+    const retried = repair();
+    expect(retried.status, retried.stdout + retried.stderr).toBe(0);
+    const npm = f.run(
+      'bin="$ROOT/prefix/tools/node/bin"; PATH="$bin:$PATH" "$bin/npm" install --offline',
+    );
+    expect(npm.status, npm.stderr).toBe(0);
+    expect(npm.stdout).toBe("install-ready\n");
+    expectCli();
+  });
+
   it("preserves the active runtime until a downloaded replacement starts, then permits retry", () => {
     const f = makeFixture("node-retry");
     const prefix = join(f.root, "prefix");
@@ -1016,7 +1654,7 @@ fi
     const failed = install();
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain(
-      "Installed Node 24.22.1 must provide Node >= 24.22.1 with WAL-reset-safe SQLite",
+      "Installed Node 24.22.1 must provide Node >= 24.16.0 with WAL-reset-safe SQLite",
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");
@@ -1057,7 +1695,7 @@ fi
     [
       "vulnerable Node",
       "NODE_VERSION=24.14.1; install_node linux x64",
-      "Node 24.14.1 is unsupported; use Node 24.22.1+ or Node 26.12.1+.",
+      "Node 24.14.1 is unsupported; use Node 24.16.0+ or Node 26.1.0+.",
       "Installing Node 24.14.1",
     ],
     [

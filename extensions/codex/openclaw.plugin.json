@@ -2,6 +2,9 @@
   "id": "codex",
   "categories": ["agent-runtimes"],
   "providers": ["codex"],
+  "providerNames": {
+    "codex": "Codex"
+  },
   "syntheticAuthRefs": ["codex"],
   "providerCatalogEntry": "./provider-discovery.ts",
   "backupResources": [
@@ -19,6 +22,30 @@
       "disposition": "regenerable",
       "scope": "agent",
       "relativePath": "codex-home/.tmp/bundled-marketplaces"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/logs_2.sqlite",
+      "profile": "local-companion"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/logs_2.sqlite-wal",
+      "profile": "local-companion"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/logs_2.sqlite-shm",
+      "profile": "local-companion"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/logs_2.sqlite-journal",
+      "profile": "local-companion"
     }
   ],
   "doctorContract": {
@@ -370,6 +397,7 @@
             "type": "string",
             "enum": ["agent", "user"]
           },
+          "workerHostedCloud": { "type": "boolean" },
           "command": { "type": "string" },
           "args": {
             "oneOf": [
@@ -382,6 +410,7 @@
           },
           "url": { "type": "string" },
           "authToken": { "type": ["string", "object"] },
+          "tlsPeerCertificate": { "type": "string", "minLength": 1, "maxLength": 16384 },
           "headers": {
             "type": "object",
             "additionalProperties": { "type": ["string", "object"] }
@@ -402,13 +431,13 @@
               "credentialDirectory": { "type": "string" }
             }
           },
+          "directToolEndpoints": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#@\\\\\\s]+(?:/[^?#\\\\\\s]*)?$" }
+          },
           "codeModeOnly": {
             "type": "boolean",
             "default": false
-          },
-          "loopDetectionPreToolUseRelay": {
-            "type": "boolean",
-            "default": true
           },
           "requestTimeoutMs": {
             "type": "number",
@@ -660,8 +689,8 @@
       "advanced": true
     },
     "supervision.allowRawTranscripts": {
-      "label": "Allow Raw Transcript Tools",
-      "help": "Allow supervision agent tools, including turn-inclusive codex_threads reads, to expose full transcripts and transcript previews.",
+      "label": "Allow Raw Chat History Tools",
+      "help": "Allow supervision agent tools, including turn-inclusive codex_threads reads, to expose full chat history and chat previews.",
       "advanced": true
     },
     "supervision.allowWriteControls": {
@@ -726,14 +755,14 @@
       "help": "Remote Codex app-server workspace root used to project OpenClaw cwd suffixes before starting Codex threads.",
       "advanced": true
     },
+    "appServer.directToolEndpoints": {
+      "label": "Direct Tool Endpoints",
+      "help": "Native inference base URLs that require ordinary function tools instead of Codex code mode. Match the complete base URL, including its path.",
+      "advanced": true
+    },
     "appServer.codeModeOnly": {
       "label": "Code Mode Only",
       "help": "Expose Codex's code-mode-only tool surface. OpenClaw dynamic tools remain available through Codex nested tool calls.",
-      "advanced": true
-    },
-    "appServer.loopDetectionPreToolUseRelay": {
-      "label": "Loop Detection Pre-tool Relay",
-      "help": "Install the Codex PreToolUse subprocess used only for OpenClaw loop detection and its no-policy marker. Disable to reduce per-tool process fan-out; before-tool and trusted policy relays remain enforced.",
       "advanced": true
     },
     "appServer.requestTimeoutMs": {

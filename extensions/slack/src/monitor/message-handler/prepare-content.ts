@@ -8,15 +8,9 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatSlackFileReference } from "../../file-reference.js";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
+import { resolveSlackCommandSource } from "../commands.js";
 import type { SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
-
-type SlackResolvedMessageContent = {
-  rawBody: string;
-  effectiveDirectMedia: SlackMediaResult[] | null;
-  commandSourceText: string;
-  mentionStripPatterns: string[];
-};
 
 const SLACK_MENTION_RESOLUTION_CONCURRENCY = 4;
 const SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE = 20;
@@ -73,24 +67,7 @@ function renderSlackUserMentions(
   if (!text || renderedMentions.size === 0) {
     return text;
   }
-  return text.replace(SLACK_USER_MENTION_RE, (full, userId: string) => {
-    const rendered = renderedMentions.get(userId);
-    return rendered ?? full;
-  });
-}
-
-function filterInheritedParentFiles(params: {
-  files: SlackFile[] | undefined;
-  isThreadReply: boolean;
-  threadStarter: SlackThreadStarter | null;
-}): SlackFile[] | undefined {
-  const { files, isThreadReply, threadStarter } = params;
-  if (!isThreadReply || !files?.length || !threadStarter?.files?.length) {
-    return files;
-  }
-  const starterFileIds = new Set(threadStarter.files.map((file) => file.id));
-  const filtered = files.filter((file) => !file.id || !starterFileIds.has(file.id));
-  return filtered.length > 0 ? filtered : undefined;
+  return resolveSlackCommandSource(text, renderedMentions).text;
 }
 
 export async function resolveSlackMessageContent(params: {
@@ -103,12 +80,14 @@ export async function resolveSlackMessageContent(params: {
   mediaMaxBytes: number;
   resolveUserName?: (userId: string) => Promise<{ name?: string }>;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
-}): Promise<SlackResolvedMessageContent | null> {
-  const ownFiles = filterInheritedParentFiles({
-    files: params.message.files,
-    isThreadReply: params.isThreadReply,
-    threadStarter: params.threadStarter,
-  });
+}) {
+  let ownFiles = params.message.files;
+  const { isThreadReply, threadStarter } = params;
+  if (isThreadReply && ownFiles?.length && threadStarter?.files?.length) {
+    const starterFileIds = new Set(threadStarter.files.map((file) => file.id));
+    const filtered = ownFiles.filter((file) => !file.id || !starterFileIds.has(file.id));
+    ownFiles = filtered.length > 0 ? filtered : undefined;
+  }
 
   const attachmentContent =
     ownFiles?.length || params.message.attachments?.length
@@ -128,9 +107,10 @@ export async function resolveSlackMessageContent(params: {
   const mediaPlaceholder = effectiveDirectMedia?.map((item) => item.placeholder).join(" ");
 
   let botAttachmentText: string | undefined;
-  if (params.isBotMessage && !attachmentContent?.text) {
+  if (params.isBotMessage) {
     botAttachmentText =
       (params.message.attachments ?? [])
+        .filter((attachment) => attachment.is_share !== true)
         .map(
           (attachment) =>
             normalizeOptionalString(attachment.text) ??
@@ -169,8 +149,11 @@ export async function resolveSlackMessageContent(params: {
     }
   }
 
-  const commandSourceText =
-    renderSlackUserMentions(normalizeOptionalString(params.message.text), renderedMentions) ?? "";
+  const commandSource = resolveSlackCommandSource(
+    normalizeOptionalString(params.message.text) ?? "",
+    renderedMentions,
+  );
+  const commandSourceText = commandSource.text;
 
   const body = [
     ...textParts.map((text) => renderSlackUserMentions(text, renderedMentions)),
@@ -187,6 +170,6 @@ export async function resolveSlackMessageContent(params: {
     rendered ? [rendered] : [],
   );
   return rawBody
-    ? { rawBody, effectiveDirectMedia, commandSourceText, mentionStripPatterns }
+    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
     : null;
 }

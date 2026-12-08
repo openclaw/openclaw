@@ -1,7 +1,9 @@
 // Onboard custom tests cover custom provider prompts and API-key credential handling.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ensureApiKeyFromEnvOrPrompt } from "../plugins/provider-auth-input.js";
+import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { promptCustomApiConfig } from "./onboard-custom.js";
+import { createTestModelDefinition, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const loadManifestMetadataSnapshot = vi.hoisted(() => vi.fn(() => ({ plugins: [] })));
 const discoveryFetch = vi.hoisted(() => vi.fn());
@@ -23,19 +25,10 @@ vi.mock("../plugins/current-plugin-metadata-snapshot.js", async (importOriginal)
   };
 });
 
-vi.mock("../plugins/provider-auth-input.js", () => ({
-  ensureApiKeyFromEnvOrPrompt: vi.fn(
-    async (params: Parameters<typeof ensureApiKeyFromEnvOrPrompt>[0]) => {
-      await params.prompter.select({ message: "Secret input mode", options: [] });
-      const input = await params.prompter.text({
-        message: params.promptMessage,
-        validate: params.validate,
-      });
-      const apiKey = params.normalize(input ?? "");
-      await params.setCredential(apiKey);
-      return apiKey;
-    },
-  ),
+// Keep host credentials outside the prompt flow while using the real credential helper.
+vi.mock("../agents/model-auth-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-auth-env.js")>()),
+  resolveEnvApiKey: () => null,
 }));
 
 function queuedAnswers<T>(answers: T[] = [], fallback?: T) {
@@ -48,6 +41,7 @@ function queuedAnswers<T>(answers: T[] = [], fallback?: T) {
 
 function createTestPrompter(params: { text: string[]; select?: string[]; confirm?: boolean[] }) {
   return {
+    ...createWizardPrompter(),
     text: queuedAnswers(params.text),
     progress: vi.fn(() => ({ update: vi.fn(), stop: vi.fn() })),
     select: queuedAnswers(params.select ?? ["plaintext", "openai"]),
@@ -88,8 +82,8 @@ async function runPromptCustomApi(
   > = {},
 ) {
   return promptCustomApiConfig({
-    prompter: prompter as unknown as Parameters<typeof promptCustomApiConfig>[0]["prompter"],
-    runtime: { log: vi.fn() } as unknown as Parameters<typeof promptCustomApiConfig>[0]["runtime"],
+    prompter,
+    runtime: createTestRuntime(),
     config: {},
     ...setup,
   });
@@ -107,6 +101,124 @@ describe("promptCustomApiConfig", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  it.each(["accept suggestion", "enter unused ID"] as const)(
+    "preserves the wizard provider choice when only a saved suffix remains: %s",
+    async (choice) => {
+      const baseUrl = "http://localhost:1234/v1";
+      const rootId = "custom-localhost-1234";
+      const savedId = `${rootId}-3`;
+      const modelId = "gpt-4o";
+      const saved = {
+        baseUrl,
+        headers: { "x-owner": "saved" },
+        models: [createTestModelDefinition(modelId, { input: ["text"] })],
+      };
+      const prompter = createTestPrompter({ text: [baseUrl, "", modelId] });
+      prompter.text.mockImplementationOnce(({ initialValue }: { initialValue?: string }) =>
+        Promise.resolve(choice === "accept suggestion" ? initialValue : rootId),
+      );
+      prompter.text.mockResolvedValueOnce("");
+      const result = await runPromptCustomApi(prompter, {
+        verification: "deferred",
+        config: { models: { providers: { [savedId]: saved } } },
+      });
+      const accepting = choice === "accept suggestion";
+      const selected = accepting ? savedId : rootId;
+      const providers = result.config.models?.providers;
+      expect(result.providerId).toBe(selected);
+      expect(Object.keys(providers ?? {}).toSorted()).toEqual(
+        accepting ? [savedId] : [rootId, savedId],
+      );
+      expect(resolveAgentModelPrimaryValue(result.config.agents?.defaults?.model)).toBe(
+        `${selected}/${modelId}`,
+      );
+      if (accepting) {
+        expect(providers?.[savedId]).toMatchObject(saved);
+      } else {
+        expect(providers?.[savedId]).toEqual(saved);
+        expect(providers?.[rootId]?.headers).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps the wizard collision notice when the suggested ID is occupied", async () => {
+    const baseUrl = "http://localhost:1234/v2";
+    const rootId = "custom-localhost-1234";
+    const other = { baseUrl: "http://localhost:1234/v1", models: [] };
+    const prompter = createTestPrompter({ text: [baseUrl, "", "gpt-4o"] });
+    prompter.text.mockImplementationOnce(({ initialValue }: { initialValue?: string }) =>
+      Promise.resolve(initialValue),
+    );
+    prompter.text.mockResolvedValueOnce("");
+    const result = await runPromptCustomApi(prompter, {
+      verification: "deferred",
+      config: { models: { providers: { [rootId]: other } } },
+    });
+    expect(result.providerId).toBe(`${rootId}-2`);
+    expect(result.providerIdRenamedFrom).toBe(rootId);
+    expect(result.config.models?.providers?.[rootId]).toEqual(other);
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(`${rootId}-2`),
+      expect.any(String),
+    );
+  });
+
+  it.each([
+    ["gpt-4o", true, false, ["text"]],
+    ["gpt-4.1", false, false, ["text", "image"]],
+    ["deployment-x", true, true, ["text", "image"]],
+  ] as const)(
+    "keeps authored input unless the wizard asks on suffix reuse: %s",
+    async (id, authored, asks, input) => {
+      const baseUrl = "http://localhost:1234/v1";
+      const prompter = createTestPrompter({
+        text: [baseUrl, "", id, "local", ""],
+        confirm: [true],
+      });
+      const model = createTestModelDefinition(id, { input: authored ? ["text"] : undefined });
+      const { config, providerId } = await runPromptCustomApi(prompter, {
+        verification: "deferred",
+        config: {
+          models: {
+            providers: {
+              local: { baseUrl: "http://localhost:2345/v1", models: [] },
+              "local-2": { baseUrl, models: [model] },
+            },
+          },
+        },
+      });
+      expect(providerId).toBe("local-2");
+      expect(prompter.confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
+      expect(config.models?.providers?.[providerId]?.models[0]?.input).toEqual(input);
+    },
+  );
+
+  it.each([
+    ["mistral-small-3.2-24b-instruct-2506", true, ["text", "image"]],
+    ["meta-llama/Llama-4-Scout-17B-16E-Instruct", true, ["text", "image"]],
+    ["microsoft/Phi-4-multimodal-instruct", true, ["text", "image"]],
+    ["meta-llama/Llama-3.3-70B-Instruct-Turbo", false, ["text"]],
+    ["Qwen/Qwen2.5-VL-7B-Instruct", false, ["text", "image"]],
+  ] as const)("confirms image input only when needed for %s", async (modelId, asks, input) => {
+    const prompter = createTestPrompter({
+      text: ["http://localhost:11434/v1", "fixture-key", modelId, "custom", ""],
+      confirm: [true],
+    });
+
+    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
+
+    if (asks) {
+      expect(prompter.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Does this model support image input?" }),
+      );
+    } else {
+      expect(prompter.confirm).not.toHaveBeenCalled();
+    }
+    expect(result.config.models?.providers?.custom?.models).toEqual([
+      expect.objectContaining({ id: modelId, input }),
+    ]);
   });
 
   it("validates HTTP endpoints before asking for credentials", async () => {
@@ -200,6 +312,18 @@ describe("promptCustomApiConfig", () => {
     expect(result.config.agents?.defaults?.model).toBeUndefined();
     expect(config).toEqual({});
   });
+
+  it.each(["OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "zai-org/GLM-4.6V-Flash"])(
+    "enables image input for %s without confirmation",
+    async (modelId) => {
+      const prompter = createTestPrompter({
+        text: ["http://localhost:1234/v1", "", modelId, "custom", ""],
+      });
+      const { config } = await runPromptCustomApi(prompter, { verification: "deferred" });
+      expect(prompter.confirm).not.toHaveBeenCalled();
+      expect(config.models?.providers?.custom?.models[0]?.input).toEqual(["text", "image"]);
+    },
+  );
 
   it("selects an advertised model during deferred custom setup", async () => {
     mockDiscoveredModels(["local-small", "local-large"]);
@@ -301,9 +425,7 @@ describe("promptCustomApiConfig", () => {
     expect(loadManifestMetadataSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ workspaceDir: target.workspaceDir }),
     );
-    const aliasPrompt = prompter.text.mock.calls.find(
-      ([options]) => options.message === "Model alias (optional)",
-    );
+    const aliasPrompt = prompter.text.mock.calls.at(-1);
     expect(aliasPrompt?.[0].validate("Operations")).toBe(
       "Alias Operations already points to openai/ops.",
     );

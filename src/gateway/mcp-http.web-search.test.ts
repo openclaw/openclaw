@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -8,6 +7,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as grants from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer } from "./mcp-http.js";
 import * as mcp from "./mcp-http.test-support.js";
+import { createRequestGate } from "./server-methods.request-gate.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   search: vi.fn(async () => ({ content: [{ type: "text", text: "search result" }] })),
@@ -78,6 +78,44 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
           requests.push(pending);
           return pending;
         };
+        // Compaction grants list the session's tools for prefix parity but run none of them.
+        const compaction = grants.mintMcpLoopbackClientGrant({
+          context: { sessionKey: "agent:main:main", senderIsOwner: true, toolExecutionAllow: [] },
+          runtimeOwnerToken: runtime.ownerToken,
+          admittedRunContext,
+        });
+        const compactionGrant = {
+          grant: compaction,
+          capture: mcp.captureGrant(compaction.token, "compaction", runtime.ownerToken),
+        };
+        mcp.expectMcpToolNames(await request(compactionGrant), ["web_search", "message"]);
+        expect((await request(compactionGrant, "message")).result?.isError).toBe(true);
+        expect(mocks.message).not.toHaveBeenCalled();
+        expect(mocks.beforeTool).not.toHaveBeenCalled();
+        // A session fork's grant also lists every session tool, and runs only the fork's own.
+        const fork = grants.mintMcpLoopbackClientGrant({
+          context: {
+            sessionKey: "agent:main:main",
+            senderIsOwner: true,
+            toolExecutionAllow: ["web_search"],
+          },
+          runtimeOwnerToken: runtime.ownerToken,
+          admittedRunContext,
+        });
+        const forkGrant = {
+          grant: fork,
+          capture: mcp.captureGrant(fork.token, "fork", runtime.ownerToken),
+        };
+        mcp.expectMcpToolNames(await request(forkGrant), ["web_search", "message"]);
+        const refused = (await request(forkGrant, "message")).result;
+        expect(refused?.isError).toBe(true);
+        expect(JSON.stringify(refused?.content)).toContain(
+          "message is not available in this background run. Use web_search instead",
+        );
+        expect(mocks.message).not.toHaveBeenCalled();
+        expect((await request(forkGrant, "web_search")).result?.isError).toBe(false);
+        expect(mocks.search).toHaveBeenCalledOnce();
+        mocks.search.mockClear();
         const disabled = makeGrant(true);
         expect((await request(disabled)).result?.tools?.map(({ name }) => name)).toEqual([
           "message",
@@ -91,22 +129,20 @@ it("keeps private search denial, callable sibling tools, and live grant revocati
         expect(mocks.search).toHaveBeenCalledOnce();
         for (const change of ["revoke", "replace"] as const) {
           const active = makeGrant(true);
-          const entered = createDeferred();
-          const release = createDeferred();
+          using gate = createRequestGate();
           mocks.beforeTool.mockImplementationOnce(async ({ params }) => {
-            entered.resolve();
-            await release.promise;
+            await gate.pause();
             return { blocked: false, params };
           });
           const previousCalls = mocks.message.mock.calls.length;
           const pending = request(active, "message");
-          await entered.promise;
+          await gate.entered;
           if (change === "revoke") {
             expect(grants.revokeMcpLoopbackClientGrant(active.grant.token)).toBe(true);
           } else {
             expect(grants.activateMcpLoopbackClientGrantCapture(active.capture)).toBeTruthy();
           }
-          release.resolve();
+          gate.release();
           expect((await pending).result?.isError).toBe(true);
           expect(mocks.message).toHaveBeenCalledTimes(previousCalls);
         }

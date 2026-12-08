@@ -1,36 +1,23 @@
 import { isMainThread } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { ok, type Result } from "@openclaw/normalization-core/result";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
-  type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import type {
   SessionTranscriptAccessScope,
   SessionTranscriptWriteScope,
-  TranscriptAppendRefusal,
   TranscriptEvent,
-  TranscriptEventAppendResult,
-  TranscriptMessageWriteSnapshot,
-  TranscriptWriteSnapshot,
   TranscriptEventAppendOptions,
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
-import {
-  readSessionEntryRow,
-  readSessionIdentitySnapshot,
-  writeSessionEntry,
-} from "./session-accessor.sqlite-entry-store.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import {
-  assertSqliteTranscriptSnapshotUnchanged,
-  isSqliteTranscriptSnapshotUnchanged,
-  readTranscriptEventRows,
+  assertSqliteTranscriptDigestUnchanged,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
   readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -41,24 +28,14 @@ import {
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import type { TranscriptAppendCursor } from "./session-accessor.sqlite-transcript-append.types.js";
-import {
-  appendTranscriptMessageInTransaction,
-  type PreparedTranscriptMessageAppend,
-} from "./session-accessor.sqlite-transcript-message-append.js";
+import { appendTranscriptMessageInTransaction } from "./session-accessor.sqlite-transcript-message-append.js";
 import { readTranscriptMirrorFacts } from "./session-accessor.sqlite-transcript-mirror.js";
-import {
-  readTranscriptVisibleTailEntryIdInTransaction,
-  resolveTranscriptEventAppendParent,
-} from "./session-accessor.sqlite-transcript-parent.js";
+import { resolveTranscriptEventAppendParent } from "./session-accessor.sqlite-transcript-parent.js";
 import {
   readCommittedTranscriptMessageSequence,
   rememberCommittedTranscriptMessageSequencesInTransaction,
 } from "./session-accessor.sqlite-transcript-sequences.js";
-import {
-  readTranscriptGenerationInTransaction,
-  readTranscriptContextVersionInTransaction,
-} from "./session-accessor.sqlite-transcript-state.js";
+import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import {
   appendTranscriptEventInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
@@ -68,76 +45,19 @@ import {
   assertNonMessageTranscriptEvent,
   assertLockedTranscriptWriteAllowed,
 } from "./session-accessor.sqlite-transcript-write-guard.js";
-import {
-  prepareNativeLockedAppend,
-  runTranscriptWriteSnapshotSync,
-  type TranscriptWriteViewGuard,
-} from "./session-accessor.sqlite-transcript-write-snapshot.js";
+import { prepareNativeLockedAppend } from "./session-accessor.sqlite-transcript-write-snapshot.js";
 import type { SessionTranscriptWriteLockAccessorContext } from "./session-accessor.types.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import {
-  readTranscriptAppendPostimage,
-  retainTranscriptAppendPostimage,
-} from "./session-transcript-append-postimage.js";
+import { readTranscriptAppendPostimage } from "./session-transcript-append-postimage.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
-import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
-import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import {
   assertOwnedTranscriptWriteCommit,
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
-
-/** Replaces the active session identity and branch inside the maintenance worker transaction. */
-export function replaceSessionWithBranchedTranscriptInTransaction(
-  database: OpenClawAgentDatabase,
-  scope: SessionTranscriptWriteScope,
-  branch: { sessionId: string; events: TranscriptEvent[] },
-  expectedLifecycleRevision: SessionTranscriptWriteScope["expectedLifecycleRevision"],
-  assertActive?: () => void,
-  projection?: { scheduleProjectionReconcile?: boolean; onProjectionReconcileNeeded?: () => void },
-) {
-  const fencedScope = withOwnedSessionTranscriptWriterFence(scope);
-  const resolved = resolveSqliteTranscriptScope(fencedScope);
-  const nextScope = { ...fencedScope, sessionId: branch.sessionId };
-  const nextResolved = { ...resolved, sessionId: branch.sessionId };
-  const fresh = readSessionEntryRow(database, resolved.sessionKey)?.entry;
-  if (
-    fresh?.sessionId !== resolved.sessionId ||
-    fresh.lifecycleRevision !== expectedLifecycleRevision
-  ) {
-    const cause = {
-      ...(fresh
-        ? { actualSessionId: fresh.sessionId, code: "session-rebound" as const }
-        : { code: "session-entry-missing" as const }),
-      expectedSessionId: resolved.sessionId,
-      sessionKey: scope.sessionKey,
-    };
-    throw new Error(`Branched session was not persisted: ${cause.code}`, { cause });
-  }
-  assertLockedTranscriptWriteAllowed(database, resolved, fencedScope);
-  const identityKeys = collectSessionEntryLookupKeys(resolved.sessionKey);
-  const previous = readSessionIdentitySnapshot(database, identityKeys);
-  const written = writeSessionEntry(database, resolved.sessionKey, {
-    ...projectCanonicalSessionEntryShape({ ...fresh }),
-    sessionId: branch.sessionId,
-    updatedAt: Date.now(),
-  });
-  assertLockedTranscriptWriteAllowed(database, nextResolved, nextScope);
-  replaceSqliteTranscriptEventsInTransaction(database, nextResolved, branch.events, projection);
-  assertActive?.();
-  const current = new Map(previous);
-  current.set(resolved.sessionKey, written);
-  return {
-    identity: { previous, current },
-    version: readTranscriptContextVersionInTransaction(database, nextResolved.sessionId),
-  };
-}
 
 /** Rewrites exact transcript rows after atomically validating their generation and bytes. */
 export async function rewriteTranscriptEventRowsExact(
@@ -165,7 +85,9 @@ export async function rewriteTranscriptEventRowsExact(
             if (currentGeneration !== params.expectedGeneration) {
               return null;
             }
-            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows);
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows, {
+              previousGeneration: currentGeneration,
+            });
             const generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
             return generation ? { generation } : null;
           },
@@ -227,61 +149,6 @@ export async function appendTranscriptEvent(
   });
 }
 
-export function appendTranscriptEventSnapshotSync(
-  scope: SessionTranscriptWriteScope,
-  event: TranscriptEvent,
-  options: TranscriptEventAppendOptions = {},
-  projection?: {
-    scheduleProjectionReconcile: false;
-    onProjectionReconcileNeeded: () => void;
-    eventJson?: string;
-    persistActorMutation?: boolean;
-    cursor?: TranscriptAppendCursor;
-  },
-  view?: TranscriptWriteViewGuard,
-  transaction?: OpenClawAgentDatabase,
-): Result<TranscriptWriteSnapshot<TranscriptEventAppendResult>, TranscriptAppendRefusal> {
-  assertNonMessageTranscriptEvent(event);
-  return runTranscriptWriteSnapshotSync<TranscriptEventAppendResult>(
-    scope,
-    (database, resolved) => {
-      const resolvedEvent = resolveTranscriptEventAppendParent(
-        database,
-        resolved.sessionId,
-        event,
-        options,
-      );
-      if (
-        appendTranscriptEventInTransaction(
-          database,
-          resolved,
-          resolvedEvent,
-          {
-            ...projection,
-            eventJson: resolvedEvent === event ? projection?.eventJson : undefined,
-          },
-          projection?.cursor,
-        ) === false
-      ) {
-        return { appended: false };
-      }
-      if (
-        isRecord(resolvedEvent) &&
-        "parentId" in resolvedEvent &&
-        (resolvedEvent.parentId === null || typeof resolvedEvent.parentId === "string")
-      ) {
-        return { appended: true, effectiveParentId: resolvedEvent.parentId };
-      }
-      return { appended: true };
-    },
-    options.beforeCommitInTransaction,
-    options.expectedMutationAt,
-    view,
-    { eventType: isRecord(event) && typeof event.type === "string" ? event.type : "unknown" },
-    transaction,
-  );
-}
-
 /** Appends one transcript message to the additive SQLite transcript store. */
 export async function appendTranscriptMessage<TMessage>(
   scope: SessionTranscriptWriteScope,
@@ -301,78 +168,6 @@ export async function appendTranscriptMessage<TMessage>(
   return await withTranscriptWriteSequence(scope, (transcript) =>
     transcript.appendMessage(options),
   );
-}
-
-/** Appends one transcript message synchronously for sync session runtimes. */
-export function appendTranscriptMessageSync<TMessage>(
-  scope: SessionTranscriptWriteScope,
-  options: TranscriptMessageAppendOptions<TMessage>,
-): Result<TranscriptMessageAppendResult<TMessage> | undefined, TranscriptAppendRefusal> {
-  const snapshot = appendTranscriptMessageSnapshotSync(scope, options);
-  return snapshot.ok ? ok(snapshot.value.result) : snapshot;
-}
-
-export function appendTranscriptMessageSnapshotSync<TMessage>(
-  scope: SessionTranscriptWriteScope,
-  options: TranscriptMessageAppendOptions<TMessage>,
-  preparedMessage?: PreparedTranscriptMessageAppend<TMessage>,
-  workerOptions?: {
-    scheduleProjectionReconcile?: boolean;
-    onProjectionReconcileNeeded?: () => void;
-  },
-  view?: TranscriptWriteViewGuard,
-  transaction?: OpenClawAgentDatabase,
-): Result<TranscriptMessageWriteSnapshot<TMessage>, TranscriptAppendRefusal> {
-  const snapshot = runTranscriptWriteSnapshotSync(
-    scope,
-    (database, resolved) => {
-      const committed = appendTranscriptMessageInTransaction(
-        database,
-        resolved,
-        options,
-        preparedMessage,
-        workerOptions,
-      );
-      const result = committed?.result;
-      return retainTranscriptAppendPostimage(
-        {
-          result,
-          visibleTailEntryId:
-            committed?.visibleTailEntryId ??
-            (result
-              ? readTranscriptVisibleTailEntryIdInTransaction(
-                  database,
-                  resolved.sessionId,
-                  result.messageId,
-                )
-              : null),
-        },
-        readTranscriptAppendPostimage(committed),
-      );
-    },
-    undefined,
-    options.expectedMutationAt,
-    view,
-    {
-      eventType: "message",
-      messageRole:
-        isRecord(options.message) && typeof options.message.role === "string"
-          ? options.message.role
-          : "unknown",
-    },
-    transaction,
-  );
-  if (!snapshot.ok) {
-    return snapshot;
-  }
-  return ok({
-    ...snapshot.value,
-    result: snapshot.value.result.result,
-    visibleTail: {
-      entryId: snapshot.value.result.visibleTailEntryId,
-      generation: snapshot.value.after.generation,
-    },
-  });
 }
 
 /** Runs read/append transcript work under one SQLite writer-queue critical section. */
@@ -462,7 +257,7 @@ async function runNativeTranscriptWriteLock<T>(
           // openclaw-agent-db.ts cache rule: LRU eviction closes idle handles across caller awaits.
           const database = openOpenClawAgentDatabase(databaseOptions);
           const snapshot = readTranscriptSnapshot(database, resolved.sessionId);
-          transcriptSnapshot = { kind: "current", rows: snapshot.rows };
+          transcriptSnapshot = { kind: "current", digest: snapshot.digest };
           return snapshot.events;
         },
         // openclaw-agent-db.ts cache rule: never retain a handle across caller awaits; LRU may close it.
@@ -472,30 +267,33 @@ async function runNativeTranscriptWriteLock<T>(
           if (transcriptSnapshot?.kind === "stale") {
             throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
           }
-          const expectedSnapshot = transcriptSnapshot?.rows;
-          const nextSnapshot = runOpenClawAgentWriteTransaction(
+          const expectedDigest =
+            transcriptSnapshot?.kind === "current" ? transcriptSnapshot.digest : undefined;
+          const nextDigest = runOpenClawAgentWriteTransaction(
             (writeDatabase) => {
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              if (expectedSnapshot !== undefined) {
+              if (expectedDigest !== undefined) {
                 // The writer queue is process-local. Revalidate after BEGIN IMMEDIATE
                 // so a committed cross-process append cannot be deleted by the rewrite.
-                assertSqliteTranscriptSnapshotUnchanged(
+                assertSqliteTranscriptDigestUnchanged(
                   writeDatabase,
                   resolved.sessionId,
-                  expectedSnapshot,
+                  expectedDigest,
                 );
               }
-              const nextRows: SqliteTranscriptSnapshotRow[] = [];
-              replaceSqliteTranscriptEventsInTransaction(writeDatabase, resolved, events, {
-                writtenRows: nextRows,
-              });
+              const replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+                writeDatabase,
+                resolved,
+                events,
+                { captureSnapshotDigest: true },
+              );
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              return nextRows;
+              return replacementDigest;
             },
             databaseOptions,
             { operationLabel: "session.transcript.locked-replace" },
           );
-          transcriptSnapshot = { kind: "current", rows: nextSnapshot };
+          transcriptSnapshot = { kind: "current", digest: nextDigest };
         },
         appendMessage: async (requested) => {
           assertLegacyTranscriptPreparation(fencedScope, requested);
@@ -512,10 +310,10 @@ async function runNativeTranscriptWriteLock<T>(
               const options = prepare?.(writeDatabase) ?? requested;
               const snapshotStillCurrent =
                 snapshotState?.kind === "current"
-                  ? isSqliteTranscriptSnapshotUnchanged(
+                  ? isSqliteTranscriptDigestUnchanged(
                       writeDatabase,
                       resolved.sessionId,
-                      snapshotState.rows,
+                      snapshotState.digest,
                     )
                   : false;
               result = appendTranscriptMessageInTransaction(
@@ -527,7 +325,11 @@ async function runNativeTranscriptWriteLock<T>(
                 nextSnapshotState = snapshotStillCurrent
                   ? {
                       kind: "current",
-                      rows: readTranscriptEventRows(writeDatabase, resolved.sessionId),
+                      digest: extendSqliteTranscriptDigest(
+                        writeDatabase,
+                        resolved.sessionId,
+                        snapshotState.digest,
+                      ),
                     }
                   : { kind: "stale" };
               }

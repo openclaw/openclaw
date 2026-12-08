@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsAsync from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import {
   isSessionEntryDataSql,
@@ -57,6 +57,7 @@ import {
   type ManagedImageRecord,
   readManagedImageRecord,
 } from "./managed-image-record-store.js";
+import * as managedSessionRead from "./managed-image-session-read.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import {
   readSessionMessageCountAsync,
@@ -75,10 +76,10 @@ function message(id: string, parentId: string | null, content: unknown) {
   return { type: "message", id, parentId, timestamp, message: { role: "assistant", content } };
 }
 
-async function fixture(messageId = "attached") {
+async function fixture(messageId = "attached", key?: string) {
   const agentId = "main";
   const sessionId = `managed-visibility-${randomUUID()}`;
-  const sessionKey = `agent:${agentId}:${sessionId}`;
+  const sessionKey = key ?? `agent:${agentId}:${sessionId}`;
   const storePath = path.join(stateDir, "agents", agentId, "sessions", "sessions.json");
   const scope = { agentId, sessionId, sessionKey, storePath };
   // This fixture owns the competing writer; background entry maintenance must not join it.
@@ -169,9 +170,7 @@ describe("managed attachment SQLite visibility", () => {
     savedEnv.restore();
   });
 
-  it("loads original IDs only when a regular file is old enough for orphan cleanup", async ({
-    onTestFinished,
-  }) => {
+  it("loads original IDs only when a regular file is old enough for orphan cleanup", async () => {
     const nowMs = 2_000_000;
     const originals = path.join(stateDir, "media", MANAGED_OUTGOING_ORIGINALS_SUBDIR);
     const { originalPath: kept } = await createFixture(stateDir, {
@@ -225,6 +224,12 @@ describe("managed attachment SQLite visibility", () => {
     "refuses a %s ownership source",
     async (source) => {
       const f = await fixture();
+      const orphan = await createFixture(stateDir, {
+        attachmentId: randomUUID(),
+        sessionKey: f.scope.sessionKey,
+        agentId: "main",
+        messageId: "missing",
+      });
       await seed(f, [message(f.messageId, null, [f.block])]);
       if (source === "missing") {
         setRuntimeConfigSnapshot({ session: { store: path.join(stateDir, "missing.sqlite") } });
@@ -247,10 +252,87 @@ describe("managed attachment SQLite visibility", () => {
         });
       }
       expect(await f.download()).toBeNull();
+      const reads = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
+      onTestFinished(() => reads.mockRestore());
       await cleanup({ sessionKey: f.scope.sessionKey });
       await expectRetained(f);
+      await expectRetained(orphan);
+      expect(reads).toHaveBeenCalledTimes(1);
+      // The unavailable result belongs only to this pass; recovery must be retried.
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      await cleanup({ sessionKey: f.scope.sessionKey });
+      await expectRetained(f);
+      if (source === "invalid-row") {
+        await expectRetained(orphan);
+      } else {
+        expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+        expect(fs.existsSync(orphan.originalPath)).toBe(false);
+      }
+      expect(reads).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("groups cleanup by session and owner without discarding a qualified global session's media", async () => {
+    const global = await fixture("attached", "global");
+    const qualified = await fixture("attached", "agent:main:global");
+    const other = await fixture();
+    const legacy = await createFixture(stateDir, {
+      sessionKey: global.scope.sessionKey,
+      attachmentId: randomUUID(),
+      messageId: global.messageId,
+    });
+    const legacyUrl = `/api/chat/media/outgoing/global/${legacy.attachmentId}/full`;
+    const orphans = [];
+    for (const f of [global, qualified, other]) {
+      const content = f === global ? [f.block, { type: "image", url: legacyUrl }] : [f.block];
+      await seed(f, [message(f.messageId, null, content)]);
+      orphans.push(
+        await createFixture(stateDir, {
+          sessionKey: f.scope.sessionKey,
+          agentId: "main",
+          attachmentId: randomUUID(),
+          messageId: f.messageId,
+        }),
+      );
+    }
+    const env = process.env;
+    const probe = "OPENCLAW_TEST_MANAGED_MEDIA_UNRELATED_ENV";
+    const saved = captureEnv([probe]);
+    setTestEnvValue(probe, "synthetic");
+    onTestFinished(() => saved.restore());
+    let unrelatedEnvReads = 0;
+    const observedEnv = new Proxy(env, {
+      get(target, key) {
+        if (key === probe) {
+          unrelatedEnvReads++;
+        }
+        return Reflect.get(target, key);
+      },
+    });
+    const readSession = managedSessionRead.withManagedImageSessionRead;
+    const reads = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
+    onTestFinished(() => reads.mockRestore());
+    reads.mockImplementation(async (...args) => {
+      process.env = observedEnv;
+      try {
+        return await readSession(...args);
+      } finally {
+        process.env = env;
+      }
+    });
+
+    await cleanup();
+
+    for (const retained of [global, qualified, other, legacy]) {
+      await expectRetained(retained);
+    }
+    for (const orphan of orphans) {
+      expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+      expect(fs.existsSync(orphan.originalPath)).toBe(false);
+    }
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(unrelatedEnvReads).toBe(0);
+  });
 
   it.each(["sqlite", "archive"] as const)(
     "retains media owned by oversized %s history while cleaning other sessions",
@@ -280,57 +362,87 @@ describe("managed attachment SQLite visibility", () => {
   );
 
   it.each(["active", "off-path", "archive"] as const)(
-    "selects recorded attachment messages without returning unrelated %s payloads",
+    "preserves exactly the referenced attachments in generated %s history",
     async (source) => {
-      const f = await fixture();
-      const second = await createFixture(stateDir, {
-        attachmentId: randomUUID(),
-        sessionKey: f.scope.sessionKey,
-        agentId: "main",
-        messageId: "second",
-        createdAt: timestamp,
-        body: Buffer.from("second managed original"),
-        filename: "second.png",
-      });
-      const secondBlock = {
-        type: "image",
-        url: `/api/chat/media/outgoing/${encodeURIComponent(f.scope.sessionKey)}/${second.attachmentId}/full`,
-      };
-      const events = [
-        message("root", null, "root"),
-        ...Array.from({ length: 129 }, (_, index) =>
-          message(
-            `unrelated-${index}`,
-            index ? `unrelated-${index - 1}` : "root",
-            "x".repeat(1024),
+      for (const mask of [0, 1, 2, 3]) {
+        const f = await fixture("message-a");
+        const secondBody = Buffer.from(`second managed original ${source}/${mask}`);
+        const second = await createFixture(stateDir, {
+          attachmentId: randomUUID(),
+          sessionKey: f.scope.sessionKey,
+          agentId: "main",
+          messageId: "message-b",
+          createdAt: timestamp,
+          body: secondBody,
+          filename: "second.png",
+        });
+        const secondBlock = {
+          type: "image",
+          url: `/api/chat/media/outgoing/${encodeURIComponent(f.scope.sessionKey)}/${second.attachmentId}/full`,
+        };
+        // A URL in another message must not keep the attachment's own record alive.
+        const misplaced = [f.block, secondBlock].filter((_, index) => !(mask & (1 << index)));
+        const events = [
+          message("root", null, "root"),
+          ...Array.from({ length: 129 }, (_, index) =>
+            message(
+              `unrelated-${index}`,
+              index ? `unrelated-${index - 1}` : "root",
+              index === 0
+                ? [{ type: "text", text: "x".repeat(1024) }, ...misplaced]
+                : "x".repeat(1024),
+            ),
           ),
-        ),
-        message(f.messageId, "unrelated-128", [f.block]),
-        message("second", source === "off-path" ? "root" : f.messageId, [secondBlock]),
-      ];
-      await seed(f, events, source === "archive" ? "archive" : "sqlite");
-      const selected: unknown[] = [];
-      for await (const page of iterateSessionTranscriptSourcePages(
-        readSessionMessagesWithSourceAsync,
-        f.scope,
-        {
-          allowResetArchiveFallback: true,
-          includeOffPathMessages: true,
-          messageIds: [f.messageId, "second"],
-        },
-      )) {
-        selected.push(...page.messages);
+          message(f.messageId, "unrelated-128", mask & 1 ? [f.block] : "no attachment"),
+          message("message-b", f.messageId, mask & 2 ? [secondBlock] : "no attachment"),
+          // The final leaf leaves both attachment messages on a preserved branch.
+          ...(source === "off-path" ? [message("active-tip", "root", "visible branch")] : []),
+        ];
+        await seed(f, events, source === "archive" ? "archive" : "sqlite");
+        const selected: string[] = [];
+        for await (const page of iterateSessionTranscriptSourcePages(
+          readSessionMessagesWithSourceAsync,
+          f.scope,
+          {
+            allowResetArchiveFallback: true,
+            includeOffPathMessages: true,
+            messageIds: [f.messageId, "message-b", "absent"],
+          },
+        )) {
+          selected.push(
+            ...page.messages.map((row) => (row as { __openclaw: { id: string } })["__openclaw"].id),
+          );
+        }
+        expect(selected.toSorted()).toEqual(["message-a", "message-b"]);
+        await cleanup({ sessionKey: f.scope.sessionKey });
+        const artifacts = [
+          { ...f, body: Buffer.from("synthetic managed original\n") },
+          { ...second, body: secondBody },
+        ];
+        for (const [index, artifact] of artifacts.entries()) {
+          const retained = Boolean(mask & (1 << index));
+          const context = `${source}, mask=${mask}, attachment=${index}`;
+          expect(
+            Boolean(await readManagedImageRecord(artifact.attachmentId, stateDir)),
+            context,
+          ).toBe(retained);
+          if (retained) {
+            await expect(fsAsync.readFile(artifact.originalPath), context).resolves.toEqual(
+              artifact.body,
+            );
+          } else {
+            await expect(fsAsync.stat(artifact.originalPath), context).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          }
+          const download = await resolveManagedOutgoingMediaArtifactDownload({
+            ...f.scope,
+            stateDir,
+            artifactId: `${MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX}${artifact.attachmentId}`,
+          });
+          expect(download !== null, context).toBe(retained && source !== "off-path");
+        }
       }
-      expect(selected).toHaveLength(2);
-      expect(selected).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ __openclaw: expect.objectContaining({ id: f.messageId }) }),
-          expect.objectContaining({ __openclaw: expect.objectContaining({ id: "second" }) }),
-        ]),
-      );
-      await cleanup({ sessionKey: f.scope.sessionKey });
-      await expectRetained(f);
-      await expectRetained(second);
     },
   );
 
@@ -552,85 +664,22 @@ function recordPath(record: ManagedImageRecord) {
 }
 
 describe("managed media worker custody", () => {
-  it("retains committed bytes without accepting a result after its database admission closes", async () => {
-    await withOpenClawTestState(
-      { layout: "state-only", label: "managed-media-retirement" },
-      async (state) => {
-        const accepted = vi.fn();
-        const result = withChannelReadAuthority(
-          () => {},
-          async () => {
-            const blocks = await createMedia(state.stateDir);
-            await closeOpenClawStateDatabaseByPathAsync(
-              state.statePath("state", "openclaw.sqlite"),
-            );
-            return blocks;
-          },
-          undefined,
-          accepted,
-        );
-        const outcome = await result.then(
-          () => undefined,
-          (error: unknown) => error,
-        );
-        expect(isStateDatabaseReadAdmissionInvalidatedError(outcome)).toBe(true);
-        expect(accepted).not.toHaveBeenCalled();
-        const entries = await listManagedImageRecordEntries({ stateDir: state.stateDir });
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.cleanupPending).toBe(false);
-        const record = entries[0]!.record;
-        expect(await fsAsync.readFile(recordPath(record))).toEqual(bytes);
-      },
-    );
-  });
-
-  it("rejects a replaced file without deleting either inode after record custody is delegated", async () => {
-    await withOpenClawTestState(
-      { layout: "state-only", label: "managed-media-replacement" },
-      async (state) => {
-        const accepted = vi.fn();
-        const displaced = state.statePath("displaced-original.png");
-        let originalPath: string | undefined;
-        const result = withChannelReadAuthority(
-          () => {},
-          async () => {
-            const blocks = await createMedia(state.stateDir);
-            const entries = await listManagedImageRecordEntries({ stateDir: state.stateDir });
-            expect(entries).toHaveLength(1);
-            const record = entries[0]!.record;
-            originalPath = recordPath(record);
-            await fsAsync.rename(originalPath, displaced);
-            await fsAsync.writeFile(originalPath, "synthetic replacement");
-            return blocks;
-          },
-          undefined,
-          accepted,
-        );
-        await expect(result).rejects.toThrow("Media output no longer names the created file");
-        expect(accepted).not.toHaveBeenCalled();
-        expect(originalPath).toBeDefined();
-        if (!originalPath) {
-          throw new Error("Managed media fixture did not commit a file");
-        }
-        expect(await fsAsync.readFile(originalPath, "utf8")).toBe("synthetic replacement");
-        expect(await fsAsync.readFile(displaced)).toEqual(bytes);
-        expect(await listManagedImageRecordEntries({ stateDir: state.stateDir })).toMatchObject([
-          { cleanupPending: true, record: { retentionClass: "transient", messageId: null } },
-        ]);
-      },
-    );
-  });
-
   it.each([
+    "closed database",
+    "replaced original",
     "refused commit",
     "revoked after commit",
     "lost ordinary reply",
     "lost native receipt",
-  ] as const)("settles the original file and record after a %s", async (failure) => {
+  ] as const)("settles file, record and authority after %s", async (failure) => {
     await withOpenClawTestState(
       { layout: "state-only", label: "managed-media-custody" },
       async (state) => {
-        await listManagedImageRecordEntries({ stateDir: state.stateDir });
+        const entries = () => listManagedImageRecordEntries({ stateDir: state.stateDir });
+        const scopedOnly = failure === "closed database" || failure === "replaced original";
+        if (!scopedOnly) {
+          await entries();
+        }
         const revoked = new Error("Synthetic channel authority revoked");
         let active = true;
         let nativeReplies = 0;
@@ -642,79 +691,118 @@ describe("managed media worker custody", () => {
           }
         };
         const createAdmission = operationAdmission.createSqliteWorkerOperationAdmission;
-        const admissionSpy = vi
-          .spyOn(operationAdmission, "createSqliteWorkerOperationAdmission")
-          .mockImplementation((admit, attachment) => {
-            const admission = createAdmission((request, grant) => {
-              if (failure === "refused commit" && request.stage === "commit") {
-                refused = true;
+        const admissionSpy = scopedOnly
+          ? undefined
+          : vi
+              .spyOn(operationAdmission, "createSqliteWorkerOperationAdmission")
+              .mockImplementation((admit, attachment) => {
+                const admission = createAdmission((request, grant) => {
+                  if (failure === "refused commit" && request.stage === "commit") {
+                    refused = true;
+                    active = false;
+                  }
+                  admit(request, grant);
+                }, attachment);
+                if (failure !== "lost native receipt") {
+                  return admission;
+                }
+                // Keep native execution, but lose its retained facts as well as the ordinary reply.
+                return new Proxy(admission, {
+                  get(target, key, receiver) {
+                    return key === "committed" || key === "settlement"
+                      ? undefined
+                      : Reflect.get(target, key, receiver);
+                  },
+                });
+              });
+        const restoreReplies = scopedOnly
+          ? () => {}
+          : interceptManagedImageMutationReplies((commandType) => {
+              if (commandType !== "managedImages.insert") {
+                return false;
+              }
+              nativeReplies++;
+              if (failure === "revoked after commit") {
                 active = false;
               }
-              admit(request, grant);
-            }, attachment);
-            if (failure !== "lost native receipt") {
-              return admission;
-            }
-            // Native work still executes and joins; only its retained facts are unavailable
-            // to the media owner, alongside the independently corrupted ordinary reply.
-            return new Proxy(admission, {
-              get(target, key, receiver) {
-                if (key === "committed" || key === "settlement") {
-                  return undefined;
-                }
-                return Reflect.get(target, key, receiver);
-              },
+              return failure === "lost ordinary reply" || failure === "lost native receipt";
             });
-          });
-        const restoreReplies = interceptManagedImageMutationReplies((commandType) => {
-          if (commandType !== "managedImages.insert") {
-            return false;
-          }
-          nativeReplies++;
-          if (failure === "revoked after commit") {
-            active = false;
-          }
-          return failure === "lost ordinary reply" || failure === "lost native receipt";
-        });
+        const displaced = state.statePath("displaced-original.png");
         try {
-          const outcome = await withChannelReadAuthority(
+          const result = withChannelReadAuthority(
             assertCurrent,
-            () => createMedia(state.stateDir, assertCurrent),
+            async () => {
+              const blocks = await createMedia(
+                state.stateDir,
+                scopedOnly ? undefined : assertCurrent,
+              );
+              if (failure === "closed database") {
+                await closeOpenClawStateDatabaseByPathAsync(
+                  state.statePath("state", "openclaw.sqlite"),
+                );
+              } else if (failure === "replaced original") {
+                const records = await entries();
+                expect(records).toHaveLength(1);
+                const original = recordPath(records[0]!.record);
+                await fsAsync.rename(original, displaced);
+                await fsAsync.writeFile(original, "synthetic replacement");
+              }
+              return blocks;
+            },
             undefined,
             accepted,
-          ).then(
+          );
+          const outcome = await result.then(
             (blocks) => ({ blocks }),
             (error: unknown) => ({ error }),
           );
-          // Stop injecting transport faults before independently reading the persisted result.
+          // Read persisted state only after disabling transport fault injection.
           restoreReplies();
-          admissionSpy.mockRestore();
-          const entries = await listManagedImageRecordEntries({ stateDir: state.stateDir });
-          const originals = state.statePath("media", "outgoing", "originals");
-          if (failure === "lost ordinary reply" || failure === "lost native receipt") {
-            expect(nativeReplies).toBe(1);
-            expect(entries).toHaveLength(1);
-            const record = entries[0]!.record;
-            expect(record).toMatchObject({ retentionClass: "transient", messageId: null });
-            expect(await fsAsync.readFile(recordPath(record))).toEqual(bytes);
-            if (failure === "lost ordinary reply") {
-              expect(outcome).toHaveProperty("blocks");
-              expect(accepted).toHaveBeenCalledOnce();
-            } else {
-              expect(outcome).toHaveProperty("error");
-              expect(accepted).not.toHaveBeenCalled();
-            }
-          } else {
+          admissionSpy?.mockRestore();
+          const records = await entries();
+          if (failure === "refused commit" || failure === "revoked after commit") {
             expect(outcome).toEqual({ error: revoked });
-            expect(accepted).not.toHaveBeenCalled();
-            expect(entries).toEqual([]);
-            expect(await fsAsync.readdir(originals)).toEqual([]);
+            expect(records).toEqual([]);
+            expect(
+              await fsAsync.readdir(state.statePath("media", "outgoing", "originals")),
+            ).toEqual([]);
             expect(refused).toBe(failure === "refused commit");
             expect(nativeReplies).toBe(failure === "refused commit" ? 0 : 1);
+          } else {
+            expect(records).toHaveLength(1);
+            const record = records[0]!.record;
+            if (failure === "closed database") {
+              expect(
+                "error" in outcome && isStateDatabaseReadAdmissionInvalidatedError(outcome.error),
+              ).toBe(true);
+              expect(records[0]?.cleanupPending).toBe(false);
+            } else {
+              expect(record).toMatchObject({ retentionClass: "transient", messageId: null });
+              if (failure === "replaced original") {
+                await expect(result).rejects.toThrow(
+                  "Media output no longer names the created file",
+                );
+                expect(records[0]?.cleanupPending).toBe(true);
+              } else {
+                expect(nativeReplies).toBe(1);
+                expect(outcome).toHaveProperty(
+                  failure === "lost ordinary reply" ? "blocks" : "error",
+                );
+              }
+            }
+            if (failure === "replaced original") {
+              expect(await fsAsync.readFile(recordPath(record), "utf8")).toBe(
+                "synthetic replacement",
+              );
+              expect(await fsAsync.readFile(displaced)).toEqual(bytes);
+            } else {
+              expect(await fsAsync.readFile(recordPath(record))).toEqual(bytes);
+            }
           }
+          expect(accepted).toHaveBeenCalledTimes(failure === "lost ordinary reply" ? 1 : 0);
         } finally {
           restoreReplies();
-          admissionSpy.mockRestore();
+          admissionSpy?.mockRestore();
         }
       },
     );

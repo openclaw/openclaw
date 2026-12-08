@@ -1,12 +1,18 @@
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import {
+  asFiniteNumber,
+  asPositiveFiniteNumber,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
+import { decodeRequesterOrigin } from "../agents/requester-origin.js";
 import { normalizeContextUsage } from "../agents/usage.js";
-import { parseInboundMediaUri, buildInboundMediaUriFromPath } from "../media/media-reference.js";
+import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
+import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
+import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
@@ -22,12 +28,17 @@ import {
   messageHasToolResultShape,
   projectToolResultDetails,
 } from "./chat-display-projection.canvas.js";
-import { projectAssistantCommentaryFallbacks } from "./chat-display-projection.commentary.js";
+import {
+  projectAssistantCommentaryFallbacks,
+  sanitizeAssistantPhasedContentBlocks,
+} from "./chat-display-projection.commentary.js";
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
+  isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
+  markChatHistoryDisplayTruncated,
   shouldPreserveAssistantControlReplyText,
   stripAssistantMediaDirectivesForDisplay,
   stripPrivateToolCallContextForDisplay,
@@ -198,15 +209,17 @@ export function sanitizeChatHistoryContentBlock(
   if (preserveExactToolPayload && Array.isArray(entry.content)) {
     // Some transcripts carry both nested output blocks and their joined text.
     // Keep one representation, and apply the same media privacy rules recursively.
-    const text = entry.content
-      .flatMap((item) => {
-        const value = readRecord(item)?.text;
-        return typeof value === "string" ? [value] : [];
-      })
-      .join("\n");
-    if (entry.text === text) {
-      delete entry.text;
-      changed = true;
+    if (typeof entry.text === "string") {
+      const text = entry.content
+        .flatMap((item) => {
+          const value = readRecord(item)?.text;
+          return typeof value === "string" ? [value] : [];
+        })
+        .join("\n");
+      if (entry.text === text) {
+        delete entry.text;
+        changed = true;
+      }
     }
     const content = entry.content.map((item) =>
       sanitizeChatHistoryContentBlock(item, {
@@ -248,27 +261,6 @@ export function sanitizeChatHistoryContentBlock(
   const attachmentChanged = projectChatHistoryAttachmentBlock(entry);
   changed ||= mediaChanged || attachmentChanged;
   return { block: changed ? entry : block, changed, truncated };
-}
-
-function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknown[] {
-  const hasExplicitPhasedText = content.some((block) => {
-    const entry = readObjectRecord(block);
-    return (
-      entry && isAssistantTextContentType(entry.type) && parseAssistantTextSignature(entry)?.phase
-    );
-  });
-  if (!hasExplicitPhasedText) {
-    return content;
-  }
-  const filtered = content.filter((block) => {
-    const entry = readObjectRecord(block);
-    return (
-      !entry ||
-      !isAssistantTextContentType(entry.type) ||
-      parseAssistantTextSignature(entry)?.phase === "final_answer"
-    );
-  });
-  return filtered.length === content.length ? content : filtered;
 }
 
 function projectAssistantMixedToolContent(content: unknown[], maxChars: number): unknown[] | null {
@@ -345,9 +337,16 @@ function sanitizeNumericMetadata(
     }
   }
   if (fields === USAGE_FIELDS) {
-    const state = readObjectRecord(record.usageReport)?.state;
-    if (state === "available" || state === "unavailable") {
-      projected.usageReport = { state };
+    const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
+    if (generationRate !== undefined) {
+      projected.generationTokensPerSecond = generationRate;
+    }
+    // Availability markers: whether usage, and its cache split, were reported at all.
+    for (const key of ["usageReport", "cacheTelemetry"] as const) {
+      const state = readObjectRecord(record[key])?.state;
+      if (state === "available" || state === "unavailable") {
+        projected[key] = { state };
+      }
     }
     const cost = sanitizeNumericMetadata(record.cost, COST_FIELDS);
     if (cost) {
@@ -382,7 +381,8 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
   const blocks = finalBlocks.length ? finalBlocks : readAssistantTextBlocksForPhase(entry);
   const rawText =
     typeof inlineText === "string" ? inlineText : blocks.map((block) => block.text).join("");
-  const text = prepareAgentRunReplyText(rawText);
+  const tagged = readTaggedReplyControl(rawText);
+  const text = tagged ? tagged.text : prepareAgentRunReplyText(rawText);
   if (text === undefined || text === rawText) {
     return message;
   }
@@ -391,7 +391,8 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
   if (typeof inlineText === "string") {
     return { ...entry, [field]: text, display: true };
   }
-  let remainingPrefix = rawText.endsWith(text) ? rawText.length - text.length : 0;
+  let remainingPrefix =
+    tagged?.start ?? (rawText.endsWith(text) ? rawText.length - text.length : 0);
   let remainingLength = text.length;
   const replacements = new Map<unknown, unknown>();
   for (const block of blocks) {
@@ -431,6 +432,8 @@ export function sanitizeChatHistoryMessage(
     changed = true;
   }
   let truncated = false;
+  let activityTruncated = false;
+  let detailsTruncated = false;
   if ("providerReplay" in entry || "openclawResponsesInputReplay" in entry) {
     delete entry.providerReplay;
     delete entry.openclawResponsesInputReplay;
@@ -454,6 +457,18 @@ export function sanitizeChatHistoryMessage(
     delete projectedMeta.modelPromptProjection;
     // Durable delivery facts contain private endpoint bindings, not display data.
     delete projectedMeta.sessionSendDelivery;
+    // Keep only the direct channel/account provenance needed for native-reference
+    // display. Never expose the requester's profile, grants, or endpoint bindings.
+    const origin = decodeRequesterOrigin(projectedMeta.requesterOrigin);
+    const transport = readRecord(projectedMeta.transport);
+    if (
+      entry.role === "user" &&
+      origin?.accountId &&
+      origin.messageProvider &&
+      transport?.channel === origin.messageProvider
+    ) {
+      projectedMeta.transport = { ...transport, accountId: origin.accountId };
+    }
     // Operational requester custody is independent of redacted display identity.
     delete projectedMeta.requesterOrigin;
     delete projectedMeta.chatInputRecovery;
@@ -499,14 +514,31 @@ export function sanitizeChatHistoryMessage(
       readRecord(entry.details)?.errorKind === "state_contention"
         ? { errorKind: "state_contention", diagnostic: STATE_CONTENTION_DIAGNOSTIC }
         : undefined;
-    const projectedDetails = conflictDetails ?? toolResultDetails?.details ?? runFailureDetails;
+    const modelChange =
+      entry.role === "custom" && entry.customType === "session-model-change"
+        ? readRecord(entry.details)
+        : undefined;
+    const modelChangeDetails =
+      typeof modelChange?.from === "string" && typeof modelChange.to === "string"
+        ? { from: modelChange.from, to: modelChange.to }
+        : undefined;
+    const projectName =
+      entry.role === "custom" && entry.customType === "openclaw.project-move"
+        ? readRecord(entry.details)?.projectName
+        : undefined;
+    const projectedDetails =
+      conflictDetails ??
+      toolResultDetails?.details ??
+      runFailureDetails ??
+      modelChangeDetails ??
+      (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
     } else {
       delete entry.details;
     }
     changed = true;
-    truncated ||= toolResultDetails?.truncated === true;
+    detailsTruncated = toolResultDetails?.truncated === true;
   }
 
   for (const field of ["usage", "cost"] as const) {
@@ -529,19 +561,14 @@ export function sanitizeChatHistoryMessage(
     role === "assistant" && !shouldPreserveAssistantControlReplyText(entry);
 
   const projectText = (text: string) => {
+    const res = truncateChatHistoryText(text, maxChars, preserveExactToolPayload, resultMaxChars);
     const controlStripped = stripAssistantMedia
-      ? stripAssistantMediaDirectivesForDisplay(text, managedMedia.urls)
-      : text;
-    changed ||= controlStripped !== text;
-    const res = truncateChatHistoryText(
-      controlStripped,
-      maxChars,
-      preserveExactToolPayload,
-      resultMaxChars,
-    );
+      ? stripAssistantMediaDirectivesForDisplay(res.text, managedMedia.urls)
+      : res.text;
+    changed ||= controlStripped !== res.text;
     changed ||= res.truncated;
     truncated ||= res.truncated;
-    return res.text;
+    return controlStripped;
   };
   if (typeof entry.content === "string") {
     entry.content = projectText(entry.content);
@@ -586,7 +613,9 @@ export function sanitizeChatHistoryMessage(
         updated ??= content.slice();
         updated[index] = sanitized.block;
       }
-      truncated ||= sanitized.truncated;
+      const activity = isChatHistoryToolActivityBlock(content[index]);
+      activityTruncated ||= activity && sanitized.truncated;
+      truncated ||= !activity && sanitized.truncated;
     }
     if (updated) {
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
@@ -614,17 +643,13 @@ export function sanitizeChatHistoryMessage(
     entry.text = projectText(entry.text);
   }
 
-  if (truncated) {
+  if (truncated || activityTruncated || detailsTruncated) {
     // Record the display cap where it is applied so any session.message or
     // chat.history consumer can tell a bounded preview from the full row and
     // fetch it via chat.message.get. An upstream "oversized" transcript
     // marker already explains the truncation; never overwrite its reason.
-    const meta = readRecord(entry["__openclaw"]);
-    entry["__openclaw"] = {
-      ...meta,
-      truncated: true,
-      reason: typeof meta?.reason === "string" ? meta.reason : "display-cap",
-    };
+    const field = truncated ? undefined : activityTruncated ? "activity" : "details";
+    entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"], field);
     changed = true;
   }
 
@@ -669,33 +694,42 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
   if (isProjectedForwardedMessage(entry)) {
     return false;
   }
-  if (resolveAssistantMessagePhase(message) === "commentary") {
-    return !hasAssistantMixedToolVisibleText(message);
-  }
-  return isSilentAssistantTranscriptMessage(message);
+  return resolveAssistantMessagePhase(message) === "commentary"
+    ? !hasAssistantMixedToolVisibleText(message)
+    : isSilentAssistantTranscriptMessage(message);
 }
+
+type ChatHistorySanitizeOptions = {
+  includeCommentaryFallbacks?: boolean;
+  includeCommentaryLineRanges?: boolean;
+  toolResultMaxChars?: number;
+};
 
 export function sanitizeChatHistoryMessages(
   messages: Array<Record<string, unknown>>,
   maxChars?: number,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): Array<Record<string, unknown>>;
 export function sanitizeChatHistoryMessages(
   messages: unknown[],
   maxChars?: number,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): unknown[];
 export function sanitizeChatHistoryMessages(
   messages: unknown[],
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
-  opts?: { includeCommentaryFallbacks?: boolean; toolResultMaxChars?: number },
+  opts?: ChatHistorySanitizeOptions,
 ): unknown[] {
   let changed = false;
   const next: unknown[] = [];
   for (const original of messages) {
     let message = original;
     if (opts?.includeCommentaryFallbacks === true) {
-      const projection = projectAssistantCommentaryFallbacks(message, maxChars);
+      const projection = projectAssistantCommentaryFallbacks(
+        message,
+        maxChars,
+        opts.includeCommentaryLineRanges,
+      );
       message = projection.message;
       changed ||= message !== original;
       for (const commentary of projection.fallbacks) {

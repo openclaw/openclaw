@@ -14,11 +14,13 @@ import type {
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import type {
-  RealtimeVoiceBrowserSession,
   RealtimeVoiceBrowserSessionCreateRequest,
+  RealtimeVoiceProviderConfiguredContext,
+} from "./provider-contexts.js";
+import type {
+  RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
-  RealtimeVoiceProviderConfiguredContext,
 } from "./provider-types.js";
 
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
@@ -32,11 +34,28 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   voicesByModel?: Record<string, readonly string[]>;
   /** Static Settings facts for a model family; these never grant session authority. */
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
+  /** Explicit opt-out for models that must never receive an agent consult (e.g. interpreters). */
+  supportsAgentConsult?: false;
   /** The provider owns agent delegation instead of exposing client-side function tools. */
   handlesAgentConsult?: boolean;
   /** The provider can keep browser media direct while exposing its control wire to Gateway. */
   supportsGatewayControl?: boolean;
 };
+
+export function resolveRealtimeVoiceProviderBrain(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  surface: "browser-session" | "gateway-relay",
+): "none" | "agent-consult" {
+  if (capabilities?.supportsAgentConsult === false) {
+    return "none";
+  }
+  // Browser providers can use the host callback without advertising model function tools.
+  return surface === "gateway-relay" &&
+    capabilities?.supportsToolCalls === false &&
+    capabilities.handlesAgentConsult !== true
+    ? "none"
+    : "agent-consult";
+}
 
 export type InternalRealtimeVoiceBrowserSessionCreateRequest =
   RealtimeVoiceBrowserSessionCreateRequest & {
@@ -55,6 +74,10 @@ export type InternalRealtimeVoiceProviderApi = {
   isBrowserSessionConfiguredAsync?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
   ) => Promise<boolean>;
+  /** Read-only route hint for an ordinary browser session; never resolves credentials. */
+  resolveBrowserSessionAuthRoute?: (
+    ctx: RealtimeVoiceProviderConfiguredContext,
+  ) => Promise<"api-key" | "chatgpt-sign-in" | undefined>;
   /** @deprecated Use resolveBrowserSessionCapabilitiesAsync. Compatibility ends 2026-12-31. Removal in the first January 2027 stable release. */
   resolveBrowserSessionCapabilities?: (
     ctx: RealtimeVoiceProviderConfiguredContext & {

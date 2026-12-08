@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   persistFirstRunActivationReceipt,
@@ -116,6 +116,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
         manualProviders: [{ id: "provider-key", label: "Provider key" }],
         authOptions: [authOption("provider-login", "Provider login")],
       });
+      page.discoveryOpen = true;
+      await page.updateComplete;
       if (entry === "manual key") {
         await enterManualKey(page, "provider-key", "test-only-provider-key");
       } else {
@@ -131,13 +133,13 @@ describe("ModelSetupPage first-run activation ownership", () => {
       publishGatewaySnapshot({ ...snapshot, phase: "reconnecting", hello: null });
       await page.updateComplete;
       if (entry === "provider sign-in") {
-        expect(page.textContent).toContain("Waiting for it to reconnect");
+        expect(page.textContent).toContain("Waiting to reconnect");
       }
       publishGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello } });
       if (entry === "provider sign-in") {
         // A restarted Gateway lost the wizard: recovery replaces the reconnect notice.
-        await waitForText(page, "Gateway no longer has this setup session");
-        expect(page.textContent).not.toContain("Waiting for it to reconnect");
+        await waitForText(page, "This setup may have finished");
+        expect(page.textContent).not.toContain("Waiting to reconnect");
         modalButton(page, "Close")!.click();
         await page.updateComplete;
       }
@@ -191,6 +193,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
       const { page } = await mountDetection(context, client, {
         authOptions: [authOption("provider-login")],
       });
+      page.discoveryOpen = true;
+      await page.updateComplete;
       const signIn = () => pageButton(page, selector)!;
       signIn().click();
       await waitForText(page, failure);
@@ -200,14 +204,18 @@ describe("ModelSetupPage first-run activation ownership", () => {
         await waitForText(page, "Setup is finishing the current step");
         expect(page.querySelector("openclaw-modal-dialog")).not.toBeNull();
       } else {
-        expect(page.querySelector("openclaw-modal-dialog")).toBeNull();
+        expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
       }
-      expect(signIn().disabled).toBe(true);
+      if (outcome === "validation error") {
+        expect(signIn()).toBeNull();
+      } else {
+        expect(signIn().disabled).toBe(true);
+        signIn().click();
+      }
       expect(pendingReceipt()).not.toBeNull();
-      signIn().click();
       expect(callsFor(request, startMethod)).toHaveLength(1);
       expect(request.mock.calls.some(([method]) => method === "openclaw.setup.verify")).toBe(false);
-      expect(page.textContent).not.toContain("Connection verified");
+      expect(page.textContent).not.toContain("Model verified");
       expect(context.navigate).not.toHaveBeenCalled();
     },
   );
@@ -248,6 +256,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
       };
       original.request.mockImplementation(respond);
       let { page } = await mountDetection(original.context, original.client, result);
+      page.discoveryOpen = true;
+      await page.updateComplete;
       const signIn = () => authButton(page, "provider-login")!;
       await startAndCancelSignIn(page, original.request);
       // Explicitly leaving first-run setup releases its intent. Re-entering is
@@ -268,6 +278,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
         page.routeData = { ...page.routeData!, firstRun: true };
         await page.updateComplete;
       }
+      page.discoveryOpen = true;
+      await page.updateComplete;
       await waitForFast(() => expect(signIn()).not.toBeNull());
       signIn().click();
       await waitForText(page, "Complete login");
@@ -359,6 +371,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
         manualProviders: [{ id: "provider", label: "Provider" }],
         authOptions: [authOption("provider-login")],
       });
+      page.discoveryOpen = true;
+      await page.updateComplete;
       if (entry === "manual key") {
         await enterManualKey(page, "provider", "test-only-key");
       } else {
@@ -387,9 +401,9 @@ describe("ModelSetupPage first-run activation ownership", () => {
         ),
       );
       await page.updateComplete;
-      expect(page.textContent).not.toContain("Connection verified");
+      expect(page.textContent).not.toContain("Model verified");
       expect(page.textContent).not.toContain("Cannot read properties");
-      expect(page.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
       expect(context.navigate).not.toHaveBeenCalled();
     },
   );
@@ -401,6 +415,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
     const { page } = await mountDetection(context, client, {
       manualProviders: [{ id: "provider-key", label: "Provider key" }],
     });
+    page.discoveryOpen = true;
+    await page.updateComplete;
     await enterManualKey(page, "provider-key", "test-only-provider-key");
     await waitForFast(() => expect(request).toHaveBeenCalledOnce());
     const replacement = persistFirstRunActivationReceipt(
@@ -428,7 +444,7 @@ describe("ModelSetupPage first-run activation ownership", () => {
     await page.updateComplete;
     expect(page.textContent).not.toContain("Provider rejected this test key");
     expect(page.textContent).not.toContain("Cannot read properties");
-    expect(page.textContent).not.toContain("Connection verified");
+    expect(page.textContent).not.toContain("Model verified");
     expect(pendingReceipt()).toBe(JSON.stringify(replacement));
     expect(context.navigate).not.toHaveBeenCalled();
   });
@@ -466,6 +482,8 @@ describe("ModelSetupPage first-run activation ownership", () => {
         "openclaw.setup.detect": () => result,
       });
       let { page } = await mountDetection(context, client, result);
+      page.discoveryOpen = true;
+      await page.updateComplete;
       await startAndCancelSignIn(page, request);
       await page.updateComplete;
       expect(page.querySelector("openclaw-modal-dialog")).not.toBeNull();
@@ -486,21 +504,30 @@ describe("ModelSetupPage first-run activation ownership", () => {
         const terminalClose = () => modalButton(page, "Close");
         await waitForFast(() =>
           expect(
-            page.querySelector("openclaw-modal-dialog") === null || terminalClose() !== undefined,
+            page.querySelector(".model-setup__dialogs openclaw-modal-dialog") === null ||
+              terminalClose() !== undefined,
           ).toBe(true),
         );
         terminalClose()?.click();
         await page.updateComplete;
-        expect(page.querySelector("openclaw-modal-dialog")).toBeNull();
+        expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
       }
       if (lifecycle === "unmount") {
         ({ page } = await mountDetection(context, client, result));
       }
-      await waitForFast(() => {
-        const button = authButton(page, "provider-login");
-        expect(button).not.toBeNull();
-        expect(button!.disabled).toBe(cancelStatus !== "cancelled");
-      });
+      page.discoveryOpen = true;
+      await page.updateComplete;
+      if (lifecycle === "unmount") {
+        await waitForText(page, "Complete login");
+        expect(authButton(page, "provider-login")).toBeNull();
+        expect(callsFor(request, "openclaw.setup.auth.start")).toHaveLength(1);
+      } else {
+        await waitForFast(() => {
+          const button = authButton(page, "provider-login");
+          expect(button).not.toBeNull();
+          expect(button!.disabled).toBe(cancelStatus !== "cancelled");
+        });
+      }
       expect(pendingReceipt() === null).toBe(cancelStatus === "cancelled");
       expect(context.navigate).not.toHaveBeenCalled();
     },
@@ -548,7 +575,7 @@ describe("ModelSetupPage utility roles", () => {
     await waitForText(page, "Setup & utility model ready");
     const success = page.querySelector(".model-setup-success")!;
     expect(success.textContent).not.toMatch(/start chatting|Active model/u);
-    modalButton(page, "Open setup assistant")!.click();
+    modalButton(page, "Open setup agent")!.click();
     await expectAssistant(context);
     expect(request.mock.calls[0]?.[1]).toMatchObject(utilitySelection);
     expect(context.navigate).not.toHaveBeenCalledWith("chat");
@@ -563,16 +590,17 @@ describe("ModelSetupPage utility roles", () => {
         ...configuredUtility,
         ...(primary ? primaryModel : { setupModel: utility.modelRef }),
       });
+      page.discoveryOpen = true;
+      await page.updateComplete;
 
-      expect(page.querySelector(".model-setup__current") !== null).toBe(primary);
       expect(page.querySelector(`[data-candidate-kind="${utility.kind}"]`)).toBeNull();
       expect(page.textContent).toContain(
         primary
-          ? "Regular chats use your primary model"
-          : "Choose a primary model below for regular chats",
+          ? "Other sessions use your primary model"
+          : "Choose a primary model below for other sessions",
       );
       const buttons = [...page.querySelectorAll<HTMLButtonElement>(".model-setup__utility button")];
-      buttons.find((button) => button.textContent?.includes("Open setup assistant"))!.click();
+      buttons.find((button) => button.textContent?.includes("Open setup agent"))!.click();
       expect(context.navigate).toHaveBeenCalledWith("custodian", primary ? {} : onboarding);
       expect(request).not.toHaveBeenCalled();
       buttons.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
@@ -613,6 +641,8 @@ describe("ModelSetupPage utility roles", () => {
       const { page } = await mount(
         oauth ? { authOptions: [utilityAuth] } : { manualProviders: [utilityKey] },
       );
+      page.discoveryOpen = true;
+      await page.updateComplete;
       if (oauth) {
         authButton(page, "utility-login")!.click();
       } else {
@@ -656,6 +686,8 @@ describe("ModelSetupPage utility roles", () => {
         "openclaw.setup.activate.start": () => activatedUtility,
       });
       const { page } = await mount(prepared, direct);
+      page.discoveryOpen = true;
+      await page.updateComplete;
       pageButton(page, '[data-prepare-choice="local"] button')!.click();
       if (direct) {
         await expectAssistant(context);
@@ -664,9 +696,8 @@ describe("ModelSetupPage utility roles", () => {
           page,
           usable
             ? "Setup & utility model ready"
-            : "Local utility did not expose a usable local model",
+            : "Couldn’t find a usable local model from Local utility",
         );
-        expect(page.querySelector(".model-setup__current")?.textContent).toContain("primary");
         expect(page.querySelector(".model-setup__utility")).toBeNull();
       }
       expect(request.mock.calls.map(([method]) => method)).toEqual([

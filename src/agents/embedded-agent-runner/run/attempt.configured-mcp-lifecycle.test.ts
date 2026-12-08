@@ -1,6 +1,8 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   onInternalDiagnosticEvent,
   type DiagnosticEventPayload,
@@ -9,6 +11,7 @@ import { fixtureCatalog, staticRuntime } from "../../agent-bundle-mcp-fixture.te
 import type { SessionMcpRuntime } from "../../agent-bundle-mcp-types.js";
 import { Agent, type AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   createAgentBackedAttemptSession,
   streamAttemptAssistant,
@@ -28,7 +31,7 @@ let runtime: SessionMcpRuntime;
 // Restore harness-skipped tool owners; replace only the MCP transport.
 beforeAll(async () => {
   vi.doUnmock("../../agent-tool-definition-adapter.js");
-  vi.doUnmock("../../agent-tools.js");
+  vi.doUnmock("../../agent-tools.async.js");
   vi.doUnmock("../../tool-fs-policy.js");
   vi.doUnmock("../../model-auth.js");
   vi.doMock("../../agent-bundle-mcp-tools.js", async () => {
@@ -58,6 +61,18 @@ it.each([false, true])(
     const finalContent = [{ type: "text" as const, text: marker }];
     const runId = `configured-mcp-${cataloged}`;
     const sessionKey = "agent:main:main";
+    // The session lists its full tool set, so tool construction reads the runtime config.
+    const config: OpenClawConfig = {
+      tools: {
+        codeMode: false,
+        toolSearch: cataloged
+          ? { enabled: true, mode: "tools", include: [{ source: "mcp" as const }] }
+          : false,
+      },
+      mcp: { servers: { silent: { command: "fixture", requestTimeoutMs: 900000 } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    onTestFinished(() => clearRuntimeConfigSnapshot());
     const eventIdentity = {
       runId,
       sessionId: "embedded-session",
@@ -112,16 +127,19 @@ it.each([false, true])(
         }),
       attemptOverrides: {
         runId,
+        // The session lists its full tool set, which overflows the harness's 2k prompt budget.
+        model: makeProviderModelFixture({
+          id: "gpt-test",
+          api: "openai-completions",
+          provider: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          contextWindow: 200_000,
+        }),
+        contextTokenBudget: 200_000,
         disableTools: false,
         sessionManager: SessionManager.inMemory(),
         toolsAllow: ["silent__*", "tool_search", "dispatch_action", "tool_describe"],
-        config: {
-          tools: {
-            codeMode: false,
-            toolSearch: cataloged ? { enabled: true, mode: "tools" } : false,
-          },
-          mcp: { servers: { silent: { command: "fixture", requestTimeoutMs: 900000 } } },
-        },
+        config,
       },
     });
     try {

@@ -51,11 +51,22 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
+  // The isolated live steering launcher is invoked directly by its documented command.
+  "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
+  // The PR cache suite launches this standalone Node regression by path.
+  "test/scripts/pr-cache-deferral.node.mjs!",
+  // Compiler tests launch these dependency-hook fixtures by exact path.
+  "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
+  "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
+  // The cache test launches this isolated GC worker through runRetentionNodeScript.
+  "test/scripts/vitest-worker-cache-retention.test-support.ts!",
   // The Gateway profiler tests launch these subprocess fixtures through a computed path.
   "test/scripts/fixtures/gateway-bench-cpu-usage.mjs!",
   "test/scripts/fixtures/gateway-bench-profile-startup.mjs!",
+  // The Telegram failure tests launch this isolated ingress fixture by path.
+  "test/scripts/fixtures/mantis-telegram-failure.mts!",
   // SHA-pinned dispatch tests load this admission transport by a generated file URL.
   "test/scripts/full-release-validation-at-sha.admission-fixture.mjs!",
   // The locale finalizer harness preloads this provider through NODE_OPTIONS.
@@ -64,6 +75,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/scripts/state-read-worker-dependency.test-support.mts!",
   // The relay artifact test launches this emitted-source fixture by path.
   "test/scripts/service-relay-artifact.test-support.mjs!",
+  // The npm CLI process fixture passes this transport to its child by file URL.
+  "test/scripts/plugin-npm-cli-transport.test-support.mjs!",
   // tsgo:test:root checks these compile-only contracts without runtime imports.
   "test/type-contracts/**/*.ts!",
   // The module-generation test launches this Bun regression directly from its source path.
@@ -72,18 +85,31 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
+  // The prepared-workspace test preloads this helper in its Node child and workers.
+  "src/node-host/node-worker-prepared-workspace.process.test-support.ts!",
   // The plugin artifact suite launches these Node tests with the native tooling preload.
   "src/cli/plugins-feature-artifact.native.test-support.ts!",
   // ExecHostTransportProofTests.swift launches this isolated native client by path.
   "src/infra/exec-host.native.test-support.ts!",
+  // The authority retention test launches this isolated V8 heap proof by path.
+  "src/agents/harness/tool-authority.runtime.retention.test-support.ts!",
+  // The hook retention test launches this native-ESM child through resolveRuntimeWorkerUrl.
+  "src/gateway/hooks-mapping.retention.test-support.ts!",
+  // Spawned through resolveRuntimeWorkerUrl by installed-skill-retention.test.ts.
+  "src/agents/installed-skill-retention.test-support.ts!",
   // Generated handoff preload and resolver shims import this helper by URL.
   "test/helpers/managed-handoff-isolation.ts!",
   // The Windows CLI lifetime test launches this isolated probe by path.
   "test/helpers/openclaw-test-instance.cli.test-support.mjs!",
   // The public QA Gateway child launches this transport proxy by path.
   "test/fixtures/qa-gateway-rpc-proxy.mjs!",
+  // The memory upgrade test preloads the offline guard and launches the fixture server by path.
+  "test/fixtures/llama-cpp-upgrade/offline.mjs!",
+  "test/fixtures/llama-cpp-upgrade/server.mjs!",
   // Prior-release fixture generation invokes this CLI from the selected release checkout.
   "test/fixtures/state-corpus/generate.mjs!",
+  // Gateway upgrade tests copy these installed plugins with their manifest-declared entries.
+  "test/fixtures/state-corpus-populated/*/state/extensions/corpus-plugin/index.js!",
   // The prerelease manifest runs this frozen planner and checks its historical config is present.
   "test/fixtures/plugin-prerelease-frozen-target/scripts/lib/extension-test-plan.mjs!",
   "test/fixtures/plugin-prerelease-frozen-target/test/vitest/vitest.extension-telegram.config.mjs!",
@@ -103,6 +129,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
   "test/e2e/qa-lab/runtime/docker-e2e-lane.ts!",
   "test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts!",
+  "test/e2e/qa-lab/runtime/release-doctor-migration.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
   "test/e2e/qa-lab/runtime/gateway-node-mcp.fixture.mjs!",
   // The Codex isolated-completion adapter test spawns this stdio app-server by path.
@@ -113,6 +140,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/infra/database-engine/multi-namespace.worker.test-support.ts!",
   // The state-read admission test launches this Worker from computed source and dist paths.
   "src/infra/database-engine/state-read-admission.worker.test-support.ts!",
+  // The state admission tests spawn this peer update-ledger writer by path.
+  "src/infra/database-engine/state-fragments.process.test-support.ts!",
   // The proxy owner test spawns this capture child through resolveRuntimeWorkerUrl.
   "src/proxy-capture/child-transport.process.test-support.ts!",
   // The PostgreSQL state owner test resolves this worker through resolveRuntimeWorkerUrl.
@@ -133,12 +162,14 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
+  // The channel video transcript test loads this plugin by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
-  "test/fixtures/oxlint-boundary-guards/*.ts!",
+  "test/fixtures/oxlint-boundary-guards/**/*.ts!",
   // The boundary test passes these files to Oxlint by path; remove with those cases.
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",
@@ -228,7 +259,13 @@ const workspaces = Object.fromEntries(
               // E2E, so nothing imports their entry files. Matched as a group:
               // a per-fixture list silently rots into a knip failure the next
               // time a scenario needs its own fixture plugin.
-              ...(workspace === "extensions/qa-lab" ? ["test-fixtures/*/index.js!"] : []),
+              ...(workspace === "extensions/qa-lab"
+                ? [
+                    "test-fixtures/*/index.js!",
+                    // The lifecycle test spawns this suite fixture as a separate Node process.
+                    "src/suite-process-lifecycle.test-support.ts!",
+                  ]
+                : []),
             ]),
       ],
       project:
@@ -259,8 +296,13 @@ const config = {
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {
+    // Generated subprocess fixtures also consume these shared test helpers;
+    // their imports are not all statically visible to Knip.
+    "src/test-utils/**": ["exports", "nsExports"],
     // The memory-state compatibility facade must retain its pre-registry-bundle type export.
     "src/plugins/memory-state.ts": ["types"],
+    // Session and cron state type this slot through `import(...)` type queries.
+    "src/cron/service/timer-execution-timeout.ts": ["types"],
     "test/fixtures/ts-topology/basic/**": [
       "exports",
       "nsExports",

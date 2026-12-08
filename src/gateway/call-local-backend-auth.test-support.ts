@@ -54,7 +54,7 @@ export function registerGatewayCallLocalBackendAuthTests(fixture: {
     },
   );
 
-  const nodeList = (options: Partial<Parameters<typeof fixture.callGateway>[0]> = {}) =>
+  const nodeList = (options: Partial<Parameters<typeof fixture.callGateway>[0]>) =>
     fixture.callGateway({
       method: "node.list",
       scopes: backend.scopes,
@@ -74,9 +74,7 @@ export function registerGatewayCallLocalBackendAuthTests(fixture: {
     localAuthNone();
     const { callGatewayFromCliRuntime } = await import("../cli/gateway-rpc.runtime.js");
 
-    await expect(callGatewayFromCliRuntime("cron.status", { json: true })).resolves.toEqual({
-      ok: true,
-    });
+    await callGatewayFromCliRuntime("cron.status", { json: true });
 
     expect(getOptions()).toMatchObject({ ...backend, scopes: ["operator.read"] });
     for (const load of [

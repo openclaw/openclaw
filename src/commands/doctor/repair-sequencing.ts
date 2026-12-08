@@ -1,12 +1,13 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { resolveAgentWorkspaceDir, tryResolveSoleAgentId } from "../../agents/agent-scope.js";
 import {
-  applyPluginAutoEnable,
+  applyPluginAutoEnableAsync,
   materializePluginAutoEnableCandidates,
 } from "../../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { HealthFinding } from "../../flows/health-checks.js";
 import {
+  DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING,
   hasDeferredUpdateModelRetirement,
   recordUpdateModelRetirement,
 } from "../../infra/update-deferred-model-retirement.js";
@@ -18,6 +19,7 @@ import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "../../plugins/plugin-metadata-snapshot.js";
+import { prepareProviderModelPolicySurfaces } from "../../plugins/provider-model-routes.js";
 import { repairMergedGatewayOwnerProfile } from "../../state/user-profiles-owner-migration.js";
 import { migrateLegacyTailscaleProfileIdentities } from "../../state/user-profiles-tailscale-migration.js";
 import {
@@ -44,6 +46,7 @@ import { maybeRepairContextEngineHostCompatibility } from "./shared/context-engi
 import { maybeRepairContextEnginePluginIdSelector } from "./shared/context-engine-plugin-id-selector.js";
 import { scanEmptyAllowlistPolicyWarnings } from "./shared/empty-allowlist-scan.js";
 import { maybeRepairExecSafeBinProfiles } from "./shared/exec-safe-bins.js";
+import { preserveImplicitOpenAIPrimary } from "./shared/implicit-openai-primary.js";
 import {
   assertInstalledPluginIdRecoveryCurrent,
   recoverInstalledPluginConfigIds,
@@ -52,6 +55,7 @@ import {
 import { maybeRepairInvalidPluginConfig } from "./shared/invalid-plugin-config.js";
 import type { BlockedLegacyOpenAICodexProviderPlan } from "./shared/legacy-config-migrations.runtime.models.js";
 import { repairMissingConfiguredPluginInstalls } from "./shared/missing-configured-plugin-install.js";
+import { prepareExplicitModelReplacement } from "./shared/model-replacement-preparation.js";
 import { maybeRepairOpenPolicyAllowFrom } from "./shared/open-policy-allowfrom.js";
 import {
   resolveConfigWideDoctorPluginMetadataSnapshot,
@@ -69,6 +73,7 @@ import { isUpdatePackageSwapInProgress } from "./shared/update-phase.js";
 export async function runDoctorRepairSequence(params: {
   state: DoctorConfigMutationState;
   doctorFixCommand: string;
+  modelReplacements?: readonly import("./shared/model-replacement.js").DoctorModelReplacement[];
   installedPluginIdRecovery?: InstalledPluginIdRecovery;
   env?: NodeJS.ProcessEnv;
   blockedCodexProviderPlan?: BlockedLegacyOpenAICodexProviderPlan;
@@ -83,10 +88,13 @@ export async function runDoctorRepairSequence(params: {
   /** Notes for candidate-config mutations that are durable only after the config write. */
   configChangeNotes: string[];
   warningNotes: string[];
+  repairWarningNotes: string[];
+  advisoryNotes: string[];
   displayWarningNotes: string[];
   findings: readonly HealthFinding[];
   authProfilesRepaired: boolean;
   modelRetirementRepairRan: boolean;
+  modelRetirementBlockers: string[];
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -97,6 +105,7 @@ export async function runDoctorRepairSequence(params: {
   const changeNotes: string[] = [];
   const configChangeNotes: string[] = [];
   const warningNotes: string[] = [];
+  const advisoryNotes: string[] = [];
   const env = params.env ?? process.env;
   await assertInstalledPluginIdRecoveryCurrent(
     state.candidate,
@@ -104,6 +113,7 @@ export async function runDoctorRepairSequence(params: {
     env,
   );
   let modelRetirementRepairRan = false;
+  const modelRetirementBlockers: string[] = [];
   let retiredModelRefConfig: Pick<OpenClawConfig, "agents" | "models"> | undefined;
   const resolveCurrentPluginMetadataScope = () => {
     const config = state.candidate;
@@ -171,6 +181,7 @@ export async function runDoctorRepairSequence(params: {
         env,
       }),
     );
+  await runWithCurrentPluginMetadata(() => prepareProviderModelPolicySurfaces());
   for (const mutation of await collectCurrentChannelRepairs()) {
     applyMutation(mutation);
   }
@@ -205,6 +216,7 @@ export async function runDoctorRepairSequence(params: {
     changes: codexRouteRepair.changes,
     warnings: codexRouteRepair.warnings,
   });
+  appendNotes(advisoryNotes, codexRouteRepair.advisories);
   // Auth JSON is archived below; retain its exact collision-aware profile map
   // so durable session selections can follow the same account after import.
   let openAICodexAuthProfileIdMap: ReadonlyMap<string, string> =
@@ -270,16 +282,19 @@ export async function runDoctorRepairSequence(params: {
     records: missingConfiguredPluginInstallRepair.records,
   });
   applyMutation(installedPluginRecovery);
+  await runWithCurrentPluginMetadata(() => prepareProviderModelPolicySurfaces());
   appendNotes(warningNotes, installedPluginRecovery.notices);
-  if (missingConfiguredPluginInstallRepair.changes.length > 0) {
-    appendNotes(changeNotes, missingConfiguredPluginInstallRepair.changes);
-    applyMutation(
-      applyPluginAutoEnable({
+  const applyConfiguredPluginActivation = () =>
+    runWithCurrentPluginMetadata(() =>
+      applyPluginAutoEnableAsync({
         config: state.candidate,
         env,
         manifestRegistry: pluginMetadataSnapshotState.current?.manifestRegistry,
       }),
     );
+  if (missingConfiguredPluginInstallRepair.changes.length > 0) {
+    appendNotes(changeNotes, missingConfiguredPluginInstallRepair.changes);
+    applyMutation(await applyConfiguredPluginActivation());
     if (repairedPluginIds.length > 0) {
       applyMutation(
         materializePluginAutoEnableCandidates({
@@ -295,7 +310,7 @@ export async function runDoctorRepairSequence(params: {
       // Missing external plugins cannot expose their doctor contracts until
       // installation completes. Normalize legacy shapes before channel repair
       // so later validation and gateway restart consume canonical config.
-      const channelCompatibilityMutations = runWithCurrentPluginMetadata(() =>
+      const channelCompatibilityMutations = await runWithCurrentPluginMetadata(() =>
         collectChannelDoctorCompatibilityMutations(state.candidate, {
           env,
         }),
@@ -316,17 +331,17 @@ export async function runDoctorRepairSequence(params: {
   const packageSwapInProgress = isUpdatePackageSwapInProgress(env);
   const pluginInstallRepairConverged =
     !packageSwapInProgress && failedPluginIds.length === 0 && !hasUnscopedInstallRepairWarnings;
-  if (!packageSwapInProgress && !hasUnscopedInstallRepairWarnings) {
-    applyMutation(
-      runWithCurrentPluginMetadata(() =>
-        maybeRepairStalePluginConfig(state.candidate, env, {
-          preservePluginIds: [...failedPluginIds, ...installedPluginRecovery.preservePluginIds],
-          // A host-version-bound runtime can be absent between core swap and package
-          // convergence. Preserve its allow, deny, and explicit enable/disable policy.
-          surfacePreservePluginIds: VERSION_BOUND_RUNTIME_PLUGIN_POLICY_IDS_BY_SURFACE,
-        }),
-      ),
+  const repairStalePluginConfig = (candidate: OpenClawConfig) =>
+    runWithCurrentPluginMetadata(() =>
+      maybeRepairStalePluginConfig(candidate, env, {
+        preservePluginIds: [...failedPluginIds, ...installedPluginRecovery.preservePluginIds],
+        // A host-version-bound runtime can be absent between core swap and package
+        // convergence. Preserve its allow, deny, and explicit enable/disable policy.
+        surfacePreservePluginIds: VERSION_BOUND_RUNTIME_PLUGIN_POLICY_IDS_BY_SURFACE,
+      }),
     );
+  if (!packageSwapInProgress && !hasUnscopedInstallRepairWarnings) {
+    applyMutation(repairStalePluginConfig(state.candidate));
   }
   await applyRepairStages([
     maybeRepairInvalidPluginConfig,
@@ -336,10 +351,10 @@ export async function runDoctorRepairSequence(params: {
     maybeRepairStaleSubagentAllowlists,
   ]);
 
-  const emptyAllowlistWarnings = await runWithCurrentPluginMetadata(() =>
+  const emptyAllowlistWarnings = await runWithCurrentPluginMetadata(async () =>
     scanEmptyAllowlistPolicyWarnings(state.candidate, {
       doctorFixCommand: params.doctorFixCommand,
-      ...createChannelDoctorEmptyAllowlistPolicyHooks({ cfg: state.candidate, env }),
+      ...(await createChannelDoctorEmptyAllowlistPolicyHooks({ cfg: state.candidate, env })),
     }),
   );
   appendNotes(warningNotes, emptyAllowlistWarnings);
@@ -367,7 +382,7 @@ export async function runDoctorRepairSequence(params: {
   const authWarningsStart = warningNotes.length;
   applyMutation(authRepair);
   const authWarningsEnd = warningNotes.length;
-  const staleAuthOrderRepair = maybeRepairStaleConfiguredAuthOrders({
+  const staleAuthOrderRepair = await maybeRepairStaleConfiguredAuthOrders({
     cfg: state.candidate,
     env,
   });
@@ -375,17 +390,64 @@ export async function runDoctorRepairSequence(params: {
   if (pluginInstallRepairConverged) {
     // Route retirement reads canonical credentials. Finish auth migration first,
     // and preserve model refs while configured plugin installation needs a retry.
+    if (params.modelReplacements?.length) {
+      appendRepairNotes(
+        await prepareExplicitModelReplacement({
+          cfg: state.candidate,
+          env,
+          choices: params.modelReplacements,
+        }),
+      );
+    }
+    modelRetirementBlockers.push(
+      ...[
+        state.pendingChanges && "model-retirement.pending-changes",
+        changeNotes.length > 0 && "model-retirement.change-notes",
+        warningNotes.length > 0 && "model-retirement.warning-notes",
+        codexRouteRepair.warnings.length > 0 && "model-retirement.warning-notes.codex-routes",
+        authRepair.findings.length > 0 && "model-retirement.auth-findings",
+        Boolean(params.modelReplacements?.length) && "model-retirement.model-replacements",
+      ].filter((blocker): blocker is string => Boolean(blocker)),
+    );
+    // Before stale-ref repair, so the preserved primary is checked like any configured model.
+    const primaryRepair = await preserveImplicitOpenAIPrimary(state.candidate, { env });
+    applyMutation(primaryRepair);
     const modelRepair = repairStaleAgentModelRefs(state.candidate, {
+      modelReplacements: params.modelReplacements,
       env,
       pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
     });
     retiredModelRefConfig = modelRepair.retiredModelRefConfig;
     applyMutation(modelRepair);
+    // The restored primary can select a plugin runtime absent during initial activation.
+    if (primaryRepair.changes.length > 0) {
+      applyMutation(await applyConfiguredPluginActivation());
+    }
     modelRetirementRepairRan =
       modelRepair.warnings.length === 0 && hasDeferredUpdateModelRetirement(env);
-  } else if (packageSwapInProgress) {
+    if (modelRepair.warnings.length > 0) {
+      modelRetirementBlockers.push("model-retirement.model-repair-warnings");
+    }
+  } else if (
+    packageSwapInProgress &&
+    (await hasRepairsAwaitingPluginConvergence({
+      candidate: state.candidate,
+      blocked:
+        failedPluginIds.length > 0 ||
+        hasUnscopedInstallRepairWarnings ||
+        Boolean(params.modelReplacements?.length),
+      installRepair: missingConfiguredPluginInstallRepair,
+      repairStalePluginConfig,
+      env,
+      pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
+    }))
+  ) {
+    // A recorded deferral makes the updater run a second Doctor after plugin convergence.
     recordUpdateModelRetirement("deferred", env);
-    warningNotes.push("Model retirement deferred until configured plugin installation converges.");
+    warningNotes.push(DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING);
+  }
+  if (!modelRetirementRepairRan && modelRetirementBlockers.length === 0) {
+    modelRetirementBlockers.push("model-retirement");
   }
   const authProfilesRepaired =
     authFieldRepair.changes.length > 0 ||
@@ -396,15 +458,19 @@ export async function runDoctorRepairSequence(params: {
     state,
     changeNotes,
     configChangeNotes,
-    warningNotes,
+    warningNotes: [...warningNotes, ...advisoryNotes],
+    repairWarningNotes: warningNotes,
+    advisoryNotes,
     displayWarningNotes: [
       ...warningNotes.slice(0, authFieldWarningsStart),
       ...warningNotes.slice(authFieldWarningsEnd, authWarningsStart),
       ...warningNotes.slice(authWarningsEnd),
+      ...advisoryNotes,
     ],
     findings: authRepair.findings,
     authProfilesRepaired,
     modelRetirementRepairRan,
+    modelRetirementBlockers,
     installedPluginIdRecovery: installedPluginRecovery.recovery,
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     openAICodexAuthProfileIdMap,
@@ -412,4 +478,58 @@ export async function runDoctorRepairSequence(params: {
       ? { pluginMetadataSnapshot: pluginMetadataSnapshotState.current }
       : {}),
   };
+}
+
+/**
+ * During a package swap, model retirement and stale plugin config repair wait for plugin
+ * convergence because a plugin can still be missing or about to change. With no plugin install
+ * record and no install repair pending, convergence has nothing to change, and the post-convergence
+ * Doctor would start from this candidate with the same plugin inventory. If those repairs would
+ * then change and warn nothing, there is nothing to wait for. Any other result keeps the wait.
+ */
+async function hasRepairsAwaitingPluginConvergence(params: {
+  candidate: OpenClawConfig;
+  blocked: boolean;
+  installRepair: Pick<
+    Awaited<ReturnType<typeof repairMissingConfiguredPluginInstalls>>,
+    "changes" | "warnings" | "notices" | "records"
+  >;
+  repairStalePluginConfig: (candidate: OpenClawConfig) => {
+    config: OpenClawConfig;
+    changes: string[];
+    warnings?: string[];
+  };
+  env: NodeJS.ProcessEnv;
+  pluginMetadataSnapshot?: PluginMetadataSnapshot;
+}): Promise<boolean> {
+  const { installRepair } = params;
+  if (
+    params.blocked ||
+    installRepair.changes.length > 0 ||
+    installRepair.warnings.length > 0 ||
+    (installRepair.notices?.length ?? 0) > 0 ||
+    Object.keys(installRepair.records ?? {}).length > 0
+  ) {
+    return true;
+  }
+  // The same repairs, in the order the post-convergence pass runs them, on a private copy.
+  const steps = [
+    (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
+    (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
+    (cfg: OpenClawConfig) =>
+      repairStaleAgentModelRefs(cfg, {
+        env: params.env,
+        pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+      }),
+  ];
+  let candidate = structuredClone(params.candidate);
+  for (const step of steps) {
+    const result: { config: OpenClawConfig; changes: string[]; warnings?: string[] } =
+      await step(candidate);
+    if (result.changes.length > 0 || (result.warnings?.length ?? 0) > 0) {
+      return true;
+    }
+    candidate = result.config;
+  }
+  return false;
 }

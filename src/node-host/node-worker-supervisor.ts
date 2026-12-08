@@ -4,12 +4,12 @@ import { resolveStateDir } from "../config/paths.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import {
   nodeWorkerPlanHash,
   nodeWorkerTurnMatchesIdentity,
-  validateNodeWorkerLaunchInput,
   type NodeWorkerEnvironmentStopInput,
   type NodeWorkerLaunchInput,
   type NodeWorkerSupervisorIdentity,
@@ -26,11 +26,11 @@ import type { NodeWorkerProcessInput } from "../worker/worker-process-observatio
 import { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import { NodeWorkerChildLifecycle } from "./node-worker-child-lifecycle.js";
 import { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
-import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import type { NodeWorkerLaunchClaim } from "./node-worker-journal.types.js";
 import { NodeWorkerLaunchStore, type NodeWorkerLaunchReceipt } from "./node-worker-launch-store.js";
 import { sendNodeWorkerInput } from "./node-worker-launch-transport.js";
+import type { NodeWorkerMcpSession } from "./node-worker-mcp.js";
 import {
   requireNodeWorkerProcessIdentity,
   type NodeWorkerProcessIdentity,
@@ -38,6 +38,8 @@ import {
 import {
   NODE_WORKER_STOP_GRACE_MS,
   NODE_WORKER_FORCE_STOP_WAIT_MS,
+  createNodeWorkerActiveTurn,
+  prepareNodeWorkerSupervisorEnvironment,
   nodeWorkerEnvironmentBinding,
   nodeWorkerEnvironmentKey,
   nodeWorkerEnvironmentMatches,
@@ -52,6 +54,8 @@ import {
 import { NodeWorkerTurnStore, type NodeWorkerTurnReceipt } from "./node-worker-turn-store.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
+const log = createSubsystemLogger("node/worker");
+
 /** Coordinates turn admission, cancellation, workspace custody, and journal shutdown. */
 class NodeWorkerSupervisor {
   private readonly children: NodeWorkerChildLifecycle;
@@ -63,7 +67,7 @@ class NodeWorkerSupervisor {
   private readonly turns: NodeWorkerTurnStore;
   private readonly admissions = new Map<string, NodeWorkerPendingAdmission>();
   private readonly retentions = new Set<Promise<NodeWorkerWorkspaceRetainResult>>();
-  private readonly workerEnv: NodeJS.ProcessEnv;
+  private readonly workerEnv: (homeDir?: string) => NodeJS.ProcessEnv;
   private readonly capacity: NodeWorkerCapacity;
   private readonly workspace: NodeWorkerWorkspaceRuntime;
   private readonly containerLifecycle?: NodeWorkerContainerLifecycle;
@@ -75,25 +79,25 @@ class NodeWorkerSupervisor {
 
   constructor(options: NodeWorkerSupervisorOptions = {}) {
     const env = options.env ?? process.env;
-    const startup = {
-      nativeInferenceSnapshot: options.nativeInferenceSnapshot,
-      workerEnv: snapshotNodeWorkerEnv(env),
-      engineEnv: { ...process.env, ...env },
-    };
+    const startup = prepareNodeWorkerSupervisorEnvironment(env, options);
     const bundleRoot = path.resolve(
       options.bundleRoot ?? path.join(resolveStateDir(env), "node-host"),
     );
     this.journal = new NodeWorkerJournalWorker({ env });
     this.store = new NodeWorkerLaunchStore(this.journal);
     this.turns = new NodeWorkerTurnStore(this.journal);
-    this.workerEnv = startup.workerEnv;
+    this.workerEnv = startup.projectWorkerEnv;
     const containerEngine = options.containerEngine;
     this.containerLifecycle = options.containerEngine
       ? new NodeWorkerContainerLifecycle(options.containerEngine, bundleRoot, this.store)
       : undefined;
     this.workspace =
       options.workspace ??
-      new NodeWorkerWorkspaceRuntime({ root: bundleRoot, env: this.workerEnv });
+      new NodeWorkerWorkspaceRuntime({
+        root: bundleRoot,
+        env: startup.workerEnv,
+        filesystemIsolation: options.filesystemIsolation,
+      });
     this.capacity = new NodeWorkerCapacity(this.store, options);
     this.recoverRunning = createNodeWorkerLaunchRecovery({
       store: this.store,
@@ -103,6 +107,8 @@ class NodeWorkerSupervisor {
       isRecoveryActive: () => !this.closed,
     });
     this.children = new NodeWorkerChildLifecycle({
+      gatewayProxyEnv: containerEngine ? undefined : env,
+      gatewayUpstreams: this.workspace.gatewayUpstreams,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
@@ -112,6 +118,7 @@ class NodeWorkerSupervisor {
       containerEngine,
       containerLifecycle: this.containerLifecycle,
       containerImage: options.containerImage,
+      filesystemIsolation: options.filesystemIsolation,
       starting: this.starting,
       initialize: () => this.initialize(),
       isClosed: () => this.closed,
@@ -158,11 +165,19 @@ class NodeWorkerSupervisor {
   }
 
   async launch(
-    rawInput: NodeWorkerLaunchInput,
+    input: NodeWorkerLaunchInput,
     connectionEndpoint: WorkerConnectionEndpoint,
     signal?: AbortSignal,
+    localMcp?: NodeWorkerMcpSession,
   ): Promise<NodeWorkerLaunchReceipt> {
-    const input = validateNodeWorkerLaunchInput(structuredClone(rawInput));
+    const launchStartedAt = performance.now();
+    // The node command boundary owns decoding and validation of this launch input.
+    const markPhase = (phase: string) =>
+      log.debug("Worker launch phase", {
+        phase,
+        launchId: input.launchId,
+        elapsedMs: performance.now() - launchStartedAt,
+      });
     const parsedEndpoint = parseWorkerConnectionEndpoint(connectionEndpoint);
     if (!parsedEndpoint) {
       throw new Error("invalid worker launch descriptor");
@@ -207,11 +222,13 @@ class NodeWorkerSupervisor {
       );
     const admissionSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
     const done = (async () => {
+      markPhase("prepared-workspace-acquire-start");
       const workspace = await this.workspace.acquirePreparedWorkspace({
         ...binding,
         sessionKey: input.sessionKey,
       });
       try {
+        markPhase("prepared-workspace-acquire-end");
         admissionSignal.throwIfAborted();
         if (this.closed) {
           throw new Error("node worker supervisor is closed");
@@ -221,6 +238,7 @@ class NodeWorkerSupervisor {
         const homeDir: string | undefined = workspace?.homeDir;
         const assertWorkspaceCurrent: (() => void) | undefined = workspace?.assertCurrent;
         await this.initialize();
+        markPhase("initialization-end");
         const supervisor = (this.supervisorIdentity ??= requireNodeWorkerProcessIdentity(
           process.pid,
         ));
@@ -229,6 +247,7 @@ class NodeWorkerSupervisor {
         }
         launchSignal.throwIfAborted();
         const previous = await this.turns.get(input.launchId);
+        markPhase("previous-turn-lookup-end");
         launchSignal.throwIfAborted();
         if (previous) {
           await this.turns.claim({
@@ -239,6 +258,7 @@ class NodeWorkerSupervisor {
           });
           return (await this.status(input.launchId)) ?? previous;
         }
+        const turn = createNodeWorkerActiveTurn(claimInput, descriptor, localMcp);
         const admittedBinding = nodeWorkerEnvironmentBinding(input);
         for (const owner of this.children.active.values()) {
           if (
@@ -284,7 +304,7 @@ class NodeWorkerSupervisor {
           return await this.children.startTurn(
             owner,
             descriptor,
-            claimInput,
+            turn,
             launchSignal,
             idleRetention,
             assertWorkspaceCurrent,
@@ -293,6 +313,7 @@ class NodeWorkerSupervisor {
         const claim = await this.capacity.claim(claimInput, supervisor, launchSignal, () =>
           this.children.reclaimIdle(),
         );
+        markPhase("capacity-claim-end");
         if (claim.action === "recover") {
           await this.recoverRunning(claim.receipt);
         }
@@ -331,13 +352,13 @@ class NodeWorkerSupervisor {
         };
         launchSignal?.addEventListener("abort", cancelClaimed, { once: true });
         const startup = this.children.startChild({
-          workerEnv: homeDir ? snapshotNodeWorkerEnv(this.workerEnv, homeDir) : this.workerEnv,
+          workerEnv: this.workerEnv(homeDir),
           homeDir,
           input,
           descriptor,
           supervisor,
           signal: launchSignal,
-          claim: claimInput,
+          turn,
           idleRetention,
           assertWorkspaceCurrent,
         });
@@ -489,8 +510,12 @@ class NodeWorkerSupervisor {
 
   observeProcesses(input: NodeWorkerProcessInput, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    this.workspace.processes.captureAdmission(input, input.ownerEpoch)();
-    return this.children.observeProcesses(input, signal);
+    const assertCurrent = this.workspace.processes.captureAdmission(input, input.ownerEpoch);
+    assertCurrent();
+    return this.children.observeProcesses(input, signal).then((result) => {
+      assertCurrent();
+      return result;
+    });
   }
 
   async stopEnvironment(expected: NodeWorkerEnvironmentStopInput): Promise<void> {
@@ -631,6 +656,7 @@ class NodeWorkerSupervisor {
       return await afterSettlement(turn.settling);
     }
     turn.cancelled = true;
+    turn.mcp?.close();
     try {
       // A worker that stopped reading can block the write as well as the reply.
       await withTimeout(
@@ -657,6 +683,7 @@ class NodeWorkerSupervisor {
     }
     this.closed = true;
     this.capacity.close();
+    this.workspace.gatewayUpstreams.close();
     for (const admission of this.admissions.values()) {
       admission.abort.abort(new Error("node worker supervisor is closed"));
     }

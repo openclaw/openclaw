@@ -1,7 +1,7 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { sessionPlacementRecoveryExactStorageKey } from "../lib/sessions/session-placement-recovery-storage-key.ts";
 import {
   pauseSessionPlacementRecovery,
@@ -10,6 +10,7 @@ import {
 } from "../lib/sessions/session-placement-recovery.ts";
 import { chatStartupStatusLabel } from "../pages/chat/chat-run-startup.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
+import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import createRuntime from "./session-placement-startup.runtime.ts";
 import {
@@ -31,6 +32,145 @@ describe("application placement delivery recovery", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["reply-first", "store-first"] as const)(
+    "keeps the first prompt when an early describe misses the dispatching session (%s)",
+    async (order) => {
+      vi.useFakeTimers();
+      const dispatch = createDeferred<unknown>();
+      const active = createActiveSessionPlacement({ generation: 5 });
+      const request = startupRequest({
+        "sessions.dispatch": () => dispatch.promise,
+        "sessions.describe": () => Promise.resolve({ session: null }),
+        "chat.send": (payload) =>
+          Promise.resolve({ runId: payload.idempotencyKey, status: "started" }),
+      });
+      const { startup, input, key, state, client, chatSubmissions } =
+        createPlacementStartupHarness(request);
+      // New Session has not yet learned the physical ID from placement.
+      input.recovery = { ...input.recovery, sessionId: undefined };
+      writeSessionPlacementRecovery(input.recovery);
+      startup.start(input);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startup.get(key)?.initialTurn?.text).toBe(input.recovery.message);
+      expect(readStartupRecovery(input.recovery)?.messageId).toBe(input.recovery.messageId);
+      const updateStore = () => {
+        state.result.sessions[0]!.placement = active;
+        startup.resumeRecovery();
+      };
+      if (order === "store-first") {
+        updateStore();
+      }
+      dispatch.resolve({ placement: active, sessionId: "physical-startup-session" });
+      await vi.advanceTimersByTimeAsync(0);
+      if (order === "reply-first") {
+        updateStore();
+      }
+      startup.resumeRecovery();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
+      expect(startupCalls(request, "chat.send")[0]?.[1]).toMatchObject({
+        sessionId: "physical-startup-session",
+        message: input.recovery.message,
+        idempotencyKey: input.recovery.messageId,
+      });
+      expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(input.recovery.messageId);
+      expect(startup.get(key)).toBeNull();
+    },
+  );
+
+  // Pending registration precedes send acceptance; the ACTIVE event precedes its store update.
+  it.each(["PAES", "PEAS", "PESA", "EPAS", "EPSA", "ESPA"])(
+    "sends once across pending registration / send acceptance / ACTIVE / store ordering %s",
+    async (order) => {
+      vi.useFakeTimers();
+      const ack = createDeferred<unknown>();
+      const active = createActiveSessionPlacement({ generation: 5 });
+      let placement = createStartupPlacement("requested", 1);
+      const request = startupRequest({
+        "agents.list": () =>
+          Promise.resolve({
+            sessionPlacement: { requiredProfile: { id: "aws", providerId: "crabbox" } },
+          }),
+        "sessions.describe": () =>
+          Promise.resolve({ session: { sessionId: "physical-startup-session", placement } }),
+        "chat.send": () => ack.promise,
+      });
+      const { startup, input, key, state, chatSubmissions, client } =
+        createPlacementStartupHarness(request);
+      for (const event of order) {
+        if (event === "P") {
+          startup.start({
+            ...input,
+            recovery: {
+              ...input.recovery,
+              target: { kind: "profile", profileId: "aws", required: true },
+            },
+          });
+        } else if (event === "A") {
+          ack.resolve({ runId: input.recovery.messageId, status: "started" });
+        } else if (event === "E") {
+          placement = active;
+        } else {
+          state.result.sessions[0]!.placement = active;
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      startup.resumeRecovery();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
+      expect(startupCalls(request, "sessions.dispatch")).toHaveLength(0);
+      expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(input.recovery.messageId);
+      expect(startup.get(key)).toBeNull();
+    },
+  );
+
+  it("restarts each explicit provisioning Retry clock while retaining the prompt timestamp", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const request = startupRequest({
+      "sessions.describe": () => ({
+        session: { placement: createStartupPlacement("failed", 1) },
+      }),
+      "sessions.dispatch": () => {
+        throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Setup failed" });
+      },
+    });
+    const { key, startup, input, gateway } = createPlacementStartupHarness(request);
+    startup.start(input);
+    await vi.runAllTimersAsync();
+    expect(startup.get(key)).toMatchObject({ phase: "failed", startedAt: 1_000 });
+
+    for (const retryAt of [11_000, 21_000]) {
+      vi.setSystemTime(retryAt);
+      startup.retry(key);
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)).toMatchObject({
+        phase: "failed",
+        startedAt: retryAt,
+        initialTurn: { createdAt: 1_000, sendRunId: input.recovery.messageId },
+      });
+
+      vi.setSystemTime(retryAt + 1_000);
+      gateway.snapshot.phase = "reconnecting";
+      startup.resumeRecovery();
+      gateway.snapshot.phase = "connected";
+      startup.resumeRecovery();
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.startedAt).toBe(retryAt);
+      startup.pause(key, "Stopped", {
+        readSessionPlacementRecovery,
+        pauseSessionPlacementRecovery,
+      });
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.startedAt).toBe(retryAt);
+    }
+    expect(startupCalls(request, "sessions.dispatch")).toHaveLength(3);
+    expect(startupCalls(request, "chat.send")).toHaveLength(0);
   });
 
   it.each([
@@ -309,6 +449,7 @@ describe("application placement delivery recovery", () => {
       expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(
         sends[1]?.[1]?.idempotencyKey,
       );
+      expect(chatSubmissions.readInitial(key, client)?.message?.timestamp).toBe(input.createdAt);
     },
   );
 
@@ -427,7 +568,11 @@ describe("application placement delivery recovery", () => {
       expect(readStartupRecovery(input.recovery)).toBeNull();
       startup.resumeRecovery();
       await flushStartupMicrotasks();
-      expect(startupMethods(request)).toEqual(["sessions.dispatch", "chat.send"]);
+      expect(startupMethods(request)).toEqual([
+        "sessions.dispatch",
+        "sessions.describe",
+        "chat.send",
+      ]);
     },
   );
 
@@ -512,7 +657,7 @@ describe("placement startup reconnect", () => {
           sendState: "waiting-reconnect",
         },
       });
-      expect(chatStartupStatusLabel(null, reconnecting)).toBe("Reconnecting…");
+      expect(chatStartupStatusLabel(null, reconnecting)).toBe("Reconnecting");
       expect(startup.hasPendingTurn(key)).toBe(true);
       startup.retry(key);
       const replacement = { ...client, recoveryScopeReady: true };
@@ -528,7 +673,7 @@ describe("placement startup reconnect", () => {
         initialTurn: { text: input.recovery.message, sendRunId: input.recovery.messageId },
         action: "retry",
       });
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(startupMethods(request)).toEqual(["sessions.dispatch", "sessions.describe"]);
       expect(sessionStorage.length).toBe(0);
       startup.dispose();
     });
@@ -602,7 +747,7 @@ describe("placement startup reconnect", () => {
         expect(startup.hasPendingTurn(key)).toBe(false);
         startup.retry(key);
         await flushStartupMicrotasks();
-        expect(request).toHaveBeenCalledTimes(1);
+        expect(startupMethods(request)).toEqual(["sessions.dispatch", "sessions.describe"]);
         expect(sessionStorage.length).toBe(1);
         startup.dispose();
       },
@@ -678,13 +823,12 @@ describe("placement startup reconnect", () => {
       const dispatch = createDeferred<unknown>();
       const request = startupRequest({
         "sessions.dispatch": () => dispatch.promise,
-        "sessions.describe": () =>
-          Promise.resolve({ session: { placement: createStartupPlacement("active", 2) } }),
+        "sessions.describe": async () => ({ session: await dispatch.promise }),
         "chat.send": () => Promise.resolve({ status: "started" }),
       });
       const { key, startup, input, client, gateway } = createPlacementStartupHarness(request);
       startup.start(input);
-      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(startupCalls(request, "sessions.dispatch")).toHaveLength(1));
       client.recoveryScopeReady = false;
       transition(gateway, { ...gateway.snapshot, phase: "reconnecting" });
       dispatch.resolve({ placement: createStartupPlacement("active", 2) });
@@ -694,13 +838,14 @@ describe("placement startup reconnect", () => {
         phase: "reconnecting",
         initialTurn: { text: input.recovery.message, sendState: "waiting-reconnect" },
       });
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(startupMethods(request)).toEqual(["sessions.dispatch", "sessions.describe"]);
       client.recoveryScopeReady = true;
       transition(gateway, { ...gateway.snapshot, phase: "connected" });
       expect(startup.get(key)?.startedAt).toBe(input.createdAt);
       await vi.waitFor(() => expect(startup.hasPendingTurn(key)).toBe(false));
       expect(startupMethods(request)).toEqual([
         "sessions.dispatch",
+        "sessions.describe",
         "sessions.describe",
         "chat.send",
       ]);
@@ -779,8 +924,10 @@ describe("placement startup reconnect", () => {
             failure === "reclaim"
               ? Promise.reject(new Error("cleanup unavailable"))
               : Promise.resolve({ ok: true }),
-          "sessions.describe": () =>
-            Promise.resolve({ session: { sessionId: "temporary-session" } }),
+          "sessions.describe": async () => {
+            await dispatch.promise;
+            return { session: { sessionId: "physical-startup-session" } };
+          },
           "sessions.patch": (params?: { archived?: boolean }) =>
             failure === "archive" && params?.archived
               ? Promise.reject(new Error("cleanup unavailable"))
@@ -790,7 +937,7 @@ describe("placement startup reconnect", () => {
         const { key, startup, input, client, gateway } = createPlacementStartupHarness(request);
         sessionStorage.clear();
         startup.start({ ...input, persistRecovery: false });
-        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(startupCalls(request, "sessions.dispatch")).toHaveLength(1));
         client.recoveryScopeReady = false;
         transition(gateway, { ...gateway.snapshot, phase: "reconnecting" });
         transition(gateway, {
@@ -810,9 +957,10 @@ describe("placement startup reconnect", () => {
         expect(startup.hasPendingTurn(key)).toBe(true);
         expect(startupMethods(request)).toEqual(
           failure === "reclaim"
-            ? ["sessions.dispatch", "sessions.reclaim"]
+            ? ["sessions.dispatch", "sessions.describe", "sessions.reclaim"]
             : [
                 "sessions.dispatch",
+                "sessions.describe",
                 "sessions.reclaim",
                 "sessions.describe",
                 "sessions.patch",

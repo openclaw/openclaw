@@ -1,5 +1,6 @@
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
   renderTable,
@@ -7,6 +8,7 @@ import {
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { RequirementConfigCheck, Requirements } from "../shared/requirements.js";
+import { formatCliCommand } from "./command-format.js";
 
 const REMAINING_ESC_SEQUENCE_REGEX = new RegExp(
   String.raw`\u001b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])`,
@@ -22,6 +24,14 @@ export function sanitizeCliDescriptorText(value: string): string {
   return stripAnsi(value)
     .replace(REMAINING_ESC_SEQUENCE_REGEX, "")
     .replace(UNSAFE_CONTROL_CHAR_REGEX, "");
+}
+
+export function formatInventoryListCommand(
+  inventory: "skills" | "hooks",
+  agentId?: string,
+): string {
+  const scope = agentId === undefined ? "" : ` --agent ${normalizeAgentId(agentId)}`;
+  return formatCliCommand(`openclaw ${inventory} list${scope}`);
 }
 
 export function formatCliStatusTable(params: {
@@ -42,7 +52,7 @@ export function formatCliStatusTable(params: {
     columns.push({ key: "Missing", header: "Missing", minWidth: 18, flex: true });
   }
   return [
-    `${theme.heading(params.title)} ${theme.muted(`(${params.ready}/${params.rows.length} ready)`)}`,
+    `${theme.heading(terminalText`${params.title}`)} ${theme.muted(`(${params.ready}/${params.rows.length} ready)`)}`,
     renderTable({ width: getTerminalTableWidth(), columns, rows: params.rows }).trimEnd(),
   ].join("\n");
 }
@@ -57,9 +67,7 @@ export function formatCliRequirements(
     return [];
   }
   const formatStatus = (value: string, satisfied: boolean) =>
-    satisfied
-      ? theme.success(`✓ ${sanitizeTerminalText(value)}`)
-      : theme.error(`✗ ${sanitizeTerminalText(value)}`);
+    satisfied ? theme.success(terminalText`✓ ${value}`) : theme.error(terminalText`✗ ${value}`);
   return [
     "",
     theme.heading("Requirements:"),
@@ -76,7 +84,7 @@ export function formatCliRequirements(
       } else {
         value = required.map((entry) => formatStatus(entry, !missing.includes(entry))).join(", ");
       }
-      return `${theme.muted(`  ${label}:`)} ${value}`;
+      return `${theme.muted(terminalText`  ${label}:`)} ${value}`;
     }),
   ];
 }

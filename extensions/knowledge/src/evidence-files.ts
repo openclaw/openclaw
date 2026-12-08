@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
+import { boundedPassageDigest } from "./scan-primitives.js";
 
 /** Read originals with bounded memory, no UTF-8 or size assumption. Never follow
  * links or accept a file that changes while it is being read. */
@@ -75,6 +77,7 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
     let used = 0,
       line = 1,
       excerpt = "",
+      previewComplete = previewChars === 0,
       excerptChars = 0,
       tail = "",
       found = !e.quote,
@@ -85,8 +88,10 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
         return;
       }
       excerptChars += s.length;
-      if (excerpt.length < previewChars) {
-        excerpt += s.slice(0, previewChars - excerpt.length);
+      if (!previewComplete) {
+        const piece = truncateUtf16Safe(s, previewChars - excerpt.length);
+        excerpt += piece;
+        previewComplete = piece.length < s.length || excerpt.length === previewChars;
       }
       if (e.quote && !found) {
         const part = tail + s;
@@ -179,6 +184,7 @@ export type VerifiedEvidence = Map<
   string,
   {
     stamp: string;
+    passage?: { maxBytes: number; digest: string | undefined };
     outcome: Omit<ReturnType<typeof inspectEvidence>, "excerpt" | "excerptTruncated"> | Error;
   }
 >;
@@ -203,6 +209,55 @@ export class EvidenceInspector {
     if (previewChars || !this.verified) {
       return this.check(e, previewChars);
     }
+    const { key, stamp, settled, known } = this.verification(e);
+    if (known) {
+      if (known.outcome instanceof Error) {
+        throw known.outcome;
+      }
+      return { ...known.outcome, excerpt: "", excerptTruncated: false };
+    }
+    try {
+      const result = this.check(e, 0);
+      if (settled) {
+        this.verified.set(key, { stamp, outcome: { size: result.size, sha256: result.sha256 } });
+      } else {
+        this.verified.delete(key);
+      }
+      return result;
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      // Only verdicts about the bytes are reusable; I/O failures are retried.
+      if (settled && DETERMINISTIC.test(failure.message)) {
+        // Lazy Error stacks retain this inspector and its request-scoped file contents.
+        failure.stack = String(failure.stack);
+        this.verified.set(key, { stamp, outcome: failure });
+      } else {
+        this.verified.delete(key);
+      }
+      throw failure;
+    }
+  }
+  /** Verify a bounded passage once for this citation, file stamp and byte limit. */
+  passageDigest(e: Evidence, maxBytes: number): string | undefined {
+    const { key, stamp, settled, known } = this.verification(e);
+    if (known?.outcome instanceof Error) {
+      throw known.outcome;
+    }
+    if (known?.passage?.maxBytes === maxBytes) {
+      return known.passage.digest;
+    }
+    const checked = this.check(e, maxBytes);
+    const digest = boundedPassageDigest(checked.excerpt, maxBytes, checked.excerptTruncated);
+    if (settled) {
+      this.verified?.set(key, {
+        stamp,
+        outcome: { size: checked.size, sha256: checked.sha256 },
+        passage: { maxBytes, digest },
+      });
+    }
+    return digest;
+  }
+  private verification(e: Evidence) {
     const key = JSON.stringify([
       e.path,
       e.sha256,
@@ -218,32 +273,9 @@ export class EvidenceInspector {
     if (stamp === undefined) {
       this.stamps.set(e.path, (stamp = fileStamp(this.root, e.path)));
     }
-    const known = this.verified.get(key);
-    if (known && known.stamp === stamp && settledStamp(stamp)) {
-      if (known.outcome instanceof Error) {
-        throw known.outcome;
-      }
-      return { ...known.outcome, excerpt: "", excerptTruncated: false };
-    }
     const settled = settledStamp(stamp);
-    try {
-      const result = this.check(e, 0);
-      if (settled) {
-        this.verified.set(key, { stamp, outcome: { size: result.size, sha256: result.sha256 } });
-      } else {
-        this.verified.delete(key);
-      }
-      return result;
-    } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      // Only verdicts about the bytes are reusable; I/O failures are retried.
-      if (settled && DETERMINISTIC.test(failure.message)) {
-        this.verified.set(key, { stamp, outcome: failure });
-      } else {
-        this.verified.delete(key);
-      }
-      throw failure;
-    }
+    const entry = this.verified?.get(key);
+    return { key, stamp, settled, known: settled && entry?.stamp === stamp ? entry : undefined };
   }
   private check(e: Evidence, previewChars: number): ReturnType<typeof inspectEvidence> {
     const ranged = e.start_line !== undefined || e.end_line !== undefined;
@@ -293,7 +325,7 @@ export class EvidenceInspector {
     if (e.quote && !cited.includes(e.quote)) {
       throw new Error("Evidence locator does not match");
     }
-    const excerpt = cited.slice(0, previewChars);
+    const excerpt = truncateUtf16Safe(cited, previewChars);
     return {
       size: file.size,
       sha256: file.sha256,
@@ -361,9 +393,9 @@ export function settledStamp(stamp: string, now = Date.now()): boolean {
 
 /** Identity and change stamp of one path, without following links. Any rewrite
  * changes ctime, so equal stamps mean the bytes read earlier are still current. */
-export function fileStamp(root: string, relative: string): string {
+export function fileStamp(root: string, relative: string, observed?: fs.BigIntStats): string {
   try {
-    const s = fs.lstatSync(`${root}/${relative}`, { bigint: true });
+    const s = observed ?? fs.lstatSync(`${root}/${relative}`, { bigint: true });
     return `${s.mode}:${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
   } catch (e) {
     // SAFETY: lstatSync throws Node Error objects; code is optional on ErrnoException.

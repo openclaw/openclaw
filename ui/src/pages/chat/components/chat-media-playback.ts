@@ -1,4 +1,5 @@
 import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
+import { fetchControlUiResource } from "../../../app/browser-http.ts";
 
 export type ChatMediaPlaybackMode = "native" | "transcode";
 
@@ -38,6 +39,7 @@ export async function waitForChatMediaPlayback(params: {
   source: string;
   authToken?: string | null;
   signal: AbortSignal;
+  onPending?: () => void;
 }): Promise<ChatMediaPlaybackReadiness> {
   const headers = buildChatMediaFetchHeaders(params.authToken);
   headers.set("Accept", "audio/*, video/*");
@@ -59,7 +61,7 @@ export async function waitForChatMediaPlayback(params: {
       const controller = new AbortController();
       const response = await raceWithTimeout(
         () =>
-          fetch(playbackSource, {
+          fetchControlUiResource(playbackSource, {
             method: "HEAD",
             headers: playbackHeaders,
             credentials: "same-origin",
@@ -86,6 +88,7 @@ export async function waitForChatMediaPlayback(params: {
       if (response.status !== 202) {
         return response.ok ? "ready" : "unavailable";
       }
+      params.onPending?.();
       const retryDelay = CHAT_MEDIA_PLAYBACK_RETRY_DELAYS_MS[attempt];
       if (retryDelay === undefined) {
         return "unavailable";

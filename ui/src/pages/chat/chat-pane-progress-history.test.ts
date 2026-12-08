@@ -14,17 +14,16 @@ import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import {
+  createGatewayBrowserClientFixture,
+  createInitializationContext,
+  createSessionContext,
+} from "./chat-application-context.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
-import {
-  createGatewayBrowserClientFixture,
-  createInitializationContext,
-  createRenderTestChatPane,
-  createSessionContext,
-  connectPaneTestView,
-} from "./chat-pane.test-support.ts";
+import { createRenderTestChatPane, connectPaneTestView } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 
 const history: ChatHistoryResult = {
@@ -135,7 +134,7 @@ it("hides the history owner's card only in this pane without rekeying the compos
     {
       sessionKey: "notes",
       knownState: {},
-      limit: 80,
+      limit: 24,
       maxBytes: 256 * 1024,
       toolResultMaxChars: 2_000,
     },

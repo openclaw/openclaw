@@ -147,20 +147,17 @@ describe("assertSandboxPath", () => {
       const admittedRoot = path.join(parent, `root-${count - 1}`);
       const target = path.join(admittedRoot, "proof.txt");
       await fs.writeFile(target, "inside");
-      const lstat = vi.spyOn(fsSync, "lstatSync");
-      try {
-        for (const root of roots) {
-          if (root === admittedRoot) {
-            await expect(sandboxPath(root, target)).resolves.toMatchObject({ resolved: target });
-          } else {
-            await expectPathRejection(root, target);
-          }
+      using lstat = vi.spyOn(fsSync, "lstatSync");
+
+      for (const root of roots) {
+        if (root === admittedRoot) {
+          await expect(sandboxPath(root, target)).resolves.toMatchObject({ resolved: target });
+        } else {
+          await expectPathRejection(root, target);
         }
-        // Root admission still checks live metadata; it must not rescan ancestors.
-        expect(lstat.mock.calls.filter(([entry]) => entry === parent)).toHaveLength(0);
-      } finally {
-        lstat.mockRestore();
       }
+      // Root admission still checks live metadata; it must not rescan ancestors.
+      expect(lstat.mock.calls.filter(([entry]) => entry === parent)).toHaveLength(0);
     });
   });
 
@@ -335,6 +332,26 @@ describe("resolveSandboxedMediaSource", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "allows managed media spelled through an alias of the config dir",
+    async () => {
+      await withManagedMediaRoot(async ({ stateDir }) => {
+        const media = path.join(stateDir, "media", "tool-file-transfer", "fetched.png");
+        await fs.writeFile(media, "image", "utf8");
+        const alias = `${stateDir}-alias`;
+        await fs.symlink(stateDir, alias);
+        try {
+          await expectMediaPath(
+            path.join(alias, "media", "tool-file-transfer", "fetched.png"),
+            () => media,
+          );
+        } finally {
+          await fs.rm(alias);
+        }
+      });
+    },
+  );
+
   it("does not allow unrelated state media directories as managed media", async () => {
     await withManagedMediaRoot(async ({ stateDir }) => {
       const media = path.join(stateDir, "media", "inbound", "reply.png");
@@ -485,17 +502,13 @@ describe("resolveSandboxedMediaSource", () => {
   });
 
   it("rejects Windows network paths before sandbox resolution", async () => {
-    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
 
-    try {
-      await expect(
-        resolveSandboxedMediaSource({
-          media: "\\\\attacker\\share\\photo.png",
-          sandboxRoot: "/any/path",
-        }),
-      ).rejects.toThrow(/network paths/i);
-    } finally {
-      platformSpy.mockRestore();
-    }
+    await expect(
+      resolveSandboxedMediaSource({
+        media: "\\\\attacker\\share\\photo.png",
+        sandboxRoot: "/any/path",
+      }),
+    ).rejects.toThrow(/network paths/i);
   });
 });

@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Session scheduling ownership, input custody, and retained settlement"
 read_when:
   - Changing turn admission, queueing, stopping, or session mutations
@@ -13,10 +14,11 @@ process-wide concurrency limits.
 
 The in-memory implementation extends the reply-operation owner rather than
 adding another session scheduler. Gateway, channel, direct-native, maintenance,
-and lifecycle adapters share that owner. Gateway protocols and stored data remain
-unchanged; a durable mailbox is a separate storage change. Harness attempts must
-run under host or controller admission before registering a session-keyed native
-run; see [Harness attempt runtime](/plugins/sdk-agent-harness/attempt-runtime)
+and lifecycle adapters share that owner. Accepted durable user-input rows retain
+custody independently of the process-local mailbox; execution still needs fresh
+admission. Harness attempts must run under host or controller admission before
+registering a session-keyed native run; see
+[Harness attempt runtime](/plugins/sdk-agent-harness/attempt-runtime)
 for the SDK migration.
 
 For operator-facing queue settings, see [Command queue](/concepts/queue).
@@ -126,7 +128,7 @@ even after the turn slot becomes available.
 ## Inputs and custody
 
 Inputs include channel messages, Gateway user turns, agent RPC turns, scheduled
-wakes, heartbeats, subagent completion handoffs, and restart-recovery resends. Adapters retain each input
+wakes, heartbeats, subagent completion handoffs, and post-restart resume inputs. Adapters retain each input
 owner's authentication, visibility, routing, idempotency, and acknowledgment
 contract; a common scheduling interface does not make those inputs equivalent.
 
@@ -146,9 +148,20 @@ For each accepted input, retain identity and custody through these boundaries:
 3. Confirmed consumed, deliberately dropped, cancelled, interrupted, or
    retained with an explicitly uncertain commitment.
 
+A failed authority assertion refuses that operation without ending queued-input
+custody. Revocation ends custody only when the authority owner records it by
+aborting its signal; Stop, lifecycle cancellation, deliberate drop, and confirmed
+consumption retain their own recorded causes.
+
+An input's `phase`, payload readiness, and retained custody are independent.
+Retirement can be requested while an admitted injection, turn claim, or
+withdrawal hold still owns work. Native acceptance releases input ordering;
+the final injection outcome decides replay custody. Neither retirement nor
+ordering release alone proves settlement.
+
 Runtime acceptance and transcript commitment are separate facts. A failed or
 lost confirmation after possible commitment does not make an input safe to
-replay. Collect batches and overflow summaries retain their contributing input
+replay. Collect batches and combined overflow turns retain their contributing input
 identities so cancellation, attribution, and recovery still target the sources.
 
 A model effect is an instruction to attempt work, not evidence that it happened.
@@ -160,13 +173,13 @@ attempt, and generation. Live permission checks run again at the final effect.
 Queue settings retain the existing debounce, cap, drop, and route-isolation
 contracts in [Command queue](/concepts/queue#queue-options).
 
-| Policy      | Contract                                                                                                                                                                                                                          |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `steer`     | Attempt injection into the captured active owner. A definite capability rejection leaves the input queued. Disabled cross-human collaboration refuses the input without queueing. An uncertain commitment does not permit replay. |
-| `followup`  | Keep FIFO order among waiting inputs and start a later turn after admission barriers permit it.                                                                                                                                   |
-| `collect`   | Combine compatible waiting inputs after the quiet window; preserve individual custody and routing.                                                                                                                                |
-| `interrupt` | Cancel the captured active turn, prioritize the interrupting input next, and preserve older waiting inputs in relative order after it.                                                                                            |
-| heartbeat   | Drop a heartbeat while competing session work owns admission; do not create a duplicate turn.                                                                                                                                     |
+| Policy      | Contract                                                                                                                                                                                                                                                                               |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `steer`     | Attempt injection into the captured active owner. A definite capability rejection leaves the input queued. Disabled cross-human collaboration queues a separate requester-owned turn by default; strict opt-in refusal does not queue. An uncertain commitment does not permit replay. |
+| `followup`  | Keep FIFO order among waiting inputs and start a later turn after admission barriers permit it.                                                                                                                                                                                        |
+| `collect`   | Combine compatible waiting inputs after the quiet window; preserve individual custody and routing.                                                                                                                                                                                     |
+| `interrupt` | Cancel the captured active turn, prioritize the interrupting input next, and preserve older waiting inputs in relative order after it.                                                                                                                                                 |
+| heartbeat   | Drop a heartbeat while competing session work owns admission; do not create a duplicate turn.                                                                                                                                                                                          |
 
 An interrupt reserves its priority synchronously before cancellation or any
 settlement wait can wake an older drain. Priority belongs to that exact input;
@@ -191,15 +204,20 @@ A refusal retires the reservation and leaves the caller's own fallback in charge
 A detached attempt has no turn, so nothing can steer it.
 
 Collecting requires compatible sender authority, tool permissions, visibility,
-and delivery contracts. Same-requester steering retains its compatibility checks.
+and delivery contracts. Ordinary guidance from the same authenticated requester
+in the same conversation retains the selected execution’s prepared permissions;
+incoming caller differences neither replace nor expand them. Current caller and
+incumbent execution authority remain live-checked.
 With `messages.queue.allowCollaborativeSteering: true`, human input from the same
 conversation may steer another person's turn under that turn's unchanged identity
 and prepared permissions. The message retains its author's identity; it does not
 change the execution's requester or imply that the requester approved its content.
-This opt-in tradeoff does not broaden cross-session `sessions_send(mode="steer")`.
+This same-conversation default does not broaden cross-session `sessions_send(mode="steer")`.
 
-With collaboration disabled, a cross-human steering attempt receives a runtime
-refusal and cannot later execute through queue draining, retry, or recovery.
+With collaboration disabled, cross-human input queues quietly for a separate
+execution by default. With `messages.queue.collaborativeSteeringFallback: "reject"`,
+it instead receives a runtime refusal and cannot later execute through queue
+draining, retry, or recovery.
 `/followup <message>` explicitly requests a separate execution under its submitter's
 identity and policy resolved at admission. Neither option bypasses conversation
 access, backend compatibility, cancellation, or current-owner checks.
@@ -214,20 +232,32 @@ preparation; arrivals during cancellation callbacks or after selection belong to
 a later Stop. The entry point renders the result; the operation owns this policy
 table:
 
-| Source                                                         | Active run                         | Waiting inputs of the session    | Controlled subagents                         | Abort cutoff                            | `command:stop` hook |
-| -------------------------------------------------------------- | ---------------------------------- | -------------------------------- | -------------------------------------------- | --------------------------------------- | ------------------- |
-| `channel-user` (fast path, `/stop`, bare stop word)            | Abort                              | Cancel all                       | Stop                                         | Record when the message has an identity | Fire once           |
-| `client-session` (`chat.abort`/`sessions.abort`/`/acp cancel`) | Abort                              | Cancel all                       | Stop; preserve `cascadeDescendants` behavior | Skip                                    | Fire once           |
-| `client-run` (client abort with one run ID)                    | Abort only when that run is active | Cancel only that input if queued | Stop that turn's subagents                   | Skip                                    | Fire once           |
-| `talk` (key-only Talk voice cancel)                            | Abort                              | Keep                             | Stop that turn's subagents                   | Skip                                    | Fire once           |
-| `mutation`                                                     | Per mutation                       | Per mutation                     | Per mutation                                 | Skip                                    | No                  |
-| `interrupt`                                                    | Abort                              | Keep                             | Keep                                         | Skip                                    | No                  |
-| `restart`, `operator-revocation`                               | Abort                              | Cancel selected pending inputs   | Keep                                         | Skip                                    | No                  |
-| `watchdog`, `supersede`                                        | Abort                              | Keep                             | Keep                                         | Skip                                    | No                  |
+| Source                                                         | Active run                         | Waiting inputs of the session                                               | Controlled subagents                                        | Abort cutoff                            | `command:stop` hook |
+| -------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------- | ------------------- |
+| `channel-user` (fast path, `/stop`, bare stop word)            | Abort                              | Cancel all                                                                  | Stop                                                        | Record when the message has an identity | Fire once           |
+| `client-session` (`chat.abort`/`sessions.abort`/`/acp cancel`) | Abort                              | Cancel all; key-only `sessions.abort` keeps them unless `clearQueued: true` | Stop the stopped runs' children; `sessions.abort` stops all | Skip                                    | Fire once           |
+| `client-run` (client abort with one run ID)                    | Abort only when that run is active | Cancel only that input if queued                                            | Stop that turn's subagents                                  | Skip                                    | Fire once           |
+| `talk` (key-only Talk voice cancel)                            | Abort                              | Keep                                                                        | Stop that turn's subagents                                  | Skip                                    | Fire once           |
+| `mutation`                                                     | Per mutation                       | Per mutation                                                                | Per mutation                                                | Skip                                    | No                  |
+| `interrupt`                                                    | Abort                              | Keep                                                                        | Keep                                                        | Skip                                    | No                  |
+| `restart`                                                      | Abort after root marker            | Retain accepted user inputs                                                 | Stop quietly                                                | Skip                                    | No                  |
+| `operator-revocation`                                          | Abort                              | Cancel selected pending inputs                                              | Keep                                                        | Skip                                    | No                  |
+| `watchdog`, `supersede`                                        | Abort                              | Keep                                                                        | Keep                                                        | Skip                                    | No                  |
 
 A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires
 the row's owed inputs; a later follow-up registers its own obligation.
+
+A stopped reply keeps the text it had streamed, whatever stopped it: `chat.abort`,
+`/stop`, `sessions.abort`, an access change, a parent Stop that cascades to its
+subagents, or a session reset. The run's own Gateway producer saves that partial
+once, after it finishes, and only when the abort was a direct stop; a restart or a
+timeout keeps its own outcome. A transcript the runtime already saved for the run
+wins, so the reply appears once. A reset waits for that save and keeps the partial
+in the conversation it belonged to, before the reset boundary. The save lives in
+memory until the producer finishes (normally within about 1-2 seconds of the
+Stop): if the Gateway is killed forcibly in that window, the partial is lost; a
+graceful restart keeps it.
 
 The SDK `abortAgentHarnessRun` and `abortAndDrainAgentHarnessRun` stop a turn
 as `interrupt`. A detached attempt has no turn and keeps its native abort.
@@ -283,10 +313,11 @@ custody ends after persistence and publication.
 A mutation closes competing admission, targets exact current owners, waits for
 real settlement, and then acquires its mutation boundary. In-band commands must
 not wait for their own admitted stack, and a mailbox clear they request does not
-select their own claimed input. Restart drain cancels waiting inputs while claimed
-inputs and in-flight steering remain with their active producers. Shutdown waits
-for those producers or aborts them with the typed restart reason used by recovery,
-including the turn that requested the restart. A mutation body that owns no turn
+select their own claimed input. Committed shutdown records running root sessions
+for resume, then aborts active producers, including the turn that requested the
+restart. Accepted queued inputs keep their own durable row custody independently
+of that marker. In-flight persistence keeps a short bounded settlement
+grace. A mutation body that owns no turn
 and requests one for its own session, such as
 `sessions.compact` or a native `/compact`, receives that turn under its own fence,
 ahead of the inputs it keeps waiting. Mutations queued behind it do not block that
@@ -312,6 +343,11 @@ progress. Watchdogs consume owner-held progress and deadlines, preserve healthy
 waits, and target the exact operation observed. Incoming user messages alone must
 not perpetually renew a stuck run's progress clock.
 
+Embedded-attempt watchdog bookkeeping checks the captured run lifecycle and
+controller ownership without re-entering person-access plugins on each progress
+event. Admission, tool execution, and effect commits still check the current
+access policy, so a revoked grant cannot authorize the next effect.
+
 A bounded recovery claim assumes the scheduler and clock can run. The watchdog
 requests Stop for stalled execution through the captured cancellation kernel.
 Frozen finalization instead has a distinct cleanup transition that preserves
@@ -324,23 +360,21 @@ reports the session as blocked; the user can continue in a separate session, and
 the operator can restart the Gateway to terminate the process-local writer. No
 in-process statechart can guarantee recovery from a blocked process by itself.
 
-The controller mailbox is process-local; it does not introduce a new replay or
-storage contract. Existing durable recovery owners retain interrupted work,
-input identity, delivery receipts, and retry decisions. Eligible unfinished tasks
-resume through the same mailbox after restart with fresh execution authority.
-Explicit Stop remains terminal, and an unknown side-effect outcome is reported
-for inspection rather than mechanically replayed. Durable channel ingress keeps
-its own recovery contract. See [Restart recovery](/gateway/restart-recovery).
+The controller mailbox is process-local; accepted durable user-input custody is
+not. Graceful shutdown writes one resume marker per running root session before
+aborting work. Startup admits one ordinary system input for that marker, then
+replays queued, unconsumed user-input rows in FIFO order using each row's original
+source and the sender's current authority. Crash recovery reads those same rows
+without requiring a marker or reconstructing the old process's mailbox claims.
 
-If durable recovery already holds a preclaim, active claim, or terminal result
-for the same requester-completion input, restoration reuses that custody instead
-of reserving a second mailbox input. The completion owner keeps the durable
-obligation until it reconciles the final delivery result. Unrelated inputs
-retain their FIFO order and current-authority checks.
-
-A later durable mailbox must reconcile these existing custody owners, specify
-retention and upgrade/rollback behavior, and distinguish queued from possibly
-consumed input. It requires a separate storage review. See
+Transcript consumption prevents duplicate execution, including when a crash lands
+after transcript commit but before the caller sees confirmation. A same-key resend
+reconciles that committed input rather than starting another turn. An input with
+no recoverable original source receives a recorded `restart-unrecoverable` cause;
+temporary authority or dispatch outages retain queued custody. Stop, reset,
+deletion, revocation, and queue-policy refusals remain terminal recorded outcomes.
+Durable channel ingress, produced-message delivery, and file integrity keep their
+own contracts. See [Restart recovery](/gateway/restart-recovery) and
 [Input durability](/concepts/queue#input-durability).
 
 ## Invariants and verification
@@ -348,7 +382,7 @@ consumed input. It requires a separate storage review. See
 The controller and its adapters must preserve:
 
 1. At most one current scheduling owner per canonical session identity.
-2. Every accepted input remains accounted for, including merged and uncertain inputs.
+2. Every accepted input remains queued, consumed, or terminal with a recorded cause, including merged and uncertain inputs.
 3. Captured active cancellation and late effects cannot act on a successor or replaced generation.
 4. At most one successor is admitted after the required outcome and settlement barriers.
 5. Mutations exclude competing turns and retain write-capable work until actual settlement.

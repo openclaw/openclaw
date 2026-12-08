@@ -3,9 +3,14 @@ import {
   ensureManagedCrabboxBinary,
   resolveCrabboxBinary,
 } from "@openclaw/crabbox-provider/cli-runtime-api.js";
-import { normalizeOptionalString as trimToValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeOptionalString as trimToValue,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscapeBackslash as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { isTruthyOptIn } from "../mantis-options.runtime.js";
+
+const SOURCE_BUILD_MIN_MEMORY_MIB = 16 * 1024;
 
 export type MantisCrabboxLeaseOptions = {
   idleTimeout?: string;
@@ -178,9 +183,26 @@ export async function createMantisCrabboxSession(
     get leaseId() {
       return leaseId;
     },
-    async acquire(market?: string) {
+    async acquire(market?: string, hydrateMode?: "source" | "prehydrated") {
       if (leaseId !== undefined) {
         return leaseId;
+      }
+      const memoryArgs: string[] = [];
+      if (hydrateMode === "source" && provider === "aws") {
+        const config: unknown = JSON.parse(
+          (await run(["config", "show", "--provider", "aws", "--json"])).stdout,
+        );
+        if (isRecord(config) && config.target === "linux") {
+          const capacity = isRecord(config.capacity) ? config.capacity : {};
+          if (
+            !(
+              typeof capacity.minMemoryMiB === "number" &&
+              capacity.minMemoryMiB >= SOURCE_BUILD_MIN_MEMORY_MIB
+            )
+          ) {
+            memoryArgs.push("--min-memory-mib", String(SOURCE_BUILD_MIN_MEMORY_MIB));
+          }
+        }
       }
       const result = await run(
         [
@@ -192,6 +214,7 @@ export async function createMantisCrabboxSession(
           "--class",
           options.machineClass,
           ...(market ? ["--market", market] : []),
+          ...memoryArgs,
           "--idle-timeout",
           options.idleTimeout,
           "--ttl",
@@ -297,12 +320,7 @@ function sshCommandForPort(inspect: CrabboxInspect, sshPort: string) {
   };
 }
 
-async function sshCommand(params: {
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  inspect: CrabboxInspect;
-  runner: CommandRunner;
-}) {
+async function sshCommand(params: Parameters<typeof copyCrabboxArtifacts>[0]) {
   const candidates = crabboxSshPortCandidates(params.inspect);
   if (candidates.length === 1) {
     return sshCommandForPort(params.inspect, candidates[0]).value;

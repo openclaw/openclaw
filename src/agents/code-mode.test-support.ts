@@ -1,6 +1,6 @@
 import { expect, vi } from "vitest";
 import type { CodeModeConfig as CodeModeToolsConfig } from "../config/types.tools.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { MCP_LISTED_INPUT_SCHEMA, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
@@ -95,11 +95,12 @@ export function mcpTool(params: {
   instructions?: string;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
+  const parameters = params.parameters ?? { type: "object", properties: {} };
   const tool: AnyAgentTool = {
     name: params.name,
     label: params.toolName,
     description: params.description ?? `MCP ${params.toolName}`,
-    parameters: params.parameters ?? { type: "object", properties: {} },
+    parameters,
     execute:
       params.execute ??
       vi.fn(async (_toolCallId, input) =>
@@ -110,6 +111,10 @@ export function mcpTool(params: {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
+      // Match buildBundleMcpToolsFromCatalog: carry the listed schema only when the
+      // caller supplies one. Tests that later reassign parameters are responsible for
+      // updating this symbol, just as the materializer owns it for real bundle tools.
+      [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
       toolName: params.toolName,
@@ -187,7 +192,6 @@ export function createCodeModeHarness(
     catalogRef?: ToolSearchCatalogRef;
     codeModeSkills?: readonly CodeModeSkill[];
     codeMode?: CodeModeToolsConfig;
-    forceRestartSafeTools?: boolean;
     abortSignal?: AbortSignal;
     modelContextWindowTokens?: number;
   } = {},
@@ -209,7 +213,6 @@ export function createCodeModeHarness(
     sessionKey: params.agentId ? `agent:${params.agentId}:main` : "agent:main:main",
     runId: "run-code-mode",
     catalogRef,
-    forceRestartSafeTools: params.forceRestartSafeTools,
     codeModeSkills: params.codeModeSkills,
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     ...(params.modelContextWindowTokens === undefined
@@ -250,11 +253,8 @@ export async function runUntilCompleted(params: {
   execTool: AnyAgentTool;
   waitTool: AnyAgentTool;
   code: string;
-  restartSafe?: boolean;
 }) {
-  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1", {
-    restartSafe: params.restartSafe,
-  });
+  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1");
   return await waitUntilCompleted({ details, waitTool: params.waitTool });
 }
 

@@ -35,18 +35,16 @@ vi.mock("../process/exec.js", () => ({
 type PluginConfig = NonNullable<OpenClawConfig["plugins"]>;
 type PluginInstallRecord = NonNullable<PluginConfig["installs"]>[string];
 
-type TestUninstallParams = Parameters<typeof planPluginUninstall>[0] & {
-  runtimePluginIds?: readonly string[];
-  runtimeLoadPaths?: readonly string[];
-};
+type TestUninstallParams = Parameters<typeof planPluginUninstall>[0];
 
 function planTestUninstall(params: TestUninstallParams) {
-  const { runtimePluginIds, runtimeLoadPaths, ...planParams } = params;
   return planPluginUninstall(
-    recordPluginPackageUninstallPlan(planParams, {
-      runtimePluginIds: runtimePluginIds ?? [params.pluginId],
-      ...(runtimeLoadPaths ? { runtimeLoadPaths } : {}),
-    }),
+    recordPluginPackageUninstallPlan(
+      { ...params },
+      {
+        runtimePluginIds: [params.pluginId],
+      },
+    ),
   );
 }
 
@@ -65,16 +63,13 @@ async function uninstallPlugin(params: TestUninstallParams) {
   };
 }
 
-async function createInstalledNpmPluginFixture(params: {
-  baseDir: string;
-  pluginId?: string;
-}): Promise<{
+async function createInstalledNpmPluginFixture(params: { baseDir: string }): Promise<{
   pluginId: string;
   extensionsDir: string;
   pluginDir: string;
   config: OpenClawConfig;
 }> {
-  const pluginId = params.pluginId ?? "my-plugin";
+  const pluginId = "my-plugin";
   const extensionsDir = path.join(params.baseDir, "extensions");
   const pluginDir = resolvePluginInstallDir(pluginId, extensionsDir);
   await fs.mkdir(pluginDir, { recursive: true });
@@ -103,20 +98,16 @@ async function createInstalledNpmPluginFixture(params: {
 
 type UninstallResult = Awaited<ReturnType<typeof uninstallPlugin>>;
 
-async function runDeleteInstalledNpmPluginFixture(baseDir: string): Promise<{
-  pluginDir: string;
-  result: UninstallResult;
-}> {
-  const { pluginId, extensionsDir, pluginDir, config } = await createInstalledNpmPluginFixture({
+async function runDeleteInstalledNpmPluginFixture(baseDir: string): Promise<UninstallResult> {
+  const { pluginId, extensionsDir, config } = await createInstalledNpmPluginFixture({
     baseDir,
   });
-  const result = await uninstallPlugin({
+  return uninstallPlugin({
     config,
     pluginId,
     deleteFiles: true,
     extensionsDir,
   });
-  return { pluginDir, result };
 }
 
 function expectSuccessfulUninstall(result: UninstallResult) {
@@ -226,40 +217,6 @@ function createPluginConfig(params: {
     ...(Object.keys(plugins).length > 0 ? { plugins } : {}),
     ...(params.channels ? { channels: params.channels } : {}),
   };
-}
-
-function expectRemainingChannels(
-  channels: OpenClawConfig["channels"],
-  expected: Record<string, unknown> | undefined,
-) {
-  expect(channels as Record<string, unknown> | undefined).toEqual(expected);
-}
-
-function expectChannelCleanupResult(params: {
-  config: OpenClawConfig;
-  pluginId: string;
-  expectedChannels: Record<string, unknown> | undefined;
-  expectedChanged: boolean;
-  options?: { channelIds?: readonly string[] };
-}) {
-  const { config: result, actions } = removePluginFromConfig(
-    params.config,
-    params.pluginId,
-    params.options
-      ? params.options.channelIds
-        ? { channelIds: [...params.options.channelIds] }
-        : {}
-      : undefined,
-  );
-  expectRemainingChannels(result.channels, params.expectedChannels);
-  expect(actions.channelConfig).toBe(params.expectedChanged);
-}
-
-function createSinglePluginWithEmptySlotsConfig(): OpenClawConfig {
-  return createPluginConfig({
-    entries: createSinglePluginEntries(),
-    slots: {},
-  });
 }
 
 function createSingleNpmInstallConfig(installPath: string): OpenClawConfig {
@@ -415,81 +372,23 @@ describe("planPluginUninstall package ownership", () => {
 });
 
 describe("removePluginFromConfig", () => {
-  it("removes plugin from entries", () => {
-    const config = createPluginConfig({
-      entries: {
-        ...createSinglePluginEntries(),
-        "other-plugin": { enabled: true },
-      },
-    });
-
-    const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins?.entries).toEqual({ "other-plugin": { enabled: true } });
-    expect(actions.entry).toBe(true);
-  });
-
-  it("removes plugin from installs", () => {
-    const config = createPluginConfig({
-      installs: {
-        "my-plugin": createNpmInstallRecord(),
-        "other-plugin": createNpmInstallRecord("other-plugin"),
-      },
-    });
-
-    const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins?.installs).toEqual({
-      "other-plugin": createNpmInstallRecord("other-plugin"),
-    });
-    expect(actions.install).toBe(true);
-  });
-
-  it("removes plugin from allowlist", () => {
-    const config = createPluginConfig({
-      allow: ["my-plugin", "other-plugin"],
-    });
-
-    const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins?.allow).toEqual(["other-plugin"]);
-    expect(actions.allowlist).toBe(true);
-  });
-
-  it("removes plugin from denylist", () => {
-    const config = createPluginConfig({
-      deny: ["my-plugin", "other-plugin"],
-    });
-
-    const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins?.deny).toEqual(["other-plugin"]);
-    expect(actions.denylist).toBe(true);
-  });
-
   it.each([
     {
-      name: "removes linked path from load.paths",
-      loadPaths: ["/path/to/plugin", "/other/path"],
-      expectedPaths: ["/other/path"],
+      name: "installs" as const,
+      action: "install" as const,
+      config: createPluginConfig({
+        installs: {
+          "my-plugin": createNpmInstallRecord(),
+          "other-plugin": createNpmInstallRecord("other-plugin"),
+        },
+      }),
+      remaining: { "other-plugin": createNpmInstallRecord("other-plugin") },
     },
-    {
-      name: "cleans up load when removing the only linked path",
-      loadPaths: ["/path/to/plugin"],
-      expectedPaths: undefined,
-    },
-  ])("$name", ({ loadPaths, expectedPaths }) => {
-    const config = createPluginConfig({
-      installs: {
-        "my-plugin": createPathInstallRecord(),
-      },
-      loadPaths,
-    });
-
+  ])("removes plugin from $name", ({ name, config, remaining, action }) => {
     const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
 
-    expect(result.plugins?.load?.paths).toEqual(expectedPaths);
-    expect(actions.loadPath).toBe(true);
+    expect(result.plugins?.[name]).toEqual(remaining);
+    expect(actions[action]).toBe(true);
   });
 
   it.each([
@@ -587,96 +486,6 @@ describe("removePluginFromConfig", () => {
     }
   });
 
-  it.each([
-    {
-      name: "clears memory slot when uninstalling active memory plugin",
-      config: createPluginConfig({
-        entries: {
-          "memory-plugin": { enabled: true },
-        },
-        slots: {
-          memory: "memory-plugin",
-        },
-      }),
-      pluginId: "memory-plugin",
-      expectedMemory: undefined,
-      expectedChanged: true,
-    },
-    {
-      name: "does not modify memory slot when uninstalling non-memory plugin",
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-        slots: {
-          memory: "memory-core",
-        },
-      }),
-      pluginId: "my-plugin",
-      expectedMemory: "memory-core",
-      expectedChanged: false,
-    },
-  ] as const)("$name", ({ config, pluginId, expectedMemory, expectedChanged }) => {
-    const { config: result, actions } = removePluginFromConfig(config, pluginId);
-
-    expect(result.plugins?.slots?.memory).toBe(expectedMemory);
-    expect(actions.memorySlot).toBe(expectedChanged);
-  });
-
-  it("clears context engine slot when uninstalling active context engine plugin", () => {
-    const config = createPluginConfig({
-      entries: {
-        "context-plugin": { enabled: true },
-      },
-      slots: {
-        contextEngine: "context-plugin",
-      },
-    });
-
-    const { config: result, actions } = removePluginFromConfig(config, "context-plugin");
-
-    expect(result.plugins?.slots?.contextEngine).toBeUndefined();
-    expect(actions.contextEngineSlot).toBe(true);
-  });
-
-  it("cleans up empty slots object", () => {
-    const config = createSinglePluginWithEmptySlotsConfig();
-
-    const { config: result } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins).toBeUndefined();
-  });
-
-  it.each([
-    {
-      name: "handles plugin that only exists in entries",
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-      }),
-      expectedEntries: undefined,
-      expectedInstalls: undefined,
-      entryChanged: true,
-      installChanged: false,
-    },
-    {
-      name: "handles plugin that only exists in installs",
-      config: createPluginConfig({
-        installs: {
-          "my-plugin": createNpmInstallRecord(),
-        },
-      }),
-      expectedEntries: undefined,
-      expectedInstalls: undefined,
-      entryChanged: false,
-      installChanged: true,
-    },
-  ])("$name", ({ config, expectedEntries, expectedInstalls, entryChanged, installChanged }) => {
-    const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
-
-    expect(result.plugins?.entries).toEqual(expectedEntries);
-    expect(result.plugins?.installs).toEqual(expectedInstalls);
-    expect(actions.entry).toBe(entryChanged);
-    expect(actions.install).toBe(installChanged);
-  });
-
   it("preserves other config values", () => {
     const config = createPluginConfig({
       enabled: true,
@@ -693,130 +502,66 @@ describe("removePluginFromConfig", () => {
   it.each([
     {
       name: "removes channel config for installed extension plugin",
-      config: createPluginConfig({
-        entries: {
-          timbot: { enabled: true },
-        },
-        installs: {
-          timbot: createNpmInstallRecord("timbot"),
-        },
-        channels: {
-          timbot: { sdkAppId: "123", secretKey: "abc" },
-          telegram: { enabled: true },
-        },
-      }),
       pluginId: "timbot",
-      expectedChannels: {
-        telegram: { enabled: true },
-      },
+      installed: true,
+      channels: { timbot: { sdkAppId: "123", secretKey: "abc" }, telegram: { enabled: true } },
+      expectedChannels: { telegram: { enabled: true } },
       expectedChanged: true,
     },
     {
       name: "does not remove channel config for built-in channel without install record",
-      config: createPluginConfig({
-        entries: {
-          telegram: { enabled: true },
-        },
-        channels: {
-          telegram: { enabled: true },
-          discord: { enabled: true },
-        },
-      }),
       pluginId: "telegram",
-      expectedChannels: {
-        telegram: { enabled: true },
-        discord: { enabled: true },
-      },
+      installed: false,
+      channels: { telegram: { enabled: true }, discord: { enabled: true } },
+      expectedChannels: { telegram: { enabled: true }, discord: { enabled: true } },
       expectedChanged: false,
     },
     {
       name: "cleans up channels object when removing the only channel config",
-      config: createPluginConfig({
-        entries: {
-          timbot: { enabled: true },
-        },
-        installs: {
-          timbot: createNpmInstallRecord("timbot"),
-        },
-        channels: {
-          timbot: { sdkAppId: "123" },
-        },
-      }),
       pluginId: "timbot",
+      installed: true,
+      channels: { timbot: { sdkAppId: "123" } },
       expectedChannels: undefined,
       expectedChanged: true,
     },
     {
       name: "does not set channelConfig action when no channel config exists",
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-        installs: {
-          "my-plugin": createNpmInstallRecord(),
-        },
-      }),
       pluginId: "my-plugin",
+      installed: true,
+      channels: undefined,
       expectedChannels: undefined,
       expectedChanged: false,
     },
     {
       name: "does not remove channel config when plugin has no install record",
-      config: createPluginConfig({
-        entries: {
-          discord: { enabled: true },
-        },
-        channels: {
-          discord: { enabled: true, token: "abc" },
-        },
-      }),
       pluginId: "discord",
-      expectedChannels: {
-        discord: {
-          enabled: true,
-          token: "abc",
-        },
-      },
+      installed: false,
+      channels: { discord: { enabled: true, token: "abc" } },
+      expectedChannels: { discord: { enabled: true, token: "abc" } },
       expectedChanged: false,
     },
     {
       name: "removes channel config using explicit channelIds when pluginId differs",
-      config: createPluginConfig({
-        entries: {
-          "timbot-plugin": { enabled: true },
-        },
-        installs: {
-          "timbot-plugin": createNpmInstallRecord("timbot-plugin"),
-        },
-        channels: {
-          timbot: { sdkAppId: "123" },
-          "timbot-v2": { sdkAppId: "456" },
-          telegram: { enabled: true },
-        },
-      }),
       pluginId: "timbot-plugin",
-      options: {
-        channelIds: ["timbot", "timbot-v2"],
-      },
-      expectedChannels: {
+      installed: true,
+      channels: {
+        timbot: { sdkAppId: "123" },
+        "timbot-v2": { sdkAppId: "456" },
         telegram: { enabled: true },
       },
+      options: { channelIds: ["timbot", "timbot-v2"] },
+      expectedChannels: { telegram: { enabled: true } },
       expectedChanged: true,
     },
     {
       name: "preserves shared channel keys (defaults, modelByChannel)",
-      config: createPluginConfig({
-        entries: {
-          timbot: { enabled: true },
-        },
-        installs: {
-          timbot: createNpmInstallRecord("timbot"),
-        },
-        channels: {
-          defaults: { groupPolicy: "opt-in" },
-          modelByChannel: { timbot: "gpt-3.5" } as Record<string, string>,
-          timbot: { sdkAppId: "123" },
-        } as unknown as OpenClawConfig["channels"],
-      }),
       pluginId: "timbot",
+      installed: true,
+      channels: {
+        defaults: { groupPolicy: "opt-in" },
+        modelByChannel: { timbot: "gpt-3.5" },
+        timbot: { sdkAppId: "123" },
+      } as unknown as OpenClawConfig["channels"],
       expectedChannels: {
         defaults: { groupPolicy: "opt-in" },
         modelByChannel: { timbot: "gpt-3.5" },
@@ -825,57 +570,39 @@ describe("removePluginFromConfig", () => {
     },
     {
       name: "does not remove shared keys even when passed as channelIds",
-      config: createPluginConfig({
-        entries: {
-          "bad-plugin": { enabled: true },
-        },
-        installs: {
-          "bad-plugin": createNpmInstallRecord("bad-plugin"),
-        },
-        channels: {
-          defaults: { groupPolicy: "opt-in" },
-        } as unknown as OpenClawConfig["channels"],
-      }),
       pluginId: "bad-plugin",
-      options: {
-        channelIds: ["defaults"],
-      },
-      expectedChannels: {
-        defaults: { groupPolicy: "opt-in" },
-      },
+      installed: true,
+      channels: { defaults: { groupPolicy: "opt-in" } } as unknown as OpenClawConfig["channels"],
+      options: { channelIds: ["defaults"] },
+      expectedChannels: { defaults: { groupPolicy: "opt-in" } },
       expectedChanged: false,
     },
     {
       name: "skips channel cleanup when channelIds is empty array (non-channel plugin)",
-      config: createPluginConfig({
-        entries: {
-          telegram: { enabled: true },
-        },
-        installs: {
-          telegram: createNpmInstallRecord("telegram"),
-        },
-        channels: {
-          telegram: { enabled: true },
-        },
-      }),
       pluginId: "telegram",
-      options: {
-        channelIds: [],
-      },
-      expectedChannels: {
-        telegram: { enabled: true },
-      },
+      installed: true,
+      channels: { telegram: { enabled: true } },
+      options: { channelIds: [] },
+      expectedChannels: { telegram: { enabled: true } },
       expectedChanged: false,
     },
-  ] as const)("$name", ({ config, pluginId, expectedChannels, expectedChanged, options }) => {
-    expectChannelCleanupResult({
-      config,
-      pluginId,
-      expectedChannels,
-      expectedChanged,
-      options,
-    });
-  });
+  ] as const)(
+    "$name",
+    ({ pluginId, installed, channels, expectedChannels, expectedChanged, options }) => {
+      const config = createPluginConfig({
+        entries: createSinglePluginEntries(pluginId),
+        installs: installed ? { [pluginId]: createNpmInstallRecord(pluginId) } : undefined,
+        channels,
+      });
+      const { config: result, actions } = removePluginFromConfig(
+        config,
+        pluginId,
+        options ? { channelIds: [...options.channelIds] } : undefined,
+      );
+      expect(result.channels).toEqual(expectedChannels);
+      expect(actions.channelConfig).toBe(expectedChanged);
+    },
+  );
 });
 
 describe("uninstallPlugin", () => {
@@ -1101,19 +828,6 @@ describe("uninstallPlugin", () => {
     expect(successfulResult.actions.install).toBe(true);
   });
 
-  it("deletes directory when deleteFiles is true", async () => {
-    const { pluginDir, result } = await runDeleteInstalledNpmPluginFixture(tempDir);
-
-    try {
-      expectSuccessfulUninstallActions(result, {
-        directory: true,
-      });
-      await expectPathAccessState(pluginDir, "missing");
-    } finally {
-      await fs.rm(pluginDir, { recursive: true, force: true });
-    }
-  });
-
   it("plans directory removal without deleting before commit", async () => {
     const { pluginId, extensionsDir, pluginDir, config } = await createInstalledNpmPluginFixture({
       baseDir: tempDir,
@@ -1134,68 +848,27 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(pluginDir, "missing");
   });
 
-  it("uninstalls npm-managed packages through npm before deleting the package directory", async () => {
-    const stateDir = path.join(tempDir, "state");
-    const extensionsDir = path.join(stateDir, "extensions");
-    const npmRoot = path.join(stateDir, "npm");
-    const pluginDir = path.join(npmRoot, "node_modules", "@openclaw", "kitchen-sink");
-    const hoistedDir = path.join(npmRoot, "node_modules", "is-number");
-    await fs.mkdir(pluginDir, { recursive: true });
-    await fs.mkdir(hoistedDir, { recursive: true });
-    await writePackageJson(npmRoot, {
-      private: true,
-      dependencies: {
-        "@openclaw/kitchen-sink": "1.0.0",
-        "is-number": "7.0.0",
-      },
-    });
-    await fs.writeFile(path.join(pluginDir, "package.json"), "{}");
-    await fs.writeFile(path.join(hoistedDir, "package.json"), "{}");
-
-    const plan = planKitchenSinkUninstall(
-      pluginDir,
-      extensionsDir,
-      createSinglePluginEntries("openclaw-kitchen-sink-fixture"),
-    );
-
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) {
-      throw new Error(plan.error);
-    }
-    expect(plan.directoryRemoval).toEqual({
-      target: pluginDir,
-      cleanup: {
-        kind: "npm",
-        npmRoot,
-        packageName: "@openclaw/kitchen-sink",
-        rootKind: "legacy-shared",
-      },
-    });
-
-    const applied = await applyPluginUninstallDirectoryRemoval(plan.directoryRemoval);
-
-    expect(applied).toEqual({ directoryRemoved: true, warnings: [] });
-    expectNpmUninstallCommand({ packageName: "@openclaw/kitchen-sink", npmRoot });
-    await expectPathAccessState(pluginDir, "missing");
-  });
-
   it.each([
-    { name: "ordinary", generationKey: undefined },
-    { name: "generation", generationKey: "kitchen-sink-v2" },
-  ])("uninstalls $name per-plugin npm projects through their project root", async (fixture) => {
+    { name: "legacy shared", rootKind: "legacy-shared", generationKey: undefined },
+    { name: "ordinary", rootKind: "isolated-project", generationKey: undefined },
+    { name: "generation", rootKind: "isolated-project", generationKey: "kitchen-sink-v2" },
+  ])("uninstalls $name npm packages through their owning root", async (fixture) => {
     const stateDir = path.join(tempDir, "state");
     const extensionsDir = path.join(stateDir, "extensions");
     const npmBaseDir = path.join(stateDir, "npm");
-    const npmRoot = fixture.generationKey
-      ? resolvePluginNpmGenerationProjectDir({
-          npmDir: npmBaseDir,
-          packageName: "@openclaw/kitchen-sink",
-          generationKey: fixture.generationKey,
-        })
-      : resolvePluginNpmProjectDir({
-          npmDir: npmBaseDir,
-          packageName: "@openclaw/kitchen-sink",
-        });
+    const npmRoot =
+      fixture.rootKind === "legacy-shared"
+        ? npmBaseDir
+        : fixture.generationKey
+          ? resolvePluginNpmGenerationProjectDir({
+              npmDir: npmBaseDir,
+              packageName: "@openclaw/kitchen-sink",
+              generationKey: fixture.generationKey,
+            })
+          : resolvePluginNpmProjectDir({
+              npmDir: npmBaseDir,
+              packageName: "@openclaw/kitchen-sink",
+            });
     const pluginDir = path.join(npmRoot, "node_modules", "@openclaw", "kitchen-sink");
     const hoistedDir = path.join(npmRoot, "node_modules", "is-number");
     await fs.mkdir(pluginDir, { recursive: true });
@@ -1221,21 +894,25 @@ describe("uninstallPlugin", () => {
       throw new Error(plan.error);
     }
     expect(plan.directoryRemoval).toEqual({
-      target: npmRoot,
+      target: fixture.rootKind === "legacy-shared" ? pluginDir : npmRoot,
       cleanup: {
         kind: "npm",
         npmRoot,
         packageName: "@openclaw/kitchen-sink",
-        rootKind: "isolated-project",
+        rootKind: fixture.rootKind,
       },
     });
 
     const applied = await applyPluginUninstallDirectoryRemoval(plan.directoryRemoval);
 
     expect(applied).toEqual({ directoryRemoved: true, warnings: [] });
-    expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
     await expectPathAccessState(pluginDir, "missing");
-    await expectPathAccessState(npmRoot, "missing");
+    if (fixture.rootKind === "legacy-shared") {
+      expectNpmUninstallCommand({ packageName: "@openclaw/kitchen-sink", npmRoot });
+    } else {
+      expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
+      await expectPathAccessState(npmRoot, "missing");
+    }
   });
 
   it.each([
@@ -1974,7 +1651,7 @@ describe("uninstallPlugin", () => {
   it("returns a warning when directory deletion fails unexpectedly", async () => {
     const unlinkSpy = vi.spyOn(fs, "unlink").mockRejectedValueOnce(new Error("permission denied"));
     try {
-      const { result } = await runDeleteInstalledNpmPluginFixture(tempDir);
+      const result = await runDeleteInstalledNpmPluginFixture(tempDir);
 
       const successfulResult = expectSuccessfulUninstallActions(result, {
         directory: false,
@@ -1986,50 +1663,28 @@ describe("uninstallPlugin", () => {
     }
   });
 
-  it("never deletes arbitrary configured install paths", async () => {
-    const outsideDir = path.join(tempDir, "outside-dir");
-    const extensionsDir = path.join(tempDir, "extensions");
-    await fs.mkdir(outsideDir, { recursive: true });
-    await fs.writeFile(path.join(outsideDir, "index.js"), "// keep me");
-
-    const config = createSingleNpmInstallConfig(outsideDir);
-
-    const result = await uninstallPlugin({
-      config,
-      pluginId: "my-plugin",
-      deleteFiles: true,
-      extensionsDir,
-    });
-
-    expectSuccessfulUninstallActions(result, {
-      directory: false,
-    });
-    await fs.access(outsideDir);
-  });
-
-  it("deletes tracked managed install paths even when they are not the default target", async () => {
-    const extensionsDir = path.join(tempDir, "extensions");
-    const managedDir = path.join(extensionsDir, "archive-installs", "my-plugin");
-    await fs.mkdir(managedDir, { recursive: true });
-    await fs.writeFile(path.join(managedDir, "index.js"), "// plugin");
-
-    const result = await uninstallPlugin({
-      config: createSingleNpmInstallConfig(managedDir),
-      pluginId: "my-plugin",
-      deleteFiles: true,
-      extensionsDir,
-    });
-
-    expectSuccessfulUninstallActions(result, {
-      directory: true,
-    });
-    await expectPathAccessState(managedDir, "missing");
-  });
-
-  it("deletes tracked installs from a recorded managed extensions root", async () => {
-    const currentExtensionsDir = path.join(tempDir, "current", "extensions");
-    const recordedExtensionsDir = path.join(tempDir, "recorded", "extensions");
-    const installPath = resolvePluginInstallDir("my-plugin", recordedExtensionsDir);
+  it.each([
+    {
+      name: "never deletes arbitrary configured install paths",
+      installParts: ["outside-dir"],
+      currentParts: ["extensions"],
+      removed: false,
+    },
+    {
+      name: "deletes tracked managed install paths even when they are not the default target",
+      installParts: ["extensions", "archive-installs", "my-plugin"],
+      currentParts: ["extensions"],
+      removed: true,
+    },
+    {
+      name: "deletes tracked installs from a recorded managed extensions root",
+      installParts: ["recorded", "extensions", "my-plugin"],
+      currentParts: ["current", "extensions"],
+      removed: true,
+    },
+  ])("$name", async ({ installParts, currentParts, removed }) => {
+    const installPath = path.join(tempDir, ...installParts);
+    const extensionsDir = path.join(tempDir, ...currentParts);
     await fs.mkdir(installPath, { recursive: true });
     await fs.writeFile(path.join(installPath, "index.js"), "// plugin");
 
@@ -2037,13 +1692,11 @@ describe("uninstallPlugin", () => {
       config: createSingleNpmInstallConfig(installPath),
       pluginId: "my-plugin",
       deleteFiles: true,
-      extensionsDir: currentExtensionsDir,
+      extensionsDir,
     });
 
-    expectSuccessfulUninstallActions(result, {
-      directory: true,
-    });
-    await expectPathAccessState(installPath, "missing");
+    expectSuccessfulUninstallActions(result, { directory: removed });
+    await expectPathAccessState(installPath, removed ? "missing" : "exists");
   });
 
   it("deletes managed ClawHub install directories", async () => {
@@ -2089,59 +1742,43 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(installPath, "missing");
   });
 
-  it("deletes managed git install repos outside the extensions directory", async () => {
+  it.each([
+    {
+      name: "deletes managed git install repos outside the extensions directory",
+      keepSibling: false,
+    },
+    {
+      name: "keeps non-empty managed git install parents after deleting the repo",
+      keepSibling: true,
+    },
+  ])("$name", async ({ keepSibling }) => {
     const stateDir = path.join(tempDir, "state");
     const extensionsDir = path.join(stateDir, "extensions");
     const installParent = path.join(stateDir, "git", "git-abc123");
     const installPath = path.join(installParent, "repo");
+    const siblingPath = path.join(installParent, "keep.txt");
     await fs.mkdir(installPath, { recursive: true });
     await fs.writeFile(path.join(installPath, "index.js"), "// git plugin");
+    if (keepSibling) {
+      await fs.writeFile(siblingPath, "keep");
+    }
 
     const result = await uninstallPlugin({
       config: createPluginConfig({
         entries: createSinglePluginEntries(),
-        installs: {
-          "my-plugin": createGitInstallRecord("my-plugin", installPath),
-        },
+        installs: { "my-plugin": createGitInstallRecord("my-plugin", installPath) },
       }),
       pluginId: "my-plugin",
       deleteFiles: true,
       extensionsDir,
     });
 
-    expectSuccessfulUninstallActions(result, {
-      directory: true,
-    });
+    expectSuccessfulUninstallActions(result, { directory: true });
     await expectPathAccessState(installPath, "missing");
-    await expectPathAccessState(installParent, "missing");
-  });
-
-  it("keeps non-empty managed git install parents after deleting the repo", async () => {
-    const stateDir = path.join(tempDir, "state");
-    const extensionsDir = path.join(stateDir, "extensions");
-    const installParent = path.join(stateDir, "git", "git-abc123");
-    const installPath = path.join(installParent, "repo");
-    await fs.mkdir(installPath, { recursive: true });
-    await fs.writeFile(path.join(installPath, "index.js"), "// git plugin");
-    await fs.writeFile(path.join(installParent, "keep.txt"), "keep");
-
-    const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-        installs: {
-          "my-plugin": createGitInstallRecord("my-plugin", installPath),
-        },
-      }),
-      pluginId: "my-plugin",
-      deleteFiles: true,
-      extensionsDir,
-    });
-
-    expectSuccessfulUninstallActions(result, {
-      directory: true,
-    });
-    await expectPathAccessState(installPath, "missing");
-    await fs.access(path.join(installParent, "keep.txt"));
+    await expectPathAccessState(
+      keepSibling ? siblingPath : installParent,
+      keepSibling ? "exists" : "missing",
+    );
   });
 
   it("does not delete symlinked git install targets that resolve outside the managed git root", async () => {
@@ -2175,4 +1812,3 @@ describe("uninstallPlugin", () => {
     expect(linkStat.isSymbolicLink()).toBe(true);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

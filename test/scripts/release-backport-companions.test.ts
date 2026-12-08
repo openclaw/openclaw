@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { constants, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
+let seed: ReturnType<typeof buildFixture> | undefined;
 const script = join(process.cwd(), "scripts/release-backport-companions.mjs");
 
 function git(root: string, args: string[]): string {
@@ -25,16 +27,23 @@ function commit(root: string, message: string, files: Record<string, string>): s
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
 }
 
 function fixture() {
+  // Keep every ref/object private while the suite retains the completed five-commit graph.
+  seed ??= buildFixture(repositorySeeds.make("release-backport-companions-seed-"));
   const root = tempDirs.make("release-backport-companions-");
+  cpSync(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  return { ...seed, root };
+}
+
+function buildFixture(root: string) {
   git(root, ["init", "-q", "--initial-branch=main"]);
   git(root, ["config", "user.name", "Release Test"]);
   git(root, ["config", "user.email", "release-test@example.com"]);
@@ -73,7 +82,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -99,6 +108,72 @@ describe("release-backport-companions", () => {
     expect(metricsDifference).toMatchObject({ path: "src/metrics.ts", selectedSha: repo.selected });
     expect(metricsDifference.candidateObject).not.toBe(metricsDifference.object);
     expect(report.comparison.extraCandidatePaths).toEqual(["release-note.md"]);
+  });
+
+  it("finds bounded SHA-only followups across paths without matching unrelated tokens", () => {
+    const repo = fixture();
+    git(repo.root, ["switch", "-q", "main"]);
+    const selected = commit(repo.root, "fix: standalone producer", {
+      "src/standalone.ts": "fix\n",
+    });
+    const full = commit(repo.root, `fix: follow up on ${selected}`, {
+      "src/consumer.ts": "full\n",
+    });
+    const abbreviated = commit(
+      repo.root,
+      `test: follow up\n\nCovers (${selected.slice(0, 7).toUpperCase()}) and ${selected.slice(0, 12)}.`,
+      { "test/consumer.test.ts": "short\n" },
+    );
+    const wrongPrefix = `${selected.slice(0, 7)}${selected[7] === "a" ? "b" : "a"}`;
+    const scanEnd = commit(
+      repo.root,
+      `unrelated: ${selected.slice(0, 6)} ${wrongPrefix} ${selected}0 x${selected} ${selected}_suffix`,
+      { "unrelated.txt": "unrelated\n" },
+    );
+    commit(repo.root, `fix: beyond pinned end ${selected}`, { "late.txt": "late\n" });
+    const result = audit(repo.root, { baseline: repo.baseline, "scan-end": scanEnd, selected });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).selection[0]).toMatchObject({
+      prLookupRequired: true,
+      laterSamePath: [],
+      laterPrMentions: [],
+      laterShaMentions: [full, abbreviated]
+        .toSorted()
+        .map((sha) => expect.objectContaining({ sha })),
+    });
+  });
+
+  it("reports SHA and PR references without enforcing legacy companion decisions", () => {
+    const repo = fixture();
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+    );
+    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
+      [file]: "corrected\n",
+    });
+    git(repo.root, ["switch", "-q", "line"]);
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} missing old decision`,
+      {
+        [file]: "changed after review\n",
+      },
+    );
+    const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).followUps).toEqual(
+      expect.arrayContaining(
+        [reference, correction].map((sha) => expect.objectContaining({ sha })),
+      ),
+    );
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

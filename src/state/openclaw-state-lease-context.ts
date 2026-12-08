@@ -27,6 +27,8 @@ export type OpenClawStateLeaseContext = {
 /** Ordinary runtime leases whose durable checks and renewal are awaited. */
 export type OpenClawStateAsyncLeaseContext = {
   signal: AbortSignal;
+  /** Final live-owner guard after awaiting durable ownership at an effect boundary. */
+  assertCurrent(this: void): void;
   assertOwned(): Promise<void>;
   renew(): Promise<void>;
 };
@@ -35,12 +37,16 @@ export type OpenClawStateWorkerLeaseContext =
   | OpenClawStateLeaseContext
   | OpenClawStateAsyncLeaseContext;
 
+/** Worker code a lease holder needs to settle work across package replacement. */
+export type OpenClawStateLeasePreparedCommand = "plugins.metadata.index.refresh";
+
 export type OpenClawStateLeaseLifecycleOperations = {
   "stateLease.acquire": {
     input: {
       identity: OpenClawStateLeaseIdentity;
       leaseMs: number;
       operationLabel: string;
+      prepareCommand?: OpenClawStateLeasePreparedCommand;
       observeExpiry?: true;
       schemaPolicy?: "existing";
       processBound?: boolean;

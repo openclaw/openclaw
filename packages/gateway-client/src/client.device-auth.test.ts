@@ -196,6 +196,36 @@ const hello = {
 };
 
 describe("GatewayClient host token storage", () => {
+  it.each([
+    ["grant-revoked", false],
+    ["plugin-lifetime-retired", true],
+  ] as const)(
+    "handles post-hello access close %s without a reconnect loop",
+    async (cause, retry) => {
+      const { socket, onClose, onReconnectPaused } = connect({});
+      await vi.advanceTimersByTimeAsync(0);
+      socket.respond({ type: "hello-ok", protocol: PROTOCOL_VERSION });
+      await vi.advanceTimersByTimeAsync(0);
+      const reason = `Gateway access stopped [access-cause=${cause}]; synthetic guidance`;
+      socket.close(4001, reason);
+      expect(onClose).toHaveBeenCalledWith(
+        4001,
+        reason,
+        expect.objectContaining({
+          phase: "post-hello",
+          connectError: expect.objectContaining({
+            details: { code: "OPERATOR_ACCESS_DENIED", accessCause: cause },
+          }),
+        }),
+      );
+      expect(onReconnectPaused).toHaveBeenCalledTimes(retry ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(MockWebSocket.instances).toHaveLength(retry ? 2 : 1);
+    },
+  );
+
   it("rejects connection authority retired by socket registration and cleans the registration", () => {
     const authority = connectionAuthority();
     const onConnectError = vi.fn();
@@ -521,6 +551,25 @@ it("lets finite pending requests own their timeout when ticks are missing", asyn
   await vi.advanceTimersByTimeAsync(5);
 
   expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+  await client.stopAndWait();
+});
+
+it("closes a silent transport after a finite deadline despite overlapping requests", async () => {
+  const { client, onClose } = await watchedClient();
+  const first = client
+    .request("health", undefined, { timeoutMs: 40 })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(20);
+  const overlapping = client
+    .request("health", undefined, { timeoutMs: 100 })
+    .catch((error: unknown) => error);
+  expect(onClose).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(25);
+
+  expect(await first).toBeInstanceOf(GatewayClientRequestTimeoutError);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+  expect(await overlapping).toMatchObject({ message: "gateway closed (4000): tick timeout" });
   await client.stopAndWait();
 });
 

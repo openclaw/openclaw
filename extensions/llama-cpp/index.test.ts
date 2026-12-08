@@ -89,6 +89,16 @@ function registerTextProvider() {
   return expectDefined(providers[0], "llama.cpp provider");
 }
 
+it.each([
+  "Model is not cached at /models/chat.gguf.",
+  "HTTP 500: Model is not cached at /models/chat.gguf. Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+  "Connection refused",
+])("leaves unrecognized errors to the host: %s", (errorMessage) => {
+  const provider = registerTextProvider();
+  expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
+  expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
 function createFixture() {
   const definition = {
     id: "gemma-4-e4b-it-q4_k_m",
@@ -200,6 +210,20 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureChat).not.toHaveBeenCalled();
   });
 
+  it("omits a bare response schema when the model disables native schemas", async () => {
+    const model = { ...fixture.model, compat: { supportsJsonSchemaResponseFormat: false } };
+    let payload: unknown;
+    const wrapped = wrapChat("wrapStreamFn", {}, model, async (requestModel, context, options) => {
+      const request = buildParams({ ...requestModel, api: "openai-completions" }, context, options);
+      payload = (await options?.onPayload?.(request, requestModel)) ?? request;
+      const stream = createAssistantMessageEventStream();
+      stream.end();
+      return stream;
+    });
+    await wrapped(model, { messages: [] }, { responseFormat: { type: "object" } });
+    expect(payload).not.toHaveProperty("response_format");
+  });
+
   it("keeps an embedding-only managed model inventory empty", async () => {
     const catalog = expectDefined(registerTextProvider().catalog, "managed model catalog");
     const { config, providerConfig } = fixture;
@@ -224,6 +248,18 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
+  it("requires an explicit embedding model for direct-model services", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const modelPath = "/models/previous-embedding.gguf";
+    service.args = ["--model", modelPath, "--embedding"];
+    await expect(createEmbedding(fixture.options)).rejects.toThrow("memory.search.local.modelPath");
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.genericCreate).not.toHaveBeenCalled();
+    const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
+    expect(result.provider?.model).toBe(modelPath);
+    expectCall(mocks.ensureModel, { source: modelPath });
+    expectCall(mocks.prepareServer, { localService: service });
+  });
   it.each([undefined, "/models/custom-embedding.gguf"])(
     "routes managed embeddings and preserves media residency (%s)",
     async (modelPath) => {
@@ -245,6 +281,7 @@ describe("llama.cpp provider plugin", () => {
         provider: "local",
         model: modelPath ?? DEFAULT_MODEL,
       });
+      expect(result.runtime?.inlineIndexConcurrency).toBe(1);
       expectCall(mocks.ensureModel, { source: modelPath ?? DEFAULT_MODEL, download: true });
       const provider = expectDefined(result.provider, "local embedding provider");
       expect(provider.maxInputTokens).toBe(2044);
@@ -396,5 +433,26 @@ describe("llama.cpp provider plugin", () => {
       cacheKeyData: { provider: "local", model, ...(custom ? { outputDimensionality: 512 } : {}) },
       aliases: custom ? [] : expect.arrayContaining(aliases),
     });
+  });
+
+  it("keeps the previous embedding space separate when upgrading the default", () => {
+    const modelCacheDir = path.join(os.tmpdir(), "managed-llama-models");
+    fixture.providerConfig.params = { modelCacheDir };
+    const previousModel =
+      "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf";
+    const previousFile = "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf";
+    const current = resolveIndexIdentity?.(fixture.options);
+    expect(current?.model).toBe("hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf");
+    for (const modelPath of [
+      previousModel,
+      previousFile,
+      path.join(modelCacheDir, previousFile),
+      path.join(resolveLegacyLlamaCppModelCacheDir(), previousFile),
+    ]) {
+      const previous = resolveIndexIdentity?.({ ...fixture.options, local: { modelPath } });
+      expect(previous?.model).toBe(previousModel);
+      expect(previous?.cacheKeyData).toEqual({ provider: "local", model: previousModel });
+      expect(current?.aliases?.some((alias) => alias.model === modelPath)).toBe(false);
+    }
   });
 });

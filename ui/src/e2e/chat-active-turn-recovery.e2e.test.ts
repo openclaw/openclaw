@@ -25,7 +25,7 @@ const recoveryTool = {
   arguments: { path: "README.md" },
 };
 const sessionKey = "agent:main:main";
-const stopButton = (page: Page) => page.getByRole("button", { name: "Stop generating" });
+const stopButton = (page: Page) => page.getByRole("button", { name: "Stop", exact: true });
 const threadText = (page: Page, text: string) =>
   page.locator(".chat-thread-inner").getByText(text, { exact: true });
 const toolData = (phase = "start") => ({
@@ -53,7 +53,7 @@ type ActiveRunSnapshotOptions = {
   events?: unknown[];
   messages?: unknown[];
   persistedToolCall?: boolean;
-  sessionAbortable?: boolean;
+  embedded?: boolean;
   startedAt?: number;
 };
 
@@ -90,7 +90,6 @@ function activeRunSnapshot(
       runId,
       text: streamText,
       startedAt: opts?.startedAt,
-      ...(opts?.sessionAbortable ? { sessionAbortable: true } : {}),
       events: opts?.events ?? [toolEvent(runId)],
     },
     messages: opts?.messages ?? [
@@ -100,7 +99,7 @@ function activeRunSnapshot(
         : []),
     ],
     sessionId: info.sessionId,
-    sessionInfo: opts?.sessionAbortable ? abortableInfo : info,
+    sessionInfo: opts?.embedded ? abortableInfo : info,
     thinkingLevel: null,
   };
 }
@@ -444,13 +443,13 @@ suite.define(() => {
     },
   );
 
-  it("routes recovered embedded-run Stop through the session owner", async () => {
+  it("stops a recovered embedded run by its exact run ID", async () => {
     const { page, gateway } = await openActiveTurn();
     const runId = "run-embedded-reload";
     await installRecoverySnapshot(
       gateway,
       activeRunSnapshot(runId, "channel turn", "", {
-        sessionAbortable: true,
+        embedded: true,
         startedAt: Date.now() - 10 * 60_000,
       }),
     );
@@ -458,9 +457,9 @@ suite.define(() => {
     await page.reload();
     await stopButton(page).click();
 
-    const abortRequest = await gateway.waitForRequest("sessions.abort");
-    expect(abortRequest.params).toMatchObject({ key: "agent:main:main", runId });
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+    const abortRequest = await gateway.waitForRequest("chat.abort");
+    expect(abortRequest.params).toMatchObject({ sessionKey: "agent:main:main", runId });
+    expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
   });
 
   it("preserves accepted steer order through a full reload", async () => {

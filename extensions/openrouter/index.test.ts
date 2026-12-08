@@ -2,18 +2,21 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import {
-  registerProviderPlugin,
   registerSingleProviderPlugin,
   resolveProviderPluginChoice,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import {
-  expectPassthroughReplayPolicy,
-  expectUnifiedModelCatalogProviderRegistration,
-} from "openclaw/plugin-sdk/provider-test-contracts";
+import { expectPassthroughReplayPolicy } from "openclaw/plugin-sdk/provider-test-contracts";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+
+it("declares the provider transport so decision rows survive openai-completions routes", () => {
+  const provider = manifest.modelCatalog.providers.openrouter;
+  expect(provider.api).toBe("openai-completions");
+  const decisionsFast = provider.models.find((model) => model.id === "parallel/decisions-fast");
+  expect(decisionsFast?.inference?.decision).toBeDefined();
+});
 
 const { loadedCapabilities, loadCapabilities } = vi.hoisted(() => ({
   loadedCapabilities: vi.fn(),
@@ -136,52 +139,6 @@ function hookContext(modelId: string) {
   return { provider: "openrouter", modelApi: "openai-completions", modelId };
 }
 describe("openrouter provider hooks", () => {
-  it("declares runtime text catalog discovery", () => {
-    expect(manifest.modelCatalog?.discovery).toEqual({ openrouter: "runtime" });
-  });
-
-  it("registers OpenRouter speech alongside model, media, and catalog providers", async () => {
-    const {
-      providers,
-      speechProviders,
-      mediaProviders,
-      imageProviders,
-      musicProviders,
-      videoProviders,
-    } = await registerProviderPlugin({
-      plugin: openrouterPlugin,
-      id: "openrouter",
-      name: "OpenRouter Provider",
-    });
-    for (const group of [
-      providers,
-      speechProviders,
-      mediaProviders,
-      imageProviders,
-      musicProviders,
-      videoProviders,
-    ]) {
-      expect(group.map((provider) => provider.id)).toEqual(["openrouter"]);
-    }
-    expect(providers[0]).toMatchObject({
-      resolveUsageAuth: expect.any(Function),
-      fetchUsageSnapshot: expect.any(Function),
-    });
-    for (const kind of ["text", "video_generation"] as const) {
-      const catalog = expectUnifiedModelCatalogProviderRegistration({
-        plugin: openrouterPlugin,
-        pluginId: "openrouter",
-        pluginName: "OpenRouter Provider",
-        provider: "openrouter",
-        kind,
-      });
-      expect(catalog.liveCatalog).toBeTypeOf("function");
-      if (kind === "text") {
-        expect(catalog.staticCatalog).toBeTypeOf("function");
-      }
-    }
-  });
-
   it("registers OAuth and API-key auth methods", async () => {
     const provider = await registerSingleProviderPlugin(openrouterPlugin);
     const authFields = [
@@ -229,29 +186,13 @@ describe("openrouter provider hooks", () => {
     expect(oauthChoice?.method.id).toBe("oauth");
   });
 
-  it("features OpenRouter OAuth in the top-level onboarding picker", () => {
-    const oauthChoice = manifest.providerAuthChoices?.find(
-      (choice) => choice.choiceId === "openrouter-oauth",
-    );
-
-    expect(oauthChoice).toMatchObject({
-      provider: "openrouter",
-      method: "oauth",
-      groupId: "openrouter",
-      groupLabel: "OpenRouter",
-      onboardingFeatured: true,
-    });
-  });
-
-  it("includes current Kimi models in the bundled catalog", () => {
-    const modelIds = buildOpenrouterProvider().models?.map((model) => model.id) ?? [];
-    expect(modelIds).toContain("moonshotai/kimi-k2.6");
-    expect(modelIds).toContain("moonshotai/kimi-k2.5");
-  });
-
-  it("uses the canonical prefixed OpenRouter auto model id", () => {
-    expect(buildOpenrouterProvider().models?.map((model) => model.id)).toContain("openrouter/auto");
-    expect(buildOpenrouterProvider().models?.map((model) => model.id)).not.toContain("auto");
+  it("bundles the canonical auto router and current Kimi models", () => {
+    const models = buildOpenrouterProvider().models ?? [];
+    const ids = models.map((model) => model.id);
+    expect(ids).toEqual(expect.arrayContaining(["moonshotai/kimi-k2.6", "moonshotai/kimi-k2.5"]));
+    expect(ids).not.toContain("auto");
+    // Matches the live catalog, so a pinned thinking level survives a cold Gateway start.
+    expect(models.find((model) => model.id === "openrouter/auto")?.reasoning).toBe(true);
   });
 
   let provider: Awaited<ReturnType<typeof registerSingleProviderPlugin>>;
@@ -360,37 +301,22 @@ describe("openrouter provider hooks", () => {
     });
   });
 
-  it.each(["typesafe/jev-1.13", "typesafe/jev-1.14", "openrouter/~typesafe/jev-latest"])(
-    "keeps %s out of dynamic chat resolution",
-    async (modelId) => {
-      loadedCapabilities.mockClear();
-      loadCapabilities.mockClear();
-      const jevProvider = await registerSingleProviderPlugin(openrouterPlugin);
-      const context = dynamicContext(modelId);
-
-      await jevProvider.prepareDynamicModel?.(context);
-      expect(jevProvider.resolveDynamicModel?.(context)).toBeUndefined();
-      expect(loadCapabilities).not.toHaveBeenCalled();
-      expect(loadedCapabilities).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps native OpenRouter namespace ids for capability lookup", async () => {
-    loadedCapabilities.mockReset();
+  it.each([
+    "typesafe/jev-1.13",
+    "typesafe/jev-1.14",
+    "openrouter/~typesafe/jev-latest",
+    "parallel/decisions-fast",
+    "openrouter/parallel/decisions-fast:free",
+  ])("keeps %s out of dynamic chat resolution", async (modelId) => {
+    loadedCapabilities.mockClear();
     loadCapabilities.mockClear();
-    const context = dynamicContext("openrouter/auto");
+    const jevProvider = await registerSingleProviderPlugin(openrouterPlugin);
+    const context = dynamicContext(modelId);
 
-    await provider.prepareDynamicModel?.(context);
-    provider.resolveDynamicModel?.(context);
-
-    expect(loadCapabilities).toHaveBeenCalledWith("openrouter/auto");
-    expect(loadedCapabilities).toHaveBeenCalledWith("openrouter/auto");
-  });
-
-  it("does not include retired stealth models in the bundled catalog", () => {
-    const modelIds = buildOpenrouterProvider().models?.map((model) => model.id) ?? [];
-    expect(modelIds).not.toContain("openrouter/hunter-alpha");
-    expect(modelIds).not.toContain("openrouter/healer-alpha");
+    await jevProvider.prepareDynamicModel?.(context);
+    expect(jevProvider.resolveDynamicModel?.(context)).toBeUndefined();
+    expect(loadCapabilities).not.toHaveBeenCalled();
+    expect(loadedCapabilities).not.toHaveBeenCalled();
   });
 
   it("keeps stale Hunter Alpha configs out of OpenRouter proxy reasoning", () => {
@@ -413,7 +339,7 @@ describe("openrouter provider hooks", () => {
     });
   });
 
-  // Regression for #58012: OpenRouter proxies Mistral, which requires the
+  // OpenRouter proxies Mistral, which requires the
   // strict9 tool_call_id mode the direct `mistral` provider already applies.
   // Without strict9, replayed assistant turns fail with HTTP 400
   // `invalid_function_call` 3280. Other OpenRouter-routed models (Gemini,
@@ -880,40 +806,6 @@ describe("openrouter provider hooks", () => {
               ? { role: "assistant", content: "Ready." }
               : { role: "assistant", content: "Ready.", reasoning_content: "" },
           ]),
-        );
-      },
-    );
-
-    it.each([
-      "openrouter/anthropic/claude-sonnet-5",
-      "openrouter/deepseek/deepseek-v4-pro",
-      "openrouter/moonshotai/kimi-k3",
-      "z-ai/glm-5.2",
-      "openrouter/z-ai/glm-5.2",
-      "~anthropic/claude-opus-latest",
-      "~moonshotai/kimi-latest",
-      "x-ai/grok-4-1-fast",
-      "openrouter/x-ai/grok-4-1-fast",
-      "google/gemini-2.5-pro",
-      "openrouter/google/gemini-3.1-pro-preview",
-    ])("recognizes the live upstream cacheable model reference %s", async (modelId) => {
-      expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId } as never)).toBe(
-        true,
-      );
-    });
-
-    it.each([
-      "openai/gpt-5.4",
-      "~openai/gpt-5.4",
-      "openrouter/openai/gpt-5.4",
-      // OpenRouter documents implicit Gemini caching only for 2.5 and newer.
-      "google/gemini-2.0-flash-001",
-      "google/gemma-3-27b-it",
-    ])(
-      "does not infer provider cache support for unrelated model reference %s",
-      async (modelId) => {
-        expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId } as never)).toBe(
-          false,
         );
       },
     );

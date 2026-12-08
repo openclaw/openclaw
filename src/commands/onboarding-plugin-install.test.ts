@@ -60,6 +60,14 @@ vi.mock("../plugins/install.js", () => ({
   installPluginFromNpmPackArchive: installers.archive,
 }));
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+const fetchClawHubPackageDetail = vi.hoisted(() =>
+  vi.fn(() => Promise.reject(new Error("offline"))),
+);
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail,
+}));
 // mock-isolation: package lookup and installation use fixtures instead of the live registry.
 vi.mock("../plugins/clawhub.js", () => ({
   CLAWHUB_INSTALL_ERROR_CODE: {
@@ -107,11 +115,12 @@ vi.mock("../plugins/installed-plugin-index-records.js", async (importOriginal) =
   loadInstalledPluginIndexInstallRecords: async () => ({}),
 }));
 
-const withPluginLifecycleLease = vi.hoisted(() =>
+const withPluginLifecycleLeaseAsync = vi.hoisted(() =>
   vi.fn(async (_options: unknown, run: () => Promise<unknown>) => await run()),
 );
-vi.mock("../plugins/plugin-lifecycle-lease.js", () => ({
-  withPluginLifecycleLease,
+vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/plugin-lifecycle-lease.js")>()),
+  withPluginLifecycleLeaseAsync,
 }));
 
 const withTimeout = vi.hoisted(() => vi.fn(async <T>(promise: Promise<T>) => await promise));
@@ -133,27 +142,25 @@ vi.mock("../plugins/capability-consent.js", async (importOriginal) => ({
 import { ensureChannelSetupPluginInstalled } from "./channel-setup/plugin-install.js";
 import { ensureOnboardingPluginInstalled } from "./onboarding-plugin-install.js";
 import {
+  bundledDirectory,
+  type ClawHubInstallCall,
   clawHubRecord,
+  firstCall,
+  type InstallChoice,
   installEntry,
   installedPlugin,
+  type InstallPrompt,
   installPolicyConfig,
+  localOption,
+  localWorkspace,
   notInstalled,
+  type NpmPackInstallCall,
+  type NpmSpecInstallCall,
+  requireCapturedPrompt,
+  runInstall,
+  skipOption,
 } from "./onboarding-plugin-install.test-fixtures.js";
 import type { OnboardingPluginInstallOptions } from "./onboarding-plugin-install.types.js";
-
-function runInstall(
-  entry: OnboardingPluginInstallOptions["entry"],
-  prompter: OnboardingPluginInstallOptions["prompter"],
-  options: Partial<Omit<OnboardingPluginInstallOptions, "entry" | "prompter">> = {},
-) {
-  return ensureOnboardingPluginInstalled({
-    cfg: {},
-    runtime: {} as never,
-    ...options,
-    entry,
-    prompter,
-  });
-}
 
 function progress(update = vi.fn(), stop = vi.fn()) {
   return vi.fn(() => ({ update, stop }));
@@ -183,30 +190,6 @@ function expectDiscoveryInvalidated() {
   );
 }
 
-function requireCapturedPrompt<T>(captured: T | undefined): T {
-  if (!captured) {
-    throw new Error("expected captured install prompt");
-  }
-  return captured;
-}
-
-type InstallChoice = "clawhub" | "npm" | "local" | "skip";
-type InstallPrompt = Parameters<OnboardingPluginInstallOptions["prompter"]["select"]>[0];
-
-function firstCall<T extends unknown[]>(mock: { mock: { calls: T[] } }): T {
-  return requireCapturedPrompt(mock.mock.calls[0]);
-}
-
-type NpmPackInstallCall = Parameters<
-  typeof import("../plugins/install.js").installPluginFromNpmPackArchive
->[0];
-type NpmSpecInstallCall = Parameters<
-  typeof import("../plugins/install.js").installPluginFromNpmSpec
->[0];
-type ClawHubInstallCall = Parameters<
-  typeof import("../plugins/clawhub.js").installPluginFromClawHub
->[0];
-
 function npmCall() {
   return firstCall(installers.npm)[0];
 }
@@ -231,25 +214,6 @@ async function useArtifactConsent() {
   );
 }
 
-const skipOption = { value: "skip", label: "Skip for now" };
-function localOption(hint: string) {
-  return { value: "local", label: "Use local plugin path", hint };
-}
-
-async function localWorkspace(root: string) {
-  const workspaceDir = path.join(root, "workspace");
-  const pluginDir = path.join(workspaceDir, "plugins", "demo");
-  await fs.mkdir(path.join(workspaceDir, ".git"), { recursive: true });
-  await fs.mkdir(pluginDir, { recursive: true });
-  return { workspaceDir, realPluginDir: await fs.realpath(pluginDir) };
-}
-
-async function bundledDirectory(root: string, pluginId: string) {
-  const dir = path.join(root, "dist", "extensions", pluginId);
-  await fs.mkdir(dir, { recursive: true });
-  return fs.realpath(dir);
-}
-
 function blockEnablement(pluginId: string) {
   enablePluginInConfig.mockReturnValueOnce({
     config: {},
@@ -267,6 +231,7 @@ describe("ensureOnboardingPluginInstalled", () => {
     vi.stubEnv("OPENCLAW_PLUGIN_INSTALL_OVERRIDES", undefined);
     withTimeout.mockImplementation(async <T>(promise: Promise<T>) => await promise);
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: (_pluginId, record) => record,
     });
@@ -587,7 +552,7 @@ describe("ensureOnboardingPluginInstalled", () => {
 
     expect(installProgress).toHaveBeenCalledWith("正在安装 Demo Plugin 插件...");
     expect(note).toHaveBeenCalledWith("无法启用 Demo Plugin：blocked by allowlist。", "插件安装");
-    expect(withPluginLifecycleLease).toHaveBeenCalledOnce();
+    expect(withPluginLifecycleLeaseAsync).toHaveBeenCalledOnce();
   });
 
   it("refuses non-skipped installs in Nix mode before package work", async () => {
@@ -668,6 +633,27 @@ describe("ensureOnboardingPluginInstalled", () => {
       expectDiscoveryInvalidated();
     },
   );
+
+  it("opens the source menu without waiting on ClawHub", async () => {
+    const select = vi.fn(async (_input: InstallPrompt) => "skip");
+    const cfg = { update: { channel: "beta" as const } };
+    const entry = installEntry({ clawhubSpec: "clawhub:demo-plugin" });
+    const result = await runInstall(entry, { select } as never, { cfg });
+    expect(result.status).toBe("skipped");
+    expect(select).toHaveBeenCalledOnce();
+    expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
+  });
+
+  it("installs from npm without contacting ClawHub", async () => {
+    installers.npm.mockResolvedValue(installedPlugin({ version: "1.2.3" }));
+    const result = await runInstall(
+      installEntry({ npmSpec: "@demo/plugin@1.2.3", clawhubSpec: "clawhub:demo-plugin" }),
+      { note: vi.fn(), progress: progress() } as never,
+      { cfg: { update: { channel: "beta" as const } }, promptInstall: false },
+    );
+    expect(result.status).toBe("installed");
+    expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
+  });
 
   it("retries the operator ClawHub selector when no beta release is published", async () => {
     const spec = "clawhub:demo-plugin@latest";
@@ -790,7 +776,7 @@ describe("ensureOnboardingPluginInstalled", () => {
     let leaseActive = false;
     const cleanup = createDeferredCore();
     const aborted = createDeferredCore();
-    withPluginLifecycleLease.mockImplementationOnce(async (_options, run) => {
+    withPluginLifecycleLeaseAsync.mockImplementationOnce(async (_options, run) => {
       leaseActive = true;
       try {
         return await run();
@@ -1135,4 +1121,3 @@ describe("ensureOnboardingPluginInstalled", () => {
       expect(recordPluginInstall).not.toHaveBeenCalled();
     }));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

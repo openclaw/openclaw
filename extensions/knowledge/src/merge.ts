@@ -1,3 +1,4 @@
+import { carryLinkExtraction } from "./markdown-links.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 
 /** Longest chain of merged pages followed before a redirect is treated as invalid. */
@@ -112,7 +113,12 @@ export function effectiveRecord(
       metadata[key] = [...new Set(metadata[key]!.map(resolve))];
     }
   }
-  return Object.keys(redirected).length ? { ...record, metadata, redirected } : record;
+  if (!Object.keys(redirected).length) {
+    return record;
+  }
+  const projection = { ...record, metadata, redirected };
+  carryLinkExtraction(record, projection);
+  return projection;
 }
 
 /** Link candidates for current records, plus the mapping that sends merged pages to their survivors. */
@@ -136,6 +142,62 @@ export type MergeCandidate = {
   strength: "identity-key" | "title";
   pages: { id: string; title: string }[];
 };
+/**
+ * A page's aliases after adding and removing names, matched without case; undefined
+ * when nothing changes. An added
+ * identity key another active page of the same type holds marks a duplicate entity.
+ */
+export function changeAliases(
+  page: LoadedRecord,
+  change: { add?: string[]; remove?: string[] },
+  records: LoadedRecord[],
+): string[] | undefined {
+  if (page.kind !== "page") {
+    throw new Error("Alias changes require a page.");
+  }
+  const removed = new Set((change.remove ?? []).map(normalize));
+  const added = (change.add ?? []).map((alias) => alias.trim());
+  if (added.some((alias) => !alias || removed.has(normalize(alias)))) {
+    throw new Error(
+      "Aliases to add must be non-empty and not also removed. No publication accepted.",
+    );
+  }
+  const before = page.metadata.aliases ?? [];
+  const aliases = before.filter((alias) => !removed.has(normalize(alias)));
+  for (const alias of added) {
+    if (
+      normalize(alias) !== normalize(page.title) &&
+      !aliases.some((kept) => normalize(kept) === normalize(alias))
+    ) {
+      aliases.push(alias);
+    }
+  }
+  if (aliases.length === before.length && aliases.every((alias, i) => alias === before[i])) {
+    return undefined;
+  }
+  if (aliases.length > 100) {
+    throw new Error("A page can have at most 100 aliases. No publication accepted.");
+  }
+  for (const alias of aliases.filter(
+    (a) => IDENTITY_KEY.test(normalize(a)) && !before.some((b) => normalize(b) === normalize(a)),
+  )) {
+    const holder = records.find(
+      (r) =>
+        r.id !== page.id &&
+        r.kind === "page" &&
+        r.lifecycle === "active" &&
+        r.type === page.type &&
+        (r.metadata.aliases ?? []).some((b) => normalize(b) === normalize(alias)),
+    );
+    if (holder) {
+      throw new Error(
+        `${holder.title} (${holder.id}) already has alias ${alias}. If both pages are one entity, use knowledge_merge. No publication accepted.`,
+      );
+    }
+  }
+  return aliases;
+}
+
 /** Groups of current pages of one type that share an identity-key alias (strong) or a title (weak). Never merges. */
 export function mergeCandidates(current: LoadedRecord[], limit = 100): MergeCandidate[] {
   const groups = new Map<string, MergeCandidate>();

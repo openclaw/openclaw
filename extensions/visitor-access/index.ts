@@ -1,7 +1,7 @@
-import { definePluginEntry, type OpenClawPluginApi } from "./api.js";
+import { definePluginEntry, type OpenClawPluginApi, type VisitorGrantLifetime } from "./api.js";
 import { createVisitorAccessReader } from "./src/access.js";
 import { VisitorPolicyClient } from "./src/cloudflare.js";
-import { visitorConfigSchema, visitorPluginSchema } from "./src/config.js";
+import { visitorConfigSchema, visitorLimitsSchema, visitorPluginSchema } from "./src/config.js";
 import { visitorErrorText } from "./src/errors.js";
 import type { VisitorGrant } from "./src/grant-record.js";
 import { resolveVisitorSignInUrl } from "./src/invite-result.js";
@@ -29,6 +29,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
   }
   const config = visitorConfigSchema.parse(api.pluginConfig);
   const lifetime = new AbortController();
+  let grantLifetime: VisitorGrantLifetime;
   const store = api.runtime.state.openKeyedStore<VisitorGrant>({
     namespace: "visitor-grants",
     // Fixed storage bound survives config reload; maxVisitors controls admission.
@@ -36,7 +37,8 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     overflowPolicy: "reject-new",
   });
   const service = new VisitorAccessService(
-    config,
+    () =>
+      visitorLimitsSchema.parse(api.runtime.config.current().plugins?.entries?.[api.id]?.config),
     store,
     new VisitorPolicyClient(
       config,
@@ -48,6 +50,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     createVisitorAccessReader(api.runtime),
     api.runtime.gateway.resolveGitHubAccount,
     lifetime.signal,
+    (grantId) => grantLifetime.terminateGrant(grantId),
   );
   const runtime: VisitorRuntime = {
     service,
@@ -89,6 +92,10 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
   );
 
   api.registerGatewayAccessPolicy({
+    version: 2,
+    bindLifetime: (capability) => {
+      grantLifetime = capability;
+    },
     resume({ profile, grantId }) {
       return service.resume(profile.emails, grantId, profile.githubAccountIds);
     },
@@ -169,5 +176,11 @@ export default definePluginEntry({
   name: "Visitor Access",
   description: "Internal Cloudflare Access visitor grants with managed expiry.",
   configSchema: visitorPluginSchema,
+  reload: {
+    hotPrefixes: [
+      "plugins.entries.visitor-access.config.maxVisitors",
+      "plugins.entries.visitor-access.config.defaultTtlDays",
+    ],
+  },
   register: registerVisitorPlugin,
 });

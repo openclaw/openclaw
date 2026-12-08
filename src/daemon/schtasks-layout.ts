@@ -1,11 +1,16 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { normalizeProfileName } from "../cli/profile-utils.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getWindowsCmdExePath, getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
-import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
+import {
+  decodeWindowsLauncherScript,
+  encodeWindowsLauncherScript,
+} from "../infra/windows-launcher-encoding.js";
 import { splitArgsPreservingQuotes } from "./arg-split.js";
 import {
   parseCmdScriptCommandLine,
@@ -13,7 +18,11 @@ import {
   stripTrailingCmdRedirections,
 } from "./cmd-argv.js";
 import { assertNoCmdLineBreak, parseCmdSetAssignment, renderCmdSetAssignment } from "./cmd-set.js";
-import { normalizeWindowsTaskIdentity, resolveGatewayWindowsTaskName } from "./constants.js";
+import {
+  normalizeWindowsTaskIdentity,
+  resolveGatewayServiceDescription,
+  resolveGatewayWindowsTaskName,
+} from "./constants.js";
 import { resolveGatewayTaskScriptPath as resolveTaskScriptPath } from "./paths.js";
 import { assertTaskInspectionDeadline, readTaskFile } from "./schtasks-inspection-deadline.js";
 import {
@@ -45,7 +54,7 @@ export function resolveTaskName(env: GatewayServiceEnv): string {
 }
 
 // Keeps the service gateway's stdin off the (possibly hidden) console so TTY
-// heuristics fail closed for permission prompts (#112173).
+// heuristics fail closed for permission prompts.
 const STDIN_NUL_REDIRECT = "< NUL";
 const DIRECT_TASK_LAUNCHER_MARKER = `if not defined ${WINDOWS_TASK_LAUNCHER_ENV} set "${WINDOWS_TASK_LAUNCHER_ENV}=cmd"`;
 
@@ -233,7 +242,10 @@ export async function readScheduledTaskCommand(
 
 export async function readStartupEntryCommand(
   startupEntryPath: string,
-  options?: { onLauncherContent?: LauncherContentObserver; deadline?: number },
+  options?: Pick<GatewayServiceReadOptions, "onEffectiveExecutable"> & {
+    onLauncherContent?: LauncherContentObserver;
+    deadline?: number;
+  },
 ): Promise<GatewayServiceCommandConfig> {
   const command = await readWindowsTaskCommand(
     { kind: "startup-entry", path: startupEntryPath },
@@ -405,6 +417,7 @@ async function readWindowsTaskCommand(
         ...(action.workingDirectory ? { workingDirectory: action.workingDirectory } : {}),
       };
       assertCommandProfile(command);
+      options?.onEffectiveExecutable?.(action.path);
       return command;
     }
     if (launchers?.length === 0) {
@@ -508,6 +521,9 @@ async function readWindowsTaskCommand(
           }
         : {}),
     };
+    if (requireEffective && programArguments[0]) {
+      options?.onEffectiveExecutable?.(programArguments[0]);
+    }
     return {
       ...managedDefinition,
       ...(action?.workingDirectory
@@ -607,7 +623,12 @@ export function buildTaskScript({
   }
   let commandArguments = programArguments;
   if (environment?.OPENCLAW_SERVICE_KIND === "gateway") {
-    commandArguments = [...programArguments, WINDOWS_TASK_SUPERVISOR_FLAG];
+    // Converted installations already run the resident launcher; do not nest the legacy supervisor.
+    if (
+      !programArguments.some((argument) => /(?:^|[\\/])openclaw-launcher\.mjs$/iu.test(argument))
+    ) {
+      commandArguments = [...programArguments, WINDOWS_TASK_SUPERVISOR_FLAG];
+    }
     // Legacy VBS launchers supply their own outer owner; direct tasks own CMD.
     lines.push(DIRECT_TASK_LAUNCHER_MARKER);
   }
@@ -626,6 +647,45 @@ export function buildStartupLauncherScript(params: {
     `start "" /min ${quoteCmdScriptArg(getWindowsCmdExePath())} /d /c ${quoteCmdScriptArg(params.scriptPath)}`,
   );
   return `${lines.join("\r\n")}\r\n`;
+}
+
+export async function findExistingGatewayStartupEntry(
+  env: GatewayServiceEnv,
+  scriptPath: string,
+): Promise<string | undefined> {
+  const file = resolveStartupEntryPath(env, "cmd");
+  if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+    return undefined;
+  }
+  const companion = resolveStartupEntryPath(env, "vbs");
+  if (await fs.lstat(companion).catch(ignoreMissingPath)) {
+    // An existing pair may have been edited. Preserve both without inferring which one runs.
+    return companion;
+  }
+  const entry = await readRegularFile({ filePath: file }).catch(() => null);
+  if (!entry) {
+    return undefined;
+  }
+  const contents = entry.buffer;
+  const text = decodeWindowsLauncherScript({ buffer: contents });
+  const comment = text.split("\r\n", 2)[1] ?? "";
+  // Older releases included the version in the default or named-profile description.
+  const unversioned = comment.replace(
+    /( \(|, )v\d+\.\d+\.\d+(?:-[\w.-]+)?\)$/u,
+    (_suffix, prefix: string) => (prefix === ", " ? ")" : ""),
+  );
+  if (unversioned !== `rem ${resolveGatewayServiceDescription({ env })}`) {
+    return undefined;
+  }
+  const historical = `@echo off\r\n${comment}\r\nstart "" /min cmd.exe /d /c ${quoteCmdScriptArg(scriptPath)}\r\n`;
+  if (contents.equals(Buffer.from(historical))) {
+    return file;
+  }
+  const current = buildStartupLauncherScript({ description: comment.slice(4), scriptPath });
+  return text === current &&
+    contents.equals(encodeWindowsLauncherScript({ format: "cmd", content: current }))
+    ? file
+    : undefined;
 }
 
 function quoteVbsString(value: string): string {

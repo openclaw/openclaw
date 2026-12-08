@@ -6,6 +6,7 @@ import {
   recordDefaultProactiveJobInDatabase,
 } from "../cron/proactive-job-receipt.js";
 import { saveCronJobsStore, saveCronStore } from "../cron/store.js";
+import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { getLastHeartbeatEvent, resetHeartbeatEventsForTest } from "../infra/heartbeat-events.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
@@ -75,8 +76,9 @@ function recordDefaults(
   atMs = 1,
 ) {
   runOpenClawStateWriteTransaction(({ db }) => {
+    const storeKey = resolveCronStoreKeyInDatabase(db, service.storePath);
     for (const job of jobs) {
-      recordDefaultProactiveJobInDatabase(db, service.storePath, job.agentId, job.id, atMs);
+      recordDefaultProactiveJobInDatabase(db, storeKey, job.agentId, job.id, atMs);
     }
   });
 }
@@ -163,6 +165,14 @@ describe("Gateway legacy heartbeat projection lifecycle", () => {
       "cron-result-broadcast",
       async (service) => {
         const job = projectionJob("projection-result", Date.now());
+        job.schedule = { kind: "at", at: new Date(job.createdAtMs).toISOString() };
+        job.enabled = false;
+        job.deleteAfterRun = false;
+        job.state = {
+          lastRunAtMs: job.createdAtMs,
+          lastRunStatus: "ok",
+          oneShotEnded: true,
+        };
         job.state.lastTriggerEvalAtMs = job.createdAtMs - 1_000;
         runCronSessionTurnMock.mockResolvedValue({
           status: "ok",
@@ -180,6 +190,7 @@ describe("Gateway legacy heartbeat projection lifecycle", () => {
           state: {
             lastDurationMs: expect.any(Number),
             lastTriggerEvalAtMs: job.state.lastTriggerEvalAtMs,
+            oneShotEnded: true,
             lastMeaningfulResult: {
               outcome: "blocked",
               summary: "Waiting for release approval.",
@@ -223,7 +234,8 @@ describe("Gateway legacy heartbeat projection lifecycle", () => {
 
       await service.cron.stopAndDrain();
       runOpenClawStateWriteTransaction(({ db }) => {
-        recordConvertedProactiveJobInDatabase(db, service.storePath, "main", converted.id);
+        const storeKey = resolveCronStoreKeyInDatabase(db, service.storePath);
+        recordConvertedProactiveJobInDatabase(db, storeKey, "main", converted.id);
       });
       await service.cron.start();
       expect(projectionReads()).toHaveLength(2);

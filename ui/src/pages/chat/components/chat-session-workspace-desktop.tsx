@@ -3,25 +3,29 @@ import {
   createMemo,
   createProjection,
   createSignal,
-  createUniqueId,
   Errored,
   For,
   isPending,
-  latest,
   Loading,
   Show,
+  useContext,
 } from "solid-js";
+import { SESSION_FILES_DISPLAY_DEFAULTS } from "../../../app/settings-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { Menu } from "../../../components/solid/menu.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
-import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
-import { WorkspaceTranscriptAttachments } from "./chat-session-workspace-attachments.tsx";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import {
+  createTranscriptAttachmentsView,
+  TranscriptAttachmentRow,
+  WorkspaceTranscriptAttachments,
+} from "./chat-session-workspace-attachments.tsx";
 import { WorkspaceBreadcrumb } from "./chat-session-workspace-breadcrumb.tsx";
 import {
   projectWorkspaceCatalog,
@@ -29,127 +33,21 @@ import {
   workspaceCatalogFilters,
   workspaceCatalogSearch,
   workspaceSessionFiles,
-  type WorkspaceCatalogRow,
 } from "./chat-session-workspace-catalog.ts";
+import { ActivityMenu, SessionFilesDisplayMenu } from "./chat-session-workspace-menus.tsx";
 import { createSessionWorkspaceRead } from "./chat-session-workspace-read.ts";
-import { RailRow, WorkspaceFilename } from "./chat-session-workspace-row.tsx";
-import type { SessionWorkspaceFilter } from "./chat-sidebar-content-types.ts";
+import { RailRow, WorkspaceFilename, WorkspaceRows } from "./chat-session-workspace-row.tsx";
+import {
+  orderSessionFiles,
+  type SessionFileEntry,
+} from "./chat-session-workspace-session-files.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
-import { hasTranscriptAttachments } from "./chat-transcript-attachments.ts";
+import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-session-workspace-desktop.css";
 import { FileDisclosure } from "./file-disclosure.tsx";
 
-function DirectoryBranch(props: {
-  row: WorkspaceCatalogRow;
-  workspace: SessionWorkspaceProps;
-  childrenByPath: ReadonlyMap<string, readonly WorkspaceCatalogRow[]>;
-  depth: number;
-}) {
-  return (
-    <div class="workspace-desktop__branch">
-      <Show
-        when={props.row.directory}
-        fallback={<RailRow file={props.row} workspace={props.workspace} depth={props.depth} />}
-      >
-        {(isDirectory) => {
-          const path = () => props.row.workspacePath ?? props.row.path;
-          const expanded = createMemo(
-            () => props.workspace.navigation?.expandedPaths.includes(path()) ?? false,
-          );
-          const active = createMemo(
-            () =>
-              props.workspace.navigation?.treeVisible !== false &&
-              !props.workspace.navigation?.searchOpen,
-          );
-          const [instant, setInstant] = createSignal(true);
-          const directory = createMemo(() => props.workspace.directories?.[path()]);
-          const readResult = createMemo(
-            () => ({ pending: props.workspace.directories?.[path()]?.readResult }),
-            { equals: (previous, next) => previous.pending === next.pending },
-          );
-          const read = createMemo(async () => {
-            const current = directory();
-            const pending = readResult().pending;
-            await pending;
-            if (current?.error != null) {
-              throw new Error(current.error || t("chat.workspaceFiles.folderUnavailable"));
-            }
-            return null;
-          });
-          const browser = () =>
-            props.workspace.directories?.[path()]?.browser ??
-            (!props.workspace.list?.browser?.search &&
-            props.workspace.list?.browser?.path === path()
-              ? props.workspace.list.browser
-              : undefined);
-          return (
-            <>
-              <RailRow
-                file={props.row}
-                workspace={props.workspace}
-                directory={isDirectory()}
-                depth={props.depth}
-                expanded={expanded()}
-                onToggle={(immediate) => {
-                  setInstant(immediate);
-                  props.workspace.onToggleDirectory?.(path());
-                }}
-              />
-              <FileDisclosure
-                variant="folder"
-                open={expanded()}
-                active={active()}
-                instant={instant()}
-              >
-                <Errored
-                  fallback={(error) => (
-                    <div class="workspace-desktop__notice" role="alert">
-                      {formatUiError(error())}
-                    </div>
-                  )}
-                >
-                  <Loading
-                    on={directory()}
-                    fallback={
-                      <div class="workspace-desktop__notice" role="status">
-                        {t("chat.workspaceFiles.loading")}
-                      </div>
-                    }
-                  >
-                    {latest(read)}
-                    <Show when={isPending(read)}>
-                      <div class="workspace-desktop__notice" role="status">
-                        {t("chat.workspaceFiles.loading")}
-                      </div>
-                    </Show>
-                  </Loading>
-                </Errored>
-                <Show when={browser()?.truncated}>
-                  <div class="workspace-desktop__notice" role="status">
-                    {t("chat.workspaceFiles.truncated")}
-                  </div>
-                </Show>
-                <div role="list">
-                  <For each={props.childrenByPath.get(path()) ?? []} keyed={(row) => row.key}>
-                    {(row) => (
-                      <DirectoryBranch
-                        row={row()}
-                        workspace={props.workspace}
-                        childrenByPath={props.childrenByPath}
-                        depth={props.depth + 1}
-                      />
-                    )}
-                  </For>
-                </div>
-              </FileDisclosure>
-            </>
-          );
-        }}
-      </Show>
-    </div>
-  );
-}
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 function WorkspaceGroup(props: {
   label?: string;
@@ -159,10 +57,11 @@ function WorkspaceGroup(props: {
   class?: string;
   animate?: boolean;
   active?: boolean;
+  contentRef?: (element: HTMLElement) => void;
 }) {
   const [instant, setInstant] = createSignal(true);
   return (
-    <section class={props.class}>
+    <section class={props.class} ref={(element) => props.contentRef?.(element)}>
       <Show when={props.label}>
         <button
           class="workspace-desktop__heading"
@@ -200,148 +99,151 @@ function WorkspaceGroup(props: {
   );
 }
 
-function ActivityMenu(props: {
-  workspace: SessionWorkspaceProps;
-  filters: readonly SessionWorkspaceFilter[];
-  filter: SessionWorkspaceFilter;
-}) {
-  const id = createUniqueId();
-  const label = (filter: SessionWorkspaceFilter) =>
-    filter === "all"
-      ? t("chat.workspaceFiles.filterAll")
-      : filter === "artifacts"
-        ? t("chat.workspaceFiles.desktop.sessionFiles")
-        : t(`chat.workspaceFiles.${filter}`);
-  return (
-    <Show when={props.filters.length > 1 && !props.workspace.navigation?.searchOpen}>
-      <div class="session-panel-rail__group">
-        <Menu
-          id={`workspace-activity-${id}`}
-          label={`${t("chat.workspaceFiles.filters")}: ${label(props.filter)}`}
-          class="workspace-desktop__activity-menu"
-          panelClass="workspace-desktop__menu"
-          triggerClass="session-panel-rail__button session-panel-rail__button--labelled"
-          trigger={
-            <>
-              <span>{label(props.filter)}</span>
-              <Icon name="chevronDown" class="session-panel-rail__chevron" />
-            </>
-          }
-          items={props.filters.map((filter) => ({
-            id: filter,
-            label: label(filter),
-            type: "radio",
-            checked: props.filter === filter,
-            icon:
-              filter === "all" ? (
-                // Lucide files, the approved activity glyph (ISC).
-                <StrokeIcon aria-hidden="true">
-                  <path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8" />
-                  <path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z" />
-                  <path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1" />
-                </StrokeIcon>
-              ) : (
-                <Icon
-                  name={
-                    filter === "read" ? "eye" : filter === "artifacts" ? "paperclip" : "fileDiff"
-                  }
-                />
-              ),
-          }))}
-          onSelect={(item) => {
-            const filter = props.filters.find((candidate) => candidate === item.id);
-            if (filter) {
-              props.workspace.onSetFilter(filter);
-            }
-          }}
-        />
-      </div>
-    </Show>
-  );
-}
+const sessionFile = (entry: SessionFileEntry) => (entry.kind === "file" ? entry.file : undefined);
+const sessionAttachment = (entry: SessionFileEntry) =>
+  entry.kind === "attachment" ? entry.entry : undefined;
 
 export function DesktopWorkspaceContents(props: { workspace: SessionWorkspaceProps }) {
+  const presented = useContext(ContentPresentation);
+  // Catalog layout does not grant desktop reader/pinning behavior to an imported session.
+  const defaultCatalog = createMemo(() => props.workspace.presentation === undefined);
+  const sessionDisplay = () =>
+    defaultCatalog()
+      ? SESSION_FILES_DISPLAY_DEFAULTS
+      : (props.workspace.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS);
   const { read, scope } = createSessionWorkspaceRead(() => props.workspace);
   let searchField: HTMLInputElement | undefined;
   const searchValue = liveValue(() => props.workspace.browserSearch);
   let searchButton: HTMLButtonElement | undefined;
   const [treeScroll, setTreeScroll] = createSignal<HTMLDivElement>();
+  const [treeContent, setTreeContent] = createSignal<HTMLElement>();
   const [sessionScroll, setSessionScroll] = createSignal<HTMLDivElement>();
-  // Directory records mutate in place; retain only the immutable browser inputs
-  // so navigation publications do not rebuild and re-sort the complete tree.
-  const catalogInputs = createMemo(
-    () => ({
-      list: props.workspace.list,
-      directories: Object.fromEntries(
-        Object.entries(props.workspace.directories ?? {}).map(([path, directory]) => [
-          path,
-          { browser: directory.browser },
-        ]),
-      ),
-    }),
+  const list = createMemo(() => props.workspace.list);
+  // A pending directory has no rows. Only accepted listings change the catalog.
+  const directoryBrowsers = createMemo(
+    () =>
+      defaultCatalog()
+        ? []
+        : Object.values(props.workspace.directories ?? {})
+            .map((directory) => directory.browser)
+            .filter((browser) => browser !== undefined),
     {
-      equals: (previous, next) => {
-        const paths = Object.keys(next.directories);
-        return (
-          previous.list === next.list &&
-          Object.keys(previous.directories).length === paths.length &&
-          paths.every(
-            (path) => previous.directories[path]?.browser === next.directories[path]?.browser,
-          )
-        );
-      },
+      equals: (previous, next) =>
+        previous.length === next.length && previous.every((browser, i) => browser === next[i]),
     },
   );
   const catalog = createMemo(() =>
-    projectWorkspaceCatalog(catalogInputs().list, catalogInputs().directories),
+    projectWorkspaceCatalog(list(), directoryBrowsers(), defaultCatalog() ? "session" : "project"),
   );
-  // Search replies replace the list while loaded directory rows usually stay unchanged.
+  const navigation = () => props.workspace.navigation;
+  // Default Files leaves catalog visibility to its panel, not desktop navigation.
+  const treeVisible = () => defaultCatalog() || navigation()?.treeVisible !== false;
+  const searching = () =>
+    defaultCatalog() ? Boolean(props.workspace.browserSearch.trim()) : navigation()?.searchOpen;
+  const root = () => props.workspace.browserPath;
+  const searchArtifacts = createMemo(() =>
+    representedArtifactIds(
+      props.workspace.transcriptAttachments?.entries,
+      props.workspace.browserSearch,
+    ),
+  );
+  const searchResults = createMemo(() =>
+    workspaceCatalogSearch(
+      props.workspace.list,
+      props.workspace.browserSearch,
+      defaultCatalog() ? "session" : "project",
+    ).filter(
+      (file) => defaultCatalog() || !file.artifactId || !searchArtifacts().has(file.artifactId),
+    ),
+  );
+  // Browser rows belong to the accepted native snapshot, not the requested query.
+  // Keep their owners until the next admitted reply; session rows filter immediately.
   const projectRows = createProjection(() => [...catalog().project.values()], [], { key: "key" });
   const projectByPath = createMemo(
     () => new Map(projectRows.map((row) => [row.workspacePath ?? row.path, row])),
   );
   const filters = createMemo(() =>
-    props.workspace.folderView
-      ? workspaceCatalogFilters(
-          { project: projectByPath(), session: catalog().session },
-          props.workspace.browserPath,
-        )
-      : catalog().filters,
+    defaultCatalog()
+      ? workspaceCatalogFilters({ project: new Map(), session: catalog().session })
+      : props.workspace.folderView
+        ? workspaceCatalogFilters(
+            { project: projectByPath(), session: catalog().session },
+            props.workspace.browserPath,
+          )
+        : catalog().filters,
   );
   const filter = createMemo(() =>
     filters().includes(props.workspace.filter) ? props.workspace.filter : "all",
   );
-  const navigation = () => props.workspace.navigation;
-  const root = () => props.workspace.browserPath;
   const expanded = () => navigation()?.expandedPaths ?? [""];
   const directoryBrowser = (path: string) =>
-    props.workspace.directories?.[path]?.browser ??
-    (!props.workspace.list?.browser?.search && props.workspace.list?.browser?.path === path
+    (!defaultCatalog() ? props.workspace.directories?.[path]?.browser : undefined) ??
+    ((defaultCatalog() || !props.workspace.list?.browser?.search) &&
+    props.workspace.list?.browser?.path === path
       ? props.workspace.list.browser
       : undefined);
   const childrenByPath = createMemo(() =>
-    workspaceCatalogChildren({ project: projectByPath() }, filter()),
+    workspaceCatalogChildren(
+      { project: projectByPath() },
+      filter(),
+      defaultCatalog() ? root() : undefined,
+    ),
   );
   const sessionFiles = createMemo(() =>
-    props.workspace.folderView ? [] : workspaceSessionFiles(catalog(), filter()),
-  );
-  const searchResults = createMemo(() =>
-    workspaceCatalogSearch(props.workspace.list, props.workspace.browserSearch),
+    props.workspace.folderView
+      ? []
+      : workspaceSessionFiles(
+          defaultCatalog() && searching()
+            ? { ...catalog(), session: searchResults().filter((file) => file.origin === "session") }
+            : catalog(),
+          filter(),
+        ),
   );
   const searchTruncated = () => {
     const query = props.workspace.browserSearch.trim().toLowerCase();
     const browser = props.workspace.list?.browser;
-    return Boolean(query && browser?.truncated && browser.search?.toLowerCase() === query);
+    return Boolean(
+      (!defaultCatalog() || filter() === "all") &&
+      query &&
+      browser?.truncated &&
+      browser.search?.toLowerCase() === query,
+    );
   };
   const attachmentsVisible = () =>
+    !defaultCatalog() &&
     !props.workspace.folderView &&
     filter() === "all" &&
     hasTranscriptAttachments(props.workspace.transcriptAttachments);
+  const sessionAttachments = createTranscriptAttachmentsView(
+    () =>
+      presented() &&
+      treeVisible() &&
+      navigation()?.sessionExpanded !== false &&
+      !navigation()?.searchOpen &&
+      attachmentsVisible()
+        ? props.workspace.transcriptAttachments
+        : undefined,
+    () => "",
+  );
+  const sessionEntries = createMemo(() =>
+    orderSessionFiles(sessionFiles(), sessionAttachments.entries(), sessionDisplay().sort),
+  );
   const attachmentSearchVisible = () =>
+    !defaultCatalog() &&
     hasTranscriptAttachments(props.workspace.transcriptAttachments, props.workspace.browserSearch);
   const projectVisible = () =>
     filter() !== "artifacts" &&
+    (!defaultCatalog() || filter() === "all") &&
     Boolean(directoryBrowser(root()) || props.workspace.list?.browser || catalog().project.size);
+  const unavailableFolder = () =>
+    defaultCatalog() &&
+    props.workspace.list !== null &&
+    !props.workspace.browserSearch.trim() &&
+    root() !== "" &&
+    !props.workspace.list?.browser;
+  const parentPath = () =>
+    directoryBrowser(root())?.parentPath ??
+    (unavailableFolder() ? root().slice(0, Math.max(0, root().lastIndexOf("/"))) : null);
   let restoreSearchFocus = false;
   // Focus after visibility commits, only when search changes state.
   createPendingFocus(() => Boolean(navigation()?.searchOpen), {
@@ -351,11 +253,12 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
         searchField?.focus({ preventScroll: true });
       } else if (restoreSearchFocus) {
         restoreSearchFocus = false;
-        searchButton?.focus({ preventScroll: true });
+        (defaultCatalog() ? searchField : searchButton)?.focus({ preventScroll: true });
       }
     },
   });
-  // A new owner snapshot reapplies offsets after catalog reveal, even when the numbers match.
+  // Restore on navigation/reveal, not every snapshot: native scroll events can
+  // reach the owner after a folder click has already published its snapshot.
   const savedScroll = createMemo(() => ({
     tree: navigation()?.treeScroll,
     session: navigation()?.sessionScroll,
@@ -364,17 +267,57 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
     restoreSearchFocus = true;
     props.workspace.onSearchOpenChange?.(false);
   };
+  const SearchNotices = (notice: { pending: boolean }) => (
+    <>
+      <Show when={searchTruncated()}>
+        <div class="workspace-desktop__notice">
+          <div role="status">{t("chat.workspaceFiles.searchIncomplete")}</div>
+          <button type="button" class="btn btn--sm" onClick={closeSearch}>
+            {t("chat.workspaceFiles.browseFiles")}
+          </button>
+        </div>
+      </Show>
+      <Show
+        when={
+          Boolean(props.workspace.browserSearch.trim()) &&
+          (!defaultCatalog() || props.workspace.list !== null) &&
+          !notice.pending &&
+          !searchTruncated() &&
+          (defaultCatalog()
+            ? !sessionFiles().length && (filter() !== "all" || !projectRows.length)
+            : !searchResults().length && !attachmentSearchVisible())
+        }
+      >
+        <div class="workspace-desktop__notice" role="status">
+          {t("chat.workspaceFiles.noSearchResults")}
+        </div>
+      </Show>
+    </>
+  );
   const Contents = (content: { pending: boolean }) => {
     createScrollPosition(() => ({
       restore: {
-        identity: [savedScroll(), treeScroll()],
+        identity: [
+          scope(),
+          treeScroll(),
+          navigation()?.searchOpen,
+          navigation()?.treeVisible,
+          savedScroll().tree,
+        ],
         target: treeScroll(),
         top: savedScroll().tree ?? 0,
       },
     }));
     createScrollPosition(() => ({
       restore: {
-        identity: [savedScroll(), sessionScroll()],
+        identity: [
+          scope(),
+          sessionScroll(),
+          navigation()?.searchOpen,
+          navigation()?.treeVisible,
+          navigation()?.sessionExpanded,
+          savedScroll().session,
+        ],
         target: sessionScroll(),
         top: savedScroll().session ?? 0,
       },
@@ -383,16 +326,17 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
       <>
         <div
           class="workspace-desktop__results"
-          hidden={!navigation()?.searchOpen}
+          hidden={defaultCatalog() || !searching()}
           role="list"
           aria-label={t("chat.workspaceFiles.searchResults")}
         >
-          <For each={searchResults()} keyed={(file) => file.key}>
+          <For each={defaultCatalog() ? [] : searchResults()} keyed={(file) => file.key}>
             {(file) => <RailRow file={file()} workspace={props.workspace} searching />}
           </For>
           <Show
             when={
-              navigation()?.treeVisible !== false &&
+              !defaultCatalog() &&
+              treeVisible() &&
               navigation()?.searchOpen &&
               Boolean(props.workspace.browserSearch.trim()) &&
               props.workspace.transcriptAttachments
@@ -407,66 +351,93 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
               />
             )}
           </Show>
-          <Show when={searchTruncated()}>
-            <div class="workspace-desktop__notice" role="status">
-              {t("chat.workspaceFiles.truncated")}
-            </div>
-          </Show>
-          <Show
-            when={
-              Boolean(props.workspace.browserSearch.trim()) &&
-              !content.pending &&
-              !searchTruncated() &&
-              !searchResults().length &&
-              !attachmentSearchVisible()
-            }
-          >
-            <div class="workspace-desktop__notice" role="status">
-              {t("chat.workspaceFiles.noSearchResults")}
-            </div>
+          <Show when={!defaultCatalog()}>
+            <SearchNotices pending={content.pending} />
           </Show>
         </div>
-        <div class="workspace-desktop__catalog" hidden={navigation()?.searchOpen}>
+        <div class="workspace-desktop__catalog" hidden={!defaultCatalog() && searching()}>
           <Show when={sessionFiles().length > 0 || attachmentsVisible()}>
             <WorkspaceGroup
-              label={t("chat.workspaceFiles.desktop.sessionFiles")}
-              expanded={navigation()?.sessionExpanded !== false}
+              label={
+                defaultCatalog() && searching()
+                  ? undefined
+                  : t("chat.workspaceFiles.desktop.sessionFiles")
+              }
+              expanded={
+                (defaultCatalog() && searching()) || navigation()?.sessionExpanded !== false
+              }
               onToggle={() =>
                 props.workspace.onSessionExpandedChange?.(navigation()?.sessionExpanded === false)
               }
               class="workspace-desktop__session"
             >
               <div
-                class="workspace-desktop__session-scroll"
+                class={[
+                  "workspace-desktop__session-scroll",
+                  { "workspace-desktop__session-scroll--grid": sessionDisplay().view === "grid" },
+                ]}
                 role="list"
+                aria-label={t("chat.workspaceFiles.desktop.sessionFiles")}
                 ref={setSessionScroll}
                 onScroll={(event) =>
                   props.workspace.onNavigationScroll?.("session", event.currentTarget.scrollTop)
                 }
               >
-                <For each={sessionFiles()} keyed={(file) => file.key}>
-                  {(file) => <RailRow file={file()} workspace={props.workspace} />}
-                </For>
-                <Show
-                  when={
-                    navigation()?.treeVisible !== false &&
-                    navigation()?.sessionExpanded !== false &&
-                    !navigation()?.searchOpen &&
-                    attachmentsVisible() &&
-                    props.workspace.transcriptAttachments
-                  }
-                >
-                  {(source) => (
-                    <WorkspaceTranscriptAttachments
-                      source={source()}
-                      query=""
-                      presentation="desktop"
-                      renderName={(name) => <WorkspaceFilename name={name} />}
-                    />
+                <sessionAttachments.Lifetime />
+                <For each={sessionEntries()} keyed={(entry) => entry.key}>
+                  {(entry) => (
+                    <Show
+                      when={sessionFile(entry())}
+                      fallback={
+                        <Show when={sessionAttachment(entry())}>
+                          {(attachment) => (
+                            <TranscriptAttachmentRow
+                              entry={attachment()}
+                              presentation="desktop"
+                              view={sessionDisplay().view}
+                              renderName={(name) => <WorkspaceFilename name={name} />}
+                            />
+                          )}
+                        </Show>
+                      }
+                    >
+                      {(file) => (
+                        <RailRow
+                          file={file()}
+                          workspace={props.workspace}
+                          view={sessionDisplay().view}
+                        />
+                      )}
+                    </Show>
                   )}
-                </Show>
+                </For>
               </div>
+              <Show when={sessionAttachments.notice()}>
+                {(message) => (
+                  <div
+                    role={sessionAttachments.source()?.error ? "alert" : "status"}
+                    class="workspace-desktop__notice"
+                  >
+                    {message()}
+                  </div>
+                )}
+              </Show>
             </WorkspaceGroup>
+          </Show>
+          <Show when={defaultCatalog() && !searching() && parentPath() !== null}>
+            <button
+              type="button"
+              class="workspace-desktop__notice"
+              aria-label=".."
+              onClick={() => props.workspace.onBrowsePath(parentPath() ?? "")}
+            >
+              .. · {t("chat.workspaceFiles.parentFolder")}
+            </button>
+          </Show>
+          <Show when={unavailableFolder()}>
+            <div class="workspace-desktop__notice" role="status">
+              {t("chat.workspaceFiles.folderUnavailable")}
+            </div>
           </Show>
           <Show when={projectVisible()}>
             <div
@@ -477,28 +448,37 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
               }
             >
               <WorkspaceGroup
+                contentRef={setTreeContent}
                 label={
-                  props.workspace.folderView
+                  props.workspace.folderView || (defaultCatalog() && searching())
                     ? undefined
                     : root().split("/").at(-1) || t("chat.workspaceFiles.browser")
                 }
                 animate
-                active={navigation()?.treeVisible !== false && !navigation()?.searchOpen}
-                expanded={expanded().includes(root())}
+                active={treeVisible() && (defaultCatalog() || !searching())}
+                expanded={(defaultCatalog() && searching()) || expanded().includes(root())}
                 onToggle={() => props.workspace.onToggleDirectory?.(root())}
               >
-                <div role="list">
-                  <For each={childrenByPath().get(root()) ?? []} keyed={(row) => row.key}>
-                    {(row) => (
-                      <DirectoryBranch
-                        row={row()}
-                        workspace={props.workspace}
-                        childrenByPath={childrenByPath()}
-                        depth={0}
-                      />
-                    )}
-                  </For>
-                </div>
+                <Show when={defaultCatalog() && props.workspace.list?.browser?.search}>
+                  {(query) => (
+                    <div class="workspace-desktop__notice">
+                      {t("chat.workspaceFiles.searchResults")}: {query()}
+                    </div>
+                  )}
+                </Show>
+                <WorkspaceRows
+                  rows={childrenByPath().get(root()) ?? []}
+                  workspace={props.workspace}
+                  childrenByPath={childrenByPath()}
+                  depth={0}
+                  viewport={treeScroll()}
+                  content={treeContent()}
+                  active={
+                    treeVisible() &&
+                    (defaultCatalog() || !searching()) &&
+                    ((defaultCatalog() && searching()) || expanded().includes(root()))
+                  }
+                />
                 <Show when={directoryBrowser(root())?.truncated}>
                   <div class="workspace-desktop__notice" role="status">
                     {t("chat.workspaceFiles.truncated")}
@@ -510,6 +490,8 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
           <Show
             when={
               props.workspace.list &&
+              !unavailableFolder() &&
+              (!defaultCatalog() || !searching()) &&
               !content.pending &&
               !sessionFiles().length &&
               !attachmentsVisible() &&
@@ -521,6 +503,9 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
               {t("chat.workspaceFiles.noBrowserFiles")}
             </div>
           </Show>
+          <Show when={defaultCatalog() && searching()}>
+            <SearchNotices pending={content.pending} />
+          </Show>
         </div>
       </>
     );
@@ -530,10 +515,23 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
   );
   return (
     <aside
-      class={["workspace-desktop", { "workspace-desktop--session-only": !projectVisible() }]}
+      class={[
+        "workspace-desktop",
+        {
+          "workspace-desktop--default": defaultCatalog(),
+          "workspace-desktop--session-only": !projectVisible(),
+        },
+      ]}
       aria-label={t("chat.workspaceFiles.label")}
-      hidden={navigation()?.treeVisible === false}
+      hidden={!treeVisible()}
     >
+      <Show when={defaultCatalog() && props.workspace.list?.root}>
+        {(path) => (
+          <div class="workspace-desktop__notice workspace-desktop__path" title={path()}>
+            {path()}
+          </div>
+        )}
+      </Show>
       <Show when={props.workspace.folderView && !navigation()?.searchOpen}>
         <div class="workspace-desktop__folder-bar session-panel-rail" data-presentation="desktop">
           <Icon name="folder" />
@@ -548,7 +546,10 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
         </div>
       </Show>
       <div class="workspace-desktop__toolbar session-panel-rail" data-presentation="desktop">
-        <div class="session-panel-rail__group" hidden={navigation()?.searchOpen}>
+        <div
+          class="session-panel-rail__group"
+          hidden={defaultCatalog() || navigation()?.searchOpen}
+        >
           <button
             ref={(element) => {
               searchButton = element;
@@ -562,7 +563,10 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
             <Icon name="search" />
           </button>
         </div>
-        <label class="workspace-desktop__search" hidden={!navigation()?.searchOpen}>
+        <label
+          class="workspace-desktop__search"
+          hidden={!defaultCatalog() && !navigation()?.searchOpen}
+        >
           <input
             type="search"
             aria-label={t("chat.workspaceFiles.search")}
@@ -573,7 +577,7 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
             }}
             onInput={(event) => props.workspace.onSearch(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (event.key !== "Escape") {
+              if (defaultCatalog() || event.key !== "Escape") {
                 return;
               }
               event.preventDefault();
@@ -587,6 +591,7 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
           />
           <button
             type="button"
+            hidden={defaultCatalog()}
             aria-label={t("chat.workspaceFiles.desktop.closeSearch")}
             onClick={closeSearch}
           >
@@ -594,6 +599,21 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
           </button>
         </label>
         <ActivityMenu workspace={props.workspace} filters={filters()} filter={filter()} />
+        <Show
+          when={
+            !defaultCatalog() &&
+            !props.workspace.folderView &&
+            !navigation()?.searchOpen &&
+            (sessionFiles().length > 0 || attachmentsVisible())
+          }
+        >
+          <div class="session-panel-rail__group">
+            <SessionFilesDisplayMenu
+              display={sessionDisplay()}
+              onChange={(display) => props.workspace.onSessionFilesDisplayChange?.(display)}
+            />
+          </div>
+        </Show>
       </div>
       <Loading on={scope()} fallback={<WorkspaceLoading />}>
         <Errored

@@ -1,14 +1,15 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   collectErrorGraphCandidates,
   toErrorObject,
 } from "@openclaw/normalization-core/error-coercion";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import {
-  parseSqliteSessionFileMarker,
-  type SqliteSessionFileMarker,
-} from "../config/sessions/legacy-sqlite-marker.js";
+import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
+import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
 import {
   resolveSqliteReadScope,
   toDatabaseOptions,
@@ -17,7 +18,6 @@ import {
   captureSessionActorStorageOwner,
   type SessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
-import { restoreSessionColdTranscript } from "../config/sessions/session-cold-storage.js";
 import { listDurableSqliteTargetPathsForSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -31,8 +31,10 @@ import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../state/openclaw-state-worker-error.js";
-import type { SessionCostUsageRollupSnapshot } from "./session-cost-usage-cache.kernel.js";
+import { getDatabaseEngineInput } from "./database-engine/context.js";
+import { ignoreMissingPath } from "./errno.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
+import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import {
   createUsageCostResolver,
@@ -52,6 +54,7 @@ import {
 } from "./session-cost-usage-worker.types.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import { withSqliteWorkerCleanupFailure } from "./sqlite-worker-broker-reply.js";
+import { readDatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 const USAGE_COST_WORKER_TIMEOUT_MS = 5 * 60_000;
 const logger = createSubsystemLogger("usage-cost-cache");
@@ -247,10 +250,11 @@ export async function runUsageCostWorker(
       operation.kind === "refresh"
         ? { ...operation, pricingFingerprint: pricing!.fingerprint() }
         : operation;
+    let resolver: Promise<UsageCostResolver> | undefined;
     return runSessionActorUsage(
       prepared.memory,
       request,
-      createUsageCostResolver(prepared, pricing),
+      () => (resolver ??= createUsageCostResolver(prepared, pricing)),
       waitForRefresh,
     );
   }
@@ -270,19 +274,45 @@ async function runPreparedUsageCostWorker(
       scope.assertCurrent();
       signal?.throwIfAborted();
     };
-    const resolveBinding = (target: Pick<SqliteSessionFileMarker, "agentId" | "storePath">) => {
-      const binding = stores.find(
-        (entry) => entry.agentId === target.agentId && entry.storePath === target.storePath,
-      )?.database;
-      if (!binding) {
-        throw new Error("Usage worker requested an unowned transcript database");
+    if (
+      capturedOperation.kind === "refresh" &&
+      !capturedOperation.sessionFiles &&
+      !capturedOperation.rebuildRows?.length &&
+      !getDatabaseEngineInput("agent")
+    ) {
+      let allDatabasesAbsent = true;
+      for (const database of prepared.databases) {
+        const identity = await readDatabasePathIdentity(database.path);
+        assertCurrent();
+        if (!identity.key.startsWith("path:")) {
+          allDatabasesAbsent = false;
+          break;
+        }
       }
-      return binding;
-    };
-    const pruneRows: SessionCostUsageRollupSnapshot[] = [];
+      if (allDatabasesAbsent) {
+        // An absent database has neither rollups to prune nor SQLite transcripts to scan.
+        // File-backed archives still need the normal refresh even without a database.
+        const entries = await fs
+          .readdir(
+            capturedOperation.sessionsDir ?? resolveSessionArtifactDirectory(location.storePath),
+            {
+              withFileTypes: true,
+            },
+          )
+          .catch(ignoreMissingPath);
+        assertCurrent();
+        if (
+          !entries?.some(
+            (entry) => entry.isFile() && isUsageCountedSessionTranscriptFileName(entry.name),
+          )
+        ) {
+          return { kind: "refresh", changed: false };
+        }
+      }
+    }
     const lock =
       capturedOperation.kind === "refresh"
-        ? prepareSessionCostUsageRefreshLock(location.agentId, location.databasePath, {
+        ? await prepareSessionCostUsageRefreshLock(location.agentId, location.databasePath, {
             env: location.env,
             assertCurrent,
           })
@@ -303,14 +333,22 @@ async function runPreparedUsageCostWorker(
     }
     assertCurrent();
     let workerOperation: UsageCostWorkerOperation;
-    let resolveCost: UsageCostResolver;
+    let resolveCost: UsageCostResolver | undefined;
     if (capturedOperation.kind === "refresh") {
       const pricing = await prepareUsageCostPricing(prepared.config, prepared.agentDir);
       workerOperation = { ...capturedOperation, pricingFingerprint: pricing.fingerprint() };
-      resolveCost = createUsageCostResolver(prepared, pricing);
+      resolveCost = await createUsageCostResolver(prepared, pricing);
     } else {
       workerOperation = capturedOperation;
-      resolveCost = createUsageCostResolver(prepared);
+    }
+    const inputBytes =
+      2 *
+      JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores }).length;
+    if (inputBytes > 8 * 1024 * 1024) {
+      throw new WorkerTaskError(
+        "Usage request is too large. Try narrowing the request.",
+        "unavailable",
+      );
     }
     const failures = openUsageCostRefreshFailures(location.env);
     const failureKey = (sessionFile: string) =>
@@ -337,10 +375,7 @@ async function runPreparedUsageCostWorker(
         {
           signal,
           beforeDispatch: assertCurrent,
-          inputBytes:
-            2 *
-            JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores })
-              .length,
+          inputBytes,
           timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS,
           onRequest: async (value, context) => {
             try {
@@ -359,31 +394,18 @@ async function runPreparedUsageCostWorker(
                   uncommittedSessionFiles.add(request.input.sessionFile);
                   break;
                 case "pricing":
+                  resolveCost ??= await createUsageCostResolver(prepared);
                   output = request.input.map(resolveCost);
                   break;
-                case "restore": {
-                  const binding = resolveBinding(request.input);
-                  await restoreSessionColdTranscript(
-                    { ...request.input, storePath: binding.path, env: location.env },
-                    assertRequestCurrent,
-                    undefined,
-                    undefined,
-                    context.signal,
-                  );
-                  break;
-                }
                 case "prune-rows":
-                  for (const row of request.input) {
-                    pruneRows.push({
+                  await requireLock("prune cache rows").pruneRows(
+                    request.input.map((row) => ({
                       key: row.key,
                       valueJson: row.value,
                       updatedAt: row.updatedAt,
-                    });
-                  }
-                  break;
-                case "prune":
-                  await requireLock("prune cache rows").pruneRows(pruneRows, context.signal);
-                  pruneRows.length = 0;
+                    })),
+                    context.signal,
+                  );
                   break;
                 case "write":
                   output = await requireLock("write cache rows").writeRollup(
@@ -395,6 +417,7 @@ async function runPreparedUsageCostWorker(
                       partitions: row.partitions,
                       removedDates: row.removedDates,
                       replacePartitions: row.replacePartitions,
+                      usage: row.usage,
                     })),
                     context.signal,
                   );
@@ -416,6 +439,12 @@ async function runPreparedUsageCostWorker(
                       });
                   }
                   break;
+                case "write-quarters":
+                  output = await requireLock("write cache rows").writeQuarters(
+                    request.input,
+                    context.signal,
+                  );
+                  break;
                 default:
                   throw new Error("Unknown usage worker host request");
               }
@@ -433,6 +462,9 @@ async function runPreparedUsageCostWorker(
       return result;
     } catch (error) {
       let failure = restoreWorkerFailure(error, hostErrors);
+      const reason = isUsageCostMemoryFailure(failure)
+        ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
+        : "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
       for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles) {
         try {
           await failures.register(
@@ -441,7 +473,7 @@ async function runPreparedUsageCostWorker(
               agentId: location.agentId,
               sessionFile,
               failedAt: Date.now(),
-              reason: "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.",
+              reason,
             },
             { assertCurrent },
           );

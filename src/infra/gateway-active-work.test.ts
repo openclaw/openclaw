@@ -1,4 +1,3 @@
-// Canonical Gateway active-work waiting must report the owners that block shutdown.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EmbeddedAgentQueueHandle } from "../agents/embedded-agent-runner/run-state.js";
 import {
@@ -12,6 +11,7 @@ import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { markCronJobActive, resetCronActiveJobs } from "../cron/active-jobs.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import {
   resetGatewayWorkAdmission,
@@ -31,12 +31,13 @@ afterEach(() => {
   }
   activeRuns.clear();
   resetGatewayWorkAdmission();
+  resetCronActiveJobs();
   vi.useRealTimers();
 });
 
 describe("waitForGatewayActiveWork", () => {
-  it.each([60, undefined])(
-    "waits for process-owned work within the %s ms budget",
+  it.each([60, 300, undefined])(
+    "waits for process-owned work within the %s ms budget after a wall-clock jump",
     async (timeoutMs) => {
       vi.useFakeTimers();
       const admission = tryBeginGatewayRootWorkAdmission("ws:agent");
@@ -47,6 +48,7 @@ describe("waitForGatewayActiveWork", () => {
         return result;
       });
       try {
+        vi.setSystemTime(Date.now() + 60_000);
         if (timeoutMs === undefined) {
           await vi.advanceTimersByTimeAsync(1_000);
           expect(settled).toBe(false);
@@ -123,7 +125,7 @@ describe("waitForGatewayActiveWork", () => {
         }
       } finally {
         executionGate.release();
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         await run.controllerInput?.settlement.promise;
       }
     },
@@ -164,6 +166,15 @@ describe("waitForGatewayActiveWork", () => {
       cancellation.abort(reason);
       await rejected;
     }
+  });
+
+  it("names the cron job holding a suspend", () => {
+    markCronJobActive("nightly-digest");
+    expect(createGatewayActiveWorkSnapshot().blockers).toContainEqual({
+      kind: "cron-run",
+      count: 1,
+      message: "1 active cron run(s): nightly-digest",
+    });
   });
 
   it("counts recorded custody separately from session and terminal writes", () => {

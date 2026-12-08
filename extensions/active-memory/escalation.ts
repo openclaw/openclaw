@@ -7,7 +7,7 @@ const RECALL_INTENT_PATTERNS = [
   /\b(?:we|you|i)\s+(?:discussed|decided|agreed|said|talked about|chose)\b/iu,
   /\b(?:previous|earlier|past)\s+(?:decision|conversation|chat|discussion)\b/iu,
   /\b(?:yesterday|the other day|last (?:week|month|year)|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?|months?|years?)\s+ago)\b/iu,
-  /\bwhat did (?:we|you|i)\b/iu,
+  /\b(?:what|which)(?:\s+(?!(?:we|you|i)\b)[\p{L}\p{N}'’_-]+){0,4}\s+did\s+(?:we|you|i)(?![\p{L}\p{N}_])/iu,
   /\bwhat (?:do|did) i usually\b/iu,
   /\b(?:what|which|when|where|why|how)\s+(?:did|have|had)\s+(?:we|you|i)\s+(?:decide|choose|discuss|agree|say|mention|talk|use|do)\b/iu,
   /\b(?:did|have|had)\s+(?:we|you|i)\s+(?:decide|choose|discuss|agree|say|mention|talk)\b/iu,
@@ -16,6 +16,34 @@ const RECALL_INTENT_PATTERNS = [
   /(?:¿?qué\s+(?:decidimos|hablamos)|\b(?:recuerdas|recordar|anteriormente|ayer)\b|(?<![\p{L}\p{N}_])última vez(?![\p{L}\p{N}_]))/iu,
   /\bremind\s+(?:me|us)\s+(?:what|which|who|where|why|how)\b/iu,
 ];
+
+// Italian: completed discussions need a we/you auxiliary (plain "ho detto"
+// narrates the user's own day), an interrogative, or a sentence-initial
+// past-habit question (so "il computer che usavo" stays narration). "Ti
+// ricordi di + X" is left to the recall model, since object spelling can't tell
+// a name ("Cesare") from a remember-to verb; future cues suppress reminders.
+const IT_END = String.raw`(?![\p{L}\p{N}_])`;
+const IT_SAID = String.raw`(?:deciso|detto|discusso|parlato|concordato|scelto|usato|menzionato|stabilito)${IT_END}`;
+const IT_WHEN = String.raw`(?:ieri(?:\s+sera)?|(?:l['’]altro\s+ieri|ieri\s+l['’]altro)|l['’](?:altra|ultima)\s+volta|la\s+scorsa\s+volta|(?:la\s+settimana|il\s+mese|l['’]anno)\s+scors[oa]|nei\s+(?:mesi|giorni|anni)\s+scorsi|nelle\s+settimane\s+scorse|(?:\d+|un|una|due|tre|quattro|cinque|qualche|alcuni|alcune)\s+(?:giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\s+fa|tempo\s+fa)${IT_END}`;
+const IT_WE_SAID = String.raw`(?:abbiamo|avevamo|avevi|hai|avete|avevate)\s+(?:gi[àa]\s+)?${IT_SAID}`;
+const IT_PAST_RECALL = [
+  String.raw`(?:cosa|che(?:\s+cosa)?|quando|dove|perch[eé]|chi|qual[ei])\s+(?:abbiamo|avevamo|avevi|avevo|hai|ho|avete|avevate|si\s+era)\s+(?:gi[àa]\s+)?${IT_SAID}`,
+  String.raw`${IT_WHEN}.{0,30}${IT_WE_SAID}`,
+  String.raw`${IT_WE_SAID}.{0,30}${IT_WHEN}`,
+  String.raw`(?<=^|[.!?¿;]\s)(?:cosa|che|qual[ei])(?:\s+\p{L}+){0,3}\s+(?:usavo|usavi|usavamo|preferivo|preferivi|preferivamo)${IT_END}`,
+].join("|");
+
+const ITALIAN_RECALL_INTENT_PATTERNS = {
+  intent: new RegExp(
+    String.raw`(?<![\p{L}\p{N}_])(?:${IT_PAST_RECALL}|(?:ti|vi)\s+(?:ricordi|ricordate)${IT_END}|ricordami\s+(?:cosa|che|quando|dove|perch[eé]|come|chi|qual[ei])${IT_END})`,
+    "iu",
+  ),
+  future: new RegExp(
+    String.raw`(?<![\p{L}\p{N}_])(?:domani|dopodomani|stasera|stanotte|pi[ùu]\s+tardi|fra\s+poco|presto|in\s+futuro|(?:la\s+)?prossim[oaie]|oggi\s+pomeriggio|(?:tra|fra)\s+(?:\d+|un|una|due|tre|quattro|cinque|qualche)\s+(?:minut[oi]|or[ae]|giorn[oi]|settiman[ae]|mes[ei]|ann[oi]))${IT_END}`,
+    "iu",
+  ),
+  retrospective: new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${IT_PAST_RECALL})`, "iu"),
+};
 
 // Future reminders stay quiet unless a completed past discussion or decision
 // shows that its future topic is itself the subject of retrospective recall.
@@ -57,11 +85,11 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
     // retrospective interrogative (o que/do que/quando/...) rather than a
     // bare question mark, so "lembra de configurar isso?" stays a reminder.
     intent:
-      /(?<![\p{L}\p{N}_])(?:(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|conversamos|decidimos|falamos|combinamos|investigamos)|(?:discutimos|conversamos|decidimos|falamos|combinamos|investigamos).{0,30}(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez|hoje)|a\s+gente\s+(?:discutiu|decidiu|conversou|falou|combinou)|o\s+que\s+(?:decidimos|discutimos|conversamos|falamos|combinamos))(?![\p{L}\p{N}_])/iu,
+      /(?<![\p{L}\p{N}_])(?:(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos)|(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos).{0,30}(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez|hoje)|a\s+gente\s+(?:discutiu|decidiu|conversou|falou|combinou)|o\s+que\s+(?:decidimos|discutimos|convers[áa]mos|fal[áa]mos|combin[áa]mos)|(?:procura|procure|pesquisa|pesquise|revê|reveja|resume|resuma)\s+(?:(?:n[ao]s?|pel[ao]s?|[ao]s?)\s+)?(?:(?:minh[ao]s?|noss[ao]s?|[ao]s?)\s+)?(?:conversas?|discuss[õo]es|chats?|hist[óo]rico))(?![\p{L}\p{N}_])/iu,
     future:
       /(?<![\p{L}\p{N}_])(?:amanh[ãa]|depois\s+de\s+amanh[ãa]|pr[óo]xima\s+semana|pr[óo]ximo\s+(?:m[êe]s|ano)|(?:semana|m[êe]s|ano)\s+que\s+vem|daqui\s+a|no\s+futuro|em\s+breve|mais\s+tarde|hoje\s+[àa]\s+(?:noite|tarde))(?![\p{L}\p{N}_])/iu,
     retrospective:
-      /(?<![\p{L}\p{N}_])(?:(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|conversamos|decidimos|falamos|combinamos|investigamos|discutiu|decidiu|conversou|falou|combinou)|(?:discutimos|conversamos|decidimos|falamos|combinamos|investigamos).{0,30}(?:ontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|[úu]ltima\s+vez)|(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b.{0,30}(?:decidimos|discutimos|conversamos|falamos|combinamos|investigamos))(?![\p{L}\p{N}_])/iu,
+      /(?<![\p{L}\p{N}_])(?:o\s+que\s+(?:convers|fal|combin)ámos|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos|discutiu|decidiu|conversou|falou|combinou)|(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos).{0,30}(?:ontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|[úu]ltima\s+vez)|(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b.{0,30}(?:decidimos|discutimos|convers[áa]mos|fal[áa]mos|combin[áa]mos|investig[áa]mos))(?![\p{L}\p{N}_])/iu,
   },
   {
     // French: recall questions (tu te souviens / rappelle-moi ce que…) or
@@ -78,6 +106,16 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
     retrospective:
       /(?<![\p{L}\p{N}_])(?:(?:qu['’]est-ce\s+qu['’](?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])(?:\s+de)?\s+quoi|de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|qu['’](?:avons|avions)-nous\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))|(?:(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])|comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])|tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])|la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’]))|(?:(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]))|(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui)).{0,40}(?:on\s+a|nous\s+avons|on\s+avait|nous\s+avions|j['’]ai|tu\s+as|je\s+t['’]ai|tu\s+m['’]as)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))(?![\p{L}\p{N}_])/iu,
   },
+  {
+    // German recall questions; completed discussions can refer to future plans.
+    intent:
+      /(?<![\p{L}\p{N}_])(?:wei(?:ß|ss)t\s+du\s+(?:(?:das|es)\s+)?noch(?!\s+(?:mehr|etwas|anderes|weiteres)\b)|erinnerst\s+du\s+dich|erinnern\s+Sie\s+sich|(?:kannst\s+du\s+dich|k(?:ö|oe)nnen\s+Sie\s+sich)\s+(?:noch\s+)?(?:daran\s+)?erinnern|wie\s+(?:war|hie(?:ß|ss))\s+(?:(?:das|der|die|es)\s+[^.!?]{0,40}?)?noch\s*(?:ein)?mal|(?:was|wann|wo|wie|wer|welche[nmrs]?|wor(?:ü|ue)ber|wovon|woran|warum)\s+(?:hab(?:e|en|t)?|(?:hat|woll|soll)te(?:n|st|t)?|hast)\s+(?:wir|ich|du|ihr|Sie)\b.{0,60}?(?<![\p{L}\p{N}_])(?:besprochen|gesprochen|geredet|entschieden|beschlossen|ausgemacht|vereinbart|geplant|gesagt|erz(?:ä|ae)hlt|erw(?:ä|ae)hnt|diskutiert|(?:vor)?gestern|vorhin|neulich|damals|zuletzt|letzte[nrs]?\s+(?:Woche|Wochenende|Monat|Jahr|Mal)))(?![\p{L}\p{N}_])/iu,
+    future:
+      /(?<![\p{L}\p{N}_])(?:(?<!heute\s|gestern\s|vorgestern\s)morgen|(?:ü|ue)bermorgen|n(?:ä|ae)chste[nrs]?\s+(?:Woche|Wochenende|Monat|Jahr|Mal)|sp(?:ä|ae)ter|nachher|demn(?:ä|ae)chst|bald|in\s+Zukunft|heute\s+(?:Abend|Nacht|Nachmittag)|in\s+(?:\d+|ein(?:e[rm]?)?|zwei|drei|vier|f(?:ü|ue)nf|sechs|sieben|acht|neun|zehn|ein\s+paar|einigen|mehreren)\s+(?:Minuten?|Stunden?|Tag(?:e|en)?|Wochen?|Monat(?:e|en)?|Jahr(?:e|en)?))(?![\p{L}\p{N}_])/iu,
+    retrospective:
+      /(?<![\p{L}\p{N}_])(?:(?:haben|hatten|hab|habe|hast|habt|hatte|hattest|hattet)\s+(?:wir|ich|du|ihr|Sie)\b.{0,60}?(?<![\p{L}\p{N}_])(?:besprochen|gesprochen|geredet|entschieden|beschlossen|ausgemacht|vereinbart|geplant|gesagt|erz(?:ä|ae)hlt|erw(?:ä|ae)hnt|diskutiert)|(?:wir|ich|du|ihr|Sie)\b.{0,60}?(?<![\p{L}\p{N}_])(?:besprochen|gesprochen|geredet|entschieden|beschlossen|ausgemacht|vereinbart|geplant|gesagt|erz(?:ä|ae)hlt|erw(?:ä|ae)hnt|diskutiert)\s+(?:haben|hatten|hab|habe|hast|habt|hatte|hattest|hattet))(?![\p{L}\p{N}_])/iu,
+  },
+  ITALIAN_RECALL_INTENT_PATTERNS,
 ];
 
 export function hasRecallIntent(message: string): boolean {

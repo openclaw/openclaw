@@ -12,12 +12,14 @@ import { reduceSessionActorEntry } from "../../config/sessions/session-actor-red
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
-import type { ReplyPayload } from "../types.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
 import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
@@ -26,7 +28,7 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { buildReplyUsageState, recordReplyUsageState } from "./reply-usage-state.js";
 import { incrementCompactionCount } from "./session-updates.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
@@ -69,6 +71,9 @@ export async function accountAgentTurnCompaction(params: {
   const authorize = () => isCurrentSessionControllerOperation(operation);
   let count: number | undefined;
   for (const fact of params.compaction?.durable ?? []) {
+    if (fact.count === 0) {
+      continue;
+    }
     const persistedCount = await incrementCompactionCount({
       ...fact.target,
       sessionStore: params.sessionStore,
@@ -122,9 +127,11 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     return entry;
   };
   const latestCompaction = execution.compaction?.durable.at(-1);
-  const currentContextSnapshot = execution.compaction
-    ? (latestCompaction?.currentContextSnapshot ?? { tokens: undefined })
-    : undefined;
+  const currentContextSnapshot = latestCompaction
+    ? latestCompaction.currentContextSnapshot
+    : execution.compaction
+      ? { tokens: undefined }
+      : undefined;
   const expectedSession = latestCompaction?.target ?? {
     sessionId: activeSessionEntry?.sessionId ?? followupRun.run.sessionId,
     lifecycleRevision: activeSessionEntry?.lifecycleRevision,
@@ -182,9 +189,15 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const ctxTokens = runResult.meta?.agentMeta?.contextTokens;
   const compactions = runResult.meta?.agentMeta?.compactionCount;
   const lastCallUsage = runResult.meta?.agentMeta?.lastCallUsage;
+  let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
+  const preparePricing = () => (pricing ??= captureModelCostPricing(cfg, followupRun.run.agentDir));
+  const turnUsd = await estimateAggregateUsageCostAsync({
+    usage,
+    prepareCost: async () => (await preparePricing()).resolve(providerUsed, modelUsed),
+  });
   const replyUsageState = buildReplyUsageState({
     config: cfg,
-    agentDir: followupRun.run.agentDir,
+    turnUsd,
     provider: providerUsed,
     model: modelUsed,
     fallbackExhausted,
@@ -336,7 +349,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
           modelFallbackLog.warn("Model restoration transcript notice was not persisted.");
         }
       }
-      if (!recorded) {
+      if (recorded) {
+        runResult.meta.modelFallbackTranscriptToModel = toModel;
+      } else {
         fallbackTransition.fallbackCleared = false;
         fallbackTransition.stateChanged = false;
       }
@@ -395,8 +410,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   }
   const hadPendingLiveModelSwitch = activeSessionEntry?.liveModelSwitchPending === true;
   const usageParams = {
-    cfg,
-    agentDir: followupRun.run.agentDir,
+    estimatedCostUsd: turnUsd,
     usage,
     lastCallUsage,
     currentContextSnapshot,
@@ -426,7 +440,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
         return prepared
           ? {
               kind: "usage",
-              update: { ...prepared.update, estimatedCostUsd: prepared.estimateCost(entry) },
+              update: prepared,
               updatedAt: entry.updatedAt,
             }
           : undefined;
@@ -460,10 +474,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   }
   activeSessionEntry = completion?.current() ?? activeSessionEntry;
 
+  let compactionNotice;
+  if (verboseEnabled && autoCompactionCount > 0) {
+    const suffix = compactionCount !== undefined ? ` (count ${compactionCount})` : "";
+    compactionNotice = setReplyPayloadMetadata(
+      { text: `🧹 Auto-compaction complete${suffix}.` },
+      { hostNotice: true },
+    );
+  }
   return {
     activeSessionEntry,
     autoCompactionCount,
-    compactionCount,
+    compactionNotice,
     expectedSession,
     configuredFallbackModel,
     contextTokensUsed,
@@ -478,6 +500,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     promptTokens,
     providerUsed,
     replyUsageState,
+    preparePricing,
     runId,
     runResult,
     selectedModel,
@@ -561,23 +584,13 @@ export async function accountFollowupTurn(params: {
       nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
     });
   }
-  let compactionNotice: ReplyPayload | undefined;
-  if (accounting.autoCompactionCount > 0) {
-    const previousSessionId = turn.queued.run.sessionId;
-    const count = accounting.compactionCount;
-    const refreshed = accounting.activeSessionEntry;
-    if (refreshed) {
-      refreshQueuedFollowupSession({
-        key: queueKey ?? "",
-        previousSessionId,
-        nextSessionId: refreshed.sessionId,
-        nextSessionFile: queueKey ?? sessionKey,
-      });
-    }
-    if (accounting.verboseEnabled) {
-      const suffix = count !== undefined ? ` (count ${count})` : "";
-      compactionNotice = { text: `🧹 Auto-compaction complete${suffix}.` };
-    }
+  if (accounting.autoCompactionCount > 0 && accounting.activeSessionEntry) {
+    refreshQueuedFollowupSession({
+      key: queueKey ?? "",
+      previousSessionId: turn.queued.run.sessionId,
+      nextSessionId: accounting.activeSessionEntry.sessionId,
+      nextSessionFile: queueKey ?? sessionKey,
+    });
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({
     activeSessionEntry: accounting.activeSessionEntry,
@@ -590,5 +603,5 @@ export async function accountFollowupTurn(params: {
     resolvedBlockStreamingBreak: turn.queued.run.blockReplyBreak,
     preflightCompactionApplied: turn.preflightCompactionApplied,
   });
-  return { ...accounting, compactionNotice, diagnosticsPayload };
+  return { ...accounting, diagnosticsPayload };
 }

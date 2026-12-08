@@ -5,6 +5,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { rethrowWithControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -52,6 +53,55 @@ async function expectVisible(locator: Locator) {
 async function expectAbsent(locator: Locator) {
   expect(await locator.count()).toBe(0);
 }
+
+function traceNextSheetAction(trigger: Element) {
+  const delegatedClick = "_$$click";
+  const facts: { targets: Record<string, string>; clearHandlerEntered: boolean | null } = {
+    targets: {},
+    clearHandlerEntered: null,
+  };
+  const observe = (event: Event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const clear = target?.closest<
+      HTMLButtonElement & { [delegatedClick]?: (event: Event) => void }
+    >('.transcripts-filter-popover__actions button[type="button"]');
+    facts.targets[event.type] = clear
+      ? "clear"
+      : ([
+          ".oc-sheet__backdrop",
+          ".oc-sheet__close",
+          'button[type="submit"]',
+          ".transcripts-filters__trigger",
+          "input",
+          ".oc-sheet__panel",
+        ].find((selector) => target?.closest(selector)) ?? "other");
+    if (event.type === "click" && clear) {
+      // A DOM click can reach the button without invoking Solid's delegated handler.
+      const handler = clear[delegatedClick];
+      if (typeof handler !== "function") {
+        facts.clearHandlerEntered = null;
+        return;
+      }
+      clear[delegatedClick] = function (e) {
+        facts.clearHandlerEntered = true;
+        clear[delegatedClick] = handler;
+        return handler.call(this, e);
+      };
+    }
+  };
+  trigger.addEventListener(
+    "click",
+    () => {
+      facts.clearHandlerEntered = false;
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        window.addEventListener(type, observe, { capture: true, once: true, passive: true });
+      }
+    },
+    { once: true },
+  );
+  return facts;
+}
+
 async function expectSummarySelected(view: Locator, name = "Summary") {
   expect(await view.getByRole("tab", { name }).getAttribute("aria-selected")).toBe("true");
 }
@@ -106,6 +156,79 @@ async function expectDetailRequests(gateway: Gateway) {
 }
 
 suite.define(() => {
+  it("keeps a fallback speaker ID compact beside the timestamp", () =>
+    suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const speakerId =
+          "@release_readiness_transcript_captioning_service:collaboration.example.invalid";
+        await installMockGateway(page, {
+          methodResponses: {
+            "transcripts.list": { sessions: [meeting], nextCursor: null },
+            "transcripts.get": {
+              ...detail,
+              utterances: [
+                {
+                  sequence: 1,
+                  speakerId,
+                  startedAt: meeting.startedAt,
+                  text: "Here is the checkpoint.",
+                  final: true,
+                },
+                {
+                  sequence: 2,
+                  speakerId,
+                  speakerLabel: "Ada",
+                  startedAt: meeting.startedAt,
+                  text: "I can review it.",
+                  final: true,
+                },
+              ],
+            } satisfies TranscriptsGetResult,
+          },
+        });
+        await page.goto(suite.server.baseUrl + "meetings");
+        await page.getByRole("link", { name: /Design review/u }).tap();
+        const reader = page.locator(".transcripts-reader");
+        await reader.getByRole("tab", { name: "Transcript", exact: true }).tap();
+        const byline = reader.locator(".transcripts-utterance__byline").first();
+        await byline.getByText(speakerId, { exact: true }).waitFor();
+        expect(
+          await byline.evaluate((el) => {
+            const bounds = el.getBoundingClientRect();
+            const strong = el.querySelector("strong")!;
+            const text = strong.querySelector("bdi")!.firstChild!;
+            const label = document.createRange();
+            label.selectNodeContents(text);
+            const lines = new Set(Array.from(label.getClientRects(), (r) => r.top));
+            label.setStart(text, text.textContent!.lastIndexOf("_service"));
+            const suffix = label.getBoundingClientRect();
+            const time = el.querySelector("time")!.getBoundingClientRect();
+            const name = strong.getBoundingClientRect();
+            return (
+              lines.size === 1 &&
+              strong.title === text.textContent &&
+              suffix.left >= name.left - 1 &&
+              suffix.right <= name.right + 1 &&
+              time.left >= name.right &&
+              time.right <= bounds.right + 1
+            );
+          }),
+        ).toBe(true);
+        expect(
+          await reader.locator(".transcripts-utterance__byline strong").nth(1).textContent(),
+        ).toBe("Ada");
+        await reader.getByRole("link", { name: "Back to library" }).press("Enter");
+        await expect
+          .poll(() =>
+            page
+              .getByRole("searchbox", { name: "Search meetings" })
+              .evaluate((el) => el === document.activeElement),
+          )
+          .toBe(true);
+      },
+    ));
+
   it("returns from capture settings to the same meeting and preserves native new-tab links", () =>
     suite.withPage(
       { viewport: { width: 1440, height: 900 }, locale: "en-US" },
@@ -130,7 +253,17 @@ suite.define(() => {
         const captureUrl = `${suite.server.baseUrl}${capturePath}`;
         await page.goto(meetingUrl);
         const view = page.locator("openclaw-meetings-page");
-        await view.getByRole("heading", { name: "Design review", exact: true }).waitFor();
+        const title = view.getByRole("heading", { name: "Design review", exact: true });
+        await title.focus();
+        await expect
+          .poll(() => title.evaluate((heading) => heading === document.activeElement))
+          .toBe(true);
+        const excessFocusWidth = await title.evaluate((heading) => {
+          const text = document.createRange();
+          text.selectNodeContents(heading);
+          return heading.getBoundingClientRect().width - text.getBoundingClientRect().width;
+        });
+        expect(Math.abs(excessFocusWidth)).toBeLessThan(1);
         const capture = view.getByRole("link", { name: "Meeting capture", exact: true });
         expect(await capture.getAttribute("href")).toBe(`/${capturePath}`);
         await capture.click();
@@ -360,6 +493,125 @@ suite.define(() => {
       await expectDetailRequests(gateway);
     }));
 
+  it("searches on Enter and keeps other filters behind one desktop button", () =>
+    suite.withPage(
+      { viewport: { width: 1440, height: 900 }, locale: "en-US" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          methodResponses: { "transcripts.list": { sessions: [meeting], nextCursor: null } },
+        });
+        await page.goto(`${suite.server.baseUrl}meetings`);
+        const view = page.locator("openclaw-meetings-page");
+        await view.getByRole("link", { name: /Design review/ }).waitFor();
+        await expectAbsent(view.locator(".transcripts-filters details"));
+        const search = view.getByRole("searchbox", { name: "Search meetings", exact: true });
+        await search.fill("design");
+        await search.press("Enter");
+        await page.waitForURL(/query=design/u);
+        const trigger = view.getByRole("button", { name: "Filters", exact: true });
+        await trigger.click();
+        const provider = page.getByRole("searchbox", { name: "Provider", exact: true });
+        await provider.fill("discord-voice");
+        await page.getByRole("button", { name: "Filter", exact: true }).click();
+        await page.waitForURL(/providerId=discord-voice/u);
+        expect(new URL(page.url()).searchParams.get("query")).toBe("design");
+        expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(
+          true,
+        );
+      },
+    ));
+
+  it("moves filters to a phone sheet and page actions to a menu without losing either", () =>
+    suite.withPage({ viewport: { width: 390, height: 844 }, locale: "en-US" }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "transcripts.list": { sessions: [meeting], nextCursor: null },
+          "transcripts.get": detail,
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}meetings`);
+      const view = page.locator("openclaw-meetings-page");
+      await view.getByRole("link", { name: /Design review/ }).waitFor();
+      const filters = view.locator("form.transcripts-filters");
+      const trigger = view.getByRole("button", { name: "Filters", exact: true });
+      const panel = view.getByRole("dialog", { name: "Filters", exact: true });
+      await expectAbsent(view.locator(".transcripts-filters details"));
+      await expectAbsent(view.getByRole("button", { name: "Refresh", exact: true }));
+      expect(await panel.isVisible()).toBe(false);
+
+      const search = view.getByRole("searchbox", { name: "Search meetings", exact: true });
+      await search.fill("design");
+      await search.press("Enter");
+      await page.waitForURL(/query=design/u);
+      expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(false);
+      await expect
+        .poll(async () => (await gateway.getRequests("transcripts.list")).at(-1)?.params)
+        .toMatchObject({ query: "design" });
+
+      await trigger.click();
+      await panel.waitFor();
+      // The modal backdrop must also intercept taps at the outer edge of its trigger.
+      await expect
+        .poll(() =>
+          trigger.evaluate((button) => {
+            const { right, top, height } = button.getBoundingClientRect();
+            return document.elementFromPoint(right - 1, top + height / 2)?.className;
+          }),
+        )
+        .toContain("oc-sheet__backdrop");
+      await panel.getByRole("searchbox", { name: "Provider", exact: true }).fill("discord-voice");
+      await panel.getByLabel("Started on or after", { exact: true }).fill("2026-08-01");
+      await panel.getByRole("button", { name: "Filter", exact: true }).click();
+      await page.waitForURL(/providerId=discord-voice/u);
+      expect(new URL(page.url()).searchParams.get("query")).toBe("design");
+      expect(new URL(page.url()).searchParams.get("startedAfter")).toBe("2026-08-01");
+      await expect.poll(() => panel.isVisible()).toBe(false);
+      expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(true);
+
+      const trace = await trigger.evaluateHandle(traceNextSheetAction);
+      try {
+        await trigger.click();
+        await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
+        await page.waitForURL((url) => url.search === "");
+        await expect.poll(() => panel.isVisible()).toBe(false);
+        expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(
+          false,
+        );
+        expect(await search.inputValue()).toBe("");
+        expect(await filters.locator('[name="providerId"]').inputValue()).toBe("");
+      } catch (error) {
+        await rethrowWithControlUiE2eFailureFacts(page, error, "clearFilterFactsRead", () =>
+          trace.jsonValue(),
+        );
+      }
+
+      const listRequests = (await gateway.getRequests("transcripts.list")).length;
+      // The floating header hosts the page's actions outside the page element.
+      const more = page.getByRole("button", { name: "More actions", exact: true });
+      await more.click();
+      await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
+      await expect
+        .poll(async () => (await gateway.getRequests("transcripts.list")).length)
+        .toBeGreaterThan(listRequests);
+      await more.click();
+      await page.getByRole("menuitem", { name: "Meeting capture", exact: true }).click();
+      await page.getByRole("heading", { name: "Communications", exact: true }).waitFor();
+      await page.goto(`${suite.server.baseUrl}meetings`);
+      await view.getByRole("link", { name: /Design review/ }).click();
+      await view.getByRole("heading", { name: "Design review", exact: true }).waitFor();
+      await expectVisible(more);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await view.getByRole("tab", { name: "Transcript", exact: true }).click();
+      const find = view.getByRole("searchbox", { name: "Search within this transcript" });
+      await find.fill("a long query that is wider than the search field on this phone");
+      const submit = view.getByRole("button", { name: "Search", exact: true });
+      await submit.click();
+      const clear = view.getByRole("button", { name: "Clear search", exact: true });
+      await clear.waitFor();
+    }));
+
   it("shows an actionable empty state and refreshes without hiding errors", () =>
     suite.withPage({ viewport: { width: 1200, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -367,7 +619,7 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}meetings`);
       const view = page.locator("openclaw-meetings-page");
-      await view.getByRole("heading", { name: "Your meeting notes, together" }).waitFor();
+      await view.getByRole("heading", { name: "No meetings yet." }).waitFor();
       expect(
         await view.getByRole("link", { name: "Set up meeting transcripts" }).getAttribute("href"),
       ).toBe("https://docs.openclaw.ai/cli/transcripts");
@@ -379,6 +631,6 @@ suite.define(() => {
       expect(await view.getByRole("alert").textContent()).toContain(
         "Meetings temporarily unavailable",
       );
-      await expectAbsent(view.getByRole("heading", { name: "Your meeting notes, together" }));
+      await expectAbsent(view.getByRole("heading", { name: "No meetings yet." }));
     }));
 });

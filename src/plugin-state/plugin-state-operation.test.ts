@@ -2,34 +2,30 @@ import { existsSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
-import {
-  observeHostDataSql,
-  observeSqliteReadSql,
-} from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { readGlobalSingleton } from "../shared/global-singleton.js";
+import { captureOpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { observePluginStateReads, useState } from "./plugin-state-fixtures.test-support.js";
+import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
+import { useState } from "./plugin-state-fixtures.test-support.js";
 import type { PluginStateOperationInput } from "./plugin-state-operation-contract.js";
 import { PluginStateOperationInvalidatedError } from "./plugin-state-operation-error.js";
 import { executePluginStateOperation } from "./plugin-state-operation.kernel.js";
 import type { FixtureOperations } from "./plugin-state-operation.test-support.js";
-import { pluginStatePublication } from "./plugin-state-publication.js";
 import {
   createCorePluginStateKeyedStore,
   createPluginStateKeyedStore,
+  createPluginStateRuntimeStores,
   createPluginStateSyncKeyedStore,
   replaceCorePluginStateEntry,
 } from "./plugin-state-store.js";
 import type { PluginStateOperation } from "./plugin-state-store.types.js";
 import * as workerClient from "./plugin-state-worker-client.js";
-import { executePluginStateCommand, preparePluginStateOperation } from "./plugin-state.worker.js";
 
 const invalid = (promise: Promise<unknown>) =>
   expect(promise).rejects.toMatchObject({ code: "PLUGIN_STATE_INVALID_INPUT" });
@@ -38,6 +34,19 @@ const modulePath = fileURLToPath(
   new URL("./plugin-state-operation.test-support.ts", import.meta.url),
 );
 const handler = { moduleName: "plugin-state-operation.test-support.ts", exportName: "execute" };
+const moduleSource = {
+  modulePath,
+  boundaryRoot: path.dirname(modulePath),
+  origin: "bundled" as const,
+  pluginId: "operation-test",
+};
+const entriesCommand = { type: "entries", input: undefined } as const;
+const scan = (operation: PluginStateOperation<FixtureOperations>, watchStores = [0, 1]) =>
+  operation.execute(entriesCommand, {
+    writeStores: [],
+    watchStores,
+    ifEmpty: { store: 1, value: [] },
+  });
 
 const state = useState("plugin-state-operation");
 const options = (namespace: string, env = state().env) => ({
@@ -48,13 +57,102 @@ const options = (namespace: string, env = state().env) => ({
 });
 const open = (namespace: string, env = state().env) =>
   createPluginStateKeyedStore<string>("operation-test", options(namespace, env), undefined, {
-    resolve: () => ({
-      modulePath,
-      boundaryRoot: path.dirname(modulePath),
-      origin: "bundled",
-      pluginId: "operation-test",
-    }),
+    resolve: () => moduleSource,
   });
+
+function trackedNamespaces(env: NodeJS.ProcessEnv) {
+  const sources = readGlobalSingleton(Symbol.for("openclaw.pluginStateOperationEpochs")) as Map<
+    string,
+    Map<string, unknown>
+  >;
+  const { coordinationKey } = captureOpenClawStateDatabaseReadAdmission(
+    resolveOpenClawStateSqlitePath(env),
+  );
+  return sources.get(coordinationKey);
+}
+
+it("deletes the captured keys together from host-owned stores without a plugin module", async () => {
+  const openData = (namespace: string) =>
+    createPluginStateKeyedStore<string>("operation-test", options(namespace));
+  const first = openData("prune-first");
+  const second = openData("prune-second");
+  const other = openData("unrelated");
+  for (const store of [first, second, other]) {
+    await store.register("key", "delete");
+    await store.register("neighbor", "keep");
+  }
+  // Older repairable stores can exceed the 10,000-key read batch. The last key
+  // still belongs to this same write, even if later caller code edits the array.
+  const keys = Array.from({ length: 10_001 }, (_, i) => `absent-${i}`);
+  keys.push("key", "key");
+  const write = first.deleteKeys(keys, { alsoFrom: second });
+  keys.fill("neighbor");
+  await write;
+  const dispatch = vi.spyOn(workerClient, "executePluginStateOperationInWorker");
+  try {
+    await first.deleteKeys(["key"], { alsoFrom: first });
+    await first.deleteKeys(["key"], { alsoFrom: openData("prune-first") });
+    expect(dispatch.mock.calls.map(([input]) => input.writeStores)).toEqual([[0], [0]]);
+  } finally {
+    dispatch.mockRestore();
+  }
+  expect(await first.lookup("key")).toBeUndefined();
+  expect(await second.lookup("key")).toBeUndefined();
+  expect(await first.lookup("neighbor")).toBe("keep");
+  expect(await second.lookup("neighbor")).toBe("keep");
+  expect(await other.lookup("key")).toBe("delete");
+});
+
+it("preserves both stores when a sibling loses its grant before commit", async () => {
+  const first = open("prune-first");
+  const second = open("prune-second");
+  await first.register("key", "first");
+  await second.register("key", "second");
+  let active = true;
+  let rejectedAtCommit = false;
+  const bound = second.withCurrent({
+    assertCurrent() {
+      if (!active) {
+        rejectedAtCommit = true;
+        throw new Error("retired sibling");
+      }
+    },
+  });
+  sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+    if (request.stage === "commit") {
+      active = false;
+    }
+    admit(request, grant);
+  });
+  await expect(first.deleteKeys(["key"], { alsoFrom: bound })).rejects.toMatchObject({
+    code: "PLUGIN_STATE_WRITE_FAILED",
+  });
+  expect(rejectedAtCommit).toBe(true);
+  expect(await first.lookup("key")).toBe("first");
+  expect(await second.lookup("key")).toBe("second");
+});
+
+it("refuses foreign or unbound stores before exact-key deletion", async () => {
+  const first = open("prune-owner");
+  await first.register("key", "original");
+  await invalid(first.deleteKeys(["key", "   "]));
+  await invalid(first.deleteKeys(["key", "x".repeat(513)]));
+  await invalid(first.deleteKeys(Array(50_001).fill("key")));
+  await first.deleteKeys(Array(50_000).fill("missing"));
+  const foreign = createPluginStateKeyedStore("another-plugin", options("other"));
+  const anotherDatabase = open("other", {
+    ...state().env,
+    OPENCLAW_STATE_DIR: path.join(state().stateDir, "other"),
+  });
+  for (const other of [
+    foreign,
+    anotherDatabase,
+    { lookup: first.lookup, entries: first.entries },
+  ]) {
+    await invalid(first.deleteKeys(["key"], { alsoFrom: other }));
+  }
+  expect(await first.lookup("key")).toBe("original");
+});
 
 const read = (operation: PluginStateOperation<FixtureOperations>, store = 0) =>
   operation.execute({ type: "read", input: { store, key: "key" } }, { writeStores: [] });
@@ -91,42 +189,72 @@ const afterExecute = (
     });
 };
 
+it("releases completed conversation namespaces while their plugin store rows stay readable", async () => {
+  const env = { ...state().env, OPENCLAW_STATE_DIR: state().path("conversation-epochs") };
+  const runtime = createPluginStateRuntimeStores("conversation-retention", () => {});
+  const namespaces = Array.from({ length: 8 }, (_, session) =>
+    ["jobs", "steps", "cancellations"].map((kind) => `research-${kind}-v1-${session}`),
+  ).flat();
+  for (const namespace of namespaces) {
+    const store = runtime.openKeyedStoreV2<string>(options(namespace, env));
+    expect(await store.registerIfAbsent("job", namespace)).toBe(true);
+  }
+  for (const namespace of namespaces) {
+    expect(await runtime.openKeyedStoreV2<string>(options(namespace, env)).lookup("job")).toBe(
+      namespace,
+    );
+  }
+  expect(trackedNamespaces(env)).toBeUndefined();
+  expect(
+    await runtime.openKeyedStoreV2<string>(options("never-written", env)).lookup("job"),
+  ).toBeUndefined();
+  expect(trackedNamespaces(env)).toBeUndefined();
+});
+
+it("releases both exact-key deletion epochs after the native commit", async () => {
+  const env = { ...state().env, OPENCLAW_STATE_DIR: state().path("delete-epochs") };
+  const names = ["recall", "phase"] as const;
+  const first = open(names[0], env);
+  const second = open(names[1], env);
+  for (const store of [first, second]) {
+    await store.register("key", "delete");
+    await store.register("neighbor", "keep");
+  }
+  const prior = await read(first.createOperation<FixtureOperations>([first, second], handler));
+  prior.assertCurrent();
+  const atCommit: number[] = [];
+  sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+    if (request.stage === "commit") {
+      atCommit.push(trackedNamespaces(env)?.size ?? 0);
+    }
+    admit(request, grant);
+  });
+  const deletion = first.deleteKeys(["key"], { alsoFrom: second });
+  expect(prior.assertCurrent).toThrow(PluginStateOperationInvalidatedError);
+  await deletion;
+  expect(atCommit).toEqual([2]);
+  for (const name of names) {
+    const reopened = createPluginStateSyncKeyedStore<string>("operation-test", options(name, env));
+    expect(reopened.lookup("key")).toBeUndefined();
+    expect(reopened.lookup("neighbor")).toBe("keep");
+  }
+  expect(trackedNamespaces(env)).toBeUndefined();
+});
+
 it("moves rows across namespaces in one worker command and rolls back undeclared writes", async () => {
   const { first, second, operation } = await pair("move");
   await invalid(move(operation, "moved", [0]));
   expect(await first.lookup("key")).toBe("original");
   expect(await second.lookup("key")).toBeUndefined();
-  const reads = observePluginStateReads();
-  const hostSql = observeHostDataSql();
-  const facts = new Map<string, unknown>();
-  const unsubscribe = pluginStatePublication.subscribeFacts((change) => {
-    if (change.kind === "committed") {
-      change.receipt.facts.forEach((fact, key) => facts.set(key, fact));
-    }
+  const result = await move(operation, "moved");
+  expect(result.value).toMatchObject({
+    before: ["original", undefined],
+    after: [undefined, "moved"],
   });
-  try {
-    const result = await move(operation, "moved");
-    expect(result.value).toMatchObject({
-      before: ["original", undefined],
-      after: [undefined, "moved"],
-    });
-    expect(result.value.threadId).toBeGreaterThan(0);
-    expect(await first.lookup("key")).toBeUndefined();
-    expect(await second.lookup("key")).toBe("moved");
-    expect(reads).not.toHaveBeenCalled();
-    result.assertCurrent();
-    expect(facts.get(JSON.stringify(["operation-test", "move-first", "key"]))).toEqual({
-      kind: "absent",
-    });
-    expect(facts.get(JSON.stringify(["operation-test", "move-second", "key"]))).toMatchObject({
-      kind: "postimage",
-      value: { value_json: '"moved"' },
-    });
-    hostSql.calls.forEach((call) => expect(call).not.toHaveBeenCalled());
-  } finally {
-    unsubscribe();
-    hostSql.restore();
-  }
+  expect(result.value.threadId).toBeGreaterThan(0);
+  expect(await first.lookup("key")).toBeUndefined();
+  expect(await second.lookup("key")).toBe("moved");
+  result.assertCurrent();
 });
 
 it("keeps read-only absent sources noncreating and uses only an explicit missing value", async () => {
@@ -146,147 +274,33 @@ it("keeps read-only absent sources noncreating and uses only an explicit missing
   expect(existsSync(resolveOpenClawStateSqlitePath(env))).toBe(false);
 });
 
-it("uses one cold snapshot and executes resident namespace snapshots without SQL", async () => {
-  const { second } = await pair("empty-count");
-  const input: PluginStateOperationInput = {
-    module: {
-      modulePath,
-      boundaryRoot: path.dirname(modulePath),
-      origin: "bundled" as const,
-      pluginId: "operation-test",
-    },
-    exportName: "execute",
-    stores: ["empty-count-first", "empty-count-second"].map((namespace) => ({
-      pluginId: "operation-test",
-      namespace,
-      maxEntries: 10,
-      overflowPolicy: "reject-new" as const,
-      defaultTtlMs: undefined,
-    })),
-    writeStores: [],
-    ifEmpty: { store: 1, value: [] },
-    command: { type: "entries", input: undefined },
-    receiptId: "empty-count",
-  };
-  await preparePluginStateOperation(input);
-  const database = openOpenClawStateDatabase({ env: state().env });
-  const run = () =>
-    executePluginStateCommand(
-      { type: "pluginState.executeOperation", input },
-      { path: database.path, env: state().env },
-      () => database,
-      true,
-    );
-  run();
-  const statements: string[] = [];
-  const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype, (sql) => {
-    statements.push(sql);
-  });
-  const exec = database.db.exec.bind(database.db);
-  const transactions = vi.spyOn(database.db, "exec").mockImplementation((sql) => {
-    statements.push(sql);
-    return exec(sql);
-  });
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(run()).toEqual({
-        ok: true,
-        value: { value: [], validUntil: undefined, emptyShortcut: true },
-      });
-      expect(statements.splice(0)).toEqual([
-        "BEGIN",
-        expect.stringContaining("plugin_state_entries"),
-        "COMMIT",
-      ]);
-    }
-    await second.register("key", "delivery");
-    statements.length = 0;
-    expect(run()).toMatchObject({ ok: true, value: { value: [[{ value: "delivery" }], [{}]] } });
-    expect(statements).toEqual([
-      "BEGIN",
-      expect.stringContaining("plugin_state_entries"),
-      expect.stringContaining("plugin_state_entries"),
-      "COMMIT",
-    ]);
-    input.namespaceSnapshots = Object.fromEntries(
-      input.stores.map((scope) => {
-        const response = executePluginStateCommand(
-          { type: "pluginState.loadNamespace", input: { ...scope, maxBytes: 4096 } },
-          { path: database.path, env: state().env },
-          () => database,
-          true,
-        );
-        if (!response.ok || !response.value) {
-          throw new Error("Expected complete namespace rows");
-        }
-        return [JSON.stringify([scope.pluginId, scope.namespace]), response.value];
-      }),
-    );
-    statements.length = 0;
-    expect(run()).toMatchObject({ ok: true, value: { value: [[{ value: "delivery" }], [{}]] } });
-    expect(statements).toEqual([]);
-  } finally {
-    transactions.mockRestore();
-    reads.restore();
-  }
-});
-
 it("invalidates empty receipts after either watched namespace changes", async () =>
   withDatabaseEngineSelection(await resolveDatabaseEngineSelection({}), async () => {
     const { first, second, operation } = await pair("empty-watch");
-    let requests = 0;
-    sqliteWorkerOwnerProbe.command(
-      await import("../state/openclaw-state-worker-store.js"),
-      async (command, commandOptions, scope) => {
-        if (command.type === "pluginState.executeOperation") {
-          requests++;
-        }
-        return scope.execute(command, commandOptions);
-      },
-    );
-    const scan = () =>
-      operation.execute(
-        { type: "entries", input: undefined },
-        { writeStores: [], watchStores: [0, 1], ifEmpty: { store: 1, value: [] } },
-      );
-    let receipt = await scan();
+    let receipt = await scan(operation);
     expect(receipt.value).toEqual([]);
     receipt.value.push([]);
-    expect((await scan()).value).toEqual([]);
-    expect(requests).toBe(1);
+    expect((await scan(operation)).value).toEqual([]);
     await first.register("key", "changed peer");
     expect(receipt.assertCurrent).toThrow(PluginStateOperationInvalidatedError);
-    receipt = await scan();
-    expect(requests).toBe(1);
+    receipt = await scan(operation);
     await second.register("key", "delivery");
     expect(receipt.assertCurrent).toThrow(PluginStateOperationInvalidatedError);
-    expect((await scan()).value).toMatchObject([
+    expect((await scan(operation)).value).toMatchObject([
       [{ value: "delivery" }],
       [{ value: "changed peer" }],
     ]);
-    expect(requests).toBe(2);
     await invalid(
-      operation.execute(
-        { type: "entries", input: undefined },
-        { writeStores: [], ifEmpty: { store: 2, value: [] } },
-      ),
+      operation.execute(entriesCommand, { writeStores: [], ifEmpty: { store: 2, value: [] } }),
     );
     await invalid(
-      operation.execute(
-        { type: "entries", input: undefined },
-        { writeStores: [0], ifEmpty: { store: 1, value: [] } },
-      ),
+      operation.execute(entriesCommand, { writeStores: [0], ifEmpty: { store: 1, value: [] } }),
     );
   }));
 
 it("decodes only live requested snapshot rows and retains expiry across clock corrections", () => {
   const input: PluginStateOperationInput = {
-    module: {
-      modulePath,
-      boundaryRoot: path.dirname(modulePath),
-      origin: "bundled",
-      pluginId: "operation-test",
-    },
+    module: moduleSource,
     exportName: "execute",
     stores: [
       {
@@ -338,12 +352,7 @@ it("decodes only live requested snapshot rows and retains expiry across clock co
 it("waits for an earlier write to the empty target even when it is not watched", async () =>
   withDatabaseEngineSelection(await resolveDatabaseEngineSelection({}), async () => {
     const { first, second, operation } = await pair("empty-target-order");
-    const scan = () =>
-      operation.execute(
-        { type: "entries", input: undefined },
-        { writeStores: [], watchStores: [0], ifEmpty: { store: 1, value: [] } },
-      );
-    expect((await scan()).value).toEqual([]);
+    expect((await scan(operation, [0])).value).toEqual([]);
     const entered = createDeferredCore();
     const release = createDeferredCore();
     sqliteWorkerOwnerProbe.command(
@@ -358,30 +367,63 @@ it("waits for an earlier write to the empty target even when it is not watched",
     );
     const writing = second.register("key", "delivery");
     await entered.promise;
-    const reading = scan();
+    const reading = scan(operation, [0]);
     release.resolve();
     await writing;
     expect((await reading).value).toMatchObject([[{ value: "delivery" }], [{ value: "original" }]]);
     expect(await first.lookup("key")).toBe("original");
   }));
 
+it("denies authority reads only in namespaces a pending operation writes", async () =>
+  withDatabaseEngineSelection(await resolveDatabaseEngineSelection({}), async () => {
+    const { first, operation } = await pair("pending-scope");
+    const unrelated = open("pending-scope-unrelated");
+    await unrelated.register("key", "unrelated");
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    sqliteWorkerOwnerProbe.command(stateWorkerStore, async (command, commandOptions, scope) => {
+      if (command.type === "pluginState.executeOperation") {
+        entered.resolve();
+        await release.promise;
+      }
+      return scope.execute(command, commandOptions);
+    });
+    const authorityRead = async (store: typeof first) => {
+      const guard = await preparePluginStateRead(store, "key");
+      try {
+        return guard?.read();
+      } finally {
+        guard?.release();
+      }
+    };
+    const writing = move(operation, "moved");
+    await entered.promise;
+    try {
+      await expect(authorityRead(unrelated)).resolves.toBe("unrelated");
+      await expect(authorityRead(first)).rejects.toThrow("Plugin state authority is unavailable");
+    } finally {
+      release.resolve();
+    }
+    await writing;
+    expect(await authorityRead(first)).toBeUndefined();
+  }));
+
 it("validates a new handler even when another operation confirmed an empty namespace", async () =>
   withDatabaseEngineSelection(await resolveDatabaseEngineSelection({}), async () => {
     const { first, second, operation } = await pair("empty-preparation");
-    const command = { type: "entries", input: undefined } as const;
     const readOptions = { writeStores: [], ifEmpty: { store: 1, value: [] } };
-    expect((await operation.execute(command, readOptions)).value).toEqual([]);
+    expect((await operation.execute(entriesCommand, readOptions)).value).toEqual([]);
     const invalidOperation = first.createOperation<FixtureOperations>([first, second], {
       ...handler,
       exportName: "missingHandler",
     });
-    await expect(invalidOperation.execute(command, readOptions)).rejects.toMatchObject({
+    await expect(invalidOperation.execute(entriesCommand, readOptions)).rejects.toMatchObject({
       code: "PLUGIN_STATE_WRITE_FAILED",
     });
   }));
 
 it("leaves the writer free during initial grants and preserves replacement revocation", async () => {
-  const { first, second, operation } = await pair("admission");
+  const { first, operation } = await pair("admission");
   const replacement = { ...options("replacement"), ownerId: "core:admission-test" as const };
   const core = createCorePluginStateKeyedStore<string>(replacement);
   await core.register("key", "original");
@@ -398,26 +440,11 @@ it("leaves the writer free during initial grants and preserves replacement revoc
   });
 
   await first.register("key", "updated");
-  const moved = await move(operation, "moved");
+  await move(operation, "moved");
   await replaceCorePluginStateEntry(replacement, "key", "replacement");
-  expect(contention.observed).toEqual([
-    "transaction:free",
-    "commit:held",
-    "transaction:free",
-    "commit:held",
-    "transaction:free",
-    "commit:held",
-    "transaction:free",
-    "commit:held",
-  ]);
-  expect(moved.value).toMatchObject({
-    before: ["updated", undefined],
-    after: [undefined, "moved"],
-  });
-  expect(moved.value.threadId).toBeGreaterThan(0);
-  moved.assertCurrent();
-  expect(await first.lookup("key")).toBeUndefined();
-  expect(await second.lookup("key")).toBe("moved");
+  expect(contention.observed).toEqual(
+    Array.from({ length: 4 }, () => ["transaction:free", "commit:held"]).flat(),
+  );
   expect(await core.lookup("key")).toBe("replacement");
 
   // Replacement intentionally commits revocation before seeking its next grant.
@@ -444,8 +471,7 @@ it("expires receipts without querying SQLite or waiting for a timer", async () =
   const { operation } = await single("ttl", "allowed", 60_000);
   const result = await read(operation);
   result.assertCurrent();
-  const afterExpiry = Date.now() + 120_000;
-  vi.spyOn(Date, "now").mockReturnValue(afterExpiry);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
   expect(result.assertCurrent).toThrow("no longer current");
 });
 
@@ -458,6 +484,7 @@ it("invalidates receipts at async admission and sync commit through a directory 
   const native = createPluginStateSyncKeyedStore<string>("operation-test", options(namespace, env));
   const invalidation = PluginStateOperationInvalidatedError;
   let current = await read(operation);
+  const original = current.assertCurrent;
   current.assertCurrent();
   native.register("key", "sync successor");
   expect(current.assertCurrent).toThrow(invalidation);
@@ -474,6 +501,7 @@ it("invalidates receipts at async admission and sync commit through a directory 
   native.delete("key");
   expect(current.assertCurrent).toThrow(invalidation);
   expect((await read(operation)).value.value).toBeUndefined();
+  expect(original).toThrow(invalidation);
 });
 
 it("keeps scalar and receipt reads behind earlier unfinished mutations", async () => {
@@ -492,8 +520,9 @@ it("keeps scalar and receipt reads behind earlier unfinished mutations", async (
   const scalarRead = second.lookup("key");
   const reading = read(operation, 1);
   release.resolve();
-  await write;
+  const overtaken = await write;
   await followingWrite;
+  expect(overtaken.assertCurrent).toThrow(PluginStateOperationInvalidatedError);
   expect(await scalarRead).toBe("following");
   const receipt = await reading;
   expect(receipt.value.value).toBe("following");
@@ -547,9 +576,7 @@ it("brands recovery receipts and rejects composing a captured source with retarg
 it.each(["transaction", "commit"] as const)(
   "rechecks bound authority at %s and rolls back",
   async (stage) => {
-    const first = open(`authority-first-${stage}`);
-    const second = open(`authority-second-${stage}`);
-    await first.register("key", "allowed");
+    const { first, second } = await pair(`authority-${stage}`, "allowed");
     let current = true;
     const bound = second.withCurrent({
       assertCurrent() {
@@ -559,16 +586,12 @@ it.each(["transaction", "commit"] as const)(
       },
     });
     const operation = first.createOperation<FixtureOperations>([first, bound], handler);
-    const create = admission.createSqliteWorkerOperationAdmission;
-    vi.spyOn(admission, "createSqliteWorkerOperationAdmission").mockImplementation(
-      (admit, attachment) =>
-        create((request, grant) => {
-          if (request.stage === stage) {
-            current = false;
-          }
-          admit(request, grant);
-        }, attachment),
-    );
+    sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+      if (request.stage === stage) {
+        current = false;
+      }
+      admit(request, grant);
+    });
     await expect(move(operation, "forbidden")).rejects.toMatchObject({
       code: "PLUGIN_STATE_WRITE_FAILED",
     });

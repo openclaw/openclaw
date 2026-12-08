@@ -16,6 +16,7 @@ import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/
 import {
   DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
+  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
 } from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -24,6 +25,7 @@ import {
   type PluginApprovalResolution,
   type PluginHookBeforeToolCallResult,
 } from "../plugins/types.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { isPlainObject } from "../utils.js";
 import { resolveToolErrorDiagnostic } from "./agent-tools.before-tool-call.diagnostics.js";
 import type {
@@ -37,7 +39,6 @@ import { registerActiveEmbeddedRunHumanInputWaitForRun } from "./embedded-agent-
 import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
 import {
   getGatewayToolCallerIdentity,
-  captureGatewayToolCallerAssertion,
   withGatewayToolApprovalOwner,
 } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -82,11 +83,21 @@ export function mergeParamsWithApprovalOverrides(
   originalParams: unknown,
   approvalParams?: unknown,
 ): unknown {
-  return isPlainObject(approvalParams)
-    ? isPlainObject(originalParams)
-      ? { ...originalParams, ...approvalParams }
-      : approvalParams
-    : originalParams;
+  if (!isPlainObject(approvalParams)) {
+    return originalParams;
+  }
+  if (!isPlainObject(originalParams)) {
+    return approvalParams;
+  }
+  // Hook snapshots omit private properties such as Code Mode launch identity.
+  // Apply overrides before defining originals so even non-configurable keys can be rewritten.
+  return Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(originalParams),
+      ...Object.getOwnPropertyDescriptors(approvalParams),
+    },
+  );
 }
 
 function notifyPluginApprovalResolution(
@@ -208,16 +219,21 @@ type PluginToolApprovalParams = {
  * can still answer. The approval's own timeout plus the gateway grace bounds it.
  */
 async function requestPluginToolApproval(params: PluginToolApprovalParams): Promise<HookOutcome> {
-  const deadlineAtMs =
-    Date.now() +
-    (addTimerTimeoutGraceMs(resolvePluginToolApprovalTimeoutMs(params.approval), 10_000) ??
-      DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000);
+  // Use the monotonic clock for the local human-input-wait deadline so an
+  // NTP step or wall-clock adjustment cannot prematurely end the wait or
+  // hold the lane indefinitely while the approval is still genuinely pending.
+  const deadlineMonotonicMs =
+    monotonicNow() +
+    (addTimerTimeoutGraceMs(
+      resolvePluginToolApprovalTimeoutMs(params.approval),
+      PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+    ) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
   let pending = true;
   let resolved = false;
   const release = params.ctx?.runId
     ? registerActiveEmbeddedRunHumanInputWaitForRun(
         params.ctx.runId,
-        () => pending && params.signal?.aborted !== true && Date.now() < deadlineAtMs,
+        () => pending && params.signal?.aborted !== true && monotonicNow() < deadlineMonotonicMs,
       )
     : undefined;
   try {
@@ -240,7 +256,8 @@ async function requestPluginToolApprovalDecision(
     : undefined;
   const timeoutMs = resolvePluginToolApprovalTimeoutMs(approval);
   const gatewayTimeoutMs =
-    addTimerTimeoutGraceMs(timeoutMs, 10_000) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000;
+    addTimerTimeoutGraceMs(timeoutMs, PLUGIN_APPROVAL_RESPONSE_GRACE_MS) ??
+    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(approval);
   const resolveDecision = (decision: unknown): HookOutcome | undefined => {
     const resolution = resolvePermittedPluginApprovalResolution(decision, allowedDecisions);
@@ -269,7 +286,6 @@ async function requestPluginToolApprovalDecision(
   let gatewayApprovalPhase: "none" | "request" | "wait" = "none";
   const watchdogAttempt =
     params.ctx?.watchdogAttempt ?? getGatewayToolCallerIdentity()?.watchdogAttempt;
-  const assertCurrent = captureGatewayToolCallerAssertion();
   let watchdogWait: ReturnType<NonNullable<typeof watchdogAttempt>["beginWait"]> | undefined;
   const beginApprovalWait = (deadlineAtMs: number) => {
     watchdogWait?.close();
@@ -278,7 +294,6 @@ async function requestPluginToolApprovalDecision(
       deadlineAtMs,
       isCurrent: () => {
         params.signal?.throwIfAborted();
-        assertCurrent?.();
         return true;
       },
     });
@@ -425,7 +440,7 @@ async function requestPluginToolApprovalDecision(
     if (outcome) {
       return outcome;
     }
-    const fallbackTimeoutReason = approval.timeoutReason ?? "Approval timed out";
+    const fallbackTimeoutReason = approval.timeoutReason || "Approval timed out";
     const timeoutReason =
       requestResult?.deliveryRoute === "turn-source"
         ? await buildPluginApprovalFailureReason({

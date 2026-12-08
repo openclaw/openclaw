@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAwaitedDecodedOutput, onDecodedOutput } from "../process/decoded-output.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
@@ -35,6 +35,18 @@ function encodeResult(turnId: string, transcriptLeafId = "leaf"): Buffer {
 function sizedResult(turnId: string, bytes: number): Buffer {
   return encodeResult(turnId, "x".repeat(bytes - encodeResult(turnId, "").length));
 }
+
+const startupLogs = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => ({
+      ...actual.createSubsystemLogger(...args),
+      debug: startupLogs,
+    }),
+  };
+});
 
 const completed = (result: WorkerProcessResult["result"] = resultFrame("first").result) => ({
   state: "completed",
@@ -131,6 +143,7 @@ function observationHarness(
   });
   return {
     stdout,
+    stderr,
     stopped: stopped.promise,
     drainOutput: () => consumption.drain(),
     completeExit: () => exit.resolve({ code: 0, signal: null }),
@@ -154,6 +167,47 @@ function observationHarness(
   };
 }
 
+it("retains only bounded startup metadata from split stderr on a successful worker", async () => {
+  startupLogs.mockClear();
+  const harness = observationHarness();
+  const phase = {
+    level: "debug",
+    type: "worker-startup",
+    phase: "connect-start",
+    atMs: 1234,
+    pid: 42,
+  };
+  const wire = JSON.stringify(phase) + "\n";
+  harness.stderr.write("private tool output\n" + wire.slice(0, 20));
+  harness.stderr.write(wire.slice(20));
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: 283206 }) + "\n",
+  );
+  harness.stderr.write(JSON.stringify({ ...phase, bytes: 283206 }) + "\n");
+  harness.stderr.write(
+    JSON.stringify({ ...phase, phase: "hello-frame-received", bytes: -1 }) + "\n",
+  );
+  harness.stderr.write(JSON.stringify({ ...phase, content: "private tool output" }) + "\n");
+  harness.stderr.write(JSON.stringify({ ...phase, phase: "private tool output" }) + "\n");
+  harness.stderr.write("x".repeat(1024) + "\n");
+  // Preparation has more than 32 records; readiness must still reach durable node logs.
+  for (let index = 0; index < 40; index++) {
+    harness.stderr.write(JSON.stringify({ ...phase, phase: "skills-lock-ready" }) + "\n");
+  }
+  harness.stderr.write(JSON.stringify({ ...phase, phase: "prompt-tools-ready" }) + "\n");
+  await harness.send(encodeResult("first"));
+  await expect(harness.close()).resolves.toEqual(completed());
+  expect(startupLogs.mock.calls.filter(([message]) => message === "worker startup")).toEqual([
+    ["worker startup", { phase: "connect-start", atMs: 1234, pid: 42 }],
+    ["worker startup", { phase: "hello-frame-received", atMs: 1234, pid: 42, bytes: 283206 }],
+    ...Array.from({ length: 40 }, () => [
+      "worker startup",
+      { phase: "skills-lock-ready", atMs: 1234, pid: 42 },
+    ]),
+    ["worker startup", { phase: "prompt-tools-ready", atMs: 1234, pid: 42 }],
+  ]);
+});
+
 describe("node worker output framing", () => {
   it("requests stop after consumer failure and joins separately completed child output", async () => {
     const failure = new Error("synthetic stdout consumer failed");
@@ -164,9 +218,7 @@ describe("node worker output framing", () => {
     await harness.stopped;
     await expect(harness.drainOutput()).rejects.toBe(failure);
     // Rejection handlers must settle before checking that child exit still owns completion.
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
+    await nextEventLoopTurn();
     expect(harness.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
     expect(settled).not.toHaveBeenCalled();
     harness.completeExit();

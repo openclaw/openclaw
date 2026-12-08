@@ -3,21 +3,18 @@ import type { SubagentRequestSessionOrigin } from "../../agents/subagents/regist
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
-import { inputMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
+import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
-  getRpcSourceIdentity,
+  isRpcSourceQueued,
   isRpcSourceRegistered,
   listRpcSourceEntries,
   listRpcSourceEntriesForSession,
-  type RpcSourceRef,
+  listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
-import {
-  getAttachedBackend,
-  getSessionControllerEntryForOperation,
-} from "../../sessions/session-controller.state.js";
+import { getAttachedBackend } from "../../sessions/session-controller.state.js";
+import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -25,29 +22,24 @@ import {
   type SessionStopExecution,
 } from "../../sessions/session-controller.stop.js";
 import {
+  isExplicitRunStopSource,
+  notifySessionRunStopped,
+} from "../../sessions/session-run-stopped.js";
+import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
-import {
-  captureGatewayScopeMatcher,
-  captureRpcSourceScopeMatcher,
-} from "../session-runtime-scope.js";
+import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
+  bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureSessionAbortRequestOrigin,
-  resolveAuthorizedRunsForSessionKeys,
-  resolveAuthorizedQueuedTurnsForSession,
+  inputStartedBy,
+  selectAuthorizedRpcSourceRuns,
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
-import {
-  abortedPartialPersistenceError,
-  captureAbortedPartial,
-  deferAbortedPartialPersistence,
-  type AbortedPartialSnapshot,
-} from "./chat-aborted-partial.js";
-import { persistAbortedPartials } from "./chat-transcript-persistence.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
@@ -56,6 +48,7 @@ export function prepareChatSessionAbort(
   workerCancellation: WorkerInferenceCancellation | undefined,
   selectedRunId?: string,
 ) {
+  const requester = bindChatAbortManagedSession(params.requester, params.session);
   const sessionKeys = [params.sessionKey, ...(params.sessionKeyAliases ?? [])];
   const session = params.session?.ok ? params.session.value : undefined;
   const resolveGatewayContext = params.context.resolveGatewayContext;
@@ -64,7 +57,6 @@ export function prepareChatSessionAbort(
     listRpcSourceEntriesForSession({
       sessionKeys,
       sessionIds: [params.sessionId],
-      requiredSessionId: params.requiredSessionId,
       agentId: params.agentId,
       defaultAgentId: params.defaultAgentId,
     }).flatMap(({ entry }) =>
@@ -76,16 +68,13 @@ export function prepareChatSessionAbort(
     params.controllerTargets?.[0]?.storeScope ??
     session?.storePath ??
     (sourceStores.size === 1 ? sourceStores.values().next().value : undefined);
-  const matchesScope = storePath
-    ? captureRpcSourceScopeMatcher({ storePath, resolveGatewayContext })
-    : () => false;
   const acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"] = (identity) =>
     canRequesterAbortChatRun(
       {
-        ...identity,
         requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
+        initiatingPersonalOperator: identity.initiatingPersonalOperator,
       },
-      params.requester,
+      requester,
     ) &&
     (params.includeProtectedRuns === true ||
       (identity.controlUiVisible !== false &&
@@ -102,55 +91,12 @@ export function prepareChatSessionAbort(
   // A lifecycle disposer must not join the source whose cleanup it is performing.
   const includesSource = (input: SessionControllerInput) =>
     params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input);
-  const ownerScope = {
-    sessionKeys,
-    matchesScope: (entry: RpcSourceRef) => matchesScope(entry) && includesSource(entry.input),
-    requiredSessionId: params.requiredSessionId,
-    agentId: params.agentId,
-    defaultAgentId: params.defaultAgentId,
-    requester: params.requester,
-    preserveSideRuns: params.preserveSideRuns,
-    includeProtectedRuns: params.includeProtectedRuns,
-  };
-  const queuedPlan = resolveAuthorizedQueuedTurnsForSession({
-    ...ownerScope,
-    sessionId: params.sessionId,
-  });
-  const {
-    authorizedRuns,
-    matchedRunIds: matchedActiveRunIds,
-    hasUnauthorizedRuns: hasUnauthorizedActiveRuns,
-    hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
-    hasProtectedRuns: hasProtectedActiveRuns,
-  } = resolveAuthorizedRunsForSessionKeys({
-    ...ownerScope,
-    sessionIds: [params.sessionId],
-  });
-  const hasAuthorizedGatewayRuns = authorizedRuns.length > 0 || queuedPlan.authorized.length > 0;
-  const isLifecycleAbort = Boolean(params.cascadeDescendants);
-  const hasWorkerRun = Boolean(
-    (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
-  );
-  // The worker manager admits at most one active inference per session, and a
-  // worker-backed turn shares its controller's runId. One exact match therefore
-  // represents the only worker owner instead of inventing a second owner.
-  const hasControllerRepresentedWorkerRun =
-    hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
-  const hasUnauthorizedOwner =
-    hasUnauthorizedActiveRuns ||
-    queuedPlan.hasUnauthorizedRuns ||
-    (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
-  const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
-  const hasUnauthorizedProtectedOwner =
-    hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
-  const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
-  const canRunLifecycleCleanup = !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
-  // Keep ordinary chat.abort's admin worker behavior; only the injected broad
-  // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
-  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
-  const snapshots: AbortedPartialSnapshot[] = [];
-  const capturedTargets = [...queuedPlan.authorized, ...authorizedRuns];
-  const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
+  // Narrow admission limits a full-session Stop to the admitted incarnation. The target carries
+  // no incarnation: as an alias it would also select other chats that share that transcript id.
+  const inIncarnation = (input: SessionControllerInput) =>
+    inputMatchesStopIncarnation(input, params.requiredSessionId);
+  const operationInIncarnation = (operation: ReplyOperation) =>
+    params.requiredSessionId === undefined || operation.hasOwnedSessionId(params.requiredSessionId);
   const targets =
     params.controllerTargets ??
     (storePath
@@ -160,31 +106,124 @@ export function prepareChatSessionAbort(
             sessionKey: params.sessionKey,
             aliases: params.sessionKeyAliases,
             agentId: params.agentId,
-            // Only narrow admission limits a full-session Stop to one incarnation.
-            incarnation: params.requiredSessionId,
           }),
         ]
       : []);
-  const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
+  // Membership in the chat's controller selects its sources; authority is the request's.
+  const chatSources = [
+    ...new Map(
+      targets
+        .flatMap((target) => listRpcSourceEntriesForTarget(target))
+        .filter(
+          ([, entry]) =>
+            matchesGateway(entry.input) &&
+            includesSource(entry.input) &&
+            inIncarnation(entry.input),
+        )
+        .map(([runId, entry]) => [entry, { runId, entry }]),
+    ).values(),
+  ];
+  const authority = {
+    requester,
+    preserveSideRuns: params.preserveSideRuns,
+    includeProtectedRuns: params.includeProtectedRuns,
+  };
+  const keepQueued = params.keepQueued === true;
+  const queuedPlan = selectAuthorizedRpcSourceRuns(
+    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    authority,
+  );
+  const {
+    authorizedRuns,
+    matchedRunIds: matchedActiveRunIds,
+    hasUnauthorizedRuns: hasUnauthorizedActiveRuns,
+    hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
+    hasProtectedRuns: hasProtectedActiveRuns,
+  } = selectAuthorizedRpcSourceRuns(
+    chatSources.filter(({ entry }) => !isRpcSourceQueued(entry)),
+    authority,
+  );
+  const hasAuthorizedGatewayRuns =
+    authorizedRuns.length > 0 || queuedPlan.authorizedRuns.length > 0;
+  const isLifecycleAbort = Boolean(params.cascadeDescendants);
+  const hasWorkerRun = Boolean(
+    (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
+  );
+  // The worker manager admits at most one active inference per session, and a
+  // worker-backed turn shares its controller's runId. One exact match therefore
+  // represents the only worker owner instead of inventing a second owner.
+  const hasControllerRepresentedWorkerRun =
+    hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
+  const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
+  const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
+  const candidates = captureSessionControllerStop({
+    targets,
+    resolveGatewayContext,
+    ...(keepQueued ? { includeQueued: false } : {}),
+  });
+  const candidateInputs = candidates.inputs.filter(
+    (input) => includesSource(input) && inIncarnation(input),
+  );
+  const candidateOperations = params.requester.participationOnly
+    ? []
+    : candidates.operations.filter(operationInIncarnation);
+  // Native inputs and bare operations that record no owner follow the RPC sources' rule: a refused
+  // one is reported as unauthorized and never selected, announced or stopped.
+  const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
+  const refusedInputs = new Set(
+    candidateInputs.filter((input) => {
+      const adapter = input.sourceAdapter;
+      return (
+        !rpcInputs.has(input) &&
+        !adapter?.requester?.deviceId &&
+        !adapter?.requester?.connectionId &&
+        !(
+          params.includeProtectedRuns !== true &&
+          (adapter?.controlUiVisible === false ||
+            (params.preserveSideRuns && adapter?.turnKind === "btw"))
+        ) &&
+        !canRequesterAbortChatRun(
+          {
+            requester: adapter?.requester,
+            initiatingPersonalOperator: inputStartedBy(input, adapter),
+          },
+          requester,
+        )
+      );
+    }),
+  );
+  const isBareOperation = (operation: ReplyOperation) =>
+    !candidates.inputs.some((input) => input.claim?.operation === operation);
+  const canStopOperation = (operation: ReplyOperation) =>
+    !isBareOperation(operation) || canRequesterAbortChatRun({}, requester);
+  const refusedOperations = new Set(
+    candidateOperations.filter((operation) => !canStopOperation(operation)),
+  );
+  const hasUnauthorizedOwner =
+    hasUnauthorizedActiveRuns ||
+    queuedPlan.hasUnauthorizedRuns ||
+    refusedInputs.size > 0 ||
+    refusedOperations.size > 0 ||
+    (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
+  const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
+  const hasUnauthorizedProtectedOwner =
+    hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
+  const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
+  const canRunLifecycleCleanup =
+    !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
+  // Keep ordinary chat.abort's admin worker behavior; only the injected broad
+  // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
+  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
-    inputs: candidates.inputs.filter(
-      (input) =>
-        input.target?.storeScope === storePath && matchesGateway(input) && includesSource(input),
-    ),
-    operations: candidates.operations.filter(
-      (operation) =>
-        getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
-        matchesGateway(operation) &&
-        (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
-    ),
+    inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
+    operations: candidateOperations.filter((operation) => !refusedOperations.has(operation)),
     effects: canRunLifecycleCleanup
       ? candidates.effects.filter(
           (effect) =>
             effect.run !== undefined &&
             acceptsRequest(effect.run) &&
-            (params.requiredSessionId === undefined ||
-              (effect.run.sessionKey !== undefined && sessionKeys.includes(effect.run.sessionKey))),
+            effectMatchesSessionId(effect.effect, params.requiredSessionId),
         )
       : [],
   });
@@ -227,6 +266,20 @@ export function prepareChatSessionAbort(
       });
     }
   }
+
+  // Preview the identities this prepared Stop can cancel so an explicit-stop bridge can
+  // register suppression before the abort effect. The final result.runIds still records
+  // only what actually committed; these are the same selected identities.
+  const selectedRunIds = [
+    ...new Set([
+      ...capturedTargets.map(({ runId }) => runId),
+      ...[...controllerRuns.values()].map(({ runId }) => runId),
+      ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
+      ...(params.requester.isAdmin && canCancelWorkerSession
+        ? (workerCancellation?.runIds ?? [])
+        : []),
+    ]),
+  ];
 
   let workerCancellationPersistence: Promise<string[]> | undefined;
   let stopExecution: SessionStopExecution | undefined;
@@ -271,6 +324,9 @@ export function prepareChatSessionAbort(
         const persistence = persistSessionAbort(controllerRun);
         terminalWrites.push(persistence);
         void persistence.catch(() => undefined);
+      } else if ("instance" in target && target.protocolRunId) {
+        // Channel input has no Gateway source but may carry its accepted protocol run id.
+        recordRun(target.protocolRunId);
       } else {
         result.aborted = true;
       }
@@ -282,11 +338,7 @@ export function prepareChatSessionAbort(
           return false;
         }
         params.assertCurrent?.();
-        if (
-          !inputMatchesSessionId(input, params.requiredSessionId) ||
-          (params.requiredSessionId !== undefined &&
-            !sessionKeys.includes(getSessionControllerSourceIdentity(input).sessionKey))
-        ) {
+        if (!inIncarnation(input)) {
           return false;
         }
         const source = rpcSourceByInput.get(input);
@@ -297,52 +349,28 @@ export function prepareChatSessionAbort(
             (adapter?.controlUiVisible === false ||
               (params.preserveSideRuns && adapter?.turnKind === "btw"))) ||
           !canRequesterAbortChatRun(
-            { ...getSessionControllerSourceIdentity(input), requester: adapter?.requester },
-            params.requester,
+            {
+              requester: adapter?.requester,
+              initiatingPersonalOperator: inputStartedBy(input, adapter),
+            },
+            requester,
           )
         ) {
           return false;
         }
         return cancel();
       }
-      const { runId, sessionKey, sessionId, agentId, entry } = target;
-      const identity = getRpcSourceIdentity(entry);
-      if (
-        !isRpcSourceRegistered(entry) ||
-        identity.sessionKey !== sessionKey ||
-        identity.sessionId !== sessionId ||
-        identity.agentId !== agentId
-      ) {
+      const { runId, entry } = target;
+      if (!isRpcSourceRegistered(entry)) {
         return false;
       }
       return abortChatRunById(params.ops, {
         runId,
-        sessionKey,
         expectedEntry: entry,
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
-        onAbortPrepared: () => {
-          if (!authorizedRuns.some((candidate) => candidate.entry === entry)) {
-            return undefined;
-          }
-          const text = params.context.chatRunState.resolveBuffer(runId, { final: true }).text;
-          if (!text?.trim()) {
-            return undefined;
-          }
-          const snapshot = captureAbortedPartial({
-            runId,
-            sessionKey: identity.sessionKey,
-            sessionId: identity.sessionId,
-            agentId: identity.agentId ?? params.agentId,
-            text,
-            abortOrigin: params.abortOrigin,
-            resolveTerminalProducer: entry.adapter.resolveTerminalProducer,
-            session: params.session,
-          });
-          snapshots.push(snapshot);
-          return deferAbortedPartialPersistence(snapshot, params.context);
-        },
+        diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };
@@ -356,21 +384,30 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
+        // Newly stopped commands name the runs that started them, so the reply is never
+        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
-          result.aborted = true;
+          commands.requestRunIds.forEach(recordRun);
         }
       }
     };
-    const isCommandStop = ["channel-user", "client-session", "client-run"].includes(
-      params.stopSource,
-    );
+    const isCommandStop = isExplicitRunStopSource(params.stopSource);
     if (!params.hookContext && isCommandStop) {
       throw new Error(`Stop source ${params.stopSource} requires command hook context`);
+    }
+    // Accepted Stop with confirmed authority. The notification never precedes this gate, so a
+    // rejected Stop announces nothing.
+    if (params.announceRunStopped === true && isExplicitRunStopSource(params.stopSource)) {
+      notifySessionRunStopped({
+        source: params.stopSource,
+        sessions: [{ agentId: params.agentId, sessionKey: params.sessionKey }],
+        runIds: selectedRunIds,
+      });
     }
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason),
+      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {
@@ -383,9 +420,8 @@ export function prepareChatSessionAbort(
       cancelOperation: (operation, cancel) => {
         if (
           !canRunLifecycleCleanup ||
-          (params.requiredSessionId !== undefined &&
-            (operation.sessionId !== params.requiredSessionId ||
-              !sessionKeys.includes(operation.key)))
+          !canStopOperation(operation) ||
+          !operationInIncarnation(operation)
         ) {
           return false;
         }
@@ -400,6 +436,7 @@ export function prepareChatSessionAbort(
             ...stopRequest,
             source: params.stopSource,
             mutation: { cancelQueued: true, stopChildren: false },
+            cause: params.diagnosticReason,
           })
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;
@@ -415,6 +452,7 @@ export function prepareChatSessionAbort(
     acceptsRequest,
     commands,
     sessionOrigin,
+    selectedRunIds,
     result,
     abort: abortAuthorizedRuns,
     async finish() {
@@ -427,15 +465,9 @@ export function prepareChatSessionAbort(
         stopFailure = error;
       }
       const abortedRunIds = new Set(result.runIds);
-      const [worker, partial, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          result.aborted && snapshots.length > 0
-            ? persistAbortedPartials({
-                context: params.context,
-                snapshots: snapshots.filter((snapshot) => abortedRunIds.has(snapshot.runId)),
-              })
-            : undefined,
           Promise.all([
             ...terminalWrites,
             ...capturedTargets
@@ -446,12 +478,11 @@ export function prepareChatSessionAbort(
         ]),
       );
 
-      // A captured session failure can also surface through partial persistence.
       const failures = new Set<unknown>();
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, partial, terminal, exec]) {
+      for (const settled of [worker, terminal, exec]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }
@@ -459,17 +490,12 @@ export function prepareChatSessionAbort(
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }
-      const warning = partial.status === "fulfilled" ? partial.value : undefined;
       if (failures.size > 0) {
         const errors = [...failures];
-        throw abortedPartialPersistenceError(
-          errors.length === 1
-            ? errors[0]
-            : new AggregateError(errors, "Chat cancellation persistence failed"),
-          warning,
-        );
+        throw errors.length === 1
+          ? errors[0]
+          : new AggregateError(errors, "Chat cancellation persistence failed");
       }
-      return warning;
     },
   };
 }

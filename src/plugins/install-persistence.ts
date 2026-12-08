@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { readDeferredPluginMigrationsAsync } from "../infra/deferred-plugin-migrations.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
@@ -23,6 +24,7 @@ import {
   commitPluginInstallRecordsWithConfig,
   getRetainedPluginInstallPublication,
 } from "./install-record-commit.js";
+import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import type { PluginInstallRuntimeDeferral } from "./install-runtime-batch.js";
 import type { PluginInstallTransaction } from "./install-transaction.js";
 import type { PluginInstallLogger } from "./install-types.js";
@@ -44,10 +46,16 @@ import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { safeRealpathSync } from "./path-safety.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { resolvePluginConfigEnablement } from "./plugin-config-enablement.js";
-import { inspectPluginGenerationSources } from "./plugin-generation-source-inspection.js";
-import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
+import { inspectPluginGenerationSourcesAsync } from "./plugin-generation-worker.js";
+import {
+  withPluginLifecycleLeaseAsync,
+  type PluginMetadataLeaseContext,
+} from "./plugin-lifecycle-lease.js";
 import { tracePluginLifecyclePhaseAsync } from "./plugin-lifecycle-trace.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { collectInstalledPluginSourceSnapshots } from "./plugin-source-snapshot-collection.js";
+import { preparePluginInstallSourceSnapshots } from "./plugin-source-snapshot-install.js";
+import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
 import { applySlotSelectionForPlugin } from "./slot-selection.js";
 import { withPluginSourceCleanup } from "./source-cleanup.js";
@@ -122,8 +130,13 @@ function shouldPreserveReplacedInstallPath(params: {
   removalTarget: string;
   nextInstallPath: string;
 }) {
-  const removalTarget = resolveUserPath(params.removalTarget);
-  const nextInstallPath = resolveUserPath(params.nextInstallPath);
+  // Two spellings of one directory (state-dir alias vs real path) must count as overlapping,
+  // or replacing a plugin deletes the directory that was just installed.
+  const removalTarget = realpathViaExistingPrefixSync(resolveUserPath(params.removalTarget));
+  const nextInstallPath = realpathViaExistingPrefixSync(resolveUserPath(params.nextInstallPath));
+  if (!removalTarget || !nextInstallPath) {
+    return true;
+  }
   return (
     isPathInside(removalTarget, nextInstallPath) || isPathInside(nextInstallPath, removalTarget)
   );
@@ -192,6 +205,7 @@ type PluginInstallPersistenceParams = {
   pluginId: string;
   install: Omit<PluginInstallUpdate, "pluginId">;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   invalidateRuntimeCache?: boolean;
   successMessage?: string;
   warningMessage?: string;
@@ -207,17 +221,31 @@ type PluginInstallPersistenceParams = {
 export async function persistPluginInstall(
   params: PluginInstallPersistenceParams,
 ): Promise<OpenClawConfig> {
-  return await withPluginLifecycleLease({ env: params.env }, async (lease) =>
-    persistPluginInstallOwned(params, lease.assertOwned),
+  return await withPluginLifecycleLeaseAsync({ env: params.env }, async (lease) =>
+    persistPluginInstallOwned(
+      {
+        ...params,
+        beforePersistentApply: composeConfigWriteAssertions(
+          params.beforePersistentApply,
+          lease.assertCurrent,
+        ),
+        beforePersistentEffect: async () => {
+          await params.beforePersistentEffect?.();
+          await lease.assertOwned();
+        },
+      },
+      lease,
+    ),
   );
 }
 
 async function persistPluginInstallOwned(
   params: PluginInstallPersistenceParams,
-  assertOwned: () => void,
+  lease: PluginMetadataLeaseContext,
 ): Promise<OpenClawConfig> {
   let committed = false;
   let retainPublishedPayload = false;
+  let sourceSnapshotCandidates: Omit<PluginSourceSnapshotDescriptor, "installedRevision">[] = [];
   try {
     const installRecords = await tracePluginLifecyclePhaseAsync(
       "install records load",
@@ -312,12 +340,12 @@ async function persistPluginInstallOwned(
       const ownedPluginIds = manifests.map((plugin) => plugin.id).toSorted();
       const prepareMigration = async () => {
         const deferredPluginMigrations = await readDeferredPluginMigrationsAsync();
-        assertOwned();
+        await lease.assertOwned();
         params.beforePersistentApply?.();
         const prepared = await readConfigFileSnapshotForWrite({
           deferredPluginMigrations,
         });
-        assertOwned();
+        await lease.assertOwned();
         params.beforePersistentApply?.();
         if (
           params.snapshot.baseHash !== undefined &&
@@ -333,7 +361,7 @@ async function persistPluginInstallOwned(
           installRecords: nextInstallRecords,
           installOwners: [params.pluginId],
           assertCurrent: () => {
-            assertOwned();
+            lease.assertCurrent();
             params.beforePersistentApply?.();
             params.snapshot.writeOptions.assertConfigPathForWrite?.();
           },
@@ -362,10 +390,11 @@ async function persistPluginInstallOwned(
 
       let next = reconciledConfig;
       const enabledPluginIds: string[] = [];
-      const policyEntries = normalizePluginsConfig(reconciledConfig.plugins).entries;
+      const policy = normalizePluginsConfig(reconciledConfig.plugins);
       for (const pluginId of ownedPluginIds) {
         const configEnablement = enablementByPluginId.get(pluginId) ?? { mode: "ready" as const };
-        const explicitlyDisabled = policyEntries[normalizePluginId(pluginId)]?.enabled === false;
+        const policyId = normalizePluginId(pluginId);
+        const { enabled: policyEnabled, ...settings } = policy.entries[policyId] ?? {};
         if (configEnablement.mode === "missing") {
           next = prepareConfigForDisabledInstall(next, pluginId);
         }
@@ -377,7 +406,14 @@ async function persistPluginInstallOwned(
           next = ensurePluginAllowlisted(next, pluginId);
         }
         next = removeInstalledPluginFromDenylist(next, pluginId);
-        if (configEnablement.mode !== "ready" || explicitlyDisabled) {
+        // Uninstall leaves only enabled:false and drops the package record. A direct
+        // install supersedes that marker, not settings for an existing or denied plugin.
+        const replaceMarker =
+          params.replaceUninstallMarker &&
+          !previousInstall &&
+          !policy.deny.includes(policyId) &&
+          Object.values(settings).every((value) => value === undefined);
+        if (configEnablement.mode !== "ready" || (policyEnabled === false && !replaceMarker)) {
           continue;
         }
         const enabled = enablePluginInConfig(next, pluginId, { updateChannelConfig: false });
@@ -436,9 +472,21 @@ async function persistPluginInstallOwned(
         );
       }
       next = withoutPluginInstallRecords(next);
+      await using snapshots = await preparePluginInstallSourceSnapshots({
+        installOwner: params.pluginId,
+        installRecord: nextInstallRecord,
+        manifests,
+        stateDir: resolveActivePluginInstallRoots(params.env).stateDir,
+        assertCurrent: async () => {
+          await lease.assertOwned();
+          params.beforePersistentApply?.();
+        },
+        assertCleanupOwned: lease.assertOwned,
+      });
+      sourceSnapshotCandidates = snapshots.sourceSnapshots.map((entry) => entry.descriptor);
       const enabled = new Set(enabledPluginIds);
       const source = params.deferRuntime
-        ? inspectPluginGenerationSources(
+        ? await inspectPluginGenerationSourcesAsync(
             manifests
               .filter((manifest) => enabled.has(manifest.id) && manifest.origin !== "bundled")
               .map((manifest) => ({
@@ -448,6 +496,10 @@ async function persistPluginInstallOwned(
               })),
           )
         : undefined;
+      if (params.deferRuntime) {
+        await lease.assertOwned();
+        params.beforePersistentApply?.();
+      }
       const commit = () =>
         tracePluginLifecyclePhaseAsync(
           "config mutation",
@@ -455,6 +507,7 @@ async function persistPluginInstallOwned(
             commitPluginInstallRecordsWithConfig({
               previousInstallRecords: installRecords,
               nextInstallRecords,
+              sourceSnapshots: snapshots.sourceSnapshots,
               nextConfig: next,
               baseHash: params.snapshot.baseHash,
               beforePersistentEffect: params.beforePersistentEffect,
@@ -495,11 +548,13 @@ async function persistPluginInstallOwned(
           assertCurrent: params.beforePersistentApply,
         });
         // Publish and drain the previous generation before removing its source files.
+        await lease.assertOwned();
         await params.applyRuntime?.({
           config: next,
           write: receipt.configWrite,
           pluginIds: ownedPluginIds,
           reason: "install",
+          ...(!previousInstall ? { newInstall: true as const } : {}),
           assertInvokerOwned: params.beforePersistentApply,
         });
       }
@@ -619,5 +674,9 @@ async function persistPluginInstallOwned(
     }
     // Enclosing batch operations reread the ledger after this isolated mutation.
     clearLoadInstalledPluginIndexInstallRecordsCache();
+    await collectInstalledPluginSourceSnapshots(
+      resolveActivePluginInstallRoots(params.env).stateDir,
+      sourceSnapshotCandidates,
+    );
   }
 }

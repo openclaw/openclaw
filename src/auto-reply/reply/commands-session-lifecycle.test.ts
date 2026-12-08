@@ -106,6 +106,9 @@ vi.mock("../../channels/plugins/index.js", () => ({
 vi.mock("../../channels/plugins/registry.js", () => ({
   getChannelPlugin: (channelId: string) =>
     hoisted.registry.channels.find((entry) => entry.plugin.id === channelId)?.plugin,
+  getLoadedChannelPlugin: (channelId: string) =>
+    hoisted.registry.channels.find((entry) => entry.plugin.id === channelId)?.plugin,
+  normalizeChannelId: (raw?: string | null) => raw?.trim().toLowerCase() || null,
 }));
 // mock-isolation: Observe binding effects without opening the live outbound binding store.
 vi.mock("../../infra/outbound/session-binding-service.js", () => ({
@@ -265,6 +268,7 @@ describe("/session conversation bindings", () => {
   ])("unbinds only the current $name conversation", async ({ createParams, createBinding }) => {
     const binding = createBinding();
     hoisted.resolveBinding.mockReturnValue(binding);
+    hoisted.unbind.mockResolvedValue([binding]);
     const result = await handleSessionCommand(createParams("/session unbind"), true);
     expect(result?.reply?.text).toBe("✅ Conversation unbound.");
     expect(hoisted.unbind).toHaveBeenCalledExactlyOnceWith({
@@ -274,9 +278,18 @@ describe("/session conversation bindings", () => {
     });
   });
 
+  it("reports an unbind that removed no binding", async () => {
+    hoisted.resolveBinding.mockReturnValue(threadBinding());
+    const result = await handleSessionCommand(threadParams("/session unbind"), true);
+    expect(result?.reply?.text).toBe(
+      "OpenClaw couldn’t confirm that this chat is unlinked from its session.",
+    );
+    expect(hoisted.unbind).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    ["unbind", "user-1", "Only user-1 can unbind this conversation."],
-    ["idle 2h", "owner-1", "Only owner-1 can update session lifecycle settings"],
+    ["unbind", "user-1", "Only user-1 can unlink this chat from its session."],
+    ["idle 2h", "owner-1", "Only owner-1 can change when this chat unlinks from its session."],
   ])("requires the binding owner for %s", async (action, boundBy, message) => {
     const binding = threadBinding();
     binding.metadata = { ...binding.metadata, boundBy };
@@ -465,13 +478,17 @@ describe("/session conversation bindings", () => {
     {
       name: "channels without lifecycle support",
       createParams: commandParams,
-      message:
-        "currently available only on channels that support conversation binding lifecycle updates",
+      message: "This channel doesn’t support /session idle.",
     },
     {
       name: "unbound room-chat threads",
       createParams: roomParams,
-      message: "This conversation is not currently bound.",
+      message: "This chat isn’t linked to a session.",
+    },
+    {
+      name: "chats without a conversation target",
+      createParams: (body: string) => commandParams(body, { To: undefined, SenderId: undefined }),
+      message: "OpenClaw can’t use /session in this chat.",
     },
   ])("rejects lifecycle updates for $name", async ({ createParams, message }) => {
     const result = await handleSessionCommand(createParams("/session idle 2h"), true);

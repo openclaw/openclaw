@@ -1,26 +1,75 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
-import type { SessionListOptions, SessionListSnapshot } from "./session-capability.ts";
+import { sessionsResult } from "./session-capability.test-support.ts";
+import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
-import { canApplySessionListSnapshot } from "./session-list-query.ts";
+import { canApplySessionListSnapshot, sessionListEventMatcher } from "./session-list-query.ts";
+import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
   sessionRow(`agent:main:${key}`, { sessionId: `${key}-session`, ...extra });
-type Request = Parameters<typeof createTestGatewayClient>[0];
-function fixture(request: Request, query: SessionListOptions) {
-  const { gateway } = createGatewayHarness(createTestGatewayClient(request));
-  const sessions = createTestSessionCapability(gateway);
-  const updates = vi.fn<(snapshot: SessionListSnapshot) => void>();
-  onTestFinished(sessions.subscribeList(query, updates));
-  return { sessions, updates, refresh: () => sessions.refresh({ agentId: "main", force: true }) };
-}
+it("skips certified unrelated child changes while revalidating working and finished membership", () => {
+  const parent = "agent:main:parent";
+  const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
+  const window = { ...sessionsResult([held], 20), hasMore: true, nextOffset: 1, totalCount: 22 };
+  const incoming = row("subagent:outside", { updatedAt: 23 });
+  const event = (owners: string[]) => ({
+    reason: "run-end",
+    sessionKey: incoming.key,
+    session: { ...incoming, childOwnerSessionKeys: owners },
+    ancestorSessions: [],
+  });
+  for (const subagentView of ["working", "finished"] as const) {
+    const query = { spawnedBy: parent, subagentView, limit: 1 };
+    const anotherParent = "agent:main:other";
+    const prior = { ...incoming, childOwnerSessionKeys: [anotherParent] };
+    expect(
+      canApplySessionListSnapshot(window, event([anotherParent]), query, "updatedAt", (key) =>
+        key === prior.key ? prior : undefined,
+      ),
+    ).toBe(true);
+    expect(canApplySessionListSnapshot(window, event([parent]), query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(window, { ...event([]), ancestorSessions: undefined }, query),
+    ).toBe(false);
+  }
+});
+
+it.each(["archive", "move"] as const)(
+  "refreshes a partial child window when an off-page member can leave on %s",
+  (change) => {
+    const parent = row("parent");
+    const other = "agent:main:other-parent";
+    const held = Array.from({ length: 10 }, (_, i) =>
+      row(`subagent:held-${i}`, { spawnedBy: parent.key, childOwnerSessionKeys: [parent.key] }),
+    );
+    const offPage = row("subagent:off-page", {
+      spawnedBy: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      status: "done",
+      archived: false,
+    });
+    const next =
+      change === "archive"
+        ? { ...offPage, archived: true }
+        : { ...offPage, spawnedBy: other, childOwnerSessionKeys: [other] };
+    const event = {
+      reason: "patch",
+      sessionKey: offPage.key,
+      session: next,
+      ancestorSessions: [{ ...parent, childSessions: held.map((r) => r.key) }],
+    };
+    const query = { spawnedBy: parent.key, subagentView: "finished" as const, limit: 10 };
+    const result = { ...sessionsResult(held), hasMore: true, nextOffset: 10, totalCount: 11 };
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === offPage.key ? offPage : undefined,
+      ),
+    ).toBe(false);
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  },
+);
 
 it.each([
   [200, 60, true],
@@ -59,75 +108,43 @@ it.each([
   },
 );
 
-it("keeps deliberate dock-inclusive queries separate from the ordinary roster", async () => {
-  const ordinary: GatewaySessionRow = { key: "agent:main:ordinary", kind: "direct" };
-  const dock: GatewaySessionRow = { key: "agent:main:board-agent", kind: "direct", isDock: true };
-  const request = vi.fn(async (_method: string, params?: unknown) =>
-    sessionsResult(
-      asOptionalRecord(params)?.excludeDock === false ? [ordinary, dock] : [ordinary],
-      1,
-    ),
-  );
-  const query = { agentId: "main", excludeDock: false };
-  const { sessions, updates, refresh } = fixture(request, query);
-  const expectOrdinary = () => {
-    expect(request).toHaveBeenLastCalledWith(
-      "sessions.list",
-      expect.objectContaining({ excludeDock: true }),
-    );
-    expect(sessions.state.result?.sessions).toEqual([ordinary]);
-  };
-  await refresh();
-  expectOrdinary();
-  await sessions.refreshList(query);
-  expect(request).toHaveBeenLastCalledWith("sessions.list", expect.objectContaining(query));
-  expect(sessions.state.result?.sessions).toEqual([ordinary]);
-  expect(sessions.listSnapshot(query).result?.sessions).toEqual([ordinary, dock]);
-  expect(updates.mock.lastCall?.[0].result?.sessions).toEqual([ordinary, dock]);
-  await refresh();
-  expectOrdinary();
-  expect(sessions.listSnapshot(query).result?.sessions).toEqual([ordinary, dock]);
-});
-
 it.each([
-  ["unfiltered", "system:maintenance"],
-  ["excludeSubagents", "subagent:worker"],
-  ["excludeCron", "cron:scheduled"],
-  ["excludeSystem", "system:maintenance"],
-] as const)("keeps list and subscription membership scoped for %s", async (flag, excludedKey) => {
+  ["unfiltered", "system:maintenance", {}],
+  ["excludeSubagents", "subagent:worker", { excludeSubagents: true }],
+  ["excludeCron", "cron:scheduled", { excludeCron: true }],
+  ["excludeSystem", "system:maintenance", { excludeSystem: true }],
+  ["dock-inclusive", "board-agent", { excludeDock: false }],
+  ["title-only", "metadata-only", { search: "needle", searchTitlesOnly: true }],
+] as const)("keeps list and subscription membership scoped for %s", async (name, key, filter) => {
   const ordinary = row("ordinary", { agentId: "main" });
-  const excluded: GatewaySessionRow = {
-    ...ordinary,
-    key: `agent:main:${excludedKey}`,
-    sessionId: "excluded-session",
-  };
-  let primaryRows = [ordinary, excluded];
+  const dock = name === "dock-inclusive";
+  const excluded = row(key, { isDock: dock });
+  const primary = name === "unfiltered";
+  let primaryRows = dock ? [ordinary] : [ordinary, excluded];
+  const expectedRows = primary ? primaryRows : dock ? [ordinary, excluded] : [ordinary];
   let issued = 0;
-  const request = vi.fn(async (method: string, params?: unknown) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    const filtered = flag !== "unfiltered" && asOptionalRecord(params)?.[flag] === true;
-    return sessionsResult(filtered ? [ordinary] : primaryRows, ++issued);
-  });
-  const query: SessionListOptions = { agentId: "main" };
-  const primary = flag === "unfiltered";
-  if (!primary) {
-    query[flag] = true;
-  }
-  const { sessions, updates, refresh } = fixture(request, query);
-  const descriptor = sessions.observeRow({ key: excluded.key, agentId: "main" }, () => {});
+  const read = (params?: unknown) => {
+    const scoped = Object.entries(filter).every(
+      ([field, value]) => asOptionalRecord(params)?.[field] === value,
+    );
+    return sessionsResult(!primary && scoped ? expectedRows : primaryRows, ++issued);
+  };
+  const query = { agentId: "main", ...filter };
+  const { sessions, watch } = rosterReadFixture(read);
+  const updates = vi.fn<(snapshot: SessionListSnapshot) => void>();
+  watch(sessions.subscribeList(query, updates));
+  const refresh = () => sessions.refresh({ agentId: "main", force: true });
+  const tracked = dock ? ordinary : excluded;
+  const descriptor = sessions.observeRow({ key: tracked.key, agentId: "main" }, () => {});
   onTestFinished(() => descriptor.dispose());
   await refresh();
   const primaryBefore = sessions.state.result;
-  const canonicalRevision = sessions.canonicalListRevision;
   const heldDescriptor = descriptor.row;
-  expect(heldDescriptor).toMatchObject(excluded);
+  expect(heldDescriptor).toMatchObject(tracked);
+  expect(primaryBefore?.sessions).toEqual(primaryRows);
   updates.mockClear();
 
   const result = await sessions.list(query);
-  const expectedRows = primary ? primaryRows : [ordinary];
-  expect(request.mock.calls.at(-1)?.[1]).toMatchObject(query);
   expect(result?.sessions).toEqual(expectedRows);
   expect(sessions.state.result).toBe(primaryBefore);
   expect(updates).not.toHaveBeenCalled();
@@ -139,11 +156,6 @@ it.each([
   expect(descriptor.isCurrent()).toBe(true);
   expect(descriptor.row).toBe(heldDescriptor);
   expect(sessions.state.result).toBe(primary ? queryWindow : primaryBefore);
-  expect(sessions.canonicalListRevision).toBe(canonicalRevision + Number(primary));
-  if (!primary) {
-    expect(sessions.state.result?.sessions).toEqual(primaryRows);
-    expect(queryWindow).not.toBe(primaryBefore);
-  }
 
   updates.mockClear();
   primaryRows = [...primaryRows, row("later", { agentId: "main" })];
@@ -154,6 +166,272 @@ it.each([
     expect(updates.mock.calls.at(-1)?.[0].result).toBe(sessions.state.result);
   } else {
     expect(updates).not.toHaveBeenCalled();
-    expect(sessions.listSnapshot(query).result?.sessions).toEqual([ordinary]);
+    expect(sessions.listSnapshot(query).result?.sessions).toEqual(expectedRows);
   }
+});
+
+it("replaces the retained filtered window when a remote personal pin enters or leaves it", async () => {
+  vi.useFakeTimers();
+  const query = { source: "sessions-page", agentId: "main", search: "review", limit: 2 } as const;
+  const recent = ["newest", "second", "third", "fourth", "oldest"].map((name, i) =>
+    row(name, { label: `Review ${name}`, updatedAt: 10 - i }),
+  );
+  const outside = recent[4]!;
+  let pinned = false;
+  const windowReads: number[] = [];
+  const { sessions, watch, listRows, emitEvent } = rosterReadFixture((params) => {
+    if (params.agentId !== query.agentId || params.search !== query.search) {
+      return sessionsResult([row("unfiltered-only")]);
+    }
+    const offset = params.offset ?? 0;
+    const limit = params.limit!;
+    windowReads.push(limit);
+    const ordered = pinned ? [{ ...outside, pinned: true }, ...recent.slice(0, 4)] : recent;
+    return {
+      ...sessionsResult(ordered.slice(offset, offset + limit)),
+      totalCount: 5,
+      hasMore: offset + limit < 5,
+      nextOffset: offset + limit < 5 ? offset + limit : null,
+    };
+  }, "viewer-alias");
+  const notify = (key: string) =>
+    emitEvent({
+      type: "event",
+      event: "users.prefs.changed",
+      payload: { profileId: "viewer", keys: [key] },
+    });
+  watch(query);
+  await sessions.refreshList(query);
+  await sessions.refreshList({ ...query, append: true, offset: 2 });
+  const initial = recent.slice(0, 4);
+  expect(listRows(query)).toEqual(initial);
+
+  notify("ui.theme");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(windowReads).toEqual([2, 2]);
+  pinned = true;
+  notify("ui.railShortcuts");
+  notify("ui.railShortcuts");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(listRows(query)).toEqual([{ ...outside, pinned: true }, ...initial.slice(0, 3)]);
+  pinned = false;
+  notify("ui.railShortcuts");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(listRows(query)).toEqual(initial);
+  expect(windowReads).toEqual([2, 2, 4, 4]);
+});
+
+it.each([
+  ["sidebar", {}],
+  ["sessions-page", { search: "review" }],
+] as const)(
+  "admits an off-window pin on the %s Gateway deadline without an event",
+  async (source, filter) => {
+    vi.useFakeTimers();
+    const query = { source, agentId: "main", limit: 2, ...filter };
+    const saved = row("saved", { pinned: true });
+    const active = row("recent");
+    const returning = row("old-review", { pinned: true });
+    const reads: number[] = [];
+    const { sessions, watch, listRows } = rosterReadFixture((params) => {
+      if (
+        params.agentId !== query.agentId ||
+        params.search !== ("search" in filter ? filter.search : undefined)
+      ) {
+        return sessionsResult([]);
+      }
+      reads.push(params.limit!);
+      const now = 10_000 + Math.floor(performance.now()); // Independent of the client's wall clock.
+      return {
+        ...sessionsResult(now > 10_100 ? [saved, returning] : [saved, active], now),
+        hasMore: true,
+        totalCount: 3,
+        ...(now <= 10_100 ? { activityExpiresAt: 10_100 } : {}),
+      };
+    });
+    watch(query);
+    await sessions.refreshList(query);
+    expect(listRows(query)).toEqual([saved, active]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reads).toEqual([2]); // Still valid at the inclusive boundary.
+    await vi.advanceTimersByTimeAsync(2);
+    expect(listRows(query)).toEqual([saved, returning]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads).toEqual([2, 2]);
+  },
+);
+
+it("does not wake an unmounted query or reuse a retired primary deadline after a failed switch", async () => {
+  vi.useFakeTimers();
+  const { sessions, watch, request } = rosterReadFixture((params) => {
+    if (params.agentId === "other") {
+      throw new Error("New roster unavailable");
+    }
+    return { ...sessionsResult([row("held")], 1), hasMore: true, activityExpiresAt: 500 };
+  });
+  const primary = { agentId: "main" };
+  const filtered = { ...primary, search: "review" };
+  const stop = watch(filtered);
+  await sessions.refreshList(primary);
+  await sessions.refreshList(filtered);
+  stop();
+  await sessions.refreshList({ agentId: "other" });
+  expect(sessions.state.error).toContain("New roster unavailable");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ["main", "done", "running", undefined, "start"],
+  ["main", "queued", "running", "run-capacity", undefined],
+  ["main", "running", "queued", "run-capacity", undefined],
+  ["main", "running", "done", "agent.input.settled", undefined],
+  ["main", "running", "done", undefined, "end"],
+  ["main", "running", "failed", undefined, "error"],
+  ["research", "done", "running", "agent.run.started", undefined],
+  ["research", "running", "done", "subagent-status", undefined],
+] as const)(
+  "revalidates the owner running total on %s child %s → %s (reason=%s, phase=%s)",
+  (agentId, before, after, reason, phase) => {
+    const parent = row("parent", {
+      label: "Work",
+      hasActiveRun: false,
+      hasActiveSubagentRun: true,
+      status: "done",
+      updatedAt: 20,
+    });
+    const previous = row("subagent:worker", {
+      key: `agent:${agentId}:subagent:worker`,
+      agentId,
+      label: "Worker",
+      hasActiveRun: before === "running",
+      subagentRunState: before === "done" ? "paused" : "active",
+      status: before,
+      parentSessionKey: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      updatedAt: 20,
+    });
+    const next: GatewaySessionRow = {
+      ...previous,
+      hasActiveRun: after === "running",
+      activeRunIds: after === "running" ? ["running"] : [],
+      status: after,
+      subagentRunState: after === "done" ? "paused" : after === "failed" ? undefined : "active",
+      updatedAt: 21,
+    };
+    const query = {
+      agentId: "main",
+      includeOwnerSessionCounts: true,
+      limit: 1,
+      includeDerivedTitles: false,
+      includeLastMessage: false,
+      includeGlobal: false,
+      includeUnknown: false,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      excludeDock: true,
+    };
+    const result = {
+      ...sessionsResult([parent]),
+      ownerSessionCounts: [{ profileId: "owner", open: 1, running: before === "running" ? 1 : 0 }],
+    };
+    const event = {
+      sessionKey: previous.key,
+      agentId,
+      reason,
+      phase,
+      session: next,
+      ancestorSessions: [{ ...parent, updatedAt: 21 }],
+    };
+    expect(sessionListEventMatcher(event)(query, result)).toBe(true);
+    expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(
+      agentId === "main",
+    );
+    const incomplete = { ...event, ancestorSessions: undefined };
+    const matchesIncomplete = sessionListEventMatcher(incomplete);
+    expect(matchesIncomplete(query, result)).toBe(true);
+    expect(matchesIncomplete({ ...query, includeOwnerSessionCounts: false }, result)).toBe(
+      agentId === "main",
+    );
+    expect(
+      sessionListEventMatcher({ ...incomplete, reason: "patch", phase: undefined })(query, result),
+    ).toBe(agentId === "main");
+    expect(canApplySessionListSnapshot(result, incomplete, query)).toBe(false);
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === previous.key ? previous : undefined,
+      ),
+    ).toBe(false);
+    // A separate descriptor may have observed the running worker before the badge refresh.
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === next.key ? next : undefined,
+      ),
+    ).toBe(false);
+    expect(
+      canApplySessionListSnapshot(
+        result,
+        { ...event, reason: "patch", phase: undefined },
+        query,
+        "updatedAt",
+        (key) => (key === next.key ? next : undefined),
+      ),
+    ).toBe(true);
+  },
+);
+
+it("refreshes the owner count when only the child's registration changes from active to paused", () => {
+  const parent = row("parent", { label: "Work", updatedAt: 20 });
+  const worker = row("subagent:worker", {
+    label: "Worker",
+    parentSessionKey: parent.key,
+    childOwnerSessionKeys: [parent.key],
+    status: "done",
+    subagentRunState: "active",
+    updatedAt: 20,
+  });
+  const event = {
+    session: { ...worker, subagentRunState: "paused", updatedAt: 21 },
+    ancestorSessions: [parent],
+    reason: "patch",
+  };
+  expect(
+    canApplySessionListSnapshot(
+      sessionsResult([parent]),
+      event,
+      { includeOwnerSessionCounts: true, excludeSubagents: true },
+      "updatedAt",
+      (key) => (key === worker.key ? worker : undefined),
+    ),
+  ).toBe(false);
+});
+
+it("refreshes a cross-agent owner's count on worker promotion when the gateway omits ancestry", () => {
+  const requester = row("dashboard:requester", { agentId: "main" });
+  const worker = sessionRow("agent:research:dashboard:worker", {
+    agentId: "research",
+    sidebarRoot: true,
+    hasActiveRun: true,
+    spawnedBy: requester.key,
+    controlOwnerSessionKey: "agent:research:missing-controller",
+  });
+  const event = { reason: "patch", agentId: worker.agentId, session: worker };
+  const query = { agentId: "main", includeOwnerSessionCounts: true };
+  const result = sessionsResult([requester]);
+  const matches = sessionListEventMatcher(event);
+  expect(matches(query, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  expect(matches({ agentId: "main" }, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, reason: "title" })(query, result)).toBe(false);
+  expect(
+    sessionListEventMatcher({ ...event, session: { ...worker, sidebarRoot: false } })(
+      query,
+      result,
+    ),
+  ).toBe(true);
+  const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
+  expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
 });

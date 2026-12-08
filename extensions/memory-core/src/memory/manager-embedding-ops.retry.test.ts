@@ -1,32 +1,50 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type {
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingProviderRuntime,
+} from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   createMemorySearchDeadlineControl,
   type MemorySearchDeadlineControl,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider, EmbeddingProviderRuntime } from "./embeddings.js";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
 
+const memoryWarnings = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (original) => {
+  const actual =
+    await original<typeof import("openclaw/plugin-sdk/memory-core-host-engine-foundation")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => {
+      const logger = actual.createSubsystemLogger(...args);
+      return args[0] === "memory"
+        ? { ...logger, warn: (...warnArgs: unknown[]) => void memoryWarnings(...warnArgs) }
+        : logger;
+    },
+  };
+});
+
 type EmbeddingQueryRetryHarness = {
-  provider: EmbeddingProvider;
+  provider: MemoryEmbeddingProvider;
   embedQueryWithRetry: (
     text: string,
     signal?: AbortSignal,
-    provider?: EmbeddingProvider,
-    providerRuntime?: EmbeddingProviderRuntime,
+    provider?: MemoryEmbeddingProvider,
+    providerRuntime?: MemoryEmbeddingProviderRuntime,
     deadlineControl?: MemorySearchDeadlineControl,
   ) => Promise<number[]>;
-  markLocalEmbeddingProviderDegraded: (error: unknown) => void;
+  markEmbeddingProviderFailure: (error: unknown) => void;
   resolveEmbeddingTimeout: () => number;
   waitForEmbeddingRetry: (delayMs: number, action: string, signal?: AbortSignal) => Promise<void>;
 };
 
 function createEmbeddingQueryRetryHarness(
-  embedQuery: EmbeddingProvider["embed"],
+  embedQuery: MemoryEmbeddingProvider["embed"],
   timeoutMs = 60_000,
 ): EmbeddingQueryRetryHarness {
-  const provider: EmbeddingProvider = {
+  const provider: MemoryEmbeddingProvider = {
     id: "test-provider",
     model: "test-embedding-model",
     embed: embedQuery,
@@ -37,19 +55,22 @@ function createEmbeddingQueryRetryHarness(
     provider,
     settings: {},
     resolveEmbeddingTimeout: () => timeoutMs,
-    markLocalEmbeddingProviderDegraded: vi.fn(),
+    markEmbeddingProviderFailure: vi.fn(),
   }) as EmbeddingQueryRetryHarness;
 }
 
-function createEmbeddingBatchRetryHarness(embedBatch: EmbeddingProvider["embedBatch"]) {
+function createEmbeddingBatchRetryHarness(
+  embedBatch: MemoryEmbeddingProvider["embedBatch"],
+  timeoutMs?: number,
+) {
   const manager = Object.assign(
-    createEmbeddingQueryRetryHarness(async () => []),
+    createEmbeddingQueryRetryHarness(async () => [], timeoutMs),
     {
       waitForEmbeddingRetry: vi.fn(async () => {}),
     },
   ) as EmbeddingQueryRetryHarness & {
     embedBatchWithRetry: (
-      inputs: Parameters<EmbeddingProvider["embedBatch"]>[0],
+      inputs: Parameters<MemoryEmbeddingProvider["embedBatch"]>[0],
     ) => Promise<number[][]>;
     waitForEmbeddingRetry: ReturnType<typeof vi.fn>;
   };
@@ -69,7 +90,7 @@ const documentInput = () => ({
 });
 
 describe("memory model input formatting", () => {
-  it.each<[string, string, boolean, string?]>([
+  it.each<[string, string, boolean, string?, { query: string; document: string }?]>([
     [
       "local",
       "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
@@ -84,16 +105,17 @@ describe("memory model input formatting", () => {
     ["openai-compatible", "other/embeddinggemmax", false],
     ["gemini", "gemini-embedding-2", false],
     ["local", "embeddinggemma", true, "custom: "],
+    ["ollama", "embeddinggemma", false, undefined, { query: "", document: "" }],
   ])(
     "formats query and document inputs for %s/%s",
-    async (id, model, prefixed, queryInstruction) => {
-      const embed = vi.fn<EmbeddingProvider["embed"]>(async () => [1, 0]);
-      const embedBatch = vi.fn<EmbeddingProvider["embedBatch"]>(async (inputs) =>
+    async (id, model, prefixed, queryInstruction, inputFormat) => {
+      const embed = vi.fn<MemoryEmbeddingProvider["embed"]>(async () => [1, 0]);
+      const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) =>
         inputs.map(() => [0, 1]),
       );
       const manager = createEmbeddingBatchRetryHarness(embedBatch);
       Object.assign(manager.provider, { id, model, embed });
-      Object.assign(manager, { settings: { queryInstruction } });
+      Object.assign(manager, { settings: { queryInstruction, inputFormat } });
       const document = documentInput();
 
       await expect(manager.embedQueryWithRetry("find this")).resolves.toEqual([1, 0]);
@@ -110,7 +132,10 @@ describe("memory model input formatting", () => {
             : "find this",
       );
       expect(embed.mock.calls[0]?.[1]?.queryInstructionApplied).toBe(
-        queryInstruction ? true : undefined,
+        queryInstruction || inputFormat ? true : undefined,
+      );
+      expect(embedBatch.mock.calls[0]?.[1]?.documentFormatApplied).toBe(
+        inputFormat ? true : undefined,
       );
       expect(embedBatch.mock.calls[0]?.[0]).toEqual(
         prefixed
@@ -142,7 +167,7 @@ describe("memory embedding query retry cancellation", () => {
     const control = createMemorySearchDeadlineControl();
     control.report("pause");
     const ready = createDeferred<void>();
-    const embedQuery = vi.fn<EmbeddingProvider["embed"]>(async () => {
+    const embedQuery = vi.fn<MemoryEmbeddingProvider["embed"]>(async () => {
       await ready.promise;
       return [1, 0, 0, 0];
     });
@@ -173,7 +198,9 @@ describe("memory embedding query retry cancellation", () => {
     vi.useFakeTimers();
     const controller = new AbortController();
     const abortReason = new Error("memory search was cancelled");
-    const embedQuery = vi.fn<EmbeddingProvider["embed"]>().mockRejectedValue(rateLimitError());
+    const embedQuery = vi
+      .fn<MemoryEmbeddingProvider["embed"]>()
+      .mockRejectedValue(rateLimitError());
     const manager = createEmbeddingQueryRetryHarness(embedQuery, 10_000);
     const waitForRetrySpy = vi.spyOn(manager, "waitForEmbeddingRetry");
 
@@ -199,7 +226,7 @@ describe("memory embedding query retry cancellation", () => {
 
   it("never starts a provider request for an already-cancelled search", async () => {
     const abortReason = new Error("memory search was cancelled");
-    const embedQuery = vi.fn<EmbeddingProvider["embed"]>();
+    const embedQuery = vi.fn<MemoryEmbeddingProvider["embed"]>();
     const manager = createEmbeddingQueryRetryHarness(embedQuery);
 
     await expect(
@@ -215,7 +242,9 @@ describe("memory embedding query retry cancellation", () => {
   it("reaches caller fallback within the memory_search deadline after a hinted 429", async () => {
     vi.useFakeTimers();
     const waits: number[] = [];
-    const embedQuery = vi.fn<EmbeddingProvider["embed"]>().mockRejectedValue(rateLimitError());
+    const embedQuery = vi
+      .fn<MemoryEmbeddingProvider["embed"]>()
+      .mockRejectedValue(rateLimitError());
     const manager = Object.assign(createEmbeddingQueryRetryHarness(embedQuery), {
       waitForEmbeddingRetry: async (delayMs: number, _action: string, signal?: AbortSignal) => {
         waits.push(delayMs);
@@ -236,13 +265,14 @@ describe("memory embedding query retry cancellation", () => {
 
   it("retries provider success that arrives after each embedding deadline", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
+    let elapsedMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
     const operationSignals: AbortSignal[] = [];
-    const embedQuery = vi.fn<EmbeddingProvider["embed"]>(async (_input, options) => {
+    const embedQuery = vi.fn<MemoryEmbeddingProvider["embed"]>(async (_input, options) => {
       if (options?.signal) {
         operationSignals.push(options.signal);
       }
-      vi.setSystemTime(Date.now() + 11);
+      elapsedMs += 11;
       return [1, 0, 0, 0];
     });
     const manager = createEmbeddingQueryRetryHarness(embedQuery, 10);
@@ -270,9 +300,39 @@ describe("memory embedding query retry cancellation", () => {
 describe.each(["text", "structured"])("memory embedding batch retry boundary (%s)", (kind) => {
   const batchInputs = (texts: string[]) =>
     kind === "text" ? texts : texts.map((text) => ({ text }));
+  it("recovers a watchdog timeout through smaller requests in input order", async () => {
+    vi.useFakeTimers();
+    const aborted: number[] = [];
+    const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs, options) => {
+      if (inputs.length > 1) {
+        return await new Promise<number[][]>((_, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            aborted.push(inputs.length);
+            reject(new Error("embedding request aborted"));
+          });
+        });
+      }
+      return inputs.map((input) => [Number(typeof input === "string" ? input : input.text)]);
+    });
+    const manager = createEmbeddingBatchRetryHarness(embedBatch);
+    const pending = manager.embedBatchWithRetry(batchInputs(["0", "1", "2"]));
+    const result = expect(pending).resolves.toEqual([[0], [1], [2]]);
+    void result.catch(() => {});
+    try {
+      await vi.runAllTimersAsync();
+      await result;
+      expect(aborted).toEqual([3, 2]);
+      expect(embedBatch.mock.calls.map(([inputs]) => inputs.length)).toEqual([3, 2, 1, 1, 1]);
+      expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
+      expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("splits a provider row-cap error without retrying oversized requests", async () => {
     const items = Array.from({ length: 33 }, (_, index) => `item-${index}`);
-    const embedBatch = vi.fn<EmbeddingProvider["embedBatch"]>(async (inputs) => {
+    const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {
       const texts = inputs.map((input) => (typeof input === "string" ? input : input.text));
       if (texts.length > 10) {
         throw new Error(
@@ -288,13 +348,13 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     );
     expect(embedBatch.mock.calls.map(([texts]) => texts.length)).toEqual([33, 10, 10, 10, 3]);
     expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
-    expect(manager.markLocalEmbeddingProviderDegraded).not.toHaveBeenCalled();
+    expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
   });
 
-  // #183556: Mistral rejects the whole batch by aggregate tokens, not by item count.
+  // Mistral rejects the whole batch by aggregate tokens, not by item count.
   it("splits an aggregate-token rejection recursively until every batch fits", async () => {
     const items = Array.from({ length: 33 }, (_, index) => `item-${index}`);
-    const embedBatch = vi.fn<EmbeddingProvider["embedBatch"]>(async (inputs) => {
+    const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {
       const texts = inputs.map((input) => (typeof input === "string" ? input : input.text));
       if (texts.join("").length > 60) {
         throw new Error(
@@ -312,7 +372,7 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     expect(sizes[0]).toBe(33);
     expect(sizes.slice(1).every((size) => size < 33)).toBe(true);
     expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
-    expect(manager.markLocalEmbeddingProviderDegraded).not.toHaveBeenCalled();
+    expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -322,7 +382,7 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     ],
     ["batch size is invalid, it should not be larger than 10", ["one"]],
   ] satisfies [string, string[]][])("does not retry or split %s", async (message, items) => {
-    const embedBatch = vi.fn<EmbeddingProvider["embedBatch"]>(async () => {
+    const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async () => {
       throw new Error(`openai-compatible embeddings failed: HTTP 400: ${message}`);
     });
     const manager = createEmbeddingBatchRetryHarness(embedBatch);
@@ -334,6 +394,35 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     expect(embedBatch).toHaveBeenCalledOnce();
     expect(embedBatch.mock.calls[0]?.[0]).toEqual(batchInputs(items));
     expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
-    expect(manager.markLocalEmbeddingProviderDegraded).toHaveBeenCalledOnce();
+    expect(manager.markEmbeddingProviderFailure).toHaveBeenCalledOnce();
+  });
+});
+
+describe("memory embedding batch slow warning", () => {
+  it("warns once while a batch with a longer provider budget is still running", async () => {
+    vi.useFakeTimers();
+    memoryWarnings.mockClear();
+    try {
+      const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {
+        await sleepWithAbort(150_000);
+        return inputs.map(() => [1]);
+      });
+      const manager = createEmbeddingBatchRetryHarness(embedBatch, 600_000);
+      const pending = manager.embedBatchWithRetry(["note"]);
+
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(memoryWarnings).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      await expect(pending).resolves.toEqual([[1]]);
+      expect(memoryWarnings.mock.calls).toEqual([
+        [
+          "memory embeddings: test-provider batch (1 input) still running after 120s; memory indexing waits until it finishes or times out after 600s. Check that test-provider is responding.",
+        ],
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

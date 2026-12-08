@@ -1,6 +1,9 @@
 import type { SessionBranch } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { scopedAgentParamsForSession, visibleSessionMatches } from "../../lib/sessions/index.ts";
+import {
+  scopedAgentParamsForSession,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -27,7 +30,7 @@ export function invalidateChatBranches(state: ChatState): void {
   state.chatBranchesConnectionEpoch = null;
 }
 
-/** Branches for the current pane; equivalence covers alias-canonicalization windows (#124020 class). */
+/** Branches for the current pane; equivalence covers alias-canonicalization windows. */
 export function displayedChatSessionBranches(
   state: Pick<ChatState, "chatBranches" | "chatBranchesSessionKey" | "sessionKey">,
 ): SessionBranch[] {

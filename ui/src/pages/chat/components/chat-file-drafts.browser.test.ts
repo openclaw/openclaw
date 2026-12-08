@@ -98,9 +98,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     await button(`Copy ${file.name}`).click();
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent(
-        "Could not copy the edits. Select the text or download the draft instead.",
-      );
+      .toHaveTextContent("Couldn’t copy the edits. Select the text or download the draft instead.");
     expect(fallback).toHaveBeenCalledWith("copy");
     expect(canReloadControlUiDocument()).toBe(false);
     clipboard.mockResolvedValue(undefined);
@@ -115,7 +113,6 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     });
     await button(`Download ${file.name}`).click();
     const blob = createUrl.mock.calls[0]?.[0];
-    expect(blob).toBeInstanceOf(Blob);
     if (!(blob instanceof Blob)) {
       throw new Error("Expected the recovered file bytes");
     }

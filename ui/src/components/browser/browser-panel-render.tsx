@@ -1,6 +1,6 @@
 import { createMemo } from "@solidjs/signals";
 import type { JSX } from "@solidjs/web";
-import { For, Match, onSettled, Switch } from "solid-js";
+import { For, Match, onSettled, Show, Switch } from "solid-js";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -8,6 +8,7 @@ import { observeResize } from "../../lib/reactive/observers.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { LinkFaviconFetcher } from "../../pages/chat/link-favicon-cache.ts";
+import { ErrorDetails } from "../config-error.tsx";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
 import { Icon } from "../solid/icon.tsx";
 import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
@@ -21,52 +22,6 @@ import "../../styles/session-panel-rail.css";
 registerEnglishCatalog(registerBrowserEnglish);
 export type BrowserPanelDock = "bottom" | "right";
 type ControllerProps = { controller: BrowserPanel };
-
-function HeaderActions(
-  props: ControllerProps & {
-    dock: BrowserPanelDock;
-    onDockChange: (dock: BrowserPanelDock) => void;
-    onClose: () => void;
-  },
-) {
-  const activeUrl = createMemo(
-    () =>
-      props.controller.native.activeTab?.url ||
-      props.controller.view?.metrics?.url ||
-      props.controller.view?.url ||
-      props.controller.urlDraft,
-  );
-  return (
-    <div class="rail-header__actions bp-actions">
-      <span class="bp-dock-modes" role="group" aria-label={t("browser.title")}>
-        <openclaw-tooltip
-          prop:content={t(props.dock === "bottom" ? "browser.dockRight" : "browser.dockBottom")}
-        >
-          <PanelIconButton
-            class="rail-header__action bp-icon"
-            label={t(props.dock === "bottom" ? "browser.dockRight" : "browser.dockBottom")}
-            icon={<Icon name={props.dock === "bottom" ? "panelRightOpen" : "panelBottomOpen"} />}
-            onClick={() => props.onDockChange(props.dock === "bottom" ? "right" : "bottom")}
-          />
-        </openclaw-tooltip>
-      </span>
-      <PanelIconButton
-        class="rail-header__action bp-icon"
-        label={t("browser.openExternal")}
-        icon={<Icon name="externalLink" />}
-        newTab
-        disabled={!activeUrl()}
-        onClick={() => props.controller.openExternal()}
-      />
-      <PanelIconButton
-        class="rail-header__action bp-icon"
-        label={t("browser.close")}
-        icon={<Icon name="x" />}
-        onClick={() => props.onClose()}
-      />
-    </div>
-  );
-}
 
 function AnnotateBar(props: ControllerProps) {
   return (
@@ -191,7 +146,10 @@ function ViewportContent(
           presentation={props.mobilePresentation ? "mobile" : "desktop"}
           icon={<Icon name="globe" />}
           heading={t("browser.loadFailed")}
-          description={props.controller.errorText!}
+          description={props.controller.errorText!.split("\n", 1).join("")}
+          details={
+            <ErrorDetails error={props.controller.errorText!.split("\n").slice(1).join("\n")} />
+          }
           action={
             <button
               class="btn"
@@ -250,6 +208,14 @@ function ViewportContent(
           />
         )}
       </Match>
+      <Match when={!props.controller.view && props.controller.screenshotUnavailable}>
+        <PanelEmptyState
+          presentation={props.mobilePresentation ? "mobile" : "desktop"}
+          icon={<Icon name="globe" />}
+          heading={t("chat.sidePanel.browser")}
+          description={t("browser.previewUnavailable")}
+        />
+      </Match>
       <Match when={!props.controller.view && props.controller.loading}>
         <PanelLoadingSkeleton variant="browser-viewport" label={t("browser.loading")} />
       </Match>
@@ -293,6 +259,12 @@ function ViewportContent(
               autocorrect="off"
               autocapitalize="off"
               spellcheck="false"
+              onMouseDown={(event) => {
+                // The click focuses this proxy after mapping the tap to the remote page.
+                if (event.button === 0) {
+                  event.preventDefault();
+                }
+              }}
               onClick={(event) => remoteInput()?.handleStageClick(event)}
               onContextMenu={(event) => remoteInput()?.handleStageClick(event)}
               onBeforeInput={(event) => props.controller.input.handleTextInput(event)}
@@ -306,6 +278,88 @@ function ViewportContent(
               onLostPointerCapture={(event) => props.controller.input.handleTouchPointerEnd(event)}
             />
           ) : null}
+          <Show when={props.controller.selectMenu} keyed>
+            {(menu) => (
+              <div
+                class="bp-select-layer"
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget) {
+                    event.preventDefault();
+                  }
+                }}
+                onClick={(event) => {
+                  if (event.target === event.currentTarget) {
+                    props.controller.input.finishSelect(null);
+                  }
+                }}
+              >
+                <select
+                  class="bp-select-list"
+                  aria-label={t("browser.chooseOption")}
+                  size={Math.max(2, Math.min(8, menu.options.length))}
+                  style={{
+                    "--bp-select-x": `${menu.x * 100}%`,
+                    "--bp-select-y": `${menu.y * 100}%`,
+                  }}
+                  ref={(el) =>
+                    queueMicrotask(() => el.isConnected && el.focus({ preventScroll: true }))
+                  }
+                  onTouchEnd={(event) => {
+                    const option = event.target;
+                    const touch = event.changedTouches[0];
+                    if (
+                      event.cancelable &&
+                      event.touches.length === 0 &&
+                      touch &&
+                      option instanceof HTMLOptionElement &&
+                      option === option.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
+                    ) {
+                      // Consume the tap before removing the list so it cannot click the page below.
+                      event.preventDefault();
+                      if (!option.disabled) {
+                        props.controller.input.finishSelect(Number(option.value));
+                      }
+                    }
+                  }}
+                  onClick={(event) => {
+                    const option = event.currentTarget.selectedOptions[0];
+                    if (
+                      option &&
+                      !option.disabled &&
+                      !(event.target instanceof HTMLOptionElement && event.target.disabled)
+                    ) {
+                      props.controller.input.finishSelect(Number(option.value));
+                    }
+                  }}
+                  onBlur={() => props.controller.selectMenu?.dismiss()}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === "Enter" || event.key === "Escape") {
+                      event.preventDefault();
+                      const option = event.currentTarget.selectedOptions[0];
+                      props.controller.input.finishSelect(
+                        event.key === "Enter" && option && !option.disabled
+                          ? Number(option.value)
+                          : null,
+                      );
+                    }
+                  }}
+                >
+                  <For each={menu.options}>
+                    {(option) => (
+                      <option
+                        value={String(option.index)}
+                        disabled={option.disabled}
+                        selected={option.selected}
+                      >
+                        {option.group ? `${option.group} — ${option.label}` : option.label}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </div>
+            )}
+          </Show>
           <InspectTooltip controller={props.controller} />
         </div>
       </Match>
@@ -394,6 +448,44 @@ export function BrowserPanelChrome(
     !props.controller.native.activeTab &&
     !props.controller.view &&
     Boolean(props.controller.errorText);
+  function HeaderActions() {
+    const activeUrl = createMemo(
+      () =>
+        props.controller.native.activeTab?.url ||
+        props.controller.view?.metrics?.url ||
+        props.controller.view?.url ||
+        props.controller.urlDraft,
+    );
+    return (
+      <div class="rail-header__actions bp-actions">
+        <span class="bp-dock-modes" role="group" aria-label={t("browser.title")}>
+          <PanelIconButton
+            class="rail-header__action bp-icon"
+            label={t(props.dock === "bottom" ? "browser.dockRight" : "browser.dockBottom")}
+            icon={<Icon name={props.dock === "bottom" ? "panelRightOpen" : "panelBottomOpen"} />}
+            onClick={() => props.onDockChange(props.dock === "bottom" ? "right" : "bottom")}
+          />
+        </span>
+        <PanelIconButton
+          class="rail-header__action bp-icon"
+          label={t("browser.openExternal")}
+          title={t("browser.openExternalTooltip")}
+          icon={<Icon name="externalLink" />}
+          newTab
+          disabled={!activeUrl()}
+          onClick={() => props.controller.openExternal()}
+        />
+        <PanelIconButton
+          class="rail-header__action bp-icon"
+          label={t("browser.close")}
+          title={false}
+          icon={<Icon name="x" />}
+          onClick={() => props.onClose()}
+        />
+      </div>
+    );
+  }
+
   return (
     <section
       class={["bp", `bp--${props.embedded ? "embedded" : props.dock}`]}
@@ -410,14 +502,7 @@ export function BrowserPanelChrome(
       {rendersTabStrip() ? (
         <header class="rail-header bp-header">
           <BrowserTabs />
-          {!props.embedded ? (
-            <HeaderActions
-              controller={props.controller}
-              dock={props.dock}
-              onDockChange={props.onDockChange}
-              onClose={props.onClose}
-            />
-          ) : null}
+          {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
       <BrowserToolbar
@@ -429,7 +514,8 @@ export function BrowserPanelChrome(
       {props.controller.errorText ? (
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
-            {props.controller.errorText}
+            <div>{props.controller.errorText.split("\n")[0]}</div>
+            <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )
       ) : props.controller.noticeText ? (

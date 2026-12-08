@@ -243,6 +243,31 @@ function resolveAliasTargetForParentUrl(
   }
 }
 
+function resolveHostSdkTargetForParentUrl(
+  request: string,
+  parentUrl: string | undefined,
+  filename: string,
+): string | undefined {
+  if (!parentUrl?.startsWith("file:")) {
+    return undefined;
+  }
+  // Built core chunks share SDK imports with plugins, but are not plugin alias parents.
+  // Prepare only an existing SDK export imported from its adjacent host directory.
+  const sdkRoot = path.dirname(filename);
+  if (path.dirname(fileURLToPath(parentUrl)) !== path.dirname(sdkRoot)) {
+    return undefined;
+  }
+  for (const aliases of getPluginCache().sdk.contexts.values()) {
+    if (aliases.sdkRoots.includes(sdkRoot)) {
+      const target = aliases.resolveAlias(request);
+      if (target && path.normalize(target) === filename) {
+        return target;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function resolvePluginNativeAliasForParent(
   request: string,
   parentFilename: string | undefined,
@@ -375,24 +400,44 @@ function installResolver(): void {
       resolve(specifier, context, nextResolve) {
         const aliasTarget = resolveAliasTargetForParentUrl(specifier, context.parentURL);
         const resolved = aliasTarget
-          ? { shortCircuit: true, url: pathToFileURL(aliasTarget).href }
+          ? nextResolve(
+              context.conditions.includes("require")
+                ? aliasTarget
+                : pathToFileURL(aliasTarget).href,
+              context,
+            )
           : nextResolve(specifier, context);
         if (context.conditions.includes("import") && resolved.url.startsWith("file:")) {
           const filename = fileURLToPath(resolved.url);
-          const sdkTarget = isPluginSdkAliasSpecifier(specifier)
+          const sdkRoot = path.dirname(filename);
+          const sdkRequest = getPluginCache().sdk.roots.has(sdkRoot)
+            ? `openclaw/plugin-sdk/${path.basename(filename, path.extname(filename))}`
+            : undefined;
+          const pluginSdkTarget = isPluginSdkAliasSpecifier(specifier)
             ? aliasTarget
-            : Array.from(getPluginCache().sdk.contexts.values()).some(({ sdkRoots }) =>
-                  sdkRoots.includes(path.dirname(filename)),
-                )
-              ? resolveAliasTargetForParentUrl(
-                  `openclaw/plugin-sdk/${path.basename(filename, path.extname(filename))}`,
-                  context.parentURL,
-                )
+            : sdkRequest
+              ? resolveAliasTargetForParentUrl(sdkRequest, context.parentURL)
               : undefined;
+          const hostSdkTarget =
+            !pluginSdkTarget && sdkRequest
+              ? resolveHostSdkTargetForParentUrl(sdkRequest, context.parentURL, filename)
+              : undefined;
+          const sdkTarget = pluginSdkTarget ?? hostSdkTarget;
           // Built plugins use relative SDK URLs. Match the authorized host alias before
           // evaluation so later synchronous loads never inherit an uninstantiated job.
           if (sdkTarget && pathToFileURL(sdkTarget).href === resolved.url) {
-            Module.createRequire(import.meta.url)(sdkTarget);
+            try {
+              Module.createRequire(import.meta.url)(sdkTarget);
+            } catch (error) {
+              const code = isRecord(error) ? error.code : undefined;
+              // Host-only async graphs remain valid ESM imports, even without a CJS consumer.
+              if (
+                code !== "ERR_REQUIRE_ESM_RACE_CONDITION" &&
+                !(hostSdkTarget && code === "ERR_REQUIRE_ASYNC_MODULE")
+              ) {
+                throw error;
+              }
+            }
           }
         }
         return resolved;

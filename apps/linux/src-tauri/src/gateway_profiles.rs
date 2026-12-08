@@ -97,6 +97,21 @@ struct SystemCredential {
     service: String,
 }
 
+impl SystemCredential {
+    fn for_profile(namespace: &str, isolated_profile: bool) -> Self {
+        let base = if isolated_profile {
+            "ai.openclaw.tauri.aot.gateway-profiles"
+        } else {
+            "ai.openclaw.tauri.gateway-profiles"
+        };
+        // Debug signatures must never create the release app's Keychain ACL.
+        let debug = if cfg!(debug_assertions) { ".debug" } else { "" };
+        Self {
+            service: format!("{base}{debug}.{}", digest(namespace)),
+        }
+    }
+}
+
 fn credential_error(error: keyring::Error) -> String {
     #[cfg(target_os = "macos")]
     if let keyring::Error::PlatformFailure(cause) | keyring::Error::NoStorageAccess(cause) = &error
@@ -152,16 +167,10 @@ pub(crate) struct GatewayProfiles {
 
 impl GatewayProfiles {
     pub fn new(namespace: &str) -> Self {
-        // Debug signatures must never create the release app's Keychain ACL.
-        let base = if cfg!(debug_assertions) {
-            "ai.openclaw.tauri.gateway-profiles.debug"
-        } else {
-            "ai.openclaw.tauri.gateway-profiles"
-        };
-        let service = format!("{base}.{}", digest(namespace));
+        let credential = SystemCredential::for_profile(namespace, crate::test_profile::enabled());
         Self {
-            browser_scope: digest(&service),
-            credential: Box::new(SystemCredential { service }),
+            browser_scope: digest(&credential.service),
+            credential: Box::new(credential),
             registry: Mutex::new(None),
         }
     }
@@ -443,6 +452,14 @@ fn canonical_request(
                 .as_deref()
                 .ok_or("Enter the SSH host running your Gateway.")?,
         )?;
+        let (user, host) = target
+            .split_once('@')
+            .map_or((None, target.as_str()), |(user, host)| (Some(user), host));
+        let target = if host.contains(':') {
+            user.map_or_else(|| format!("[{host}]"), |user| format!("{user}@[{host}]"))
+        } else {
+            target
+        };
         let target = match port.filter(|port| *port != 22) {
             Some(port) => format!("{target}:{port}"),
             None => target,
@@ -463,6 +480,24 @@ fn canonical_request(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn isolated_app_credential_service_never_reuses_the_shipped_service() {
+        let namespace = "/fixture/home/.openclaw/openclaw.json";
+        let suffix = digest(namespace);
+        let debug = if cfg!(debug_assertions) { ".debug" } else { "" };
+        let normal = SystemCredential::for_profile(namespace, false);
+        assert_eq!(
+            normal.service,
+            format!("ai.openclaw.tauri.gateway-profiles{debug}.{suffix}")
+        );
+        let isolated = SystemCredential::for_profile(namespace, true);
+        assert_eq!(
+            isolated.service,
+            format!("ai.openclaw.tauri.aot.gateway-profiles{debug}.{suffix}")
+        );
+        assert_ne!(normal.service, isolated.service);
+    }
 
     #[derive(Default)]
     struct MemoryState {
@@ -817,6 +852,39 @@ mod tests {
         let second = profiles.save("Studio", None, ssh).unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(profiles.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn saved_ipv6_ssh_targets_reopen_with_the_original_host_and_port() {
+        for (target, host, port) in [
+            ("operator@2001:db8::beef", "operator@2001:db8::beef", None),
+            ("operator@[2001:db8::beef]", "operator@2001:db8::beef", None),
+            (
+                "operator@[2001:db8::beef]:22",
+                "operator@2001:db8::beef",
+                None,
+            ),
+            (
+                "operator@[2001:db8::beef]:2222",
+                "operator@2001:db8::beef",
+                Some(2222),
+            ),
+            ("::1", "::1", None),
+            ("2001:db8::22", "2001:db8::22", None),
+        ] {
+            let vault = MemoryCredential::default();
+            let mut ssh = request("ws://127.0.0.1:49801", None);
+            ssh.transport = "ssh".into();
+            ssh.ssh_target = Some(target.into());
+            let saved = store(&vault).save("Studio", None, ssh).unwrap();
+            let restored = store(&vault).get(&saved.id).unwrap().request;
+            assert_eq!(
+                remote_gateway::validate_ssh_target(restored.ssh_target.as_deref().unwrap())
+                    .unwrap(),
+                (host.into(), port),
+                "{target}",
+            );
+        }
     }
 
     #[test]

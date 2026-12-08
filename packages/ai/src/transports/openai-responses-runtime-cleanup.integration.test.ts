@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
-import type { AddressInfo, Server } from "node:net";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { AssistantMessageEventStreamContract, Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -20,9 +20,11 @@ vi.mock("openai/resources/responses/ws.js", async (importOriginal) => {
 });
 
 import { WebSocketServer } from "ws";
+import { listenLoopback } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { createApiRegistry, type ApiStreamFunction } from "../api-registry.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createNodeLlmRuntime } from "../stream.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
@@ -101,6 +103,7 @@ async function turn(params: {
   const response = await params.runtime.complete(params.model, params.context, {
     apiKey: "test-key",
     sessionId: params.sessionId,
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(params.sessionId),
     transport: params.transport,
     reasoningEffort: "low",
   });
@@ -130,11 +133,7 @@ class LoopbackHttpResponsesServer {
         response.end(`data: ${completedFrame(`http_${this.requests.length}`)}\n\n`);
       });
     });
-    await new Promise<void>((resolve) => {
-      this.server?.listen(0, "127.0.0.1", resolve);
-    });
-    const address = this.server.address() as AddressInfo;
-    return `http://127.0.0.1:${address.port}/v1`;
+    return `${await listenLoopback(this.server)}/v1`;
   }
 
   async close(): Promise<void> {

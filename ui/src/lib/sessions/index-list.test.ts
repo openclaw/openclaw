@@ -1,13 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import {
-  GatewayRequestError,
-  type GatewayBrowserClient,
-  type GatewayEventFrame,
-} from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createSessionCapabilityHarness,
@@ -60,11 +58,8 @@ function listView(sessions: SessionCapability, query: SessionListScope) {
 function listRequest(
   read: (params?: Record<string, unknown>) => SessionsListResult | Promise<SessionsListResult>,
 ) {
-  return vi.fn(async (method: string, params?: unknown) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return read(asOptionalRecord(params) ?? undefined);
+  return sessionRequest({
+    "sessions.list": (params) => read(asOptionalRecord(params) ?? undefined),
   });
 }
 

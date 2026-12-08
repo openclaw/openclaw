@@ -9,11 +9,10 @@ import { resolveSessionForRun } from "../server-session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
-import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import {
-  prepareSessionSharingRead,
-  type SessionSharingReadProjection,
-} from "../session-sharing-target-read.js";
+  prepareSessionMutationFacts,
+  SessionMutationFactsUnavailableError,
+} from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
   createSessionListEntryFilter,
@@ -26,8 +25,7 @@ export type ArtifactQuery = ArtifactsListParams;
 type ArtifactSessionProjection = Pick<
   SessionRowProjection,
   "ensureMaterialized" | "findBySessionId" | "sharingRevision"
-> &
-  SessionSharingReadProjection;
+>;
 
 export type ArtifactSessionAccess = {
   getRuntimeConfig: () => OpenClawConfig;
@@ -138,12 +136,13 @@ export async function prepareArtifactSessionResolution(
       if (!resolved) {
         return undefined;
       }
-      const facts = await prepareSessionSharingRead({
+      const facts = await prepareSessionMutationFacts({
         cfg,
         sessionKey: resolved.sessionKey,
         agentId: resolved.agentId,
         preserveQualifiedAddress: !query.sessionKey,
-        projection,
+        allowMissing: true,
+        sessionAccessOnly: true,
       });
       access.retain(facts.release);
       const initialTarget = facts.readCurrent(cfg).target;
@@ -173,10 +172,11 @@ export async function prepareArtifactSessionResolution(
           });
           const visibilityDenied = Boolean(
             target &&
-            createSessionListEntryFilter({ client, cfg: currentConfig })?.(
-              target.storeKey,
-              target.entry,
-            ) === false,
+            createSessionListEntryFilter({
+              client,
+              cfg: currentConfig,
+              membership: current.membership,
+            })?.(target.storeKey, target.entry) === false,
           );
           if (!error && !visibilityDenied) {
             return current;

@@ -116,6 +116,69 @@ it("shares board and detail automation loading and ignores an earlier visit's la
   expect(planningLoads).toBe(2);
 });
 
+it("shows a disabled automation in the heading and detail until cron reports it enabled", async () => {
+  const card = createWorkboardCard({ metadata: { automation: { boardId: "planning" } } });
+  const refreshed = createDeferred<ReturnType<typeof automationJob>>();
+  let loads = 0;
+  const page = mountAutomation(
+    [{ id: "planning", automationJobId: "job-planning" }],
+    () =>
+      ++loads === 1 ? { ...automationJob("Planning job"), enabled: false } : refreshed.promise,
+    [card],
+  );
+  await settle(() => expect(page.heading()?.textContent).toContain("Planning job"));
+  expect
+    .soft(page.container.querySelector(".workboard-heading__automation-meta")?.textContent)
+    .toContain("Disabled");
+  expect
+    .soft(page.container.querySelector(".workboard-automation-info")?.textContent)
+    .toContain("Disabled");
+  page.workboard.state.detailCardId = card.id;
+  page.workboard.notify();
+  await settle(() => expect(page.container.querySelector(".workboard-detail")).not.toBeNull());
+  expect
+    .soft(page.container.querySelector(".workboard-board-draft__automation")?.textContent)
+    .toContain("Disabled");
+  page.fixture.emit("cron", { jobId: "job-planning", action: "updated" });
+  await settle(() => expect(loads).toBe(2));
+  const detail = page.container.querySelector(".workboard-board-draft__automation");
+  expect(page.heading()?.textContent).toContain("Planning job");
+  expect(detail?.textContent).toContain("Disabled");
+  expect(detail?.querySelector("a")?.getAttribute("href")).toBe("/automations?job=job-planning");
+  refreshed.resolve(automationJob("Planning job"));
+  await settle(() =>
+    expect(page.container.querySelector(".workboard-automation-info")?.textContent).toContain(
+      "Enabled",
+    ),
+  );
+  expect(
+    page.container.querySelector(".workboard-heading__automation-meta")?.textContent,
+  ).not.toContain("Disabled");
+  expect(
+    page.container.querySelector(".workboard-board-draft__automation")?.textContent,
+  ).not.toContain("Disabled");
+  expect(
+    page.request.mock.calls.filter(([method]) =>
+      ["cron.run", "cron.update", "cron.remove"].includes(method),
+    ),
+  ).toEqual([]);
+});
+
+it("withdraws the link immediately when the scheduler reports the job removed", async () => {
+  const removed = createDeferred<ReturnType<typeof automationJob>>();
+  let reads = 0;
+  const page = mountAutomation([{ id: "planning", automationJobId: "job-planning" }], () =>
+    ++reads === 1 ? automationJob("Planning job") : removed.promise,
+  );
+  await page.expectText("Planning job");
+  page.fixture.emit("cron", { jobId: "job-planning", action: "removed" });
+  await settle(() => expect(reads).toBe(2));
+  expect(page.heading()).not.toBeInstanceOf(HTMLAnchorElement);
+  removed.reject(new Error("Job no longer exists"));
+  await page.expectText("Automation unavailable");
+  expect(page.heading()).not.toBeInstanceOf(HTMLAnchorElement);
+});
+
 const automationJob = (name: string) => ({
   name,
   enabled: true,

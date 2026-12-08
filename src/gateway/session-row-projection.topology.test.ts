@@ -1,9 +1,11 @@
-import { symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
+import * as combinedStoreRead from "../config/sessions/combined-store-gateway-read.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -44,6 +46,7 @@ import {
   seedRow,
   waitForRead,
 } from "./session-row-projection.read-fixture.test-support.js";
+import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -104,8 +107,8 @@ function holdStoreRead(afterRead = false) {
 
 it.for(["publication", "source", "dispose"] as const)(
   "fences cold store admission across a delayed worker reply: %s",
-  async (change, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+  (change, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg: OpenClawConfig = { agents: { entries: { main: {}, late: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
@@ -157,14 +160,11 @@ it.for(["publication", "source", "dispose"] as const)(
           expect(projection.capture(query)).toBeUndefined();
         }
       }
-    });
-  },
+    }),
 );
 
-it("reconciles a resident reset while a topology store snapshot awaits its worker", async ({
-  signal,
-}) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+it("reconciles a resident reset while a topology store snapshot awaits its worker", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const database = openOpenClawAgentDatabase({ agentId: "main" });
@@ -221,8 +221,7 @@ it("reconciles a resident reset while a topology store snapshot awaits its worke
       label: publishedEntry.label,
     });
     expect(projection.isCurrent(captured!)).toBe(false);
-  });
-});
+  }));
 
 function holdTopologyRead() {
   const entered = createDeferredCore();
@@ -241,8 +240,259 @@ function holdTopologyRead() {
   return { entered, release };
 }
 
-it("publishes an initially unseen retired-agent event from its default store", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+it("publishes topology and membership reads while row publications continue", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (let index = 0; index < 30; index++) {
+      seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
+    }
+    // Topology and membership reads outlast the publication cadence below, as large stores do.
+    const delay = () => sleep(25);
+    const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
+    vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
+      async (...args) => {
+        await delay();
+        return prepareStores(...args);
+      },
+    );
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                async readMembershipFacts(input) {
+                  await delay();
+                  return owner.readMembershipFacts(input);
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    let writes = 0;
+    const write = () => {
+      writes++;
+      seedRow("agent:main:seed-0", { sessionId: "seed-0", updatedAt: 1, label: `tick-${writes}` });
+      if (writes === 3) {
+        seedRow("agent:main:created-during-read", { sessionId: "created", updatedAt: 2 });
+      }
+    };
+    const writer = setInterval(write, 5);
+    const withinBound = async <T>(pending: Promise<T>) => {
+      const deadline = new AbortController();
+      try {
+        return await Promise.race([
+          pending.then((value) => ({ writesAfter: writes, value })),
+          sleep(5_000, undefined, { signal: deadline.signal }).then(() => {
+            throw new Error("projection read livelocked");
+          }),
+        ]);
+      } finally {
+        deadline.abort();
+      }
+    };
+    let projection: Awaited<ReturnType<typeof createSessionRowProjection>> | undefined;
+    try {
+      projection = (await withinBound(createSessionRowProjection({ cfg, modelCatalog: [] }))).value;
+      const active = projection;
+      const context = bindSessionRowProjection(requestContext(cfg), () => active);
+      const listed = vi.fn();
+      const writesBefore = writes;
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const prepared = await withinBound(
+        Promise.all([
+          active.prepareSelection(),
+          active.prepareMembership(),
+          sessionReadHandlers["sessions.list"]!({
+            req: { type: "req", id: "livelock", method: "sessions.list" },
+            params: {},
+            context,
+            client: null,
+            isWebchatConnect: () => false,
+            respond: listed,
+          }),
+        ]),
+      );
+      // Publications kept arriving while the reads completed.
+      expect(prepared.writesAfter).toBeGreaterThan(writesBefore);
+      expect(listed).toHaveBeenCalledWith(true, expect.objectContaining({ count: 31 }));
+    } finally {
+      clearInterval(writer);
+    }
+    try {
+      await projection.ensureMaterialized();
+      expect(projection.snapshot({ agentId: "main", key: "agent:main:seed-0" }).row?.label).toBe(
+        `tick-${writes}`,
+      );
+      expect(
+        projection.capture({ agentId: "main", key: "agent:main:created-during-read" }),
+      ).toBeDefined();
+    } finally {
+      projection.dispose();
+    }
+  }));
+
+it("serves sessions.list while every worker read is slower than one row's writes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (let index = 0; index < 5; index++) {
+      seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
+    }
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    // Row-facts, membership, and topology reads all outlast the write cadence below.
+    const delay = () => sleep(25);
+    const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
+    vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
+      async (...args) => {
+        await delay();
+        return prepareStores(...args);
+      },
+    );
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                async readMembershipFacts(input) {
+                  await delay();
+                  return owner.readMembershipFacts(input);
+                },
+                async readRowFacts(input) {
+                  await delay();
+                  return owner.readRowFacts(input);
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    let writes = 0;
+    const writer = setInterval(() => {
+      writes++;
+      seedRow("agent:main:seed-0", { sessionId: "seed-0", updatedAt: 1, label: `tick-${writes}` });
+    }, 5);
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const list = async (id: string) => {
+      const respond = vi.fn();
+      await sessionReadHandlers["sessions.list"]!({
+        req: { type: "req", id, method: "sessions.list" },
+        params: {},
+        context,
+        client: null,
+        isWebchatConnect: () => false,
+        respond,
+      });
+      return respond.mock.calls[0] as [
+        boolean,
+        { sessions: Array<{ key: string; label?: string }> },
+      ];
+    };
+    try {
+      // The busy row is dirty and still changing when the list starts.
+      await sleep(30);
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const deadline = new AbortController();
+      const writesBefore = writes;
+      const listed = await Promise.race([
+        list("busy"),
+        sleep(5_000, undefined, { signal: deadline.signal }).then(() => {
+          throw new Error("sessions.list waited for a changing row to settle");
+        }),
+      ]).finally(() => deadline.abort());
+      expect(writes).toBeGreaterThan(writesBefore);
+      expect(listed[0]).toBe(true);
+      expect(listed[1].sessions).toHaveLength(5);
+    } finally {
+      clearInterval(writer);
+    }
+    try {
+      // Writes made during the busy list appear on the next request.
+      const [ok, result] = await list("after");
+      expect(ok).toBe(true);
+      expect(result.sessions.find((row) => row.key === "agent:main:seed-0")?.label).toBe(
+        `tick-${writes}`,
+      );
+    } finally {
+      projection.dispose();
+    }
+  }));
+
+it("refuses sessions.list retryably when a new store's first read never completes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const projection = await createSessionRowProjection({
+      cfg,
+      getConfig: () => cfg,
+      modelCatalog: [],
+    });
+    const entered = createDeferredCore();
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                readMembershipFacts() {
+                  entered.resolve();
+                  return new Promise<never>(() => {});
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    const storePath = path.join(state.root, "cold.sqlite");
+    cfg = { ...cfg, session: { store: storePath } };
+    setRuntimeConfigSnapshot(cfg);
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: "agent:main:cold", storePath },
+      { sessionId: "cold", updatedAt: 1 },
+    );
+    sessionChanges.emit({ all: true, scope: "config" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const respond = vi.fn();
+      const listed = Promise.resolve(
+        sessionReadHandlers["sessions.list"]!({
+          req: { type: "req", id: "cold", method: "sessions.list" },
+          params: {},
+          context: bindSessionRowProjection(requestContext(cfg), () => projection),
+          client: null,
+          isWebchatConnect: () => false,
+          respond,
+        }),
+      );
+      const outcome = listed.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await outcome).toMatchObject({ code: "UNAVAILABLE", retryable: true });
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      projection.dispose();
+    }
+  }));
+
+it("publishes an initially unseen retired-agent event from its default store", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
       session: { store: path.join(state.root, "configured", "{agentId}", "sessions.json") },
@@ -279,13 +529,12 @@ it("publishes an initially unseen retired-agent event from its default store", a
       new Set(["subscriber"]),
       expect.anything(),
     );
-  });
-});
+  }));
 
-it("admits a committed update without host SQL while a marker awaits prepared membership", async ({
+it("admits a committed update without host SQL while a marker awaits prepared membership", ({
   signal,
-}) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+}) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = { agents: { entries: { main: {}, late: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const known = { agentId: "main", sessionKey: "agent:main:known" };
@@ -372,8 +621,7 @@ it("admits a committed update without host SQL while a marker awaits prepared me
       await settled;
       projection.dispose();
     }
-  });
-});
+  }));
 
 it.for([
   { kind: "lifecycle", change: "same-id-reset" },
@@ -384,8 +632,8 @@ it.for([
   { kind: "marker", change: "alias-reset" },
 ] as const)(
   "refreshes current facts without retargeting unknown $kind payloads across $change",
-  async ({ kind, change }, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+  ({ kind, change }, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const projection = await createSessionRowProjection({
@@ -509,14 +757,13 @@ it.for([
         expect(payload.displayName).not.toBe("Old event display");
         expect(payload.parentSessionKey).not.toBe("agent:main:old-parent");
       }
-    });
-  },
+    }),
 );
 
 it.for(["dispose", "source", "owner close"] as const)(
   "does not publish a topology snapshot after its %s changes while reading",
-  async (change, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+  (change, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg: OpenClawConfig = {
         agents: { entries: { main: { identity: { name: "Original" } } } },
       };
@@ -583,14 +830,13 @@ it.for(["dispose", "source", "owner close"] as const)(
         expect(projection.capture(query)).toBeUndefined();
         expect(projection.selectEntries()).toEqual([]);
       }
-    });
-  },
+    }),
 );
 
 it.for(["chat.startup", "sessions.resolve"] as const)(
   "revalidates request authority after %s topology readiness",
-  async (method, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+  (method, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
       const context = bindSessionRowProjection(requestContext(cfg), () => projection);
@@ -635,12 +881,11 @@ it.for(["chat.startup", "sessions.resolve"] as const)(
       release.resolve();
       expect(await settled).toEqual([{ status: "rejected", reason: revoked }]);
       expect(respond).not.toHaveBeenCalled();
-    });
-  },
+    }),
 );
 
-it("keeps sentinel children in their physical store after a primary update", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+it("keeps sentinel children in their physical store after a primary update", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg = {
       agents: { entries: { main: {} } },
       session: { scope: "global" as const },
@@ -678,5 +923,37 @@ it("keeps sentinel children in their physical store after a primary update", asy
     expect(snapshot(selected.storeTarget.storePath)?.childSessions).toEqual([childKey]);
     const otherPath = selected.storeTarget.storePath === primary ? secondary : primary;
     expect(snapshot(otherPath)?.childSessions).toBeUndefined();
-  });
-});
+  }));
+
+it("reads an agentDir row through another spelling of its database file (#201423)", () =>
+  withSessionRowProjectionState(async (create, state) => {
+    // The reporter's layout: an upper-case agentDir that the lower-case default locator also
+    // reaches. Case-sensitive volumes get the second spelling through a link.
+    const agentDir = state.statePath("agents", "Worker", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    if (!existsSync(state.statePath("agents", "worker"))) {
+      symlinkSync(
+        path.dirname(agentDir),
+        state.statePath("agents", "worker"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    }
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, worker: { agentDir } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const query = {
+      agentId: "worker",
+      key: "agent:worker:subagent:child",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "worker", env: state.env }),
+    };
+    replaceSessionEntrySync(
+      { agentId: query.agentId, sessionKey: query.key, storePath: query.storePath },
+      { sessionId: "child-id", updatedAt: 1 },
+    );
+    registerOpenClawAgentDatabase({
+      agentId: "worker",
+      path: path.join(agentDir, "openclaw-agent.sqlite"),
+    });
+    const projection = await create({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    expect(projection.readCapabilityEntry(query)?.entry?.sessionId).toBe("child-id");
+  }));
