@@ -242,6 +242,33 @@ it.for<{
     });
   },
 );
+it("preserves a draft when an absent qualified-global alias resolves to Home", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    holdStartupHistory: true,
+    env: {
+      OPENCLAW_STATE_DIR: tempDirs.make("openclaw-tui-alias-draft-"),
+      OPENCLAW_TUI_PTY_SESSION: "agent:main:global",
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+      OPENCLAW_TUI_PTY_MAIN_SESSION_KEY: "agent:main:main",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.call("startupHistoryPending", signal, "sessionKey", "agent:main:global");
+    const draft = "keep this unsent Home draft";
+    await fixture.write(`${draft}\r`);
+    await fixture.containing("local runtime not ready", draft);
+    await fixture.releaseStartup();
+    const rows = await fixture.containing("session main", "local ready");
+    expect(rows.join("\n")).toContain(draft);
+    expect(markerSends(await readFixtureLog(fixture.logPath), draft)).toEqual([]);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: "agent:main:main",
+    });
+  });
+}, 65_000);
 it.for([{ failInitialHistory: true }])(
   "handles literal initial messages when startup history failure is $failInitialHistory",
   { timeout: 65_000 },
@@ -451,5 +478,29 @@ it("persists the selected session before returning from Ctrl+D exit with empty i
       (entry) => entry.method === "returned",
     );
     expect(returned?.payload).toEqual({ rememberedSessionKey: "agent:main:mode-target" });
+  });
+}, 65_000);
+
+it("honors a session picker choice after startup confirms the remembered chat", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-picker-startup-");
+  await seedRememberedSession(stateDir);
+  const fixture = await sessionFixture(stateDir, {}, { holdSessionDescription: true });
+  await withFixture(fixture, async () => {
+    await expectPendingPreview(fixture, signal);
+    await fixture.write("\u0010");
+    await fixture.containing("Filter:", "main", "Picker target");
+    await fixture.write("\x1b[B\x1b[A");
+    await fixture.releaseStartup();
+    await fixture.containing("Filter:", "local ready");
+    await fixture.write("\r");
+    const rows = await fixture.rows(
+      (frame) =>
+        !frame.some((row) => row.includes("Filter:")) &&
+        frame.some((row) => row.includes("local ready")),
+    );
+    await sendTo(fixture, signal, "picker startup choice proof", "main");
+    expect(rows.join("\n")).toContain("session main");
   });
 }, 65_000);
