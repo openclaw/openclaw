@@ -692,8 +692,9 @@ and unclaimed rather than moving to `blocked`, its retry budget is unchanged,
 and no worker-log line is written (the archived worker-session check is the only
 pre-claim refusal that appends a worker-log entry). The reason appears only in
 that pass's `startFailures` (CLI/command output and the Control UI dispatch
-summary), and later dispatch passes select and retry the card every pass until
-the mismatch is fixed or the card leaves `ready`. On the card itself, an
+summary), and the card remains eligible to be retried on later dispatch passes
+when selected, subject to ordering and capacity limits, until the mismatch is
+fixed or the card leaves `ready`. On the card itself, an
 assigned card eventually shows only the generic `stranded_ready` diagnostic
 after remaining unchanged in `ready` for more than an hour. Resolve it by
 configuring a compatible sandbox or workspace on the target agent, re-saving the

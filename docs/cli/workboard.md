@@ -142,8 +142,9 @@ example, an unsandboxed target agent, missing writable workspace-only access, or
 a stale Docker container config hash) — also happen before Workboard claims the
 card, but write no worker-log entry. The card stays `ready` and unclaimed (not
 `blocked`) with its retry budget unchanged, the refusal appears only in that
-pass's `startFailures` output (and the Control UI dispatch summary), and later
-dispatch passes select and retry the card every pass. On the card itself, an
+pass's `startFailures` output (and the Control UI dispatch summary), and the
+card remains eligible to be retried on later dispatch passes when selected,
+subject to ordering and capacity limits. On the card itself, an
 assigned card eventually shows only the generic `stranded_ready` diagnostic
 after remaining unchanged in `ready` for more than an hour. To recover, fix the
 target agent's sandbox or workspace setup, re-save the card's workspace
