@@ -1,5 +1,5 @@
 use crate::runtime_action::{BundledRuntime, RuntimeFlavor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -83,6 +83,65 @@ pub(crate) fn flavor_label() -> &'static str {
         Some(RuntimeFlavor::Jit) => "JIT",
         Some(RuntimeFlavor::Aot) => "AOT (experimental)",
         None => "Unavailable",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BundledRuntimeState {
+    pub(crate) available: bool,
+    pub(crate) stale_bundled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) flavor: Option<&'static str>,
+}
+
+pub(crate) fn switch_state(snapshot: &crate::gateway::GatewaySnapshot) -> BundledRuntimeState {
+    let expected = expected_executable_path().ok();
+    let store = crate::cli::openclaw_home()
+        .ok()
+        .map(|prefix| prefix.join("tools/desktop-runtime"));
+    let flavor = flavor().map(|_| flavor_label());
+    evaluate_switch_state(
+        snapshot.installed,
+        snapshot.runtime_path.as_deref(),
+        expected.as_deref(),
+        store.as_deref(),
+        flavor,
+        crate::test_profile::enabled(),
+    )
+}
+
+fn compare_paths(left: &Path, right: &Path, check: fn(&Path, &Path) -> bool) -> bool {
+    check(left, right)
+        || fs::canonicalize(left)
+            .ok()
+            .zip(fs::canonicalize(right).ok())
+            .is_some_and(|(left, right)| check(&left, &right))
+}
+
+fn evaluate_switch_state(
+    installed: bool,
+    runtime_path: Option<&Path>,
+    expected: Option<&Path>,
+    store: Option<&Path>,
+    flavor: Option<&'static str>,
+    test_profile_enabled: bool,
+) -> BundledRuntimeState {
+    if test_profile_enabled {
+        return BundledRuntimeState::default();
+    }
+    let available = installed
+        && expected.is_some_and(|expected| {
+            !runtime_path.is_some_and(|actual| compare_paths(actual, expected, |a, b| a == b))
+        });
+    let stale_bundled = available
+        && runtime_path
+            .zip(store)
+            .is_some_and(|(actual, store)| compare_paths(actual, store, |a, b| a.starts_with(b)));
+    BundledRuntimeState {
+        available,
+        stale_bundled,
+        flavor,
     }
 }
 

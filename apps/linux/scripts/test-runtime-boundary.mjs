@@ -78,6 +78,19 @@ test("bundled runtime confirmation supports Linux, Windows, and macOS", () => {
   }
   assert.match(
     source("tray"),
-    /#\[cfg\(any\(target_os = "linux", target_os = "windows", target_os = "macos"\)\)\]\s*fn confirm_runtime_action\b/,
+    /#\[cfg\(any\(target_os = "linux", target_os = "windows", target_os = "macos"\)\)\]\s*(?:pub(?:\([^)]*\))?\s+)?fn confirm_runtime_action\b/,
   );
+});
+
+test("bundled runtime confirmation is reachable from the app window without a tray", () => {
+  const gatewayWindows = source("gateway_windows").split("#[cfg(test)]")[0];
+  const gatewaysUi = readFileSync(new URL("../ui/gateways.js", import.meta.url), "utf8");
+  const gatewaySwitchUi = readFileSync(new URL("../ui/gateway-switch.js", import.meta.url), "utf8");
+
+  // Both app-owned surfaces must route through native confirmation, never mutating services directly.
+  assert.match(gatewayWindows, /"adopt-bundled-runtime"/);
+  assert.match(gatewayWindows, /confirm_runtime_action\(/);
+  assert.doesNotMatch(gatewayWindows, /runtime_action::(?:fresh|activate)|submit_runtime\(/);
+  assert.match(gatewaysUi, /adopt-bundled-runtime/);
+  assert.match(gatewaySwitchUi, /adopt-bundled-runtime/);
 });

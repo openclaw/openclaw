@@ -672,10 +672,29 @@ struct DesktopInner {
     operation: Mutex<()>,
     pending_approvals: Mutex<pending_approvals::PendingApprovalState>,
     local_url: Url,
+    app: Mutex<Option<AppHandle>>,
     tray: Mutex<Option<Arc<tray::TrayHandles>>>,
+    bundled_runtime: Mutex<bundled_runtime::BundledRuntimeState>,
+    bundled_runtime_notice_dismissed: AtomicBool,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    runtime_confirm_in_flight: AtomicBool,
     remote_tunnels: remote_gateway::TunnelManager,
     quitting: AtomicBool,
     ssh_shutdown_complete: AtomicBool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub(crate) struct RuntimeConfirmGuard {
+    inner: Arc<DesktopInner>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+impl Drop for RuntimeConfirmGuard {
+    fn drop(&mut self) {
+        self.inner
+            .runtime_confirm_in_flight
+            .store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone)]
@@ -693,12 +712,57 @@ impl DesktopState {
                 operation: Mutex::new(()),
                 pending_approvals: Mutex::new(pending_approvals::PendingApprovalState::default()),
                 local_url,
+                app: Mutex::new(None),
                 tray: Mutex::new(None),
+                bundled_runtime: Mutex::new(bundled_runtime::BundledRuntimeState::default()),
+                bundled_runtime_notice_dismissed: AtomicBool::new(false),
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                runtime_confirm_in_flight: AtomicBool::new(false),
                 remote_tunnels: remote_gateway::TunnelManager::default(),
                 quitting: AtomicBool::new(false),
                 ssh_shutdown_complete: AtomicBool::new(false),
             }),
         }
+    }
+
+    fn set_app(&self, app: AppHandle) {
+        *self.inner.app.lock().expect("app mutex poisoned") = Some(app);
+    }
+
+    pub(crate) fn bundled_runtime_state(&self) -> bundled_runtime::BundledRuntimeState {
+        *self
+            .inner
+            .bundled_runtime
+            .lock()
+            .expect("bundled runtime mutex poisoned")
+    }
+
+    pub(crate) fn bundled_runtime_notice(&self) -> Option<bundled_runtime::BundledRuntimeState> {
+        let state = self.bundled_runtime_state();
+        (state.available
+            && state.stale_bundled
+            && !self
+                .inner
+                .bundled_runtime_notice_dismissed
+                .load(Ordering::SeqCst))
+        .then_some(state)
+    }
+
+    pub(crate) fn dismiss_bundled_runtime_notice(&self) {
+        self.inner
+            .bundled_runtime_notice_dismissed
+            .store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    pub(crate) fn try_begin_runtime_confirm(&self) -> Option<RuntimeConfirmGuard> {
+        self.inner
+            .runtime_confirm_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| RuntimeConfirmGuard {
+                inner: Arc::clone(&self.inner),
+            })
     }
 
     fn set_tray(&self, handles: tray::TrayHandles) {
@@ -1803,7 +1867,24 @@ impl DesktopState {
     }
 
     fn update_tray(&self, snapshot: &GatewaySnapshot) {
-        self.with_tray(|tray| tray.update(snapshot));
+        let next = bundled_runtime::switch_state(snapshot);
+        let changed = {
+            let mut current = self
+                .inner
+                .bundled_runtime
+                .lock()
+                .expect("bundled runtime mutex poisoned");
+            let changed = *current != next;
+            *current = next;
+            changed
+        };
+        self.with_tray(|tray| tray.update(snapshot, next.available));
+        if changed {
+            let app = self.inner.app.lock().expect("app mutex poisoned").clone();
+            if let Some(app) = app {
+                gateway_windows::publish_bundled_runtime(&app);
+            }
+        }
     }
 
     fn local_url(&self, mode: &str) -> Url {
@@ -3483,6 +3564,7 @@ fn main() {
         )?;
         window_config.url = WebviewUrl::CustomProtocol(local_url.clone());
         let state = DesktopState::new(local_url);
+        state.set_app(app.handle().clone());
         app.manage(state.clone());
         let browser_app = app.handle().clone();
         let window = WebviewWindowBuilder::from_config(app.handle(), &window_config)?

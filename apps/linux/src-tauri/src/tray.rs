@@ -104,7 +104,7 @@ impl TrayHandles {
         }
     }
 
-    pub fn update(&self, snapshot: &GatewaySnapshot) {
+    pub fn update(&self, snapshot: &GatewaySnapshot, runtime_action_enabled: bool) {
         let mut status_line = self.status_line.lock().expect("tray status mutex poisoned");
         status_line.gateway.clone_from(&snapshot.status);
         status_line.installed = snapshot.installed;
@@ -117,16 +117,13 @@ impl TrayHandles {
         self.refresh_status(self._tray.app_handle());
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         {
-            let current = crate::bundled_runtime::expected_executable_path().ok();
-            let enabled = !crate::test_profile::enabled()
-                && snapshot.installed
-                && current.is_some()
-                && snapshot.runtime_path != current;
             let item = self.runtime_action.clone();
             let _ = self._tray.app_handle().run_on_main_thread(move || {
-                let _ = item.set_enabled(enabled);
+                let _ = item.set_enabled(runtime_action_enabled);
             });
         }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        let _ = runtime_action_enabled;
     }
 
     pub fn update_pending_count(&self, count: usize) {
@@ -475,10 +472,17 @@ pub(crate) fn show_runtime_error(app: &AppHandle, error: &str) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn confirm_runtime_action(app: &AppHandle) {
+pub(crate) fn confirm_runtime_action(app: &AppHandle) {
     use tauri_plugin_dialog::MessageDialogButtons;
+    if crate::test_profile::enabled() {
+        return;
+    }
+    let Some(confirm_guard) = app.state::<DesktopState>().try_begin_runtime_confirm() else {
+        return;
+    };
     let current_app = app.clone();
     std::thread::spawn(move || {
+        let confirm_guard = confirm_guard;
         let state = current_app.state::<DesktopState>();
         if state.is_quitting() {
             return;
@@ -507,6 +511,10 @@ fn confirm_runtime_action(app: &AppHandle) {
         );
         let dialog_app = current_app.clone();
         let _ = current_app.run_on_main_thread(move || {
+            let confirm_guard = confirm_guard;
+            if dialog_app.state::<DesktopState>().is_quitting() {
+                return;
+            }
             let accepted_app = dialog_app.clone();
             dialog_app
                 .dialog()
@@ -517,6 +525,7 @@ fn confirm_runtime_action(app: &AppHandle) {
                     "Cancel".into(),
                 ))
                 .show(move |accepted| {
+                    drop(confirm_guard);
                     if accepted && !accepted_app.state::<DesktopState>().is_quitting() {
                         accepted_app
                             .state::<GatewayOperationQueue>()

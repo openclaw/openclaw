@@ -196,6 +196,28 @@ button.secret-toggle:hover {
   padding-top: 16px;
   border-top: 1px solid var(--border);
 }
+.gateway-runtime {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.gateway-runtime-copy {
+  display: grid;
+  gap: 4px;
+}
+.gateway-runtime-copy h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.gateway-runtime-copy p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .gateway-feedback {
   padding: 12px 14px;
   margin-bottom: 20px;

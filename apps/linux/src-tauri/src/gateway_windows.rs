@@ -782,6 +782,30 @@ impl Routing {
             .collect()
     }
 
+    fn local_primary_main_document(&self) -> Option<Document> {
+        if self.closing || self.primary_ownership != Some(GatewayOwnership::Local) {
+            return None;
+        }
+        let route = self.windows.get("main")?;
+        (route.target == PRIMARY && route.recovery.is_none())
+            .then(|| {
+                route
+                    .document
+                    .as_ref()
+                    .filter(|doc| doc.nonce.is_some())
+                    .cloned()
+            })
+            .flatten()
+    }
+
+    fn allows_local_runtime_action(&self, source: &DocumentAuthority) -> bool {
+        source.label == "main"
+            && self.local_primary_main_document().is_some_and(|doc| {
+                doc.lifetime == source.lifetime
+                    && doc.nonce.as_deref() == Some(source.nonce.as_str())
+            })
+    }
+
     fn current(&self, intent: &Intent) -> bool {
         !self.closing
             && self.owns_intent(intent)
@@ -2214,7 +2238,18 @@ fn finish_document(
             show_error(app, &event.label, &error);
         }
     }
-    let detail = json!({"token":doc.nonce,"snapshot":owner.snapshot(&event.label)});
+    let bundled_runtime = (event.label == "main"
+        && owner
+            .routing
+            .lock()
+            .is_ok_and(|state| state.local_primary_main_document().is_some()))
+    .then(|| app.state::<crate::DesktopState>().bundled_runtime_notice())
+    .flatten();
+    let detail = json!({
+        "token": doc.nonce,
+        "snapshot": owner.snapshot(&event.label),
+        "bundledRuntime": bundled_runtime,
+    });
     let notice = notice
         .map(|message| notice_script(&message))
         .unwrap_or_default();
@@ -2317,7 +2352,7 @@ fn publish_recovery(app: &AppHandle, label: &str) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) {{window.__OPENCLAW_GATEWAY_RECOVERY__={config};window.dispatchEvent(new CustomEvent('openclaw:gateway-recovery',{{detail:{config}}}));}}"));
 }
 
-fn notify_profile_view(view: &Webview, detail: &Value) {
+fn dispatch_profile_event(view: &Webview, event: &str, detail: &Value) {
     let app = view.app_handle();
     if !app.state::<GatewayWindows>().profile_source(view) {
         return;
@@ -2326,7 +2361,14 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
         return;
     };
     let expected = json!(url.as_str());
-    let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
+    let event = json!(event);
+    let _ = view.eval(format!(
+        "if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent({event},{{detail:{detail}}}));"
+    ));
+}
+
+fn notify_profile_view(view: &Webview, detail: &Value) {
+    dispatch_profile_event(view, "openclaw:gateway-profiles-changed", detail);
 }
 
 fn publish_profile_catalog(
@@ -3008,6 +3050,30 @@ pub(crate) async fn gateway_request(
             })
             .await?
         }
+        "adopt-bundled-runtime" | "dismiss-bundled-runtime-notice" => {
+            let adopt = action == "adopt-bundled-runtime";
+            on_main(&app, move |app| {
+                let view = app.get_webview(&label).ok_or(STALE)?;
+                let owner = app.state::<GatewayWindows>();
+                let current = owner.authorize(&view, &source.nonce)?;
+                let allowed = owner
+                    .routing
+                    .lock()
+                    .map_err(|_| STALE)?
+                    .allows_local_runtime_action(&current);
+                if !allowed {
+                    return Err("Select the local Gateway before changing its runtime.".into());
+                }
+                if adopt {
+                    request_bundled_runtime_confirmation(app)
+                } else {
+                    app.state::<crate::DesktopState>()
+                        .dismiss_bundled_runtime_notice();
+                    Ok(())
+                }
+            })
+            .await?
+        }
         "set-primary" => {
             let profile = app.state::<GatewayWindows>().profiles.get(&target)?;
             if profile
@@ -3077,6 +3143,29 @@ pub(crate) async fn gateway_profile_request(
         .and_then(Value::as_str)
         .ok_or("Missing saved Gateway action.")?
         .to_string();
+    if matches!(action.as_str(), "bundled-runtime" | "adopt-bundled-runtime") {
+        let adopt = action == "adopt-bundled-runtime";
+        return on_main(&app, move |app| {
+            let view = app.get_webview(&label).ok_or(STALE)?;
+            if !app.state::<GatewayWindows>().profile_source(&view) {
+                return Err(STALE.into());
+            }
+            if !adopt {
+                let state = if label == SETTINGS {
+                    app.state::<crate::DesktopState>().bundled_runtime_state()
+                } else {
+                    crate::bundled_runtime::BundledRuntimeState::default()
+                };
+                return Ok(json!(state));
+            }
+            if label != SETTINGS {
+                return Err(STALE.into());
+            }
+            request_bundled_runtime_confirmation(app)?;
+            Ok(Value::Null)
+        })
+        .await;
+    }
     if action == "open" {
         let id = message
             .get("id")
@@ -3200,6 +3289,55 @@ pub(crate) async fn gateway_profile_request(
         schedule_selection(&app, intent);
     }
     Ok(result)
+}
+
+fn request_bundled_runtime_confirmation(app: &AppHandle) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        if !app
+            .state::<crate::DesktopState>()
+            .bundled_runtime_state()
+            .available
+        {
+            return Err(
+                "Bundled runtime switching is not available for the current Gateway.".into(),
+            );
+        }
+        crate::tray::confirm_runtime_action(app);
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = app;
+        Err("Bundled runtime switching is not supported on this platform.".into())
+    }
+}
+
+pub(crate) fn publish_bundled_runtime(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(view) = handle.get_webview(SETTINGS) {
+            let detail = json!(handle
+                .state::<crate::DesktopState>()
+                .bundled_runtime_state());
+            dispatch_profile_event(&view, "openclaw:bundled-runtime", &detail);
+        }
+        let doc = handle
+            .state::<GatewayWindows>()
+            .routing
+            .lock()
+            .ok()
+            .and_then(|state| state.local_primary_main_document());
+        if let (Some(doc), Some(view)) = (doc, handle.get_webview("main")) {
+            let detail = json!(handle
+                .state::<crate::DesktopState>()
+                .bundled_runtime_notice());
+            let script = format!(
+                "window.dispatchEvent(new CustomEvent('openclaw:bundled-runtime-notice',{{detail:{detail}}}));"
+            );
+            let _ = view.eval(scoped_script(&doc, &script));
+        }
+    });
 }
 
 fn notice_script(message: &str) -> String {
@@ -5290,6 +5428,45 @@ mod tests {
         assert_eq!(state.main_presentation(), MainPresentation::Preserve);
         state.closing = true;
         assert_eq!(state.main_presentation(), MainPresentation::Preserve);
+    }
+
+    #[test]
+    fn local_runtime_action_is_allowed_only_for_live_local_primary_main_document() {
+        let mut state = starting_primary();
+        state.primary_ownership = Some(GatewayOwnership::Local);
+        state.windows.get_mut("main").unwrap().document = Some(document("local-main"));
+        let source = DocumentAuthority {
+            label: "main".into(),
+            lifetime: "local-main".into(),
+            nonce: "ready-nonce".into(),
+        };
+        assert!(state.allows_local_runtime_action(&source));
+        assert!(state.local_primary_main_document().is_some());
+
+        // Remote primary, secondary targets, auxiliary windows, recovery, and stale nonces are rejected.
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        assert!(!state.allows_local_runtime_action(&source));
+        assert!(state.local_primary_main_document().is_none());
+
+        state.primary_ownership = Some(GatewayOwnership::Local);
+        state.windows.get_mut("main").unwrap().target = "saved-b".into();
+        assert!(!state.allows_local_runtime_action(&source));
+
+        state.windows.get_mut("main").unwrap().target = PRIMARY.into();
+        state.windows.get_mut("main").unwrap().recovery = Some(SelectionCompletion::Automatic);
+        assert!(!state.allows_local_runtime_action(&source));
+
+        state.windows.get_mut("main").unwrap().recovery = None;
+        let auxiliary = DocumentAuthority {
+            label: "gateway-2".into(),
+            ..source.clone()
+        };
+        assert!(!state.allows_local_runtime_action(&auxiliary));
+        let stale = DocumentAuthority {
+            nonce: "expired-nonce".into(),
+            ..source
+        };
+        assert!(!state.allows_local_runtime_action(&stale));
     }
 }
 

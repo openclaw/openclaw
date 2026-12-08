@@ -628,3 +628,124 @@ fn aot_version_admission_has_private_state_and_removes_its_probe_files() {
     .unwrap();
     assert_eq!(names(), before);
 }
+
+#[test]
+fn switch_state_distinguishes_current_stale_bundled_and_external_runtimes() {
+    let root = std::env::temp_dir().join(format!("openclaw-switch-state-{}", uuid::Uuid::new_v4()));
+    let store = root.join("tools/desktop-runtime");
+    let current = store.join("new-hash/bin/bun");
+    let previous = store.join("old-hash/bin/bun");
+    let external = root.join("system/node");
+    for path in [&current, &previous, &external] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "stub").unwrap();
+    }
+
+    assert_eq!(
+        evaluate_switch_state(
+            true,
+            Some(&current),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            false
+        ),
+        BundledRuntimeState {
+            available: false,
+            stale_bundled: false,
+            flavor: Some("JIT"),
+        }
+    );
+    assert_eq!(
+        evaluate_switch_state(
+            true,
+            Some(&previous),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            false
+        ),
+        BundledRuntimeState {
+            available: true,
+            stale_bundled: true,
+            flavor: Some("JIT"),
+        }
+    );
+    assert_eq!(
+        evaluate_switch_state(
+            true,
+            Some(&external),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            false
+        ),
+        BundledRuntimeState {
+            available: true,
+            stale_bundled: false,
+            flavor: Some("JIT"),
+        }
+    );
+    assert_eq!(
+        evaluate_switch_state(
+            false,
+            Some(&previous),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            false
+        ),
+        BundledRuntimeState {
+            available: false,
+            stale_bundled: false,
+            flavor: Some("JIT"),
+        }
+    );
+    assert_eq!(
+        evaluate_switch_state(true, Some(&previous), None, Some(&store), None, false),
+        BundledRuntimeState::default()
+    );
+    assert_eq!(
+        evaluate_switch_state(
+            true,
+            Some(&previous),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            true
+        ),
+        BundledRuntimeState::default()
+    );
+
+    #[cfg(unix)]
+    {
+        let alias =
+            std::env::temp_dir().join(format!("openclaw-switch-alias-{}", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let aliased_current = alias.join("tools/desktop-runtime/new-hash/bin/bun");
+        let aliased_previous = alias.join("tools/desktop-runtime/old-hash/bin/bun");
+        assert!(
+            !evaluate_switch_state(
+                true,
+                Some(&aliased_current),
+                Some(&current),
+                Some(&store),
+                Some("JIT"),
+                false
+            )
+            .available
+        );
+        let stale = evaluate_switch_state(
+            true,
+            Some(&aliased_previous),
+            Some(&current),
+            Some(&store),
+            Some("JIT"),
+            false,
+        );
+        assert!(stale.available && stale.stale_bundled);
+        let _ = fs::remove_file(alias);
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

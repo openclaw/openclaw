@@ -123,10 +123,14 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** from the in-window update notice, **Gateway settings →
+Manage Gateways**, or the tray menu to activate it for the local Gateway.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
-still used by a running process.
+still used by a running process. On GNOME desktops, showing the system tray icon
+requires an AppIndicator/StatusNotifier extension (such as
+`gnome-shell-extension-appindicator`); bundled-runtime activation works from the
+app window without a tray.
 
 Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
@@ -205,12 +209,16 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
-app update, and an operator-selected runtime. The confirmation shows the current
-runtime. The CLI install checks that the service definition and runtime pin still
-match what you confirmed before switching to the app's bundled runtime. If either
-changed, the action refuses. A paused or stopped Gateway stays stopped; choose
-**Start Gateway** before switching runtimes.
+runtime…** from **Gateway settings → Manage Gateways**, the tray menu, or (after
+updating an older bundled runtime) the in-window update notice. This includes
+Node, an older bundled Bun after an app update, and an operator-selected
+runtime. The confirmation shows the current runtime. The CLI install checks that
+the service definition and runtime pin still match what you confirmed before
+switching to the app's bundled runtime. If either changed, the action refuses. A
+paused or stopped Gateway stays stopped; choose **Start Gateway** before
+switching runtimes. On GNOME without an AppIndicator/StatusNotifier extension,
+use **Gateway settings → Manage Gateways** or the in-window update notice instead
+of the tray.
 
 The app checks Gateway health after installation. On failure it shows the error
 and a CLI command to return to the previous runtime. It does not automatically

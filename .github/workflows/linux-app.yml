@@ -131,6 +131,7 @@ jobs:
         run: |
           node --test \
             apps/linux/scripts/test-native-control-auth.mjs \
+            apps/linux/scripts/test-bundled-runtime-window-entry.mjs \
             apps/linux/scripts/test-runtime-boundary.mjs \
             apps/linux/scripts/test-stage-runtime.mjs \
             apps/linux/scripts/test-stage-package.mjs

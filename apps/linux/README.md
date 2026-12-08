@@ -529,14 +529,18 @@ guard with `definition: null`, so it refuses if a service has appeared since
 setup observed no service. The app records an informational marker; it never uses
 that marker as permission to change a service automatically.
 
-On Linux, Windows, and macOS, **Use bundled runtime…** appears in the tray whenever the existing Gateway uses
-another runtime, including Node, an older bundled runtime, or an operator-selected
-runtime. The action shows the current runtime and asks for confirmation. It
-passes that observation's service definition and runtime pin to the CLI's
-`--expected-runtime-pin` guard, which refuses an intervening service or pin
-change. The CLI also rechecks that an existing service is running after acquiring
-its mutation lock. A paused or stopped Gateway stays stopped; choose **Start
-Gateway** before switching runtimes.
+On Linux, Windows, and macOS, **Use bundled runtime…** is available from
+**Gateway settings → Manage Gateways**, the tray menu, and (when an existing
+service runs an older bundled runtime) the in-window update notice whenever the
+existing Gateway uses another runtime, including Node, an older bundled runtime,
+or an operator-selected runtime. The action shows the current runtime and asks
+for confirmation. It passes that observation's service definition and runtime
+pin to the CLI's `--expected-runtime-pin` guard, which refuses an intervening
+service or pin change. The CLI also rechecks that an existing service is running
+after acquiring its mutation lock. A paused or stopped Gateway stays stopped;
+choose **Start Gateway** before switching runtimes. On GNOME desktops without an
+AppIndicator/StatusNotifier extension, the app-window actions remain available
+without a tray.
 
 After the install, the app checks Gateway health. A failed health check shows
 the error and a CLI command to return to the previous runtime; it does not
