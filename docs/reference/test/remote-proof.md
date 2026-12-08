@@ -492,7 +492,7 @@ problem is repaired. Artifact or claim failures remain held until resolved.
 Missing or changed saved outputs prevent removal; recovery never recreates a
 vanished original repository to invent a preservation destination.
 
-Dirty source requires another complete retained copy. After deliberately retaining
+Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
 
 ```bash
@@ -500,7 +500,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
   --witness-repo /path/to/retained-repository --witness-ref refs/heads/saved-source
 ```
 
-Witness verification proves that the selected ref's objects are present and connected.
+Witness verification checks the selected ref's connectivity and independently reads and
+hashes every required source blob without fetching. Partial clones can serve as witnesses
+when the recorded commit, its source tree, and every required blob are already local;
+missing promised objects from unrelated history do not block recovery. Missing required
+source bytes, alternate object stores, and shallow history still prevent removal.
+Existing capsules refused only because of partial-clone metadata can be retried with the
+updated wrapper using the same `staging recover <id>` command. No receipt or Git
+configuration edits are needed.
 For settled capsules, the same witness can also preserve regular-file outputs added
 outside the sealed source and Git metadata. Retain their exact relative paths, modes,
 and bytes in the selected ref before retrying recovery. Recovery verifies those

@@ -69,6 +69,7 @@ import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
 } from "./session-utils-display.js";
+import { readSessionRowYieldWait } from "./session-utils-row.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
 type PersonalPinOrder = ReadonlyMap<string, number> | null;
@@ -183,7 +184,13 @@ export function prepareSessionRowPublication(
     | { revision: object; candidates: ReadonlySet<string>; ancestors: ReadonlySet<string> }
     | undefined;
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
-    const recipient = prepareSessionRowRecipient(read, client, view, legacyPins);
+    const recipient = prepareSessionRowRecipient(
+      read,
+      client,
+      view,
+      legacyPins,
+      projection.memberAccess,
+    );
     let presentation: ReturnType<typeof prepareProjectedSessionPresentation> | undefined;
     return {
       getAudienceKey() {
@@ -237,16 +244,17 @@ function prepareSessionRowRecipient(
   client?: GatewayClient | null,
   publication?: PublicationView,
   legacyPins = usesLegacySessionPins,
+  memberAccess = projection.memberAccess,
 ) {
-  const { state, sharing } = prepareSessionRowSharing(projection, client);
-  const { cfg, policyConfig, rowContext } = state;
+  const { cfg, policyConfig, rowContext } = projection.state;
   return {
     cfg,
     policyConfig,
     rowContext,
     presentFastMode: prepareSessionFastModePresentation(client),
     publicationState: publication?.(),
-    sharing,
+    sharing: prepareSessionRowSharing(policyConfig, client ?? null),
+    memberAccess,
     omitSharedPins: client !== undefined && !legacyPins(client),
   };
 }
@@ -303,9 +311,11 @@ export function prepareProjectedSessionPresentation(
     (activeRuns ??= new Map()).set(record.generation, state);
     return state;
   };
+  const sharingTarget = (row: records.MaterializedRow) =>
+    toProjectedSessionSharingTarget(row, row.membership, recipient.memberAccess);
   const target = (query: records.Lookup) => {
     const record = projection.describe(query);
-    return record ? toProjectedSessionSharingTarget(record, record.membership) : null;
+    return record ? sharingTarget(record) : null;
   };
   const profile = gatewayClientSessionCreator(client ?? null);
   const profiles = rowContext.userProfileIdentityById;
@@ -489,14 +499,13 @@ export function prepareProjectedSessionPresentation(
     options: PresentationOptions,
     requireReadable?: "readable",
   ): GatewaySessionRow | null => {
-    const readableTarget = requireReadable
-      ? toProjectedSessionSharingTarget(record, record.membership)
-      : undefined;
+    const readableTarget = requireReadable ? sharingTarget(record) : undefined;
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
-    const backgroundProcessActivity = readBackgroundActivity(
-      record.materialized.source.backgroundProcessScope,
+    const yieldWait = readSessionRowYieldWait(
+      record.materialized,
+      readBackgroundActivity(record.materialized.source.backgroundProcessScope),
     );
     const run = active(record);
     const preparedFacts = record.facts?.present();
@@ -618,9 +627,10 @@ export function prepareProjectedSessionPresentation(
       facts[21] = run?.runIds?.length;
       // A changed child fact retires timestamped views even when the aggregate stays equal.
       facts[22] = childActivity.revision;
-      facts[23] = backgroundProcessActivity.count;
-      facts[24] = backgroundProcessActivity.waiting;
-      facts.length = 25;
+      facts[23] = yieldWait.background.count;
+      facts[24] = yieldWait.background.waiting;
+      facts[25] = yieldWait.subagent;
+      facts.length = 26;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -636,7 +646,7 @@ export function prepareProjectedSessionPresentation(
           facts,
           views: new Map(),
           previousViews,
-          target: readableTarget ?? toProjectedSessionSharingTarget(record, record.membership),
+          target: readableTarget ?? sharingTarget(record),
         };
         publicationState.rows.set(record.materialized, published);
         publicationState.previousViews.set(
@@ -647,10 +657,7 @@ export function prepareProjectedSessionPresentation(
       }
     }
     const views = published?.views;
-    const value =
-      published?.target ??
-      readableTarget ??
-      toProjectedSessionSharingTarget(record, record.membership);
+    const value = published?.target ?? readableTarget ?? sharingTarget(record);
     const recipientView =
       client === undefined
         ? undefined
@@ -708,7 +715,7 @@ export function prepareProjectedSessionPresentation(
       childActivity,
       preparedFacts,
       preparedRunState: temporal,
-      backgroundProcessActivity,
+      yieldWait,
     });
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];

@@ -3,6 +3,7 @@ import "../modal-dialog.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { installSafeLocalStorageForTesting } from "../../test-helpers/storage.ts";
 import * as confirmDialogs from "../confirm-dialog.ts";
@@ -223,6 +224,56 @@ describe("Make reachable over a personal sign-in", () => {
     document
       .querySelector("openclaw-modal-dialog")!
       .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+
+  it("toasts failed kit export and unknown link outcome without losing recovery controls", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const request = gateway(null);
+    const respond = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (params.action === "commit") {
+        throw new Error("Connection interrupted");
+      }
+      return respond(method, params);
+    });
+    signIn();
+    const done = showMakeReachableDialog({
+      client: { request } as unknown as GatewayBrowserClient,
+      loaderDomain: "claws.test",
+      signedIn,
+    });
+    const messages = () => [...toast.querySelectorAll('[role="alert"]')];
+    try {
+      await click("Continue");
+      await click("Print or save as PDF");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([expect.stringContaining("Use another option or copy the kit.")]),
+        ),
+      );
+      const saved = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(saved.checked).toBe(false);
+      saved.click();
+      await click("Continue");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("Could not confirm that setup finished."),
+          ]),
+        ),
+      );
+      expect(toast.querySelector("details")).toBeNull();
+      expect(
+        document.querySelector('.openclaw-id-steps__item[data-state="failed"]'),
+      ).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Connection interrupted");
+      close();
+      expect(await done).toBe(false);
+    } finally {
+      open.mockRestore();
+      toast.remove();
+    }
+  });
 
   it.each([
     { linkProfile: true, profileLink: "linked", expected: null, canLink: false },

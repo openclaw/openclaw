@@ -44,7 +44,7 @@ import {
 } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
-import { transcriptEventFieldSql } from "./transcript-payload.js";
+import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
@@ -302,30 +302,76 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         resolved.sessionId,
         "incremental",
         () => {
-          const db = getSessionKysely(database.db);
-          const eventField = (path: string) => {
-            if (!isPostgresSqlConnection(database.db)) {
-              return transcriptEventFieldSql<unknown>(database.db, "transcript_events", path);
-            }
-            const identity =
-              /* kysely-allow-raw: fixed literal identity column; PostgreSQL rows are never compressed. */ sql.ref<string>(
-                "transcript_events.event_json",
-              );
-            const jsonPath = sql.val(path);
-            return /* kysely-allow-raw: string-typed JSON field, matching the SQLite field reader. */ sql`CASE WHEN ${jsonType(database.db, identity, jsonPath)} = 'string' THEN ${jsonPathValue<string>(database.db, identity, jsonPath)} END`;
-          };
+          const connection = database.db;
+          const db = getSessionKysely(connection);
+          if (isPostgresSqlConnection(connection)) {
+            const eventField = (path: string) => {
+              const identity =
+                /* kysely-allow-raw: fixed literal identity column; PostgreSQL rows are never compressed. */ sql.ref<string>(
+                  "transcript_events.event_json",
+                );
+              const jsonPath = sql.val(path);
+              return /* kysely-allow-raw: string-typed JSON field, matching the SQLite field reader. */ sql`CASE WHEN ${jsonType(connection, identity, jsonPath)} = 'string' THEN ${jsonPathValue<string>(connection, identity, jsonPath)} END`;
+            };
+            return iterateSqliteQuerySync(
+              connection,
+              db
+                .selectFrom("transcript_events")
+                .select([
+                  "seq",
+                  eventField("$.id").as("entry_id"),
+                  eventField("$.message.role").as("role"),
+                  eventField("$.message.__openclaw.runId").as("run_id"),
+                ])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", ">", selection.afterSeq!)
+                .orderBy("seq", "asc"),
+            );
+          }
+          const tailFields = db.with(
+            (cte) => cte("tail_fields").materialized(),
+            () =>
+              db
+                .selectFrom("transcript_events")
+                .select([
+                  "seq",
+                  transcriptEventFieldsSql(connection, "transcript_events", [
+                    { name: "entryId", path: "$.id" },
+                    { name: "role", path: "$.message.role" },
+                    { name: "runId", path: "$.message.__openclaw.runId" },
+                  ]).as("payload_fields"),
+                ])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", ">", selection.afterSeq!),
+          );
           return iterateSqliteQuerySync(
             database.db,
-            db
-              .selectFrom("transcript_events")
+            tailFields
+              .selectFrom("tail_fields")
               .select([
                 "seq",
-                eventField("$.id").as("entry_id"),
-                eventField("$.message.role").as("role"),
-                eventField("$.message.__openclaw.runId").as("run_id"),
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.entryId"),
+                ).as("entry_id"),
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.role"),
+                ).as("role"),
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.runId"),
+                ).as("run_id"),
               ])
-              .where("session_id", "=", resolved.sessionId)
-              .where("seq", ">", selection.afterSeq!)
               .orderBy("seq", "asc"),
           );
         },

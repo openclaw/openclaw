@@ -26,6 +26,7 @@ import type { createSessionMembershipProjection } from "./session-membership-pro
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
+import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 
 /** Inodes can be reused after deletion; aliases share only the same file generation. */
 function findStoreGeneration(
@@ -133,6 +134,8 @@ export function createSessionRowMembershipReadAccess(params: {
   prepareRowFacts: () => Promise<void>;
 }) {
   const { membership } = params;
+  const hasMembership = (storePath: string, key: string, identity: string) =>
+    readSessionMemberProfile(identity, membership.membership(storePath, key)).present;
   const needsMembershipPreparation = () =>
     params.isActive() &&
     (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
@@ -145,7 +148,9 @@ export function createSessionRowMembershipReadAccess(params: {
       await params.runInOwner(() => membership.prepare());
     }
   }
-  const sharingTarget = (query: records.Lookup) => {
+  const sharingTarget = (
+    query: records.Lookup,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
     }
@@ -160,6 +165,7 @@ export function createSessionRowMembershipReadAccess(params: {
           storeKey: row.key,
           storeKeys: [row.key],
           storePath: row.storeTarget.storePath,
+          hasMembership,
         }
       : null;
   };
@@ -236,8 +242,7 @@ export function createSessionRowMembershipReadAccess(params: {
       readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
         membership.access(storePath, key, id),
       ).access,
-    hasMembership: (storePath: string, key: string, identity: string) =>
-      readSessionMemberProfile(identity, membership.membership(storePath, key)).present,
+    hasMembership,
     needsExactMembershipPreparation(
       this: void,
       queries: (config: OpenClawConfig) => readonly records.Lookup[],

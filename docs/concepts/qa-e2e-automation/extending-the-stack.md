@@ -66,6 +66,9 @@ that run ID, checks its launcher trial, and compares the live Gateway version an
 `package/dist/build-info.json` in the selected `OPENCLAW_CURRENT_PACKAGE_TGZ`. An already-current
 run can pass without a new trial only when the selected build is already serving. Unrelated flows
 do not poll the update service.
+For a process-isolated Gateway, QA reads the trial through the authenticated, read-only
+`qa-lab.update.trial` method. The Gateway reads its own private state; the scenario host does not
+need filesystem access, and missing or invalid evidence still fails verification.
 
 Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
 release or `rollback` for a deliberately rejected candidate. These require the corresponding new

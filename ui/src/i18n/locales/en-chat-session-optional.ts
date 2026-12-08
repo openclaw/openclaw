@@ -163,7 +163,7 @@ const catalog = {
       warningBody:
         "{percent}% used · {free} free. Delete unneeded files or stop the cloud worker before large writes.",
       criticalBody:
-        "{percent}% used · {free} free. New writes may fail and stop the agent. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. The agent may stop if it can’t write files. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
     },
     workerRuntimeInstall: {
       transferringTitle: "Preparing this device · {transferred} of {total} ({percent}%)",
@@ -216,7 +216,7 @@ const catalog = {
       askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
       askMissing: "This session is no longer available.",
       askModelUnavailable:
-        "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       askRateLimited: "Side chat reached its question limit. Try again shortly.",
@@ -225,7 +225,7 @@ const catalog = {
       askStopped: "Answer stopped.",
       askStopFailed: "Couldn’t stop the side chat answer. Try again.",
       askStillWaiting: "Still waiting for an answer",
-      askUnavailable: "Side chat cannot answer right now.",
+      askUnavailable: "Side chat couldn’t answer this question.",
       askRetry: "Retry",
     },
     sessionDiff: {
@@ -370,7 +370,7 @@ const catalog = {
       commandHelp:
         "Run these in Bash or zsh (Git Bash on Windows). If inspect says the path does not exist, the cloud deleted it; verify and remove the local path manually. If checkout reports a file/directory conflict, move or remove the blocking local path, then retry. If the staged ref is missing, the notice is stale; do not change the local path.",
       commandsUnavailable:
-        "This filename contains terminal control characters, so OpenClaw will not build a copyable shell command for it. Inspect the staged ref directly and enter the path manually with care.",
+        "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
       dismiss: "Dismiss workspace conflict notice",
     },
     workspaceFiles: {

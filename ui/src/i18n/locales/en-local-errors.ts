@@ -14,6 +14,10 @@ const enLocalErrors = {
     nativeClosed: "Native dashboard document closed",
   },
   notificationErrors: {
+    testFailed: "Couldn’t send the test notification. Try again.",
+    changeFailed: "Couldn’t start the notification change. Try again.",
+    changeUnconfirmed:
+      "Couldn’t confirm the notification change. Check your settings before trying again.",
     gatewayChanged: "Gateway changed before the notification change could be saved.",
     manageDenied: "Your Gateway access does not allow managing browser notifications.",
     readDenied: "Your Gateway access does not allow reading notification preferences.",
@@ -26,6 +30,8 @@ const enLocalErrors = {
     vapidMismatch:
       "This browser push subscription belongs to another Gateway. Open OpenClaw on this Gateway’s own address, or configure every mutually trusted Gateway behind this PWA with the same VAPID keypair.",
     permission: "Notification permission {permission}",
+    permissionDenied:
+      "Notifications are blocked. Allow notifications in this site’s browser permissions.",
   },
   nativeDeviceEditError: "Native settings returned an invalid edit result",
 } satisfies TranslationMap;

@@ -12,6 +12,7 @@ import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { resolveSessionSubmittedModelRef } from "../agents/session-model-ref.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
@@ -216,6 +217,7 @@ export function readSessionRowInputs(params: {
           : undefined,
       cfg,
       key,
+      storePath,
       entry,
       lightweight,
       preparedRuntimeOwnership: params.preparedRuntimeOwnership,
@@ -541,6 +543,7 @@ export function materializeSessionRow(
     source: Object.freeze({
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
+      storePath: input.storePath,
       // Materialization already owns config and workspace-entry invalidation.
       unscopedHostRoot: Boolean(
         entry &&
@@ -597,12 +600,27 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
   rowPatched?: boolean;
 };
 
+export function readSessionRowYieldWait(
+  { row, source }: SessionRowMaterialization,
+  background = readBackgroundProcessActivity(source.backgroundProcessScope),
+) {
+  return {
+    background,
+    subagent: readLiveSessionSubagentYieldWait({
+      sessionKey: row.key,
+      agentId: source.agentId,
+      storePath: source.storePath,
+      entry: source.entry,
+    }),
+  };
+}
+
 export function presentSessionRow(
   materialized: ReturnType<typeof materializeSessionRow>,
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    backgroundProcessActivity?: ReturnType<typeof readBackgroundProcessActivity>;
+    yieldWait?: ReturnType<typeof readSessionRowYieldWait>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -613,14 +631,23 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const background =
-    options.backgroundProcessActivity ??
-    readBackgroundProcessActivity(source.backgroundProcessScope);
+  const { background, subagent: subagentWait } =
+    options.yieldWait ?? readSessionRowYieldWait(materialized);
   if (background.count > 0) {
     row.backgroundProcessCount = background.count;
   }
-  if (background.waiting) {
-    row.waitingForBackgroundProcess = true;
+  if (subagentWait || background.waiting) {
+    row.yieldWaitReasons = [];
+    if (subagentWait === "children") {
+      row.yieldWaitReasons.push("children");
+    }
+    if (background.waiting) {
+      row.yieldWaitReasons.push("background-command");
+      row.waitingForBackgroundProcess = true;
+    }
+    if (subagentWait === "message") {
+      row.yieldWaitReasons.push("message");
+    }
   }
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
