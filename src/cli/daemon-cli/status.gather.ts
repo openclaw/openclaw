@@ -347,15 +347,6 @@ async function gatherDaemonStatusImpl(
         )
         .catch(() => [])
     : [];
-  const operatorDisabled =
-    process.platform === "darwin" &&
-    serviceTargetsProbe &&
-    command &&
-    loadState.status === "not-loaded"
-      ? await import("../../daemon/launchd-operator-disable.js")
-          .then(({ isLaunchAgentOperatorDisabled }) => isLaunchAgentOperatorDisabled(serviceEnv))
-          .catch(() => null)
-      : undefined;
   const launchdDiagnostics =
     process.platform === "darwin"
       ? await import("./status.launchd.js").then(({ gatherLaunchdJobDiagnostics }) =>
@@ -589,7 +580,6 @@ async function gatherDaemonStatusImpl(
       loadedText: service.loadedText,
       notLoadedText: service.notLoadedText,
       targetRole,
-      operatorDisabled,
       command,
       ...projection.runtimeIntent,
       ...(serviceLayout ? { layout: serviceLayout } : {}),

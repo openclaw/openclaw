@@ -3390,7 +3390,6 @@ gateway_service_refresh_plan() {
     fi
     gateway_service_status_json "$claw" | "$status_runtime" -e '
 function unloadedLaunchAgentPlan(service) {
-  if (service.operatorDisabled === true) return "disabled";
   try {
     const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
     const overrides = require("node:child_process").execFileSync(
@@ -3399,7 +3398,7 @@ function unloadedLaunchAgentPlan(service) {
     const entry = overrides.split("\n").map(line => line.trim()).find(line => line.startsWith(label));
     const policy = entry?.slice(label.length).trim();
     if (policy === "=> disabled" || policy === "=> true") return "disabled";
-    if (service.operatorDisabled !== null && (!entry || policy === "=> enabled" || policy === "=> false")) return "load";
+    if (!entry || policy === "=> enabled" || policy === "=> false") return "load";
   } catch {}
   return "policy-unknown";
 }
@@ -4364,8 +4363,7 @@ main() {
             read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown
         fi
         if [[ "$mode" == policy-unknown ]]; then
-            ui_error "OpenClaw is installed, but the Gateway's startup setting could not be checked."
-            ui_info "To start the Gateway yourself, run: $(openclaw_command_for_user "$claw") gateway start"
+            ui_error "OpenClaw is installed. The Gateway was left stopped because its startup setting could not be checked."
             return 1
         elif [[ "$mode" == disabled ]]; then
             verify_mode=disabled

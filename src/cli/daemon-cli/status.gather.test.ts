@@ -1360,19 +1360,6 @@ describe("gatherDaemonStatus", () => {
     }
   });
 
-  it.runIf(process.platform === "darwin")(
-    "reports an operator stop on an unloaded Gateway",
-    async () => {
-      const env = { OPENCLAW_STATE_DIR: tempDirs.make("gateway-operator-stop-") };
-      const { recordLaunchAgentOperatorDisable } =
-        await import("../../daemon/launchd-operator-disable.js");
-      await recordLaunchAgentOperatorDisable(env);
-      serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
-      serviceIsLoaded.mockResolvedValueOnce(false);
-      expect((await gatherStatus({ probe: false })).service.operatorDisabled).toBe(true);
-    },
-  );
-
   it("surfaces established gateway connections during deep status", async () => {
     const client = {
       pid: 4242,

@@ -3272,19 +3272,17 @@ esac
   });
 
   it.each([
-    ["stopped", true, "enabled", undefined, "stopped"],
-    ["running", true, "enabled", undefined, "resume 28789"],
-    ["running", false, "enabled", undefined, "load"],
-    ["running", false, "disabled", undefined, "disabled"],
-    ["running", false, "enabled", true, "disabled"],
-    ["running", false, "unreadable", false, "policy-unknown"],
+    ["stopped", true, "enabled", "stopped"],
+    ["running", true, "enabled", "resume 28789"],
+    ["running", false, "enabled", "load"],
+    ["running", false, "disabled", "disabled"],
+    ["running", false, "unreadable", "policy-unknown"],
   ] as const)(
-    "plans a same-install rerun after %s with registration %s, launchd policy %s and saved disable %s",
-    (before, loaded, policy, operatorDisabled, expected) => {
+    "plans a same-install rerun after %s with registration %s and launchd policy %s",
+    (before, loaded, policy, expected) => {
       const root = process.cwd();
       const service = {
         loaded,
-        operatorDisabled,
         targetRole: "target",
         command: { sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist" },
         runtime: { status: "stopped", state: "not running" },
