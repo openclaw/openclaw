@@ -342,10 +342,14 @@ describe("entry compile cache", () => {
 });
 
 it("loads packaged startup without the optional compile-cache export", async () => {
-  const legacy = { ...(await vi.importActual<typeof import("node:module")>("node:module")) };
+  const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
+  const legacy = await mockNodeBuiltinModule(
+    () => vi.importActual<typeof import("node:module")>("node:module"),
+    { getCompileCacheDir: undefined },
+    { mirrorToDefault: true },
+  );
   Reflect.deleteProperty(legacy, "getCompileCacheDir");
-  Reflect.deleteProperty(legacy, "default");
-  vi.doMock("node:module", () => ({ ...legacy, default: legacy }));
+  vi.doMock("node:module", () => legacy);
   vi.resetModules();
   onTestFinished(() => {
     vi.doUnmock("node:module");
