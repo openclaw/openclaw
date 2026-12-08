@@ -1,5 +1,6 @@
 import type { ExpressionBuilder } from "kysely";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
+import { jsonNativeFieldsValid, jsonPathValue } from "../database-engine/json-values.js";
 import { emptyOutboundDeliveryQueueAdmission } from "../delivery-queue-cache.js";
 import {
   deliveryQueueEntriesQuery,
@@ -94,13 +95,17 @@ type OutboundDeliveryBatchReadInput = {
 };
 type OutboundDeliveryReadInput = { id?: string; mode: "pending" | "unfinished" };
 
-function matchesSessionGeneration(sessionGeneration: OutboundDeliverySessionGeneration) {
+function matchesSessionGeneration(
+  database: Pick<OpenClawStateDatabase, "db">,
+  sessionGeneration: OutboundDeliverySessionGeneration,
+) {
   return (eb: ExpressionBuilder<DeliveryQueueDatabase, "delivery_queue_entries">) => {
+    const entryJson = eb.ref("entry_json");
     const field = (path: string) =>
       eb
         .case()
-        .when(eb.fn<number>("json_valid", [eb.ref("entry_json")]), "=", eb.val(1))
-        .then(eb.fn<string | null>("json_extract", [eb.ref("entry_json"), eb.val(path)]))
+        .when(jsonNativeFieldsValid(database.db, entryJson))
+        .then(jsonPathValue(database.db, entryJson, eb.val(path)))
         .else(null)
         .end();
     return eb.and([
@@ -136,7 +141,7 @@ export function readOutboundDeliveriesInDatabase(
       base
         .clearSelect()
         .select(["queue_name", "id"])
-        .where(matchesSessionGeneration(input.sessionGeneration))
+        .where(matchesSessionGeneration(database, input.sessionGeneration))
         .orderBy("enqueued_at", "asc")
         .orderBy("id", "asc"),
     ).rows;
@@ -161,7 +166,7 @@ export function readOutboundDeliveriesInDatabase(
     }
     query = query
       .where("id", "in", input.ids)
-      .where(matchesSessionGeneration(input.sessionGeneration));
+      .where(matchesSessionGeneration(database, input.sessionGeneration));
   } else if (id !== undefined) {
     query = query.where("id", "=", id);
   }

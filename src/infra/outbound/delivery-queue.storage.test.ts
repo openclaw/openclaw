@@ -11,6 +11,7 @@ import {
   updateDeliveryQueueEntryInDatabase,
   upsertDeliveryQueueEntryInDatabase,
 } from "../delivery-queue-sqlite.kernel.js";
+import type { PostgresSqlConnection } from "../sql-connection.js";
 import { runSqliteReadOperationSync } from "../sqlite-schema-facts.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { ackDeliveryInDatabase } from "./delivery-queue-ack.kernel.js";
@@ -277,6 +278,52 @@ describe("delivery-queue storage", () => {
       [sending, kept].toSorted(),
     );
     expect(await loadPendingDelivery(deleted, stateDir)).toBeNull();
+  });
+
+  it("compiles deleted-session ID selection with PostgreSQL JSON operators", () => {
+    const database = openDb();
+    const anchor = requireNativeSqliteDatabase(database.db);
+    let compiledSql = "";
+    const postgres = {
+      [Symbol.for("openclaw.postgres-sync-connection")]: true,
+      anchor,
+      advisoryLockKey: 1n,
+      mutationRevision: 0,
+      isOpen: true,
+      isTransaction: false,
+      query(sql: string) {
+        compiledSql = sql;
+        return {
+          rows: [],
+          rowCount: 0,
+          columns: [{ name: "queue_name" }, { name: "id" }],
+        };
+      },
+      exec() {},
+      prepare() {
+        throw new Error("PostgreSQL queue reads must use query()");
+      },
+      close() {},
+      releaseIdleTransport() {},
+      runTransaction<T>(operation: () => T) {
+        return operation();
+      },
+    } satisfies PostgresSqlConnection;
+
+    const ids = readOutboundDeliveriesInDatabase(
+      { db: postgres },
+      {
+        mode: "pending",
+        sessionGeneration: { agentId: "main", sessionKey: "agent:main:deleted" },
+        idsOnly: true,
+      },
+    );
+
+    expect(ids).toEqual([]);
+    expect(compiledSql).toContain("pg_input_is_valid");
+    expect(compiledSql).toContain("#>>");
+    expect(compiledSql).not.toContain("json_valid");
+    expect(compiledSql).not.toContain("json_extract");
   });
 
   it("lists matching session IDs without hydrating delivery bodies", async () => {
