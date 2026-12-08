@@ -1,6 +1,9 @@
 import { MISTRAL_MODEL_TRANSPORT_PATCH } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMistralReasoningEffortMap } from "./provider-policy-api.js";
+import {
+  resolveMistralReasoningCompat,
+  type MistralReasoningModel,
+} from "./provider-policy-api.js";
 
 export { buildMistralProvider } from "./provider-catalog.js";
 export {
@@ -18,16 +21,14 @@ export {
 
 export { MISTRAL_MODEL_TRANSPORT_PATCH };
 
-export function resolveMistralCompatPatch(model: { id?: string }) {
-  const reasoningEffortMap = resolveMistralReasoningEffortMap(model.id);
+export function resolveMistralCompatPatch(model: MistralReasoningModel) {
   return {
     ...MISTRAL_MODEL_TRANSPORT_PATCH,
-    supportsReasoningEffort: reasoningEffortMap !== undefined,
-    reasoningEffortMap,
+    ...resolveMistralReasoningCompat(model),
   };
 }
 
-export function applyMistralModelCompat<T extends { compat?: unknown; id?: string }>(model: T): T {
+export function applyMistralModelCompat<T extends MistralReasoningModel>(model: T): T {
   const compat = asOptionalObjectRecord(model.compat);
   const patch = resolveMistralCompatPatch(model);
   if (Object.entries(patch).every(([key, value]) => compat?.[key] === value)) {
