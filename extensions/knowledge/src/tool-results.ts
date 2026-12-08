@@ -622,7 +622,7 @@ export function leanToolResults(
       if (matches.length) {
         result.fileMatches = matches.map(({ id: path, line, text, handle }) => ({
           path,
-          ...(handle && { attachment: Number(handle) }),
+          attachment: handle === undefined ? undefined : Number(handle),
           line: Number(line),
           text,
         }));
