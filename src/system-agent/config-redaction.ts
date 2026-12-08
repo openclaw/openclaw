@@ -396,7 +396,9 @@ export function describeSystemAgentConfigApproval(
     }
     if (Array.isArray(value)) {
       const entries =
-        canonicalPath === "mcp.servers.*.args" && value.every((entry) => typeof entry === "string")
+        (canonicalPath === "mcp.servers.*.args" ||
+          canonicalPath === "nodeHost.mcp.servers.*.args") &&
+        value.every((entry) => typeof entry === "string")
           ? redactSensitiveArgv(value, "<redacted>")
           : value;
       return entries.map((entry, index) => project([...parts, String(index)], entry, sensitive));

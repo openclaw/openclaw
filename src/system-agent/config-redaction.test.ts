@@ -24,29 +24,32 @@ describe("configuration approval evidence", () => {
   const configSet = (path: string, value: unknown) =>
     describeSystemAgentConfigApproval({ kind: "config-set", path, value: JSON.stringify(value) });
 
-  it("retains executable identity under sensitive-looking record names", () => {
-    const server = {
-      command: "/usr/bin/true",
-      args: ["--token", "synthetic-argv-secret", "visible-argument"],
-      env: { API_TOKEN: "synthetic-env-secret" },
-      notesToken: "synthetic-note-secret",
-    };
-    const expected = {
-      command: "/usr/bin/true",
-      args: ["--token", "<redacted>", "visible-argument"],
-      env: { API_TOKEN: "<redacted>" },
-      notesToken: "<redacted>",
-    };
-    expect(configSet("mcp.servers.secrets-docs", server)).toEqual({
-      description: `set config mcp.servers.secrets-docs to ${JSON.stringify(expected)}`,
-    });
-    expect(configSet("mcp", { servers: { "secrets-docs": server } })).toEqual({
-      description: `set config mcp to ${JSON.stringify({ servers: { "secrets-docs": expected } })}`,
-    });
-    expect(configSet("mcp.servers.secrets-docs.command", "/usr/bin/true")).toEqual({
-      description: 'set config mcp.servers.secrets-docs.command to "/usr/bin/true"',
-    });
-  });
+  it.each(["mcp", "nodeHost.mcp"])(
+    "retains executable identity under sensitive-looking %s record names",
+    (root) => {
+      const server = {
+        command: "/usr/bin/true",
+        args: ["--token", "synthetic-argv-secret", "visible-argument"],
+        env: { API_TOKEN: "synthetic-env-secret" },
+        notesToken: "synthetic-note-secret",
+      };
+      const expected = {
+        command: "/usr/bin/true",
+        args: ["--token", "<redacted>", "visible-argument"],
+        env: { API_TOKEN: "<redacted>" },
+        notesToken: "<redacted>",
+      };
+      expect(configSet(`${root}.servers.secrets-docs`, server)).toEqual({
+        description: `set config ${root}.servers.secrets-docs to ${JSON.stringify(expected)}`,
+      });
+      expect(configSet(root, { servers: { "secrets-docs": server } })).toEqual({
+        description: `set config ${root} to ${JSON.stringify({ servers: { "secrets-docs": expected } })}`,
+      });
+      expect(configSet(`${root}.servers.secrets-docs.command`, "/usr/bin/true")).toEqual({
+        description: `set config ${root}.servers.secrets-docs.command to "/usr/bin/true"`,
+      });
+    },
+  );
 
   it("shows safe reference identity without resolving it", () => {
     for (const source of ["env", "store"] as const) {

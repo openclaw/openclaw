@@ -37,7 +37,7 @@ import { systemAgentApprovalHandlers } from "./system-agent-approvals.js";
 import { systemAgentHandlers } from "./system-agent.js";
 
 // Exact config commands use the real tool, dispatch, human approval and persistent writer.
-it.for(["long text", "mixed config"])(
+it.for(["long text", "mixed config", "node-host mixed config"])(
   "returns an approved %s change after its requesting run ends before result delivery",
   async (scenario, test) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
@@ -150,21 +150,27 @@ it.for(["long text", "mixed config"])(
                 const tool = tools.find((entry) => entry.name === "openclaw");
                 assert(tool);
                 const configPath =
-                  scenario === "long text" ? "messages.responsePrefix" : "mcp.servers.secrets-docs";
+                  scenario === "long text"
+                    ? "messages.responsePrefix"
+                    : scenario === "node-host mixed config"
+                      ? "nodeHost.mcp.servers.secrets-docs"
+                      : "mcp.servers.secrets-docs";
                 const value =
                   scenario === "long text"
                     ? "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END"
                     : {
                         enabled: false,
                         command: "/usr/bin/true",
-                        args: ["COMPLETE_COMMAND_END"],
+                        args: ["--token", "synthetic-argv-secret", "COMPLETE_COMMAND_END"],
                         env: { TOKEN: "synthetic-hidden-value" },
                       };
                 const readValue = async () => {
                   const written = JSON.parse(await fs.readFile(fixture.configPath, "utf8"));
                   return scenario === "long text"
                     ? written.messages?.responsePrefix
-                    : written.mcp?.servers?.["secrets-docs"];
+                    : scenario === "node-host mixed config"
+                      ? written.nodeHost?.mcp?.servers?.["secrets-docs"]
+                      : written.mcp?.servers?.["secrets-docs"];
                 };
                 const proposalHash = createHash("sha256")
                   .update(
@@ -190,9 +196,12 @@ it.for(["long text", "mixed config"])(
                   );
                   const [record] = await manager.listPendingRecords();
                   assert(record);
-                  if (scenario === "long text")
+                  if (scenario === "long text") {
                     expect(record.request.description).toContain(JSON.stringify(value));
-                  else expect(record.request.description).not.toContain("COMPLETE_COMMAND_END");
+                  } else {
+                    expect(record.request.description).not.toContain("COMPLETE_COMMAND_END");
+                  }
+                  expect(record.request.description).not.toContain("synthetic-argv-secret");
                   expect(record.request.proposalHash).toBe(proposalHash);
                   const respond = vi.fn();
                   await systemAgentApprovalHandlers["openclaw.approval.list"]!({
@@ -216,17 +225,19 @@ it.for(["long text", "mixed config"])(
                     scenario === "long text" ? "COMPLETE_PROPOSAL_END" : "COMPLETE_COMMAND_END",
                   );
                   expect(evidence[0]?.request.description).not.toContain("synthetic-hidden-value");
+                  expect(evidence[0]?.request.description).not.toContain("synthetic-argv-secret");
                   const presentation = prepareExecApprovalPresentation(
                     "system-agent",
                     record.request,
                     record.request.allowedDecisions,
                   );
-                  if (scenario === "long text")
+                  if (scenario === "long text") {
                     expect(presentation).toMatchObject({
                       kind: "system-agent",
                       proposalHash,
                       description: expect.stringMatching(/… \[truncated; review full request\]$/u),
                     });
+                  }
                   expect(await readValue()).toBeUndefined();
                   await manager.resolve(record.id, "allow-once", "human-operator");
                   const result = await pending;
