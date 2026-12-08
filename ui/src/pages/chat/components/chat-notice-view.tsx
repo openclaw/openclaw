@@ -54,11 +54,12 @@ function FailureNotice(props: ChatNoticeProps) {
         onRetry={actions()?.onRetry}
         retryTarget={feedback()}
         scheduleEligible={
-          props.recovery?.selectedSession?.modelOverrideSource === "auto" ||
-          (props.recovery?.selectedSession?.lastSubmittedModel?.provider ===
-            props.recovery?.selectedSession?.modelProvider &&
-            props.recovery?.selectedSession?.lastSubmittedModel?.model ===
-              props.recovery?.selectedSession?.model)
+          Boolean(props.recovery?.selectedSession?.lastSubmittedModel) &&
+          (props.recovery?.selectedSession?.modelOverrideSource === "auto" ||
+            (props.recovery?.selectedSession?.lastSubmittedModel?.provider ===
+              props.recovery?.selectedSession?.modelProvider &&
+              props.recovery?.selectedSession?.lastSubmittedModel?.model ===
+                props.recovery?.selectedSession?.model))
         }
         onStartNewSession={actions()?.onStartNewSession}
       />
