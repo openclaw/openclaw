@@ -467,6 +467,7 @@ export function Config(props: ConfigProps) {
         onRemove={props.onFormRemove}
         activeSection={props.activeSection}
         activeSubsection={null}
+        alphabeticalSections={props.forceShowAdvanced === true}
         showAdvanced={props.forceShowAdvanced === true || props.showAdvancedSettings}
         forceAdvancedSection={props.forceAdvancedSection}
         onShowAdvanced={() => props.onAppearanceChange({ showAdvancedSettings: true })}

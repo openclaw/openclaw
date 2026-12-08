@@ -1,6 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { ConfigUiHints } from "../api/types.ts";
 import { configSettingId, isConfigSettingWithin } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../lib/reactive/progressive-list.ts";
@@ -103,6 +104,19 @@ type Section = {
 
 type SectionFormProps = { form: ConfigFormProps; criteria: ConfigSearchCriteria | undefined };
 
+function sectionLabel(path: string[], node: JsonSchema, hints: ConfigUiHints): string {
+  const key = path.at(-1)!;
+  return (
+    (path.length === 1 ? SECTION_META[key]?.label : undefined) ??
+    localizedHintForPath(path, hints)?.label ??
+    (path.length === 1 ? key.charAt(0).toUpperCase() + key.slice(1) : (node.title ?? humanize(key)))
+  );
+}
+
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX.Element {
   const hints = createMemo(() => props.form.uiHints);
   const curated = () => props.form.curatedSections?.[String(props.section.path[0])];
@@ -116,12 +130,7 @@ function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX
       return { label: props.form.sectionTitle, description: "" };
     }
     return {
-      label:
-        sectionMeta?.label ??
-        hint?.label ??
-        (path.length === 1
-          ? key.charAt(0).toUpperCase() + key.slice(1)
-          : (node.title ?? humanize(key))),
+      label: sectionLabel(path, node, hints()),
       description: sectionMeta?.description ?? hint?.help ?? node.description ?? "",
     };
   });
@@ -316,8 +325,19 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
     const uiHints = hints();
     const activeSection = selectedSection();
     const activeSubsection = selectedSubsection();
+    const collator = props.alphabeticalSections
+      ? new Intl.Collator(getLocale(), { sensitivity: "accent" })
+      : undefined;
     const entries = Object.entries(schema.properties)
-      .toSorted(([a], [b]) => {
+      .toSorted(([a, nodeA], [b, nodeB]) => {
+        if (collator) {
+          return (
+            collator.compare(
+              sectionLabel([a], nodeA, uiHints),
+              sectionLabel([b], nodeB, uiHints),
+            ) || compareCodePoints(a, b)
+          );
+        }
         const order =
           (hintForPath([a], uiHints)?.order ?? 50) - (hintForPath([b], uiHints)?.order ?? 50);
         return order || a.localeCompare(b);

@@ -2,9 +2,11 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConfigForm as renderConfigForm } from "../../components/config-form.render.tsx";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import { i18n } from "../../i18n/index.ts";
 import { warmJson5 } from "../../lib/json5-runtime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   renderConfigInto,
   renderConfigView,
@@ -62,6 +64,126 @@ describe("config form and navigation", () => {
   function accordionHeader(container: HTMLElement) {
     return required(container, ".config-accordion-group__header", HTMLButtonElement);
   }
+
+  function sectionIds(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll("section.settings-section"), (section) =>
+      section.id.replace(/^config-section-/, ""),
+    );
+  }
+
+  function sectionsSchema(keys: string[], fields: Record<string, JsonSchema>): JsonSchema {
+    return object(Object.fromEntries(keys.map((key) => [key, object(fields)])));
+  }
+
+  it.each([
+    { locale: "en" as const, advanced: true, keys: ["cron", "cli", "env", "logging"] },
+    { locale: "de" as const, advanced: true, keys: ["cron", "cli", "logging", "env"] },
+    { locale: "en" as const, advanced: false, keys: ["env", "cli", "cron", "logging"] },
+  ])(
+    "orders top-level sections for $locale with Advanced=$advanced",
+    async ({ locale, advanced, keys }) => {
+      onTestFinished(() => i18n.setLocale("en"));
+      await i18n.setLocale(locale);
+      const { container } = renderConfigView({
+        schema: sectionsSchema(["logging", "env", "cli", "cron"], {
+          enabled: { type: "boolean" },
+        }),
+        uiHints: {
+          env: { order: -1 },
+          cli: { order: 26 },
+          cron: { order: 100 },
+          logging: { order: 900 },
+        },
+        forceShowAdvanced: advanced,
+        showAdvancedSettings: true,
+      });
+      expect(sectionIds(container)).toEqual(keys);
+    },
+  );
+
+  it("sorts Advanced by the localized headings it renders and re-sorts on a locale change", async () => {
+    onTestFinished(() => i18n.setLocale("en"));
+    await i18n.setLocale("en");
+    const { container } = renderConfigView({
+      schema: sectionsSchema(["telemetry", "logging", "env", "approvals", "cli", "cron"], {
+        enabled: { type: "boolean" },
+      }),
+      uiHints: {
+        approvals: { label: "Approvals", order: -10 },
+        telemetry: { label: "Telemetry" },
+      },
+      forceShowAdvanced: true,
+    });
+    const headings = () =>
+      Array.from(container.querySelectorAll("h2.settings-section__heading"), (heading) =>
+        heading.textContent?.trim(),
+      );
+    expect(sectionIds(container)).toEqual([
+      "approvals",
+      "cron",
+      "cli",
+      "env",
+      "logging",
+      "telemetry",
+    ]);
+    expect(headings()).toEqual([
+      "Approvals",
+      "Automations",
+      "CLI",
+      "Environment variables",
+      "Logging",
+      "Telemetry",
+    ]);
+
+    await i18n.setLocale("de");
+    await waitForSolid(() =>
+      expect(sectionIds(container)).toEqual([
+        "cron",
+        "cli",
+        "approvals",
+        "logging",
+        "telemetry",
+        "env",
+      ]),
+    );
+    expect(headings()).toEqual([
+      "Automatisierungen",
+      "CLI",
+      "Genehmigungen",
+      "Protokollierung",
+      "Telemetrie",
+      "Umgebungsvariablen",
+    ]);
+  });
+
+  it("breaks equal Advanced labels by key and keeps nested hint order", () => {
+    for (const keys of [
+      ["zebra", "alpha", "Alpha", "äther", "zEBRA"],
+      ["zEBRA", "äther", "Alpha", "alpha", "zebra"],
+    ]) {
+      const { container } = renderConfigView({
+        schema: sectionsSchema(keys, {
+          first: { type: "string", title: "First" },
+          last: { type: "string", title: "Last" },
+        }),
+        uiHints: Object.fromEntries(
+          keys.flatMap((key) => [
+            [`${key}.first`, { order: 90 }],
+            [`${key}.last`, { order: 1 }],
+          ]),
+        ),
+        forceShowAdvanced: true,
+      });
+      expect(sectionIds(container)).toEqual(["Alpha", "alpha", "äther", "zEBRA", "zebra"]);
+      for (const section of container.querySelectorAll("section.settings-section")) {
+        expect(
+          Array.from(section.querySelectorAll("input.settings-input"), (input) =>
+            input.getAttribute("aria-label"),
+          ),
+        ).toEqual(["Last", "First"]);
+      }
+    }
+  });
 
   it("keeps Setup collapsed on Advanced and edits consent without exposing machine state", () => {
     const wizard = {
