@@ -97,6 +97,9 @@ sign-in caller's authority.
   - `augmentModelCatalog` and `resolveExternalAuthProfiles` run as global
     discovery. Return only catalog rows and auth profiles for providers your
     plugin owns.
+    The model-catalog worker loads your plugin for augmentation only when one
+    of those providers has configured rows, model refs, credentials or saved
+    catalog rows. Do not rely on the hook to change another provider's rows.
 - **New model for an existing provider.** Add catalog data, not code. Search
   every provider for the predecessor model ID before adding an exact-ID rule.
 
