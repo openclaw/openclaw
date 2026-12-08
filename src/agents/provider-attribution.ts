@@ -16,7 +16,10 @@ import {
   getCurrentPluginMetadataSnapshotRequiredRuntime as getCurrentPluginMetadataSnapshot,
   loadPluginMetadataSnapshotRuntime as loadPluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot-required.js";
-import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import type {
+  PluginMetadataSnapshotOwnerMaps,
+  PluginProviderCatalogRouteBaseUrls,
+} from "../plugins/plugin-metadata-snapshot.types.js";
 import { asBoolean } from "../utils/boolean.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
@@ -193,7 +196,7 @@ function resolveProviderMetadataOwners(
 export function resolveProviderCatalogBaseUrls(
   provider: string,
   prepared?: PluginMetadataSnapshotOwnerMaps,
-): readonly string[] | undefined {
+): PluginProviderCatalogRouteBaseUrls | undefined {
   const normalized = normalizeProviderId(provider);
   return normalized
     ? resolveCurrentMetadataOwners(prepared).providerCatalogBaseUrls?.get(normalized)

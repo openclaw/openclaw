@@ -12,6 +12,7 @@ import type { PluginManifestProviderEndpoint } from "./manifest.js";
 import type {
   PluginProviderAuthAliasCandidate,
   PluginProviderAuthContribution,
+  PluginProviderCatalogRouteBaseUrls,
 } from "./plugin-metadata-snapshot.types.js";
 import { collectPluginProviderRequestOwners } from "./plugin-provider-request-policy.js";
 import { PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
@@ -166,7 +167,7 @@ export function buildPluginMetadataProviderFacts(
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
   const providerNames = new Map<string, string>();
-  const providerCatalogBaseUrls = new Map<string, readonly string[]>();
+  const providerCatalogBaseUrls = new Map<string, PluginProviderCatalogRouteBaseUrls>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
@@ -197,10 +198,10 @@ export function buildPluginMetadataProviderFacts(
           catalogProvider.alternateBaseUrls?.length &&
           !providerCatalogBaseUrls.has(provider)
         ) {
-          providerCatalogBaseUrls.set(provider, [
-            catalogProvider.baseUrl,
-            ...catalogProvider.alternateBaseUrls,
-          ]);
+          providerCatalogBaseUrls.set(provider, {
+            ...(catalogProvider.api ? { api: catalogProvider.api } : {}),
+            baseUrls: [catalogProvider.baseUrl, ...catalogProvider.alternateBaseUrls],
+          });
         }
       }
       for (const [rawAlias, aliasTarget] of Object.entries(plugin.modelCatalog?.aliases ?? {})) {
@@ -212,7 +213,7 @@ export function buildPluginMetadataProviderFacts(
           alias &&
           targetBaseUrls &&
           !aliasTarget.baseUrl &&
-          (!aliasTarget.api || !targetProvider?.api || aliasTarget.api === targetProvider.api) &&
+          (!aliasTarget.api || aliasTarget.api === targetProvider?.api) &&
           !providerCatalogBaseUrls.has(alias)
         ) {
           providerCatalogBaseUrls.set(alias, targetBaseUrls);

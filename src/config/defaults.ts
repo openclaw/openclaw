@@ -209,7 +209,9 @@ function buildManifestCatalogModelLookup(
                 ...metadata,
                 api: model.api ?? provider.api,
                 baseUrl: model.baseUrl ?? provider.baseUrl,
-                ...(model.baseUrl === undefined && provider.alternateBaseUrls?.length
+                ...(model.baseUrl === undefined &&
+                (model.api === undefined || model.api === provider.api) &&
+                provider.alternateBaseUrls?.length
                   ? { alternateBaseUrls: provider.alternateBaseUrls }
                   : {}),
               });

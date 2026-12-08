@@ -212,7 +212,10 @@ export function planManifestModelCatalogRows(params: {
               ...providerCatalog,
               ...remoteProvider,
               ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
-              ...(providerCatalog.alternateBaseUrls
+              ...(providerCatalog.alternateBaseUrls &&
+              (!remoteProvider.api ||
+                !providerCatalog.api ||
+                remoteProvider.api === providerCatalog.api)
                 ? { alternateBaseUrls: providerCatalog.alternateBaseUrls }
                 : {}),
               ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
@@ -276,8 +279,7 @@ export function planManifestModelCatalogRows(params: {
           rows: alias
             ? rows.map((row) => {
                 const dropAlternates =
-                  Boolean(alias.baseUrl) ||
-                  (Boolean(alias.api) && Boolean(row.api) && alias.api !== row.api);
+                  Boolean(alias.baseUrl) || (Boolean(alias.api) && alias.api !== row.api);
                 const { alternateBaseUrls: _droppedAlternates, ...rowWithoutAlternates } = row;
                 const routed = {
                   ...(dropAlternates ? rowWithoutAlternates : row),

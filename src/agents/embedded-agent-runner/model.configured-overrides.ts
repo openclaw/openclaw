@@ -27,6 +27,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import {
   modelTransportRoutesMatch,
   withCatalogAlternateBaseUrls,
+  type CatalogAlternateBaseUrls,
 } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
@@ -228,7 +229,7 @@ export function resolveConfiguredProviderConfig(
 export function mergeCatalogInlineModel(
   catalogModel: ProviderRuntimeModel | undefined,
   inlineModel: Model,
-  catalogBaseUrls?: readonly string[],
+  catalogBaseUrls?: CatalogAlternateBaseUrls,
 ): Model {
   if (!catalogModel) {
     return inlineModel;

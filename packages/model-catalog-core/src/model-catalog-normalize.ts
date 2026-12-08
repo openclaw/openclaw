@@ -762,8 +762,10 @@ export function normalizeModelCatalogProviderRows(params: {
     }
     const api = model.api ?? providerApi;
     const baseUrl = model.baseUrl ?? providerBaseUrl;
+    const inheritsProviderRoute =
+      model.baseUrl === undefined && (model.api === undefined || model.api === providerApi);
     const alternateBaseUrls =
-      model.baseUrl === undefined && providerAlternateBaseUrls
+      inheritsProviderRoute && providerAlternateBaseUrls
         ? [...providerAlternateBaseUrls]
         : undefined;
     const family = model.family ?? providerFamily;

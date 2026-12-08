@@ -81,26 +81,41 @@ export function modelTransportRoutesMatch(
   return classifyModelTransportRouteMatch(catalogRoute, configuredRoute) !== "none";
 }
 
+export type CatalogAlternateBaseUrls =
+  | readonly string[]
+  | { readonly api?: string; readonly baseUrls: readonly string[] };
+
 /**
  * Attaches provider-declared equivalent native base URLs only when `route.baseUrl`
- * belongs to that native endpoint set, so custom/proxy rows never inherit them.
+ * belongs to that native endpoint set and (when declared) `route.api` matches the
+ * provider catalog's API, so custom/proxy rows and model-level API overrides never
+ * inherit them.
  */
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T,
-  declaredBaseUrls: readonly string[] | undefined,
+  declared: CatalogAlternateBaseUrls | undefined,
 ): T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] };
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T | undefined,
-  declaredBaseUrls: readonly string[] | undefined,
+  declared: CatalogAlternateBaseUrls | undefined,
 ): (T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] }) | undefined;
 export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
   route: T | undefined,
-  declaredBaseUrls: readonly string[] | undefined,
+  declared: CatalogAlternateBaseUrls | undefined,
 ): (T & { primaryBaseUrl?: string; alternateBaseUrls?: readonly string[] }) | undefined {
+  const routeSet = declared && "baseUrls" in declared ? declared : undefined;
+  const declaredBaseUrls = declared
+    ? "baseUrls" in declared
+      ? declared.baseUrls
+      : declared
+    : undefined;
   if (!route || !declaredBaseUrls || declaredBaseUrls.length < 2) {
     return route;
   }
   const api = normalizeApi(route.api);
+  if (routeSet && normalizeApi(routeSet.api) !== api) {
+    return route;
+  }
   const routeBaseUrl = normalizeBaseUrl(route.baseUrl, api);
   if (
     !routeBaseUrl ||

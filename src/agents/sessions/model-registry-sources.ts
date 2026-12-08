@@ -7,6 +7,7 @@ import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import type { CatalogAlternateBaseUrls } from "../model-compat-catalog.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -134,7 +135,7 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 
 export function mergeProviderSources(
   sources: readonly RegistryProviderSources[],
-  providerCatalogBaseUrls?: ReadonlyMap<string, readonly string[]>,
+  providerCatalogBaseUrls?: ReadonlyMap<string, CatalogAlternateBaseUrls>,
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
   for (const source of sources) {

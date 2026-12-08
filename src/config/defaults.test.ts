@@ -406,6 +406,13 @@ describe("applyModelDefaults catalog seeding", () => {
                       defaultThinkingLevel: "max",
                     },
                   },
+                  {
+                    id: "kimi-anthropic",
+                    api: "anthropic-messages",
+                    compat: {
+                      codeMode: "preferred",
+                    },
+                  },
                 ],
               },
             },
@@ -446,6 +453,23 @@ describe("applyModelDefaults catalog seeding", () => {
       "moonshot",
     );
     expect(proxyModel.compat).toBeUndefined();
+
+    const apiOverrideModel = materializedModel(
+      {
+        models: {
+          providers: {
+            moonshot: {
+              baseUrl: "https://api.moonshot.cn/v1",
+              api: "anthropic-messages",
+              models: [modelDefinition("kimi-anthropic")],
+            },
+          },
+        },
+      },
+      regionalRegistry,
+      "moonshot",
+    );
+    expect(apiOverrideModel.compat).toBeUndefined();
   });
 
   const catalogFlatCost = { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 };

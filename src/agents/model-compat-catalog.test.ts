@@ -148,6 +148,18 @@ describe("catalog-owned model compat", () => {
         configuredCompat: { codeMode: "capable" },
       }),
     ).toEqual({ codeMode: "capable", supportsTemperature: false });
+    // Model-level API overrides never inherit provider alternateBaseUrls bound to another API.
+    const apiOverridden = withCatalogAlternateBaseUrls(
+      { api: "anthropic-messages", baseUrl: "https://api.example.test/v1" },
+      { api: "openai-responses", baseUrls: nativeUrls },
+    );
+    expect(apiOverridden.alternateBaseUrls).toBeUndefined();
+    expect(
+      modelTransportRoutesMatch(apiOverridden, {
+        api: "anthropic-messages",
+        baseUrl: "https://api.example.cn/v1",
+      }),
+    ).toBe(false);
     // Custom/proxy routes never borrow native alternates.
     const proxyRoute = withCatalogAlternateBaseUrls(
       { api: "openai-responses", baseUrl: "https://proxy.example.test/v1" },

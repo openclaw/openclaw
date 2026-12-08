@@ -26,6 +26,8 @@ export type ModelCatalogEntry = {
   inference?: ModelInferenceCapabilities;
   /** Private transport provenance for route matching; never project directly to clients. */
   baseUrl?: string;
+  /** Private canonical primary base URL preserved when `baseUrl` is overlaid to an alternate endpoint. */
+  primaryBaseUrl?: string;
   /** Private provider-declared equivalent native base URLs for route matching; never project to clients. */
   alternateBaseUrls?: string[];
   contextWindow?: number;

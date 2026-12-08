@@ -36,6 +36,11 @@ export type PluginProviderAuthContribution = {
   fallbackProviderRefs: readonly string[];
 };
 
+export type PluginProviderCatalogRouteBaseUrls = {
+  readonly api?: string;
+  readonly baseUrls: readonly string[];
+};
+
 export type PluginMetadataSnapshotOwnerMaps = {
   channels: ReadonlyMap<string, readonly string[]>;
   channelAccountKeyPolicies?: ReadonlyMap<string, ChannelAccountKeyPolicy>;
@@ -55,8 +60,8 @@ export type PluginMetadataSnapshotOwnerMaps = {
   providersManagingOwnAvailability?: ReadonlySet<string>;
   /** Manifest display name per provider id a plugin declares; the first declaring plugin wins. */
   providerNames?: ReadonlyMap<string, string>;
-  /** Provider-declared native base URLs (`[baseUrl, ...alternateBaseUrls]`) for multi-endpoint catalogs. */
-  providerCatalogBaseUrls?: ReadonlyMap<string, readonly string[]>;
+  /** Provider-declared native route base URLs (`[baseUrl, ...alternateBaseUrls]`) scoped to the provider catalog's API. */
+  providerCatalogBaseUrls?: ReadonlyMap<string, PluginProviderCatalogRouteBaseUrls>;
 };
 
 type PluginMetadataSnapshotMetrics = {

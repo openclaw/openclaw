@@ -303,7 +303,12 @@ it("normalizes and validates provider alternateBaseUrls and limits row inheritan
             "https://api.example.cn/v1#frag",
             "not-a-url",
           ],
-          models: [{ id: "inherited" }, { id: "pinned", baseUrl: "https://special.example.ai/v1" }],
+          models: [
+            { id: "inherited" },
+            { id: "same-api", api: "openai-completions" },
+            { id: "api-override", api: "anthropic-messages" },
+            { id: "pinned", baseUrl: "https://special.example.ai/v1" },
+          ],
         },
       },
     },
@@ -318,7 +323,29 @@ it("normalizes and validates provider alternateBaseUrls and limits row inheritan
   expect(rows.find((row) => row.id === "inherited")?.alternateBaseUrls).toEqual([
     "https://api.example.cn/v1",
   ]);
+  expect(rows.find((row) => row.id === "same-api")?.alternateBaseUrls).toEqual([
+    "https://api.example.cn/v1",
+  ]);
+  expect(rows.find((row) => row.id === "api-override")?.alternateBaseUrls).toBeUndefined();
   expect(rows.find((row) => row.id === "pinned")?.alternateBaseUrls).toBeUndefined();
+
+  // Provider without api must not lend alternateBaseUrls to models that pin a specific api.
+  const apiLessProvider = normalize(
+    {
+      providers: {
+        OpenAI: {
+          baseUrl: "https://api.example.ai/v1",
+          alternateBaseUrls: ["https://api.example.cn/v1"],
+          models: [{ id: "m", api: "anthropic-messages" }],
+        },
+      },
+    },
+    ["openai"],
+  )?.providers?.openai;
+  if (!apiLessProvider) {
+    throw new Error("expected normalized api-less provider");
+  }
+  expect(normalizeRows(apiLessProvider)[0]?.alternateBaseUrls).toBeUndefined();
 
   // Without a primary baseUrl, alternateBaseUrls are omitted.
   const withoutPrimary = normalize(

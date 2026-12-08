@@ -27,6 +27,7 @@ function catalogRouteChanges(base: ModelCatalogEntry, overlay: ModelCatalogEntry
         {
           api: base.api ?? overlay.api,
           baseUrl: base.baseUrl,
+          primaryBaseUrl: base.primaryBaseUrl,
           alternateBaseUrls: base.alternateBaseUrls,
         },
         { api: overlay.api ?? base.api, baseUrl: overlay.baseUrl },
@@ -38,6 +39,7 @@ function clearRouteBoundCatalogMetadata(
   entry: ModelCatalogEntry & ThinkingCatalogPolicyCarrier,
 ): ModelCatalogEntry {
   const {
+    primaryBaseUrl: _primaryBaseUrl,
     alternateBaseUrls: _alternateBaseUrls,
     contextWindow: _contextWindow,
     contextWindowSource: _contextWindowSource,
@@ -148,9 +150,12 @@ export function overlayCatalogMetadata(
     ...(applyRoute &&
     overlay.baseUrl !== undefined &&
     !clearBaseCapabilities &&
-    base.baseUrl &&
+    (base.primaryBaseUrl || base.baseUrl) &&
     base.alternateBaseUrls?.length
-      ? { alternateBaseUrls: [...new Set([base.baseUrl, ...base.alternateBaseUrls])] }
+      ? {
+          primaryBaseUrl: base.primaryBaseUrl ?? base.baseUrl,
+          alternateBaseUrls: [...base.alternateBaseUrls],
+        }
       : {}),
     ...(overlay.contextWindow !== undefined ? { contextWindow: overlay.contextWindow } : {}),
     ...(overlay.contextWindow !== undefined

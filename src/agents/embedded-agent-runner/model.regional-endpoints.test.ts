@@ -335,11 +335,108 @@ describe("regional native catalog endpoints", () => {
       { preserveBaseCompat: true },
     );
     expect(cnOverlay.baseUrl).toBe("https://api.moonshot.cn/v1");
+    expect(cnOverlay.primaryBaseUrl).toBe("https://api.moonshot.ai/v1");
     expect(cnOverlay.input).toEqual(["text", "image", "video"]);
     expect(cnOverlay.compat).toMatchObject({
       codeMode: "preferred",
       defaultThinkingLevel: "max",
     });
+
+    // Repeated regional overlays (primary A -> alternate B -> B / C / omitted / primary A / proxy)
+    // must keep canonical-primary provenance so explicit alternate-route compat overrides survive.
+    const zaiGlm53 = expectDefined(
+      manifestCatalog.find((entry) => entry.provider === "zai" && entry.id === "glm-5.3"),
+      "zai/glm-5.3 manifest catalog entry",
+    );
+    const zaiCodingOverlay1 = overlayCatalogMetadata(
+      zaiGlm53,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiCodingOverlay1.baseUrl).toBe("https://api.z.ai/api/coding/paas/v4");
+    expect(zaiCodingOverlay1.primaryBaseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(zaiCodingOverlay1.compat).toEqual({ codeMode: "preferred" });
+
+    const zaiCodingOverlay2 = overlayCatalogMetadata(
+      zaiCodingOverlay1,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/coding/paas/v4",
+        compat: { codeMode: "capable" },
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiCodingOverlay2.baseUrl).toBe("https://api.z.ai/api/coding/paas/v4");
+    expect(zaiCodingOverlay2.primaryBaseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(zaiCodingOverlay2.compat).toEqual({ codeMode: "capable" });
+
+    const zaiCodingOverlayOmittedUrl = overlayCatalogMetadata(
+      zaiCodingOverlay1,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        compat: { codeMode: "capable" },
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiCodingOverlayOmittedUrl.compat).toEqual({ codeMode: "capable" });
+
+    const zaiBigmodelCodingOverlay = overlayCatalogMetadata(
+      zaiCodingOverlay1,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+        compat: { codeMode: "capable" },
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiBigmodelCodingOverlay.primaryBaseUrl).toBe("https://api.z.ai/api/paas/v4");
+    expect(zaiBigmodelCodingOverlay.compat).toEqual({ codeMode: "capable" });
+
+    // Returning to the canonical primary endpoint reclaims catalog-owned compat.
+    const zaiBackToPrimary = overlayCatalogMetadata(
+      zaiCodingOverlay1,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        compat: { codeMode: "capable" },
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiBackToPrimary.compat).toEqual({ codeMode: "preferred" });
+
+    // Moving to a custom proxy drops primary/alternate route provenance completely.
+    const zaiProxyOverlay = overlayCatalogMetadata(
+      zaiCodingOverlay1,
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://proxy.example.test/zai",
+        compat: { codeMode: "capable" },
+      },
+      { preserveBaseCompat: true },
+    );
+    expect(zaiProxyOverlay.primaryBaseUrl).toBeUndefined();
+    expect(zaiProxyOverlay.alternateBaseUrls).toBeUndefined();
+    expect(zaiProxyOverlay.compat).toEqual({ codeMode: "capable" });
 
     const prepared = prepareModelRunCapabilities(
       [manifestCatalog, []],

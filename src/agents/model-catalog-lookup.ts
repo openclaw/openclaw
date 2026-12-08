@@ -31,6 +31,7 @@ type ModelRunCapabilityEntry = {
   id: string;
   api?: string;
   baseUrl?: string;
+  primaryBaseUrl?: string;
   alternateBaseUrls?: readonly string[];
   input?: readonly ModelInputType[];
   compat?: unknown;
@@ -41,7 +42,12 @@ export type PreparedModelThinkingCapability = Readonly<{
   modelId: string;
   agentRuntime: string;
   /** Present only when the capability came from a physical provider route. */
-  route?: Readonly<{ api: string; baseUrl: string; alternateBaseUrls?: readonly string[] }>;
+  route?: Readonly<{
+    api: string;
+    baseUrl: string;
+    primaryBaseUrl?: string;
+    alternateBaseUrls?: readonly string[];
+  }>;
   compat: ModelThinkingCompat;
 }>;
 
@@ -66,7 +72,7 @@ export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat
 /** Freezes thinking capability from the selected prepared catalog row. */
 function prepareModelThinkingCapability(params: {
   entry: ModelRunCapabilityEntry | undefined;
-  route?: Pick<ModelRunCapabilityEntry, "api" | "baseUrl" | "alternateBaseUrls">;
+  route?: Pick<ModelRunCapabilityEntry, "api" | "baseUrl" | "primaryBaseUrl" | "alternateBaseUrls">;
   agentRuntime: string;
 }): PreparedModelThinkingCapability | undefined {
   const compat = projectModelThinkingCompat(params.entry?.compat);
@@ -82,6 +88,7 @@ function prepareModelThinkingCapability(params: {
   if (agentRuntime === "openclaw" && (!api || !baseUrl)) {
     return undefined;
   }
+  const primaryBaseUrl = normalizeOptionalString(routeSource?.primaryBaseUrl);
   const alternateBaseUrls = routeSource?.alternateBaseUrls?.length
     ? [...routeSource.alternateBaseUrls]
     : undefined;
@@ -90,7 +97,14 @@ function prepareModelThinkingCapability(params: {
     modelId,
     agentRuntime,
     ...(api && baseUrl
-      ? { route: { api, baseUrl, ...(alternateBaseUrls ? { alternateBaseUrls } : {}) } }
+      ? {
+          route: {
+            api,
+            baseUrl,
+            ...(primaryBaseUrl ? { primaryBaseUrl } : {}),
+            ...(alternateBaseUrls ? { alternateBaseUrls } : {}),
+          },
+        }
       : {}),
     compat,
   };

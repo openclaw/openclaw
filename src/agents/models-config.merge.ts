@@ -16,6 +16,7 @@ import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import {
   modelTransportRoutesMatch,
   withCatalogAlternateBaseUrls,
+  type CatalogAlternateBaseUrls,
 } from "./model-compat-catalog.js";
 import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
@@ -77,7 +78,7 @@ type ProviderModelMergeOptions = {
   providerId: string;
   modelIdMatching?: "exact";
   sourceModelFields?: SourceModelFields;
-  catalogBaseUrls?: readonly string[];
+  catalogBaseUrls?: CatalogAlternateBaseUrls;
 };
 
 export function buildSourceModelFields(
@@ -261,7 +262,7 @@ export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
   sourceModelFields?: SourceModelFields;
-  providerCatalogBaseUrls?: ReadonlyMap<string, readonly string[]>;
+  providerCatalogBaseUrls?: ReadonlyMap<string, CatalogAlternateBaseUrls>;
 }): Record<string, ProviderConfig> {
   const out = normalizeProviderMapKeys(params.implicit);
   for (const [providerKey, explicit] of Object.entries(normalizeProviderMapKeys(params.explicit))) {
