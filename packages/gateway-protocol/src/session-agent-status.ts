@@ -78,7 +78,7 @@ function normalizeSessionSvgIcon(value: string): string | null {
 // Anchored RGI_Emoji admits exactly one recommended-for-interchange emoji
 // sequence (ZWJ families, flags, keycaps included) and nothing else. Supported
 // Node and browser versions provide Unicode Sets; construction avoids the older TS target.
-const sessionIconRe = new RegExp("^\\p{RGI_Emoji}$", "v");
+let sessionIconRe: RegExp | undefined;
 
 export function normalizeSessionIconValue(value: string): string | null {
   const normalized = value.trim();
@@ -91,7 +91,9 @@ export function normalizeSessionIconValue(value: string): string | null {
   if (normalized.startsWith("<") || /^data:/iu.test(normalized)) {
     return normalizeSessionSvgIcon(normalized);
   }
-  return sessionIconRe.test(normalized) ? normalized : null;
+  return (sessionIconRe ??= new RegExp("^\\p{RGI_Emoji}$", "v")).test(normalized)
+    ? normalized
+    : null;
 }
 
 export type SessionAgentStatus = {
