@@ -144,7 +144,13 @@ it.each(["model", "image"])("uses %s-scoped image auth without unused secrets", 
       tools: {
         media: {
           models: [scope === "image" ? entry : vision, model("unused", "UNSET_IMAGE_TEST_HEADER")],
-          ...(scope === "image" ? { image: { baseUrl, request } } : {}),
+          image: {
+            baseUrl,
+            request:
+              scope === "image"
+                ? request
+                : { auth: { mode: "authorization-bearer", token: "unused-default" } },
+          },
         },
       },
     };
