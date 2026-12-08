@@ -1,3 +1,4 @@
+import type { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -28,7 +29,7 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
   }).messages[0]!;
 }
 
-it("dispatches a mention added to unread group text once, under the original message id", async () => {
+it("keeps corrections to unread group text and dispatches only the edit with a native mention", async () => {
   const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
   const control = createDeferred<void>();
   const turns: unknown[] = [];
@@ -66,21 +67,26 @@ it("dispatches a mention added to unread group text once, under the original mes
   const editedMessage = {
     extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
   };
-  const protocolMessage = { type: 14, key: { id: "original" }, editedMessage };
-  const edit = (id: string, n: number) => ({
-    ...groupMessage(id, "", n),
-    message: { editedMessage: { message: { protocolMessage } } },
-  });
+  const edit = (id: string, n: number, target: string, content: proto.IMessage) => {
+    const protocolMessage = { type: 14, key: { id: target }, editedMessage: content };
+    return {
+      ...groupMessage(id, "", n),
+      message: { editedMessage: { message: { protocolMessage } } },
+    };
+  };
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
         groupMessage("original", "quiet draft", 0),
         groupMessage("sibling", "keep this detail", 1),
-        groupMessage("next-sibling", "and this one", 2),
-        edit("edit", 3),
-        edit("later-edit", 4),
-        { ...groupMessage("control", "", 5, "222"), message: editedMessage },
+        edit("quiet-edit", 2, "sibling", { conversation: "bring the @123 file" }),
+        groupMessage("next-sibling", "and this one", 3),
+        edit("unmatched-edit", 4, "missing", editedMessage),
+        edit("stored-edit", 5, "next-sibling", { conversation: "and the revised note" }),
+        edit("edit", 6, "original", editedMessage),
+        edit("later-edit", 7, "original", editedMessage),
+        { ...groupMessage("control", "", 8, "222"), message: editedMessage },
       ],
     });
     await control.promise;
@@ -89,7 +95,7 @@ it("dispatches a mention added to unread group text once, under the original mes
     await Promise.allSettled(backgroundTasks);
   }
   expect(turns).toEqual([
-    ["original", text, ["keep this detail\nand this one"]],
+    ["original", text, ["bring the @123 file\nand the revised note"]],
     ["control", text, []],
   ]);
 });
