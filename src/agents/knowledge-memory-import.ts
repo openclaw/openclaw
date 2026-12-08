@@ -49,8 +49,6 @@ export async function readLanceDbImportPage(
       if (location) {
         const source = preparePluginModule({
           ...location,
-          origin: plugin.origin,
-          pluginId: id,
           boundaryLabel: "plugin root",
           surfaceLabel: "LanceDB memory import reader",
           rejectHardlinks: shouldRejectHardlinkedPluginFiles(plugin),

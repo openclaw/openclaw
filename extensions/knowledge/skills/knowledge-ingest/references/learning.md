@@ -111,8 +111,6 @@ The prompt names the Memory files to read: `MEMORY.md`, daily notes
 (`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
 agent workspace.
 
-Saved memories also include the selected agent’s LanceDB memories.
-
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 

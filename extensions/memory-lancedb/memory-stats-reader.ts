@@ -18,7 +18,7 @@ async function readPage(
   { cursor, idFilter }: NonNullable<MemoryStatsRequest["page"]>,
 ) {
   const boundaryId = idFilter ?? cursor;
-  const rows = await table
+  const rows: unknown[] = await table
     .query()
     .where(
       boundaryId === undefined
@@ -30,9 +30,7 @@ async function readPage(
     .limit(importPageSize + 1)
     .toArray();
   return {
-    entries: rows
-      .slice(0, importPageSize)
-      .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category })),
+    entries: rows.slice(0, importPageSize),
     hasMore: rows.length > importPageSize,
   };
 }

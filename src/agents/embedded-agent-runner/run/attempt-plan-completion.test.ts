@@ -488,13 +488,9 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
 it("returns the unread daily note to the same Memory scribe turn once", async () => {
   const work = new MemoryScribeWork(["daily-notes"]);
   const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
-  await work.observe(
-    { files: [note], completed: [] },
-    undefined,
-    undefined,
-    [note.path],
-    async () => [note.path],
-  );
+  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
+    note.path,
+  ]);
   const { session } = await createTestSession();
   const prepared = prepare({
     activeSession: session,

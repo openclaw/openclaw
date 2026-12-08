@@ -5,6 +5,8 @@ type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
   nextCursor?: string;
+  /** Input cursor on a LanceDB page receipt. A first page has a null cursor. */
+  lanceDbPageCursor?: string | null;
   lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
   unchanged?: true;
@@ -24,8 +26,8 @@ export class MemoryScribeWork {
     { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private workspaceChecked = false;
-  private lanceDbChecked = false;
-  private nextLanceDbCursor?: string;
+  // null starts the scan, a row ID continues it, and undefined means the last page was read.
+  private nextLanceDbCursor: string | null | undefined = null;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
 
   private readonly missingWorkspace = new Set<string>();
@@ -47,15 +49,14 @@ export class MemoryScribeWork {
   observe = async (
     progress: ImportProgress,
     completedFile?: ImportFile,
-    pageCursor?: string | null,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
+    const pageCursor = progress.lanceDbPageCursor;
     if (
       pageCursor === null ||
       (pageCursor !== undefined && pageCursor === this.nextLanceDbCursor)
     ) {
-      this.lanceDbChecked = true;
       this.lanceDbStatus = progress.lanceDbStatus;
       if (!progress.lanceDbStatus) {
         this.nextLanceDbCursor = progress.nextCursor;
@@ -144,9 +145,9 @@ export class MemoryScribeWork {
     if (
       this.sources.includes("memory-md") &&
       !this.lanceDbStatus &&
-      (!this.lanceDbChecked || this.nextLanceDbCursor)
+      this.nextLanceDbCursor !== undefined
     ) {
-      const page = { operation: "lancedb", cursor: this.nextLanceDbCursor };
+      const page = { operation: "lancedb", cursor: this.nextLanceDbCursor ?? undefined };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
     }
     return undefined;
@@ -190,8 +191,9 @@ export class MemoryScribeWork {
       ? "source"
       : "file";
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-    const morePages = this.nextLanceDbCursor !== undefined;
-    const uncheckedLanceDb = this.sources?.includes("memory-md") && !this.lanceDbChecked;
+    const morePages = typeof this.nextLanceDbCursor === "string";
+    const uncheckedLanceDb =
+      this.sources?.includes("memory-md") && this.nextLanceDbCursor === null && !this.lanceDbStatus;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
       this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,

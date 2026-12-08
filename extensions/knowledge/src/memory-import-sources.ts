@@ -230,9 +230,26 @@ export async function verifyMemoryImportSource(
   ) {
     throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
   }
-  let hash: string | undefined;
+  const fromLanceDb = file.path.startsWith("lancedb:");
+  if (
+    !fromLanceDb &&
+    !tool.sandbox &&
+    ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed)
+  ) {
+    if (
+      file.sha256 &&
+      createHash("sha256")
+        .update(excerpt ?? "")
+        .digest("hex") !== file.sha256
+    ) {
+      throw new Error(
+        "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
+      );
+    }
+    return undefined;
+  }
   let row: Required<CheckedMemorySource> | undefined;
-  if (file.path.startsWith("lancedb:")) {
+  if (fromLanceDb) {
     const page = await listLanceDbImportSources(
       tool,
       undefined,
@@ -240,33 +257,17 @@ export async function verifyMemoryImportSource(
       file.path.slice("lancedb:".length),
     );
     row = page.files.find((entry) => entry.path === file.path);
-    if (!row || (excerpt !== undefined && !row.text?.includes(excerpt))) {
+    if (!row || (excerpt !== undefined && !row.text.includes(excerpt))) {
       throw new Error(
         "The LanceDB row is unavailable or its text does not contain the excerpt. Check the row again.",
       );
     }
-    hash = row.sha256;
-  } else {
-    if (!tool.sandbox && ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed)) {
-      if (
-        file.sha256 &&
-        createHash("sha256")
-          .update(excerpt ?? "")
-          .digest("hex") !== file.sha256
-      ) {
-        throw new Error(
-          "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
-        );
-      }
-      return undefined;
-    }
-    const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
-    if (!found) {
-      throw new Error(`The selected file no longer exists: ${file.path}`);
-    }
-    hash = found.sha256;
   }
-  if (file.sha256 !== undefined && file.sha256 !== hash) {
+  const found = row ?? (await resolveMemoryImportFile(file, tool, signal, excerpt));
+  if (!found) {
+    throw new Error(`The selected file no longer exists: ${file.path}`);
+  }
+  if (file.sha256 !== undefined && file.sha256 !== found.sha256) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
   return row;

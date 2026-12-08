@@ -379,20 +379,6 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
       return release.promise;
     },
   };
-  const dailyOnly = {
-    ...f.tool,
-    tool: {
-      ...f.tool.tool,
-      toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
-    },
-  };
-  const unselected = { path: "MEMORY.md", sha256: digest };
-  await expect(
-    f.service.memory_import_progress({ operation: "check", files: [unselected] }, dailyOnly),
-  ).rejects.toThrow(/not selected/);
-  await expect(
-    f.service.memory_import_progress({ operation: "complete", file: unselected }, dailyOnly),
-  ).rejects.toThrow(/not selected/);
   const input = { operation: "lancedb" } as const;
   const pending = f.service.memory_import_progress(input, f.tool);
   const sandbox = { ...f.tool, tool: { ...f.tool.tool, sandboxed: true } };
@@ -446,6 +432,21 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     files: [file],
     completed: [],
   });
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "check", files: [{ path: "MEMORY.md" }] },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not selected/);
+  await expect(f.service.memory_import_progress({ operation: "lancedb" }, f.tool)).rejects.toThrow(
+    /not selected/,
+  );
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "complete", file: { ...file, path: "MEMORY.md" } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(

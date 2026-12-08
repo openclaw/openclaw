@@ -411,25 +411,23 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
-            if (
-              finishing &&
-              decision &&
-              (!hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md"))
-            ) {
-              throw new Error(
-                "Use the existing file-only or Dreaming diary workflow for this source.",
+            let row: Required<CheckedMemorySource> | undefined;
+            if (finishing && decision) {
+              if (
+                !hasMemorySourceSelection(selection) ||
+                (learning && finishing.file.path === "DREAMS.md")
+              ) {
+                throw new Error(
+                  "Use the existing file-only or Dreaming diary workflow for this source.",
+                );
+              }
+              row = await verifyMemoryImportSource(
+                tool,
+                finishing.file,
+                learning?.excerpt,
+                context.signal,
               );
             }
-            const row =
-              finishing && decision
-                ? await verifyMemoryImportSource(
-                    tool,
-                    finishing.file,
-                    learning?.excerpt,
-                    context.signal,
-                  )
-                : undefined;
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
@@ -531,9 +529,10 @@ export function createKnowledgeService(
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            result,
+            input.operation === "lancedb"
+              ? { ...result, lanceDbPageCursor: input.cursor ?? null }
+              : result,
             input.operation === "complete" ? input.file : undefined,
-            input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

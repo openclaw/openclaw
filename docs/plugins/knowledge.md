@@ -35,8 +35,7 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, import existing workspace notes and saved LanceDB memories,
-  or run scheduled claim consolidation.
+  or Slack channels, import memories, or run scheduled claim consolidation.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
   index of active pages and recent unfiled claims, can inject owner-approved
   summaries (`knowledge_recall`), and can optionally enable a Decision-model

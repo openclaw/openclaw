@@ -31,40 +31,39 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
+const firstLanceDbPage = { files: [], completed: [], lanceDbPageCursor: null };
+
 it("requires a workspace check and the selected LanceDB pages, and reports the failed source", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;
-  await work.observe(
-    { files: [], completed: [], lanceDbStatus: "migration-required" },
-    undefined,
-    null,
-  );
+  await work.observe({ ...firstLanceDbPage, lanceDbStatus: "migration-required" });
   expect(work.report()).toMatch(
     /needs attention.*did not check the selected Memory files.*openclaw doctor --fix/,
   );
-  await work.observe({ files: [], completed: [] }, undefined, null);
-  expect(work.report()).toMatch(/needs attention.*did not check the selected Memory files/);
-  await work.observe({ files: [], completed: [] }, undefined, undefined, ["MEMORY.md"]);
+  await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
   const row = { path: "lancedb:one", sha256: "a" };
-  await work.observe({ files: [row], completed: [row.path], nextCursor: "one" }, undefined, null);
-  await work.observe({ files: [], completed: [] }, undefined, "wrong");
+  await work.observe({
+    files: [row],
+    completed: [row.path],
+    nextCursor: "one",
+    lanceDbPageCursor: null,
+  });
+  await work.observe({ files: [], completed: [], lanceDbPageCursor: "wrong" });
   expect(work.report()).toMatch(/needs attention.*More LanceDB memories/);
-  await work.observe({ files: [], completed: [] }, undefined, "one");
+  await work.observe({ files: [], completed: [], lanceDbPageCursor: "one" });
   expect(work.report()).toMatch(/done.*Already imported: 1 source/);
 });
 
 it("cannot report a file-only check as a completed saved-memory import", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;
-  await work.observe({ files: [], completed: [] }, undefined, undefined, ["MEMORY.md"]);
-  expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
-  await work.observe(
-    { files: [], completed: [], lanceDbStatus: "plugin-required" },
-    undefined,
-    null,
+  expect(await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"])).toContain(
+    '"operation":"lancedb"',
   );
+  expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
+  await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });
   expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);
-  await work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, null);
+  await work.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
   expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
 });
 
@@ -75,10 +74,10 @@ it("requires each selected workspace source, including missing fixed files and e
   }).completionCheck!.memoryScribe!;
   const daily = ["memory/2026-12-01.md", "memory/2026-12-02.md"];
   const checked = { files: [], completed: [] };
-  await work.observe(checked, undefined, null);
-  await work.observe(checked, undefined, undefined, [daily[0]!], async () => daily);
+  await work.observe(firstLanceDbPage);
+  await work.observe(checked, undefined, [daily[0]!], async () => daily);
   expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md.*daily notes/);
-  await work.observe(checked, undefined, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
+  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
   expect(work.report()).toMatch(/status: done/);
 });
 
@@ -89,7 +88,7 @@ it.each([
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["daily-notes"] })
     .completionCheck!.memoryScribe!;
   const check = { files: [], completed: [] };
-  await work.observe(check, undefined, undefined, [], async () => inventory);
+  await work.observe(check, undefined, [], async () => inventory);
   expect(work.report()).toContain(`Scribe status: ${status}`);
 });
 

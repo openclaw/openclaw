@@ -188,8 +188,8 @@ describe("MemoryDB agent isolation", () => {
         .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category }))
         .toSorted((a, b) => a.id.localeCompare(b.id));
       const cursor = rows[3]!.id;
-      await expect(readMemoryImportPage({ ...source, idFilter: rows[4]!.id })).resolves.toEqual({
-        entries: rows.slice(4),
+      await expect(readMemoryImportPage({ ...source, idFilter: rows[1]!.id })).resolves.toEqual({
+        entries: [rows[1]],
       });
       await expect(readMemoryImportPage({ ...source, idFilter: foreign.id })).resolves.toEqual({
         entries: [],
