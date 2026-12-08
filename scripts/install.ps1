@@ -2331,7 +2331,7 @@ function Refresh-GatewayServiceIfLoaded {
     } catch {
         return
     }
-    if (-not $status.service.loaded) {
+    if (-not $status.service.loaded -or $status.service.runtime.enabled -eq $false) {
         return
     }
 

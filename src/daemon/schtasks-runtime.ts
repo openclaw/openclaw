@@ -735,6 +735,7 @@ export async function readScheduledTaskRuntime(
         }
       : {}),
     state: ["Unknown", "Disabled", "Queued", "Ready", "Running"][probe.state ?? 0],
+    enabled: probe.enabled,
     lastRunTime: probe.lastRunTime,
     lastRunResult: probe.lastRunResult,
   };

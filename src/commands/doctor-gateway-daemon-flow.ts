@@ -320,6 +320,10 @@ export async function maybeRepairGatewayDaemon(params: {
   let loaded = serviceState.loadState.status === "loaded";
   let serviceRuntime = serviceState.runtime;
   const serviceEnv = serviceState.env;
+  if (process.platform === "win32" && serviceRuntime?.enabled === false) {
+    await noteGatewayRuntime(serviceRuntime, serviceEnv);
+    return;
+  }
   if (params.options.deep) {
     const handoff = readGatewayRestartHandoffSync(serviceEnv);
     if (handoff) {

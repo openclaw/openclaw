@@ -45,6 +45,14 @@ export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): bo
 }
 
 export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (process.platform === "win32") {
+    const [{ resolveTaskName }, { probeScheduledTaskState }] = await Promise.all([
+      import("../daemon/schtasks-layout.js"),
+      import("../daemon/schtasks-state-probe.js"),
+    ]);
+    const task = probeScheduledTaskState(resolveTaskName(env), GATEWAY_SERVICE_MANAGER_TIMEOUT_MS);
+    return task.status === "found" && task.enabled === false;
+  }
   if (process.platform !== "darwin") {
     return false;
   }

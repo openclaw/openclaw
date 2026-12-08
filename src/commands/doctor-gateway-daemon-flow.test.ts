@@ -256,6 +256,14 @@ describe("maybeRepairGatewayDaemon", () => {
     return runAutoRepair({ repair: true, nonInteractive: true }, params);
   }
 
+  it("does not activate a disabled task during automatic repair", async () => {
+    setPlatform("win32");
+    service.readRuntime.mockResolvedValue({ status: "stopped", enabled: false });
+    await runNonInteractiveRepair();
+    expect(service.install).not.toHaveBeenCalled();
+    expect(service.restart).not.toHaveBeenCalled();
+  });
+
   async function runAutoRepair(
     options: DoctorParameters["options"] = { repair: true },
     params: Partial<DoctorParameters> = {},

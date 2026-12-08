@@ -578,7 +578,7 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
+    - Refreshes an enabled Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task. A disabled task stays disabled, even if its current Gateway process is still running.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

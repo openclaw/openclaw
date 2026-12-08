@@ -192,6 +192,39 @@ describe("install.ps1 failure handling", () => {
   const installerFixture = (...lines: string[]) =>
     [scriptWithoutEntryPoint, "", ...lines, ""].join("\n");
   const cases: Record<string, string> = {
+    "disabled-scheduled-task-policy": installerFixture(
+      String.raw`
+$InstallMethod = 'git'
+$GitDir = $script:InstallerTempDirectory
+$NoOnboard = $true
+function Check-ExistingOpenClaw { return $true }
+function Install-OpenClawFromGit { $script:Installed = $true; return $true }
+function Get-NpmCommandPath { throw 'no previous npm owner' }
+function Ensure-OpenClawOnPath { return $true }
+function Get-OpenClawCommandPath { return 'openclaw' }
+function Invoke-OpenClawCommand {
+    $command = $args -join ' '
+    switch ($command) {
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ enabled = $script:Enabled; state = $script:State } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'gateway install --force --port 19437' { $script:Enabled = $true }
+        'gateway start' { $script:State = 'Running' }
+        'gateway status --json' { $script:Ready = $true }
+        'doctor --fix --non-interactive' { $script:Migrated = $true }
+        '--version' { return 'OpenClaw fixture' }
+        default { throw "unexpected command: $command" }
+    }
+}
+foreach ($scenario in @(@{ enabled = $false; state = 'Disabled' }, @{ enabled = $false; state = 'Running' }, @{ enabled = $true; state = 'Running' })) {
+    $script:Enabled = $scenario.enabled
+    $script:State = $scenario.state
+    $script:Installed = $script:Migrated = $script:Ready = $false
+    Main | Out-Null
+    if ($script:Enabled -ne $scenario.enabled) { throw 'Installer changed the disabled task policy' }
+    if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
+    if ($script:Ready -ne $scenario.enabled) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
+}
+`,
+    ),
     "private-node-update": installerFixture(
       String.raw`
 $root = Join-Path $script:InstallerTempDirectory ('openclaw-private-node-test-' + [guid]::NewGuid().ToString('N'))

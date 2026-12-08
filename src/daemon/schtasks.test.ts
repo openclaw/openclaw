@@ -53,8 +53,12 @@ function mockRegisteredTask(
   actions: RegisteredAction[],
   taskPath = "\\OpenClaw Gateway",
   state = 4,
+  enabled = true,
 ) {
-  spawnSync.mockReturnValue({ status: 0, stdout: JSON.stringify({ taskPath, state, actions }) });
+  spawnSync.mockReturnValue({
+    status: 0,
+    stdout: JSON.stringify({ taskPath, state, enabled, actions }),
+  });
 }
 function effectiveCommand(env: Parameters<typeof readScheduledTaskCommand>[0]) {
   return readScheduledTaskCommand(env, { requireEffective: true, requireLoaded: true });
@@ -87,7 +91,12 @@ describe("readScheduledTaskCommand", () => {
       arguments: 'gateway run --label "literal ^! label"',
     };
     const taskName = "\\Custom\\Gateway";
-    mockRegisteredTask([taskAction(action.path, action.arguments, "C:\\OpenClaw")], taskName);
+    mockRegisteredTask(
+      [taskAction(action.path, action.arguments, "C:\\OpenClaw")],
+      taskName,
+      4,
+      false,
+    );
     const env = { USERPROFILE: "C:\\Users\\test", OPENCLAW_WINDOWS_TASK_NAME: taskName };
     const readFile = vi.spyOn(fs, "readFile");
     const onEffectiveExecutable = vi.fn();
@@ -105,6 +114,7 @@ describe("readScheduledTaskCommand", () => {
     await expect(readScheduledTaskRuntime(env, { requireLoaded: true })).resolves.toMatchObject({
       status: "unknown",
       state: "Running",
+      enabled: false,
     });
     expect(readFile).not.toHaveBeenCalled();
   });
