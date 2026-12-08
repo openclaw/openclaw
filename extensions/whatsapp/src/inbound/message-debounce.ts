@@ -40,24 +40,36 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   };
   const isHistoryOnlyEdit = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true && msg.wasMentioned === false;
+  const matchesBufferedEdit = (
+    original: WhatsAppQueuedInboundMessage,
+    edit: WhatsAppQueuedInboundMessage,
+  ): boolean =>
+    original.event.isEdit !== true &&
+    Boolean(edit.event.id) &&
+    original.event.id === edit.event.id &&
+    identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    msg.event.isEdit ? isHistoryOnlyEdit(msg) : (options.shouldDebounce?.(msg) ?? true);
+    msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
 
   const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
     for (const entry of entries) {
-      if (!isHistoryOnlyEdit(entry)) {
+      if (!entry.event.isEdit) {
         messages.push(entry);
         continue;
       }
       const id = entry.event.id;
-      const original = messages.find(
-        (msg) =>
-          msg.event.id === id && identitiesOverlap(msg.platform.sender, entry.platform.sender),
-      );
+      const original = messages.find((msg) => matchesBufferedEdit(msg, entry));
       if (original && id && entry.admission.ingress.admission === "dispatch") {
-        original.payload.commandBody ??= original.payload.body;
-        original.payload.body = entry.payload.body;
+        original.payload = entry.payload;
+        original.quote = entry.quote;
+        original.group = {
+          ...original.group,
+          mentions: entry.group?.mentions,
+          mentionText: isHistoryOnlyEdit(entry)
+            ? ""
+            : (entry.payload.commandBody ?? entry.payload.body),
+        };
         cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, {
           body: entry.payload.body,
           participant: entry.platform.senderJid,
@@ -72,7 +84,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const debouncer = createInboundDebouncer<WhatsAppQueuedInboundMessage & { debounceMs: number }>({
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
-      !pending && isHistoryOnlyEdit(entry) ? 0 : entry.debounceMs,
+      entry.event.isEdit &&
+      (!pending ||
+        (!isHistoryOnlyEdit(entry) && !pending.some((msg) => matchesBufferedEdit(msg, entry))))
+        ? 0
+        : entry.debounceMs,
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
     shouldDebounce,
     onFlush: (entries, createFlush) => {
@@ -99,7 +115,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         dispatch: async (admissionLifecycle) => {
           try {
             const orderedEntries =
-              deliveries.length > 1 && deliveries.some(isHistoryOnlyEdit)
+              deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
             const last = orderedEntries.at(-1);
@@ -118,13 +134,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 mentioned.size > 0
                   ? { ...last.group?.mentions, jids: Array.from(mentioned) }
                   : last.group?.mentions;
-              // Earlier contact placeholders need their cards. The last message owns other metadata.
-              const earlierContacts = orderedEntries
+              const earlierContext = orderedEntries
                 .slice(0, -1)
                 .flatMap(
                   ({ payload }) =>
                     payload.channelStructuredContext?.filter(
-                      (context) => context.type === "contact" || context.type === "contacts",
+                      (context) =>
+                        context.type === "contact" ||
+                        context.type === "contacts" ||
+                        context.type === "external_ad_reply",
                     ) ?? [],
                 );
               message = {
@@ -132,8 +150,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,
-                  channelStructuredContext: earlierContacts.length
-                    ? [...earlierContacts, ...(last.payload.channelStructuredContext ?? [])]
+                  channelStructuredContext: earlierContext.length
+                    ? [...earlierContext, ...(last.payload.channelStructuredContext ?? [])]
                     : last.payload.channelStructuredContext,
                   body: orderedEntries
                     .map((entry) => entry.payload.body)
@@ -149,6 +167,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     ? {
                         ...last.group,
                         mentions: combinedMentions,
+                        mentionText: orderedEntries
+                          .map(
+                            (entry) =>
+                              entry.group?.mentionText ??
+                              entry.payload.commandBody ??
+                              entry.payload.body,
+                          )
+                          .filter(Boolean)
+                          .join("\n"),
                         batchedMessages: orderedEntries.map(({ event, payload }) => ({
                           id: event.id,
                           timestamp: event.timestamp,
@@ -197,7 +224,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           admission.sender.id)
         : admission.conversation.id;
     const pending = pendingKeys.get(key);
-    const batchSender = pending && isHistoryOnlyEdit(message) ? pending.senderKey : senderKey;
+    const batchSender = pending && message.event.isEdit ? pending.senderKey : senderKey;
     // One conversation lane orders dispatch; sender changes end the current
     // batch so payloads and attribution never combine across participants.
     if (pending && pending.senderKey !== batchSender) {

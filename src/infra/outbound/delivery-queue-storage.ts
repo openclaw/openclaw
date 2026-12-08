@@ -475,13 +475,46 @@ export async function failChatDeliveries(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
 ): Promise<void> {
-  for (const entry of await readOutboundDeliveries({ mode: "pending" }, stateDir, context)) {
-    if (
-      entry.recoveryState === undefined &&
-      entry.sessionGeneration?.agentId === chat.agentId &&
-      entry.sessionGeneration.sessionKey === chat.sessionKey
-    ) {
-      await failPendingDelivery({ id: entry.id, entry }, stateDir, context);
+  const captured = context ?? captureDeliveryQueueStateContext(stateDir);
+  const readLocation = {
+    path: captured.workerContext.admission.databasePath,
+    env: captured.workerContext.environment,
+  };
+  const idsReply = await executeExistingOpenClawStateRead(
+    readLocation,
+    {
+      type: "deliveryQueue.pendingSessionIds",
+      sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+    },
+    { context: captured.workerContext, current: true },
+  );
+  if (!idsReply || idsReply.type !== "deliveryQueue.pendingSessionIds") {
+    return;
+  }
+  // Keep returned bodies bounded even when one deleted session owns a long backlog.
+  const pageSize = 8;
+  for (let offset = 0; offset < idsReply.ids.length; offset += pageSize) {
+    const pageReply = await executeExistingOpenClawStateRead(
+      readLocation,
+      {
+        type: "deliveryQueue.pendingSessionEntries",
+        sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+        ids: idsReply.ids.slice(offset, offset + pageSize).map(({ id }) => id),
+      },
+      { context: captured.workerContext, current: true },
+    );
+    if (!pageReply || pageReply.type !== "deliveryQueue.pendingSessionEntries") {
+      continue;
+    }
+    for (const { queueName, entry: storedEntry } of pageReply.entries) {
+      const entry = projectOutboundDelivery(queueName, storedEntry);
+      if (
+        entry.recoveryState === undefined &&
+        entry.sessionGeneration?.agentId === chat.agentId &&
+        entry.sessionGeneration.sessionKey === chat.sessionKey
+      ) {
+        await failPendingDelivery({ id: entry.id, entry }, captured.stateDir, captured);
+      }
     }
   }
 }

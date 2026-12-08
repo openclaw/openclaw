@@ -601,6 +601,8 @@ export async function stageLaunchAgentBunRuntime({
       path.join(oldRoot, "openclaw.mjs"),
       ...buildGatewayInstallEntrypointCandidates(oldRoot),
     ].includes(oldEntry);
+  const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+  const resident = !packaged && (await isManagedReleaseLauncher(oldEntry, env));
   const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
   const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
   const runtime = argv[0] ?? "";
@@ -611,7 +613,7 @@ export async function stageLaunchAgentBunRuntime({
   const raw = readLaunchAgentCommandFields(plist).args;
   const prefix = raw.slice(0, raw.length - argv.length);
   if (
-    !packaged ||
+    (!packaged && !resident) ||
     !path.isAbsolute(runtime) ||
     !(isNodeRuntime(runtime) || isBunRuntime(runtime)) ||
     !isDeepStrictEqual(flags, heap) ||
@@ -635,8 +637,11 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
-  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  const entry = await resolveGatewayInstallEntrypoint(root ?? undefined);
+  const entry = resident
+    ? oldEntry
+    : await resolveGatewayInstallEntrypoint(
+        (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
+      );
   const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");

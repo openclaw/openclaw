@@ -469,6 +469,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
             resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
+            (!sealed &&
+              client?.internal?.authenticatedOperator === true &&
+              (nextJob.payload.kind === "script" || nextJob.trigger !== undefined) &&
+              (patch.enabled === true ||
+                resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+                  resolveCronOperatorExecutionRevision(currentJob))) ||
             // Explicit UI enable also reauthorizes historical jobs that predate source capture.
             // The capture owner still validates the live direct-device authority.
             (!sealed &&
@@ -496,6 +502,13 @@ export const cronHandlers: GatewayRequestHandlers = {
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
+            scriptExecutionUnchanged:
+              currentJob.operatorSource &&
+              !takingOwnership &&
+              resolveCronScriptCopyEditRevision(currentJob, nextJob) ===
+                resolveCronOperatorExecutionRevision(currentJob)
+                ? true
+                : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
