@@ -712,10 +712,8 @@ export async function recoverPendingWorkspaceResults(
                   pendingPlacement.activeOwnerEpoch,
                 );
               }
+            } finally {
               await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
-            } catch {
-              // Reporting failure cannot revive a retired result; its durable
-              // failed placement still records why the preserved ref was refused.
             }
           }
         },
