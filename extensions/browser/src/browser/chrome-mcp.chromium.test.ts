@@ -68,14 +68,16 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           mcpCommand: baseProfile.mcpCommand,
           mcpArgs: ["--browserUrl", baseProfile.cdpUrl, "--logFile", logPath],
         };
-        const sourcePaths = await Promise.all(
-          files.map(async (file) => {
-            const filePath = path.join(sourceDirectory, file.name);
-            await fs.writeFile(filePath, file.bytes);
-            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
-            return filePath;
-          }),
-        );
+        const writeFiles = (targetDirectory: string) =>
+          Promise.all(
+            files.map(async (file) => {
+              const filePath = path.join(targetDirectory, file.name);
+              await fs.writeFile(filePath, file.bytes);
+              await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
+              return filePath;
+            }),
+          );
+        const sourcePaths = await writeFiles(sourceDirectory);
         const expected = files.map(({ bytes, mimeType, ...metadata }) => ({
           ...metadata,
           type: mimeType,
@@ -158,14 +160,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
         expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
 
-        const filePaths = await Promise.all(
-          files.map(async (file) => {
-            const filePath = path.join(directory, file.name);
-            await fs.writeFile(filePath, file.bytes);
-            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
-            return filePath;
-          }),
-        );
+        const filePaths = await writeFiles(directory);
         await upload(direct, { filePaths });
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
         await upload(chooser, { filePaths: filePaths.slice(0, 1) });

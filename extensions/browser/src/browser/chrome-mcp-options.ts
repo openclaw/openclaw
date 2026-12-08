@@ -78,9 +78,6 @@ export function normalizeChromeMcpOptions(
       : []),
     ...extraArgs,
   ];
-  // Streamed uploads are staged in the caller's temp root. The stdio SDK does
-  // not inherit these variables; keep the server's existing temp-root admission
-  // aligned without adding filesystem roots or changing automatic path uploads.
   const tempEnv: Record<string, string> = {};
   if (browserUrl) {
     for (const name of ["TMPDIR", "TMP", "TEMP"]) {
@@ -126,5 +123,6 @@ export function buildChromeMcpSessionCacheKey(
     options.browserUrl ?? "",
     options.command,
     options.args,
+    options.env ?? {},
   ]);
 }
