@@ -323,7 +323,19 @@ export function completeEmbeddedAttemptResult(
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
           : undefined);
-      const allowed = name && resolveToolCallName(name, allowedToolNames, undefined, true);
+      const taggedStart = sourceText.lastIndexOf("<tool_call>");
+      const taggedCall =
+        taggedStart < 0 || isInsideCode(taggedStart, findCodeRegions(sourceText))
+          ? null
+          : /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"(?:(?![\s\S]*<\/tool_call>)[\s\S]*|[\s\S]*<\/tool_call>\s*)$/.exec(
+              sourceText.slice(taggedStart),
+            );
+      const allowed = resolveToolCallName(
+        name ?? taggedCall?.[1] ?? "",
+        allowedToolNames,
+        undefined,
+        true,
+      );
       if (allowed) {
         textToolCall = { name: allowed };
       }
