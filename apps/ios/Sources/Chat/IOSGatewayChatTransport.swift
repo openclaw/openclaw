@@ -862,10 +862,12 @@ ChatPRReaderTransport {
             inputRunIDs: inputRunIDs,
             cursor: cursor,
             maxBytes: cursor == nil ? nil : 256 * 1024)
-        let res = try await gateway.request(
-            request,
-            ifCurrentRoute: expectedRoute)
-        return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: res)
+        return try await self.gateway.request(
+            method: request.method,
+            params: request.params,
+            timeoutMs: request.timeoutMs,
+            ifCurrentRoute: expectedRoute,
+            as: OpenClawChatHistoryPayload.self)
     }
 
     static func isUnsupportedHistoryInputRunIDsError(_ error: any Error) -> Bool {
