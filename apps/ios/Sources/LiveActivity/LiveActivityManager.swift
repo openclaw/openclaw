@@ -34,6 +34,7 @@ final class LiveActivityManager {
     private var voice: LiveActivityVoiceInput?
     private var identity = LiveActivityIdentity(agentName: "OpenClaw", badge: "OC", avatarFile: nil)
     private var avatarSource: ObjectIdentifier?
+    private var avatarStore = OpenClawActivityAvatarStore()
     /// The agent's avatar as the activity shows it; the Settings preview reuses it.
     private(set) var avatar: UIImage?
     private var tracker = LiveActivityTurnTracker()
@@ -127,7 +128,7 @@ final class LiveActivityManager {
         if source != self.avatarSource {
             self.avatarSource = source
             self.avatar = avatar
-            identity.avatarFile = avatar.flatMap { OpenClawActivityAvatarStore.store($0, key: agentID) }
+            identity.avatarFile = avatar.flatMap { self.avatarStore.store($0, key: agentID) }
         }
         self.identity = identity
         self.updateTurn(turn, contextChanged: agentChanged || previous != identity)
