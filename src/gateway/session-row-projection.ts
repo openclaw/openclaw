@@ -3,7 +3,10 @@ import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
 } from "../agents/worktrees/session-lifecycle.js";
-import type { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import {
+  isPreparedSessionSharingChange,
+  type readPreparedSessionEntryChange,
+} from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
@@ -91,9 +94,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     env,
   );
   let epoch = 0;
-  const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  const revisions = createSessionRowProjectionRevisions(rows, byKey, (at) =>
+    inOwnerContext(subagents.snapshotIdentity)
+      ? metadata.current.subagentRuns.atTime(at)
+      : undefined,
+  );
+  let profileSharingRevision: object | undefined;
   // Fence committed and reconciled membership, not its later copy into a display row.
-  membership.onMembershipChange(() => revisions.invalidate());
+  membership.onMembershipChange(() => {
+    revisions.invalidate();
+    revisions.invalidateDisclosure();
+  });
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
   const ensureMaterialized = createSessionProjectionDrain({
@@ -202,6 +213,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       childRows.remove(row);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
+      // A removed session leaves every authorization check behind.
+      revisions.invalidateDisclosure();
       invalidateRowMembership(row);
       archive.markRelated(row);
       creators.update(row);
@@ -367,6 +380,29 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       // Complete entry publications let the accepted-row owner compare selection facts.
       const entryPublication = !broad && change.scope === "session-entry";
       revisions.invalidate(!catalogOnly && (!entryPublication || Boolean(change.factsInvalidated)));
+      // Recall re-authorizes against membership, visibility and selection facts. Transcript
+      // publications, writer-certified entry publications (decided by the row owner's access
+      // comparison in `replace()`) and turn progress on an existing lifecycle never change who
+      // may read a session. Membership has its own listener; entry writes stay certified. Every
+      // other publication can move authorization and keeps fencing recall.
+      const facts = broad ? undefined : change.facts;
+      const turnProgress =
+        facts?.kind === "replacement" && !facts.lifecycleChanged && !change.factsInvalidated;
+      // Omitting `facts` is a metadata/liveness notification: the producer publishes no stored
+      // row fact, and the durable owner publishes its own certified entry change. `unchanged`
+      // makes the same statement in bound publications. Neither moves who may read a session;
+      // an unreadable `facts` getter still reports `factsInvalidated` and stays conservative.
+      const livenessOnly =
+        !broad && !change.factsInvalidated && (!("facts" in change) || facts?.kind === "unchanged");
+      if (
+        !presentationOnly &&
+        change.scope !== "transcript" &&
+        !turnProgress &&
+        !livenessOnly &&
+        !(entryPublication && !change.factsInvalidated && isPreparedSessionSharingChange(change))
+      ) {
+        revisions.invalidateDisclosure();
+      }
     }
     placementFacts.invalidateChange(change);
     if (broad) {
@@ -522,7 +558,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         return;
       }
       epoch++;
-      revisions.invalidate();
+      // Transcript-only refreshes publish presentation facts without fencing the sharing
+      // revision: disclosure, lifecycle, and owner changes invalidate through
+      // materialized/replace/remove/mark, and destructive transcript rewrites fence
+      // through the transcript owner's fence callback.
       records.invalidateDatabaseFacts(row, retained);
       // Certified transcript facts refresh summaries and previews without replacing the row.
       if (retained && records.ready(row) && !dirty.has(id) && row.facts) {
@@ -534,6 +573,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       dirty.add(id);
       revisions.publishFacts(row);
       void ensureMaterialized().catch(() => {});
+    },
+    // A transcript fence retires rows the worker already returned, so it must move disclosure too.
+    fence: () => {
+      revisions.invalidate();
+      revisions.invalidateDisclosure();
     },
   });
   const generationMutations = createSessionRowGenerationMutations({
@@ -773,6 +817,19 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     getPolicyConfig,
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
+    },
+    /** Narrower than `sharingRevision`: moves only when who-may-read a session can change. */
+    get disclosureRevision() {
+      if (disposed || topologyDirty) {
+        return undefined;
+      }
+      // Display refreshes include renames; only the catalog's sharing facts fence Recall.
+      const current = profiles.readUserProfileSharingRevision(profileCatalogPath);
+      if (current !== profileSharingRevision) {
+        profileSharingRevision = current;
+        revisions.invalidateDisclosure();
+      }
+      return revisions.disclosure();
     },
     get state() {
       if (!disposed && !prepareRead()) {

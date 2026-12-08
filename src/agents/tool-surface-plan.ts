@@ -137,7 +137,9 @@ export function applyAgentToolSurfaceCatalog({
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  const directToolNames = ["message", "progress_card"];
+  // Code Mode updates the card from the same exec cell that does the work; a separate
+  // top-level progress_card call costs a whole model request.
+  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
   if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
     // A fixed session inventory can include a refused executor. Do not promote its schema.
     if (

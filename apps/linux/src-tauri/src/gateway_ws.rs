@@ -155,9 +155,18 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    summary: Option<String>,
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
     #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+impl ChatSendAck {
+    fn completed_run(&self) -> bool {
+        self.status == "ok"
+            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -199,7 +208,7 @@ impl ChatSendResult {
     }
 
     pub(crate) fn completed_run(&self) -> bool {
-        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+        matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
     }
 }
 
@@ -898,7 +907,9 @@ impl GatewayClient {
         let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
-                classify_chat_ack(run)?;
+                if !run.completed_run() {
+                    classify_chat_ack(run)?;
+                }
                 if run.run_id != idempotency_key {
                     return Err("Gateway acknowledged a different Quick Chat run."
                         .to_string()
@@ -3926,6 +3937,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: None,
                 message: None,
             })
@@ -3935,6 +3947,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
             })
@@ -4372,6 +4385,7 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                summary: None,
                 error: None,
                 message: None,
             }),

@@ -760,7 +760,7 @@ var External = [
     /(^source$|^provider$|^id$)/u,
     /^[a-z][a-z0-9_-]{0,63}$/u,
     /^[A-Z][A-Z0-9_]{0,127}$/u,
-    /(^provider$|^profileId$|^warning$)/u,
+    /(^provider$|^profileId$|^warning$|^billingRouteWarnings$)/u,
     /(^provider$|^profileIds$|^credentialType$|^revoke$|^agentId$)/u,
     /(^provider$|^profileIds$|^agentId$)/u,
     /(^agentId$|^profileId$|^displayName$)/u,
@@ -4548,7 +4548,10 @@ var External = [
     ) &&
     check_6(value.provider) &&
     check_6(value.profileId) &&
-    (value.warning === void 0 || !("warning" in value) || check_276(value.warning)),
+    (value.warning === void 0 || !("warning" in value) || check_276(value.warning)) &&
+    (value.billingRouteWarnings === void 0 ||
+      !("billingRouteWarnings" in value) ||
+      check_278(value.billingRouteWarnings)),
   check_505 = (value) => check_506(value),
   check_506 = (value) =>
     typeof value == "object" &&

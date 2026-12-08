@@ -1755,6 +1755,13 @@ internal class WearViewModel(
     }
     if (event.sessionKey != selected.key) return
     when (event.state) {
+      "status" -> {
+        val runId = event.runId
+        if (runId.isNullOrBlank() || snapshot.hasActiveStream || snapshot.pendingReply != null) return
+        historyLoadTracker.observeStream(selected.key, text = null, complete = false, runId = runId)
+        mutableState.update { it.copy(activeRunId = runId, replyTerminal = null) }
+      }
+
       "delta" -> {
         if (originalsOfPendingCopies.isNotEmpty()) confirmOriginalOfCopy(drafts.value[snapshot.draftTarget]?.attempt, event.runId)
         mutableState.update { current ->
@@ -1772,7 +1779,7 @@ internal class WearViewModel(
             } else {
               updateWearStreamText(current = current.streamText, delta = event.deltaText, replace = event.replace)
             }
-          historyLoadTracker.observeDelta(
+          historyLoadTracker.observeStream(
             sessionKey = selected.key,
             text = nextText,
             complete = projectedComplete,
@@ -2326,7 +2333,7 @@ internal class WearHistoryLoadTracker {
     liveStream = null
   }
 
-  fun observeDelta(
+  fun observeStream(
     sessionKey: String,
     text: String?,
     complete: Boolean,

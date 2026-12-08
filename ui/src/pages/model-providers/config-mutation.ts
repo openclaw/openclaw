@@ -406,10 +406,11 @@ export async function runModelProviderApiKeyMutation(
           throw new Error(t("modelProviders.requestFailed"));
         }
         const target = { provider: params.provider, agentId: params.agentId };
-        const receipt = await client.request<{ warning?: string; profileId?: string }>(
-          "models.authSetApiKey",
-          { ...target, apiKey },
-        );
+        const receipt = await client.request<{
+          warning?: string;
+          billingRouteWarnings?: string[];
+          profileId?: string;
+        }>("models.authSetApiKey", { ...target, apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },
@@ -437,9 +438,12 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
+    // Billing notices describe a successful save, so they are shown without holding the form open.
+    const billing = result.value.billingRouteWarnings ?? [];
     const warnings = [
       message.warning,
       warning,
+      ...billing,
       stored && message.kind !== "success"
         ? t("secretsStore.credential.savedBeforeFailure", { name: stored.id })
         : undefined,
