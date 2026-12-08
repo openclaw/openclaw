@@ -128,21 +128,12 @@ function createFollowupRun(overrides?: {
 
 function createDispatchDeps(options?: {
   staged?: SessionPostCompactionDelegate[];
-  context?: string | null;
-  contextError?: Error;
   rejectEnqueueAt?: number;
   runtimeConfig?: ContinuationRuntimeConfig;
   now?: number;
 }) {
   const enqueueSystemEvent = vi.fn();
   const log = vi.fn();
-  const readPostCompactionContext = vi.fn(async () => {
-    if (options?.contextError) {
-      throw options.contextError;
-    }
-    return options?.context ?? null;
-  });
-  const resolveAgentWorkspaceDir = vi.fn(() => "/fallback-workspace");
   const resolveContinuationRuntimeConfig = vi.fn(
     () => options?.runtimeConfig ?? defaultRuntimeConfig,
   );
@@ -177,8 +168,6 @@ function createDispatchDeps(options?: {
     enqueueSystemEvent,
     log,
     now: vi.fn(() => options?.now ?? 1),
-    readPostCompactionContext,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     resolveSessionAgentId: vi.fn(() => "main"),
   };
@@ -190,9 +179,7 @@ function createDispatchDeps(options?: {
     releasePostCompactionDelegateToQueue,
     log,
     rejectPostCompactionDelegate,
-    readPostCompactionContext,
     requeueReleasedPostCompactionDelegate,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     stagePostCompactionDelegate,
   };
@@ -482,84 +469,6 @@ describe("post-compaction delegate dispatch extraction", () => {
     expect(queuedDelegate?.traceparent).not.toBe(attackerTraceparent);
   });
 
-  it("surfaces post-compaction context read failures to the fresh session", async () => {
-    const sessionEntry: SessionEntry = { sessionId: "session", updatedAt: 1 };
-    const { deps, enqueueSystemEvent, log } = createDispatchDeps({
-      contextError: new Error("workspace locked"),
-    });
-
-    await dispatchPostCompactionDelegates(
-      {
-        cfg,
-        compactionCount: 1,
-        followupRun: createFollowupRun(),
-        postCompactionDelegatesToPreserve: [],
-        sessionEntry,
-        sessionKey: "main",
-      },
-      deps,
-    );
-    await flushMicrotasks();
-
-    expect(log).toHaveBeenCalledWith(
-      "[continuation:post-compaction-context-read-failed] sessionKey=main error=workspace locked",
-    );
-    expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      expect.stringContaining("Context evacuation read failed: workspace locked"),
-      { sessionKey: MAIN_QUEUE_KEY },
-    );
-  });
-
-  it("requeues claimed delegates when cancellation wins during context loading", async () => {
-    const abort = new AbortController();
-    const contextStarted = createDeferred();
-    const releaseContext = createDeferred();
-    const managedDelegate: SessionPostCompactionDelegate = {
-      ...delegate("staged while context loads"),
-      flowId: "flow-context-cancelled",
-      expectedRevision: 4,
-    };
-    const {
-      deps,
-      drainPostCompactionDelegateDeliveries,
-      enqueuePostCompactionDelegateDelivery,
-      enqueueSystemEvent,
-      releasePostCompactionDelegateToQueue,
-      readPostCompactionContext,
-      requeueReleasedPostCompactionDelegate,
-    } = createDispatchDeps({ staged: [managedDelegate] });
-    requeueReleasedPostCompactionDelegate.mockResolvedValue("requeued");
-    readPostCompactionContext.mockImplementationOnce(async () => {
-      contextStarted.resolve();
-      await releaseContext.promise;
-      return "[context] should not be emitted";
-    });
-
-    const pending = dispatchPostCompactionDelegates(
-      {
-        cfg,
-        compactionCount: 1,
-        followupRun: createFollowupRun({ abortSignal: abort.signal }),
-        postCompactionDelegatesToPreserve: [],
-        sessionEntry: { sessionId: "session", updatedAt: 1 },
-        sessionKey: "main",
-      },
-      deps,
-    );
-    await contextStarted.promise;
-    abort.abort("originating turn cancelled");
-    releaseContext.resolve();
-
-    await expect(pending).resolves.toEqual({ queuedDelegates: 0, droppedDelegates: 0 });
-    expect(requeueReleasedPostCompactionDelegate).toHaveBeenCalledWith(
-      expect.objectContaining(managedDelegate),
-    );
-    expect(releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
-    expect(enqueuePostCompactionDelegateDelivery).not.toHaveBeenCalled();
-    expect(enqueueSystemEvent).not.toHaveBeenCalled();
-    expect(drainPostCompactionDelegateDeliveries).not.toHaveBeenCalled();
-  });
-
   it("restores extracted delegates when cancellation wins during persisted-state loading", async () => {
     await withTestDir(
       { prefix: "openclaw-post-compaction-extraction-cancel-" },
@@ -593,7 +502,6 @@ describe("post-compaction delegate dispatch extraction", () => {
           deps,
           enqueuePostCompactionDelegateDelivery,
           releasePostCompactionDelegateToQueue,
-          readPostCompactionContext,
           requeueReleasedPostCompactionDelegate,
         } = createDispatchDeps({ staged: [claimedDelegate] });
         requeueReleasedPostCompactionDelegate.mockImplementation(async (candidate) =>
@@ -626,7 +534,6 @@ describe("post-compaction delegate dispatch extraction", () => {
           expect.objectContaining(claimedDelegate),
         );
         expect(releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
-        expect(readPostCompactionContext).not.toHaveBeenCalled();
         expect(enqueuePostCompactionDelegateDelivery).not.toHaveBeenCalled();
         expect(
           sessionAccessorModule.loadSessionEntry({ storePath, sessionKey: "main" })
@@ -905,28 +812,6 @@ describe("post-compaction delegate dispatch extraction", () => {
     expect(log).toHaveBeenCalledWith(
       "Failed to enqueue post-compaction delegate for main (re-staged): Error: queue write failed",
     );
-  });
-
-  it("uses the fallback workspace resolver only when the run workspace is blank", async () => {
-    const { deps, readPostCompactionContext, resolveAgentWorkspaceDir } = createDispatchDeps();
-
-    await dispatchPostCompactionDelegates(
-      {
-        cfg,
-        compactionCount: 1,
-        followupRun: createFollowupRun({ workspaceDir: "   " }),
-        postCompactionDelegatesToPreserve: [],
-        sessionEntry: { sessionId: "session", updatedAt: 1 },
-        sessionKey: "main",
-      },
-      deps,
-    );
-
-    expect(resolveAgentWorkspaceDir).toHaveBeenCalledWith(cfg, "main");
-    expect(readPostCompactionContext).toHaveBeenCalledWith("/fallback-workspace", {
-      cfg,
-      agentId: "main",
-    });
   });
 
   it("charges chain count only after queued delivery spawns successfully", async () => {

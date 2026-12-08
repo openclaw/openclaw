@@ -41,7 +41,6 @@ vi.mock("./post-compaction-delegate-dispatch.js", async (importOriginal) => {
     enqueueSystemEvent: () => undefined,
     log: () => undefined,
     now: () => 1,
-    readPostCompactionContext: async () => null,
     resolveAgentWorkspaceDir: () => "workspace",
     resolveContinuationRuntimeConfig: () => ({
       enabled: true,

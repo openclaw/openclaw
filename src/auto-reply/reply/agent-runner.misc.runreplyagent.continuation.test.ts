@@ -162,7 +162,7 @@ describe("runReplyAgent auto-compaction token update", () => {
     });
   });
 
-  it("loads post-compaction context before starting a queued followup drain", async () => {
+  it("queues the continuation event before starting a queued followup drain", async () => {
     const workspaceDir = tempDirs.make("openclaw-post-compaction-queued-followup-");
     await fs.writeFile(
       path.join(workspaceDir, "AGENTS.md"),
@@ -182,11 +182,10 @@ describe("runReplyAgent auto-compaction token update", () => {
 
     vi.mocked(scheduleFollowupDrain).mockImplementation((key) => {
       const events = peekSystemEvents(resolveSystemEventQueueKey(key, "main"));
-      expect(events).toHaveLength(2);
-      expect(events[0]).toContain("Read the queued workspace startup file.");
-      expect(events[0]).toContain("Never skip startup context after compaction.");
-      expect(events[1]).toContain("[system:post-compaction] Session compacted");
-      expect(events[1]).toContain("Queued 0 post-compaction delegate(s)");
+      expect(events).toHaveLength(1);
+      expect(events[0]).toContain("[system:post-compaction] Session compacted");
+      expect(events[0]).toContain("Queued 0 post-compaction delegate(s)");
+      expect(events[0]).not.toContain("Read the queued workspace startup file.");
     });
 
     await createBaseRun({
@@ -195,13 +194,14 @@ describe("runReplyAgent auto-compaction token update", () => {
         agentDir: path.join(rootDir, "agent"),
         workspaceDir,
         reasoningLevel: "on",
+        // A persisted legacy config can reach this boundary before Doctor removes the retired key.
         config: {
           agents: {
             defaults: {
               compaction: { postCompactionSections: ["Session Startup", "Red Lines"] },
             },
           },
-        },
+        } as OpenClawConfig,
       },
       reply: {
         sessionEntry,
@@ -214,7 +214,7 @@ describe("runReplyAgent auto-compaction token update", () => {
   });
 });
 
-// PR-NOTES F3: the post-compaction refresh is driven by the current turn's
+// PR-NOTES F3: the post-compaction continuation is driven by the current turn's
 // contextManagement.lastTurnCompactions. The aggregate agentMeta.compactionCount is a
 // diagnostic fallback only when the turn did not finish (incomplete or timed out).
 describe("runReplyAgent operational compaction count", () => {
@@ -222,17 +222,17 @@ describe("runReplyAgent operational compaction count", () => {
     {
       name: "a completed turn reporting only the aggregate agentMeta.compactionCount",
       meta: { agentMeta: { compactionCount: 1 } },
-      refreshed: false,
+      continued: false,
     },
     {
       name: "a completed turn reporting current-turn lastTurnCompactions",
       meta: { agentMeta: { compactionCount: 0 }, contextManagement: { lastTurnCompactions: 1 } },
-      refreshed: true,
+      continued: true,
     },
     {
       name: "a timed-out turn falling back to the aggregate count",
       meta: { agentMeta: { compactionCount: 1 }, timeoutPhase: "provider" },
-      refreshed: true,
+      continued: true,
     },
     {
       name: "an incomplete turn falling back to the aggregate count",
@@ -240,9 +240,9 @@ describe("runReplyAgent operational compaction count", () => {
         agentMeta: { compactionCount: 1 },
         error: { kind: "incomplete_turn", message: "incomplete" },
       },
-      refreshed: true,
+      continued: true,
     },
-  ])("refreshes post-compaction context for $name: $refreshed", async (scenario) => {
+  ])("queues the post-compaction continuation for $name: $continued", async (scenario) => {
     const workspaceDir = tempDirs.make("openclaw-operational-compaction-workspace-");
     await fs.writeFile(
       path.join(workspaceDir, "AGENTS.md"),
@@ -268,9 +268,6 @@ describe("runReplyAgent operational compaction count", () => {
         agentDir: path.join(rootDir, "agent"),
         workspaceDir,
         reasoningLevel: "on",
-        config: {
-          agents: { defaults: { compaction: { postCompactionSections: ["Session Startup"] } } },
-        },
       },
       reply: {
         sessionEntry,
@@ -280,8 +277,10 @@ describe("runReplyAgent operational compaction count", () => {
     }).run();
 
     const events = peekSystemEvents(resolveSystemEventQueueKey(sessionKey, "main"));
-    if (scenario.refreshed) {
-      expect(events.some((event) => event.includes("Post-compaction context refresh"))).toBe(true);
+    if (scenario.continued) {
+      expect(events).toHaveLength(1);
+      expect(events[0]).toContain("[system:post-compaction] Session compacted");
+      expect(events[0]).not.toContain("Read the operational startup file.");
     } else {
       expect(events).toHaveLength(0);
     }

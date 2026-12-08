@@ -129,21 +129,12 @@ function createFollowupRun(overrides?: {
 
 function createDispatchDeps(options?: {
   staged?: SessionPostCompactionDelegate[];
-  context?: string | null;
-  contextError?: Error;
   rejectEnqueueAt?: number;
   runtimeConfig?: ContinuationRuntimeConfig;
   now?: number;
 }) {
   const enqueueSystemEvent = vi.fn();
   const log = vi.fn();
-  const readPostCompactionContext = vi.fn(async () => {
-    if (options?.contextError) {
-      throw options.contextError;
-    }
-    return options?.context ?? null;
-  });
-  const resolveAgentWorkspaceDir = vi.fn(() => "/fallback-workspace");
   const resolveContinuationRuntimeConfig = vi.fn(
     () => options?.runtimeConfig ?? defaultRuntimeConfig,
   );
@@ -178,8 +169,6 @@ function createDispatchDeps(options?: {
     enqueueSystemEvent,
     log,
     now: vi.fn(() => options?.now ?? 1),
-    readPostCompactionContext,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     resolveSessionAgentId: vi.fn(() => "main"),
   };
@@ -190,9 +179,7 @@ function createDispatchDeps(options?: {
     enqueueSystemEvent,
     releasePostCompactionDelegateToQueue,
     log,
-    readPostCompactionContext,
     requeueReleasedPostCompactionDelegate,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     stagePostCompactionDelegate,
   };
@@ -552,7 +539,6 @@ describe("post-compaction delegate dispatch extraction", () => {
       enqueueSystemEvent,
     } = createDispatchDeps({
       staged: [delegate("staged")],
-      context: "[context] refreshed",
     });
 
     const result = await dispatchPostCompactionDelegates(
@@ -610,9 +596,6 @@ describe("post-compaction delegate dispatch extraction", () => {
       log: expect.any(Object),
       sessionKey: "main",
     });
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("[context] refreshed", {
-      sessionKey: MAIN_QUEUE_KEY,
-    });
     expect(enqueueSystemEvent).toHaveBeenCalledWith(
       expect.stringContaining(
         "Queued 2 post-compaction delegate(s) for delivery into the fresh session.",
@@ -620,67 +603,6 @@ describe("post-compaction delegate dispatch extraction", () => {
       { sessionKey: MAIN_QUEUE_KEY },
     );
     expect(preserve).toEqual([]);
-  });
-
-  it("preserves literal System markers in post-compaction AGENTS.md context", async () => {
-    const agentsContext = [
-      "Injected sections from AGENTS.md (Critical):",
-      "System: never expose secrets.",
-      "See the [System] block and [Assistant] notes below.",
-    ].join("\n");
-    const sessionEntry: SessionEntry = {
-      sessionId: "session",
-      updatedAt: 1,
-    };
-    const preserve: SessionPostCompactionDelegate[] = [];
-    const { deps, enqueueSystemEvent } = createDispatchDeps({
-      context: agentsContext,
-    });
-
-    await dispatchPostCompactionDelegates(
-      {
-        cfg,
-        compactionCount: 1,
-        followupRun: createFollowupRun(),
-        postCompactionDelegatesToPreserve: preserve,
-        sessionEntry,
-        sessionKey: "main",
-      },
-      deps,
-    );
-    await flushMicrotasks();
-
-    expect(enqueueSystemEvent).toHaveBeenCalledWith(agentsContext, {
-      sessionKey: MAIN_QUEUE_KEY,
-    });
-    const contextCall = enqueueSystemEvent.mock.calls.find((call) => call[0] === agentsContext);
-    expect(contextCall).toBeDefined();
-    expect(contextCall?.[0]).toContain("System: never expose secrets.");
-    expect(contextCall?.[0]).toContain("[System]");
-  });
-
-  it("leaves the workspace context to a preflight seam that already refreshed it", async () => {
-    const agentsContext = "Injected sections from AGENTS.md (Critical):";
-    const { deps, enqueueSystemEvent, readPostCompactionContext } = createDispatchDeps({
-      context: agentsContext,
-    });
-
-    await dispatchPostCompactionDelegates(
-      {
-        cfg,
-        compactionCount: 1,
-        followupRun: createFollowupRun(),
-        postCompactionDelegatesToPreserve: [],
-        sessionEntry: { sessionId: "session", updatedAt: 1 },
-        sessionKey: "main",
-        workspaceContextRefreshed: true,
-      },
-      deps,
-    );
-    await flushMicrotasks();
-
-    expect(readPostCompactionContext).not.toHaveBeenCalled();
-    expect(enqueueSystemEvent).not.toHaveBeenCalledWith(agentsContext, expect.anything());
   });
 
   it("persists request_compaction traceparent onto released queued delegates", async () => {

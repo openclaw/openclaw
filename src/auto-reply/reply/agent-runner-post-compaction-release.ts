@@ -101,7 +101,6 @@ export async function releasePostCompactionDelegatesAfterCompaction(params: {
   sessionKey: string;
   storePath?: string;
   traceparent?: string;
-  workspaceContextRefreshed?: boolean;
 }): Promise<void> {
   const { dispatchPostCompactionDelegates } =
     await import("./post-compaction-delegate-dispatch.js");
@@ -120,7 +119,6 @@ export async function releasePostCompactionDelegatesAfterCompaction(params: {
     sessionKey: params.sessionKey,
     sessionStore: params.activeSessionStore,
     storePath: params.storePath,
-    workspaceContextRefreshed: params.workspaceContextRefreshed,
   });
   for (const delegate of delegatesToPreserve) {
     await stagePostCompactionDelegate(params.sessionKey, delegate);

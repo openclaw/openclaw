@@ -94,10 +94,14 @@ async function advanceClaimedRecord(
 }
 
 function createOwnerDeps(params?: {
-  abortDuringContext?: AbortController;
+  abortAfterClaim?: AbortController;
 }): PostCompactionDelegateDispatchDeps {
   return {
-    consumeStagedPostCompactionDelegates,
+    consumeStagedPostCompactionDelegates: async (sessionKey) => {
+      const claimed = await consumeStagedPostCompactionDelegates(sessionKey);
+      params?.abortAfterClaim?.abort("originating turn cancelled");
+      return claimed;
+    },
     requeueReleasedPostCompactionDelegate,
     stagePostCompactionDelegate,
     releasePostCompactionDelegateToQueue: vi.fn(releaseStagedPostCompactionDelegateToQueue),
@@ -106,11 +110,6 @@ function createOwnerDeps(params?: {
     enqueueSystemEvent: vi.fn(),
     log: vi.fn(),
     now: vi.fn(() => 1),
-    readPostCompactionContext: vi.fn(async () => {
-      params?.abortDuringContext?.abort("originating turn cancelled");
-      return null;
-    }),
-    resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace"),
     resolveContinuationRuntimeConfig: vi.fn(() => runtimeConfig),
     resolveSessionAgentId: vi.fn(() => "main"),
   };
@@ -127,7 +126,7 @@ describe("post-compaction delegate cancellation ownership", () => {
     ).recordId;
     const abort = new AbortController();
     const sessionEntry: SessionEntry = { sessionId: "session", updatedAt: 1 };
-    const deps = createOwnerDeps({ abortDuringContext: abort });
+    const deps = createOwnerDeps({ abortAfterClaim: abort });
     let advancedRevision: number | undefined;
     deps.requeueReleasedPostCompactionDelegate = async (claimed) => {
       advancedRevision = await advanceClaimedRecord(
@@ -203,7 +202,7 @@ describe("post-compaction delegate cancellation ownership", () => {
     ).recordId;
     const abort = new AbortController();
     const sessionEntry: SessionEntry = { sessionId: "session", updatedAt: 1 };
-    const deps = createOwnerDeps({ abortDuringContext: abort });
+    const deps = createOwnerDeps({ abortAfterClaim: abort });
     let advancedRevision: number | undefined;
     deps.requeueReleasedPostCompactionDelegate = async (claimed) => {
       advancedRevision = await advanceClaimedRecord(
@@ -243,7 +242,7 @@ describe("post-compaction delegate cancellation ownership", () => {
     const recordId = (await stagePostCompactionDelegate(sessionKey, source)).recordId;
     const abort = new AbortController();
     const sessionEntry: SessionEntry = { sessionId: "session", updatedAt: 1 };
-    const deps = createOwnerDeps({ abortDuringContext: abort });
+    const deps = createOwnerDeps({ abortAfterClaim: abort });
     deps.requeueReleasedPostCompactionDelegate = async (claimed) => {
       const deleted = await deleteContinuationRecord({
         recordId: expectDefined(claimed.flowId, "claimed flow id"),

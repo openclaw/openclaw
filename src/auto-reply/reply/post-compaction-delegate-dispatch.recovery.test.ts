@@ -161,21 +161,12 @@ function createFollowupRun(overrides?: {
 
 function createDispatchDeps(options?: {
   staged?: SessionPostCompactionDelegate[];
-  context?: string | null;
-  contextError?: Error;
   rejectEnqueueAt?: number;
   runtimeConfig?: ContinuationRuntimeConfig;
   now?: number;
 }) {
   const enqueueSystemEvent = vi.fn();
   const log = vi.fn();
-  const readPostCompactionContext = vi.fn(async () => {
-    if (options?.contextError) {
-      throw options.contextError;
-    }
-    return options?.context ?? null;
-  });
-  const resolveAgentWorkspaceDir = vi.fn(() => "/fallback-workspace");
   const resolveContinuationRuntimeConfig = vi.fn(
     () => options?.runtimeConfig ?? defaultRuntimeConfig,
   );
@@ -210,8 +201,6 @@ function createDispatchDeps(options?: {
     enqueueSystemEvent,
     log,
     now: vi.fn(() => options?.now ?? 1),
-    readPostCompactionContext,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     resolveSessionAgentId: vi.fn(() => "main"),
   };
@@ -222,9 +211,7 @@ function createDispatchDeps(options?: {
     enqueueSystemEvent,
     releasePostCompactionDelegateToQueue,
     log,
-    readPostCompactionContext,
     requeueReleasedPostCompactionDelegate,
-    resolveAgentWorkspaceDir,
     resolveContinuationRuntimeConfig,
     stagePostCompactionDelegate,
   };
@@ -773,7 +760,7 @@ describe("post-compaction delegate dispatch extraction", () => {
       /\b(?:updateSessionStore|loadSessionStore|spawnSubagentDirect|markPendingDelegateSpawnAccepted|failReleasedPostCompactionDelegate)\b/,
     );
     expect(deliverySource).not.toMatch(
-      /\b(?:DispatchPostCompactionDelegatesParams|buildPostCompactionLifecycleEvent|postCompactionDelegatesToPreserve|readPostCompactionContext|drainPostCompactionDelegateDeliveries)\b/,
+      /\b(?:DispatchPostCompactionDelegatesParams|buildPostCompactionLifecycleEvent|postCompactionDelegatesToPreserve|drainPostCompactionDelegateDeliveries)\b/,
     );
   });
 });

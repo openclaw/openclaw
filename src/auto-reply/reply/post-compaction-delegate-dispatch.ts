@@ -1,4 +1,4 @@
-import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { SessionEntry, SessionPostCompactionDelegate } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveContinuationTraceparent } from "../../infra/continuation-tracer.js";
@@ -27,7 +27,6 @@ import {
   formatPostCompactionStaleRejection,
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
-import { readPostCompactionContext } from "../continuation/post-compaction-workspace-context.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
@@ -90,11 +89,6 @@ export type PostCompactionDelegateDispatchDeps = {
   ): void;
   log(message: string): void;
   now(): number;
-  readPostCompactionContext(
-    workspaceDir: string,
-    options: { cfg: OpenClawConfig; agentId: string },
-  ): Promise<string | null>;
-  resolveAgentWorkspaceDir(cfg: OpenClawConfig, agentId: string): string;
   resolveContinuationRuntimeConfig(cfg: OpenClawConfig): ContinuationRuntimeConfig;
   resolveSessionAgentId(params: { sessionKey?: string; config?: OpenClawConfig }): string;
 };
@@ -110,8 +104,6 @@ export type DispatchPostCompactionDelegatesParams = {
   sessionKey: string;
   sessionStore?: Record<string, SessionEntry>;
   storePath?: string;
-  /** A caller that already refreshed the workspace context may skip rereading it. */
-  workspaceContextRefreshed?: boolean;
 };
 
 export type DispatchPostCompactionDelegatesResult = {
@@ -137,8 +129,6 @@ const defaultPostCompactionDelegateDispatchDeps: PostCompactionDelegateDispatchD
   enqueueSystemEvent,
   log: (message) => defaultRuntime.log(message),
   now: () => Date.now(),
-  readPostCompactionContext,
-  resolveAgentWorkspaceDir,
   resolveContinuationRuntimeConfig,
   resolveSessionAgentId,
 };
@@ -419,48 +409,6 @@ export async function dispatchPostCompactionDelegates(
     });
   }
 
-  let postCompactionContextContent: string | null = null;
-  let postCompactionContextError: unknown;
-  try {
-    postCompactionContextContent = params.workspaceContextRefreshed
-      ? null
-      : await deps.readPostCompactionContext(
-          typeof params.followupRun.run.workspaceDir === "string" &&
-            params.followupRun.run.workspaceDir.trim()
-            ? params.followupRun.run.workspaceDir
-            : deps.resolveAgentWorkspaceDir(params.cfg, params.followupRun.run.agentId),
-          {
-            cfg: params.cfg,
-            agentId: ownerAgentId,
-          },
-        );
-  } catch (err) {
-    postCompactionContextError = err;
-  }
-  if (isFollowupRunAborted(params.followupRun)) {
-    return preserveCancelledPostCompactionDelegates({
-      delegates: allCompactionDelegates,
-      deps,
-      dispatch: params,
-      phase: "context-loading",
-    });
-  }
-  if (postCompactionContextError !== undefined) {
-    const message = formatErrorMessage(postCompactionContextError);
-    deps.log(
-      `[continuation:post-compaction-context-read-failed] sessionKey=${params.sessionKey} error=${message}`,
-    );
-    enqueueSystemEventOrLog({
-      deps,
-      agentId: ownerAgentId,
-      label: "post-compaction context read failure",
-      sessionKey: params.sessionKey,
-      text:
-        `[system:post-compaction] Context evacuation read failed: ${message}. ` +
-        "The post-compaction session may be missing AGENTS.md/RESUMPTION.md content. Check workspace permissions and re-run if needed.",
-    });
-  }
-
   const runtimeConfig = deps.resolveContinuationRuntimeConfig(params.cfg);
   const now = deps.now();
   const freshCompactionDelegates: SessionPostCompactionDelegate[] = [];
@@ -571,12 +519,6 @@ export async function dispatchPostCompactionDelegates(
     queuedDelegates: queuedEntryIds.length,
     droppedDelegates: droppedCompactionDelegates,
   });
-  if (postCompactionContextContent) {
-    deps.enqueueSystemEvent(
-      postCompactionContextContent,
-      withSystemEventOwner({ sessionKey: params.sessionKey }, ownerAgentId),
-    );
-  }
   deps.enqueueSystemEvent(
     lifecycleEvent,
     withSystemEventOwner(

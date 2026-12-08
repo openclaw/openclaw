@@ -741,7 +741,7 @@ The two-layer model is:
 | Layer      | Components                                                                                    | Role                                                   |
 | ---------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | Initiated  | context-pressure alerts, `continue_delegate()` with `post-compaction`, `request_compaction()` | agent-directed preservation of working state           |
-| Obligatory | overflow compaction, `memoryFlush`, `postCompactionSections`                                  | platform-directed preservation when limits are crossed |
+| Obligatory | overflow compaction, `memoryFlush`, the compaction checkpoint                                 | platform-directed preservation when limits are crossed |
 
 The continuation contribution can also be described as trigger causes plus emission surfaces:
 
@@ -955,17 +955,17 @@ The continuation system integrates with existing compaction hooks and settings r
 
 Hooks used directly:
 
-| Hook                | Type    | Usage                                                                                                                                              |
-| ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `before_compaction` | observe | capture pre-compaction diagnostics such as token count, delegate count, and chain depth                                                            |
-| `after_compaction`  | observe | emit `[system:post-compaction]`, inject workspace boot files via `readPostCompactionContext()`, clear staged delegates, and dispatch released work |
+| Hook                | Type    | Usage                                                                                                                                  |
+| ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `before_compaction` | observe | capture pre-compaction diagnostics such as token count, delegate count, and chain depth                                                |
+| `after_compaction`  | observe | emit `[system:post-compaction]`, keep the compaction checkpoint in session history, clear staged delegates, and dispatch released work |
 
-Platform settings used in interoperation:
+Platform settings and mechanisms used in interoperation:
 
-| Setting                              | Platform role                    | Continuation interaction                                                            |
+| Setting or mechanism                 | Platform role                    | Continuation interaction                                                            |
 | ------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------- |
 | `compaction.memoryFlush.enabled`     | mechanical summary preservation  | provides the floor below intentional delegate-based preservation                    |
-| `compaction.postCompactionSections`  | static section re-injection      | arrives alongside dynamic delegate returns                                          |
+| compaction checkpoint                | retained conversation context    | arrives alongside dynamic delegate returns                                          |
 | `compaction.truncateAfterCompaction` | session log cleanup              | affects conversation history, not session metadata or staged delegate state         |
 | `llm.idleTimeoutSeconds`             | timeout-based compaction trigger | when set to `0`, removes Trigger B and increases the importance of Triggers D and E |
 
