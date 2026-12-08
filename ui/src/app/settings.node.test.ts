@@ -12,6 +12,7 @@ import {
   setControlUiBasePath,
   setTestLocation,
 } from "../test-helpers/settings-node.ts";
+import { createApplicationNavigationPreferences } from "./bootstrap-navigation-preferences.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 import { isNativeMobileHost, setNativeControlHost } from "./native-web-chrome.ts";
@@ -435,6 +436,13 @@ describe("gateway settings and layout persistence", () => {
     const listener = vi.fn();
     theme.subscribe(listener);
     try {
+      const navigation = createApplicationNavigationPreferences(theme);
+      const { sidebarEntries: entries, pinnedAgentIds: pinnedAgents } = navigation.snapshot;
+      patchSettings({ sessionKey: "agent:main:second", lastActiveSessionKey: "agent:main:second" });
+      expect(theme.settings.sessionKey).toBe("agent:main:second");
+      expect(navigation.snapshot.sidebarEntries).toBe(entries);
+      expect(navigation.snapshot.pinnedAgentIds).toBe(pinnedAgents);
+      listener.mockClear();
       theme.refresh();
       expect(listener).not.toHaveBeenCalled();
       theme.refresh({ notify: true });

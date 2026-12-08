@@ -145,21 +145,64 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
-  it("checks roster visibility once across saved pin references", async () => {
+  it("shares roster visibility across repeated saved-pin consumers", async () => {
     const pins = [session("first-pin"), session("second-pin"), session("third-pin")];
     const other = session("not-pinned");
     const { sidebar, sessions } = await mount([...pins, other]);
     await update(sidebar, { sidebarEntries: pins.map((pin) => `session:${pin.key}`) });
     const visibility = vi.spyOn(sessions.sessions, "archiveVisibility");
 
-    const zone = sidebar.reconciledSidebarZone([]);
-
-    expect(pins.map((pin) => zone.sessionRows.get(pin.key)?.label)).toEqual(
-      pins.map((pin) => pin.label),
-    );
+    for (let consumer = 0; consumer < 3; consumer++) {
+      const zone = sidebar.reconciledSidebarZone([]);
+      expect(pins.map((pin) => zone.sessionRows.get(pin.key)?.label)).toEqual(
+        pins.map((pin) => pin.label),
+      );
+    }
     expect(visibility.mock.calls.filter(([sessionKey]) => sessionKey === other.key)).toHaveLength(
       1,
     );
+  });
+
+  it("reuses the forest when switching explicitly pinned system rows", async () => {
+    const pins = ["first-pin", "second-pin"].map((name) =>
+      session(name, { createdActor: { type: "system", id: "test-system" } }),
+    );
+    const { sidebar, row } = await mount([...pins, session("ordinary")]);
+    await update(sidebar, { sidebarEntries: pins.map((pin) => `session:${pin.key}`) });
+    await update(sidebar, { activeRouteId: "chat", sessionKey: pins[0]!.key });
+    const references = vi.spyOn(sidebarAgentSessionRows, "projectSidebarSessionReference");
+    projectRows.mockClear();
+    await update(sidebar, { sessionKey: pins[1]!.key });
+    expect(projectRows).not.toHaveBeenCalled();
+    expect(
+      references.mock.calls.filter(([input]) => pins.some((pin) => pin.key === input.row.key)),
+    ).toHaveLength(0);
+    expect(row(pins[0]!.key)?.querySelector("a")?.getAttribute("aria-current")).toBeNull();
+    expect(row(pins[1]!.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("retires a hidden automation parent when leaving its selected child", async () => {
+    const parent = session("cron:job");
+    const child = session("child", { parentSessionKey: parent.key, spawnedBy: parent.key });
+    const other = session("other");
+    const { sidebar, row } = await mount([parent, child, other]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, () => {
+      owner.sessionData.activeSessionLineageRoot = parent;
+      owner.sessionData.activeSessionLineageSelectedRow = child;
+      sidebar.activeRouteId = "chat";
+      sidebar.sessionKey = child.key;
+      owner.invalidate();
+    });
+    expect(row(parent.key)).not.toBeNull();
+    await update(sidebar, () => {
+      owner.sessionData.activeSessionLineageRoot = null;
+      owner.sessionData.activeSessionLineageSelectedRow = other;
+      sidebar.sessionKey = other.key;
+      owner.invalidate();
+    });
+    expect(row(parent.key)).toBeNull();
+    expect(row(other.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
   });
 
   it("keeps a saved group collapsed when opening its top-level session", async () => {
@@ -467,6 +510,7 @@ describe("sidebar projection memo", () => {
     expect(row(first.key)).toBe(firstRow);
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     await update(sidebar, { sessionKey: second.key });
+    expect(projectRows).not.toHaveBeenCalled();
     expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(false);
     expect(sidebar.findSidebarSessionByKey(second.key)?.visuallyActive).toBe(true);
     expect(row(first.key)).toBe(firstRow);
@@ -492,6 +536,13 @@ describe("sidebar projection memo", () => {
     });
     expect(row(outside.key)?.textContent).toContain("Updated detail");
     expect(row(outside.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    await update(sidebar, () => {
+      owner.sessionData.activeSessionLineageSelectedRow = second;
+      sidebar.sessionKey = second.key;
+      owner.invalidate();
+    });
+    expect(row(outside.key)).toBeNull();
+    expect(row(second.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
   });
 
   it.each([

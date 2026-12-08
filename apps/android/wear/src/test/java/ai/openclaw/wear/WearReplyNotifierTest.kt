@@ -66,7 +66,13 @@ class WearReplyNotifierTest {
             WearMessageTransport { node, _, bytes ->
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
               requests.send(request)
-              val ok = ++attempts == 4
+              val rpcError =
+                when (++attempts) {
+                  1 -> WearRpcError("gateway_changed", "Chat's Gateway is offline")
+                  2 -> WearRpcError("unavailable", "no acknowledgment")
+                  3 -> WearRpcError("timeout", "no acknowledgment")
+                  else -> null
+                }
               if (attempts == 3) {
                 val error = JsonObject(request.params + mapOf("state" to JsonPrimitive("error"), "runId" to request.params.getValue("idempotencyKey")))
                 WearReplyNotifier(app).show(WearInboundEvent(node, sequence = 4, event = WearEventType.Chat, payload = error), activityVisible = true)
@@ -75,7 +81,7 @@ class WearReplyNotifierTest {
                 node,
                 WearProtocol.RESPONSE_PATH,
                 WearProtocolCodec.encode(
-                  WearMessage.Response(requestId = request.requestId, ok = ok, result = if (ok) buildJsonObject {} else null, error = if (ok) null else WearRpcError(if (attempts == 3) "timeout" else "unavailable", "no acknowledgment")),
+                  WearMessage.Response(requestId = request.requestId, ok = rpcError == null, result = if (rpcError == null) buildJsonObject {} else null, error = rpcError),
                 ),
               )
             },
@@ -92,11 +98,11 @@ class WearReplyNotifierTest {
         val original = manager.activeNotifications.single()
         notifier.show(inbound.copy(sequence = 2, payload = JsonObject(payload.jsonObject + ("gatewayRoute" to JsonPrimitive("b".repeat(64))))))
         repeat(2) { attempt ->
-          val action =
-            manager.activeNotifications
-              .first { it.tag == original.tag }
-              .notification.actions
-              .single { if (attempt == 0) !it.remoteInputs.isNullOrEmpty() else it.remoteInputs.isNullOrEmpty() }
+          val notification = manager.activeNotifications.first { it.tag == original.tag }.notification
+          if (attempt == 1) {
+            assertEquals(app.getString(R.string.notification_reply_gateway_offline), notification.extras.getString(Notification.EXTRA_TEXT))
+          }
+          val action = notification.actions.single { if (attempt == 0) !it.remoteInputs.isNullOrEmpty() else it.remoteInputs.isNullOrEmpty() }
           val reply = Intent()
           if (attempt == 0) {
             RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
@@ -126,6 +132,7 @@ class WearReplyNotifierTest {
 
         suspend fun resend(tag: String?): WearMessage.Request {
           val card = manager.activeNotifications.single { it.tag == tag }
+          assertEquals(app.getString(R.string.notification_reply_failed_text), card.notification.extras.getString(Notification.EXTRA_TEXT))
           val retry = card.notification.actions.single { it.title == app.getString(R.string.recovery_send_again) }
           retry.actionIntent.send()
           shadowOf(Looper.getMainLooper()).idle()
@@ -192,13 +199,14 @@ class WearReplyNotifierTest {
     val original = manager.activeNotifications.single()
     assertOpensApp(original.notification)
 
-    notifier.showReplyFailure("session", original.tag, "phone", gatewayRoute = null, reply = "My reply")
+    notifier.showReplyFailure("session", original.tag, "phone", gatewayRoute = null, reply = "My reply", errorCode = "phone_unavailable")
 
     val replacement = manager.activeNotifications.single()
     assertEquals(original.tag, replacement.tag)
     assertEquals(original.id, replacement.id)
     val notification = replacement.notification
     assertEquals(context.getString(R.string.notification_reply_failed_title), notification.extras.getString(Notification.EXTRA_TITLE))
+    assertEquals(context.getString(R.string.notification_reply_failed_text), notification.extras.getString(Notification.EXTRA_TEXT))
     assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
     assertTrue(notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
     val reply = notification.actions.single { !it.remoteInputs.isNullOrEmpty() }
@@ -234,7 +242,7 @@ class WearReplyNotifierTest {
   fun preferredPhoneChangeOpensAppWithoutStaleReplyAction() {
     val context = RuntimeEnvironment.getApplication()
     shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    WearReplyNotifier(context).showPreferredPhoneChanged("notification")
+    WearReplyNotifier(context).showReplyFailure("session", "notification", "phone", gatewayRoute = null, reply = "My reply", errorCode = "phone_changed")
 
     val notification =
       context
@@ -325,17 +333,5 @@ class WearReplyNotifierTest {
 
     assertEquals(first, retry)
     assertNotEquals(first, edited)
-  }
-
-  @Test
-  fun preferredPhoneChangeRequiresAppRecoveryInsteadOfAStaleRetry() {
-    assertEquals(
-      NotificationReplyFailureAction.OpenApp,
-      notificationReplyFailureAction(WearProxyException("phone_changed", "preferred phone changed")),
-    )
-    assertEquals(
-      NotificationReplyFailureAction.RetrySamePhone,
-      notificationReplyFailureAction(WearProxyException("phone_unavailable", "offline")),
-    )
   }
 }

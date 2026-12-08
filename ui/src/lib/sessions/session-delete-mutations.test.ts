@@ -9,6 +9,7 @@ import { formatUiError } from "../format-error.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
 import { createSessionDeletionHarness as createDeletionHarness } from "./session-deletion.test-support.ts";
+import * as sessionKeys from "./session-key.ts";
 
 function createSessionDeletionHarness(...args: Parameters<typeof createDeletionHarness>) {
   const h = createDeletionHarness(...args);
@@ -38,6 +39,19 @@ async function loadedHarness() {
 }
 
 describe("optimistic session deletion", () => {
+  it("does not resolve deletion identities for a loaded roster without deletion claims", async () => {
+    const h = await loadedHarness();
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      for (const row of h.rows() ?? []) {
+        expect(h.sessions.deletionState(row.key)).toBeUndefined();
+      }
+      expect(identify).not.toHaveBeenCalled();
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
   it.each(["single", "batch"] as const)(
     "preserves the recovery error and target through a %s deletion",
     async (mode) => {
