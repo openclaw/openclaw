@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
-import { resolveGatewayServiceDescription } from "./constants.js";
+import { isGatewayServiceEnv, resolveGatewayServiceDescription } from "./constants.js";
 import {
   LAUNCH_AGENT_ENV_FILE_HEADER,
   buildLaunchAgentEnvironmentWrapper,
@@ -19,6 +19,10 @@ import {
 import {
   LAUNCH_AGENT_ENV_WRAPPER_SHELL,
   buildLaunchAgentPlist,
+  decodeLaunchdPlistMetadata,
+  readLaunchAgentCommandFields,
+  resolveLaunchAgentProgramArguments,
+  retargetLaunchAgentPlist,
   normalizeLaunchdPlistXml,
   quoteLaunchAgentEnvironmentValue,
   readLaunchAgentProgramArgumentsFromFile,
@@ -27,7 +31,7 @@ import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
-import { isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   publishServiceFile,
   matchesServiceFilePublication,
@@ -194,6 +198,7 @@ async function prepareLaunchAgentPlist(
     label: string;
     plistPath: string;
     preservePolicy?: readonly string[];
+    savedBunPlist?: Buffer;
     stdoutPath: string;
     stdout?: NodeJS.WritableStream;
     definitionTransaction: GatewayServiceDefinitionTransactionHooks;
@@ -268,6 +273,9 @@ async function prepareLaunchAgentPlist(
       // Only a newly inserted wrapper takes over the native Program selection.
       program = undefined;
     }
+  }
+  if (params.savedBunPlist) {
+    return retargetLaunchAgentPlist(params.savedBunPlist, programArguments, undefined, true);
   }
   const plist = buildLaunchAgentPlist({
     program,
@@ -464,12 +472,13 @@ async function publishLaunchAgentPlist(params: {
   label: string;
   plistPath: string;
   contents: string;
+  mode?: number;
   definitionTransaction: GatewayServiceDefinitionTransactionHooks;
 }): Promise<void> {
   await publishServiceFile({
     filePath: params.plistPath,
     contents: params.contents,
-    mode: LAUNCH_AGENT_PLIST_MODE,
+    mode: params.mode ?? LAUNCH_AGENT_PLIST_MODE,
     definitionTransaction: params.definitionTransaction,
     beforeRename: () => assertNoSystemLaunchDaemonOwnership(params.label),
   });
@@ -543,6 +552,128 @@ export async function writeLaunchAgentPlist(
 
   await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
   return { plistPath, stdoutPath };
+}
+
+/** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
+export async function stageLaunchAgentBunRuntime({
+  env,
+  runtimePath,
+}: {
+  env: GatewayServiceEnv;
+  runtimePath: string;
+}) {
+  const label = resolveLaunchAgentLabel(env);
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const publication = await captureLaunchAgentInstallFiles(env);
+  const saved = publication.originals.get(plistPath)?.snapshot;
+  if (!saved) {
+    throw new Error("No saved Gateway LaunchAgent was found.");
+  }
+  const plist = await decodeLaunchdPlistMetadata(saved.contents);
+  if (plist?.Label !== label || plist.Program !== undefined) {
+    return false;
+  }
+  const wrapper = resolveLaunchAgentEnvWrapperPath(env, label);
+  const command = await resolveLaunchAgentProgramArguments(plist, plistPath, {
+    expectedEnvironmentWrapperPath: wrapper,
+    expectedEnvironmentFilePath: resolveLaunchAgentEnvFilePath(env, label),
+    requireEffective: true,
+  });
+  const argv = command.programArguments;
+  const gateway = argv.indexOf("gateway");
+  const oldEntry = argv[gateway - 1];
+  const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+  const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
+    await import("./gateway-entrypoint.js");
+  // The service installer saves pnpm's stable package link, not its versioned store path.
+  const oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  const packaged =
+    oldRoot &&
+    [
+      path.join(oldRoot, "openclaw.mjs"),
+      ...buildGatewayInstallEntrypointCandidates(oldRoot),
+    ].includes(oldEntry);
+  const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
+  const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
+  const runtime = argv[0] ?? "";
+  const heap = readServiceHeapExecArgv(argv);
+  const flags = argv
+    .slice(1, gateway - 1)
+    .filter((arg) => !isBunRuntime(runtime) || arg !== "--no-install");
+  const raw = readLaunchAgentCommandFields(plist).args;
+  const prefix = raw.slice(0, raw.length - argv.length);
+  if (
+    !packaged ||
+    !path.isAbsolute(runtime) ||
+    !(isNodeRuntime(runtime) || isBunRuntime(runtime)) ||
+    !isDeepStrictEqual(flags, heap) ||
+    (prefix.length &&
+      !isGeneratedLaunchAgentEnvironmentWrapper(
+        publication.originals.get(wrapper)?.snapshot?.contents.toString("utf8") ?? "",
+      )) ||
+    command.environment?.OPENCLAW_WRAPPER ||
+    !isGatewayServiceEnv(command.environment ?? {})
+  ) {
+    return false;
+  }
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const effectiveEnv = mergeGatewayServiceEnv(env, command);
+  const { resolveConfigPath, resolveStateDir } = await import("../config/paths.js");
+  if (
+    resolveConfigPath(effectiveEnv) !== resolveConfigPath(env) ||
+    resolveStateDir(effectiveEnv) !== resolveStateDir(env)
+  ) {
+    throw new Error(
+      "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
+    );
+  }
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  const entry = await resolveGatewayInstallEntrypoint(root ?? undefined);
+  const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
+  if (!entry || (await isDisposableEntrypoint(entry))) {
+    throw new Error("A persistent OpenClaw installation is required.");
+  }
+  const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
+  const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
+  if (!bun) {
+    throw new Error("A pinned Bun executable is required.");
+  }
+  const programArguments = [
+    bun,
+    ...resolveRuntimeArgs(bun),
+    ...heap,
+    entry,
+    ...argv.slice(gateway),
+  ];
+  const { readDaemonRuntimePinForInstall, commitDaemonRuntimePin } =
+    await import("./runtime-pin-state.js");
+  const scope = { kind: "gateway", env } as const;
+  const expected = readDaemonRuntimePinForInstall(scope, command, true);
+  const contents = await retargetLaunchAgentPlist(
+    saved.contents,
+    [...prefix, ...programArguments],
+    command.environment?.OPENCLAW_SQLITE_LIBRARY === undefined
+      ? env.OPENCLAW_SQLITE_LIBRARY
+      : undefined,
+  );
+  await withGatewayServiceInstallationRecovery(
+    () =>
+      publishLaunchAgentPlist({
+        label,
+        plistPath,
+        contents,
+        mode: saved.mode,
+        definitionTransaction: publication.hooks,
+      }),
+    publication.restore,
+    () =>
+      commitDaemonRuntimePin(
+        scope,
+        { expected, pin: { runtime: "bun", path: bun } },
+        { ...command, programArguments },
+      ),
+  );
+  return true;
 }
 
 async function repairMissingLaunchAgentPaths(
@@ -661,6 +792,12 @@ export async function rewriteLaunchAgentPlistForRestart({
       label,
       program: existing.program,
       plistPath,
+      savedBunPlist:
+        !existing.program &&
+        isBunRuntime(existing.programArguments[0] ?? "") &&
+        isGatewayServiceEnv(existing.environment ?? {})
+          ? publication.originals.get(plistPath)?.snapshot?.contents
+          : undefined,
       preservePolicy: existing.preservePolicy,
       programArguments: existing.programArguments,
       workingDirectory: existing.workingDirectory,

@@ -243,6 +243,15 @@ export function enqueueSystemEventEntry(
   return event ? cloneSystemEvent(event) : null;
 }
 
+/** Quiet capacity refusal for producers with an admitted notice that will refill their backlog. */
+export function enqueueDeferredSystemEventEntry(
+  text: string,
+  options: SystemEventOptions,
+): SystemEvent | null {
+  const event = enqueueOwnedSystemEventEntry(text, options, { deferWhenFull: true });
+  return event ? cloneSystemEvent(event) : null;
+}
+
 /** Host-owned admission must report capacity refusal before claiming the occurrence. */
 export function enqueueRequiredSystemEventEntry(
   text: string,
@@ -260,7 +269,11 @@ export function enqueueRequiredSystemEventEntry(
 function enqueueOwnedSystemEventEntry(
   text: string,
   options: SystemEventOptions,
-  receiptOptions?: ReceiptOptions & { throwOnFull?: boolean; wake?: boolean },
+  receiptOptions?: ReceiptOptions & {
+    throwOnFull?: boolean;
+    wake?: boolean;
+    deferWhenFull?: boolean;
+  },
 ): SystemEvent | null {
   const key = requireSessionKey(options.sessionKey);
   if (readExecRequestOwners(options)?.some((owner) => owner.signal.aborted)) {
@@ -322,6 +335,9 @@ function enqueueOwnedSystemEventEntry(
   const wake = receiptOptions?.wake === true;
   const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake);
   if (pooled.length >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
+    if (receiptOptions?.deferWhenFull) {
+      return null;
+    }
     const error = new SystemEventQueueFullError();
     const queuedSources: Record<string, number> = {};
     for (const event of pooled) {

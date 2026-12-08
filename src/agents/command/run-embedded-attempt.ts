@@ -281,6 +281,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           cfg,
           provider,
           model,
+          sessionEntry:
+            params.suppressVisibleSessionEffects || params.preserveUserFacingSessionModelState
+              ? undefined
+              : sessionEntryForAttempt,
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
