@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type * as Cli from "./cli-output-contracts.js";
+import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
   createClaudeParser,
@@ -465,19 +466,33 @@ it("preserves indentation across streamed and native replies", () => {
   finishFrames(
     parser,
     init("indented-reply"),
+    ...draftMessage,
     ...message("Reading the file."),
-    toolStart(),
+    toolStart("read", 1),
+    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
     messageStop,
     ...message(answer),
     { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
     result(answer),
   );
-  expect(chunks.join("")).toBe("Reading the file.\n\n    The file names two colors.");
+  expect(chunks.join("")).toBe("Draft.\n\nReading the file.\n\n    The file names two colors.");
   expect(parser.getOutput()).toMatchObject({
     text: "Reading the file.\n\n    The file names two colors.",
     rawFinalText: answer,
+    preToolText: [{ offset: 0, text: "Reading the file." }],
   });
   expect(native).toEqual([answer]);
+});
+
+it("maps a narration span through the same non-global replacement as the delivered reply", () => {
+  const output = transformCliResultText(
+    {
+      text: "red one\n\nred two\n\nDone.",
+      preToolText: [{ text: "red two", offset: 9, timestamp: 1 }],
+    },
+    [{ from: "red", to: "blue" }],
+  );
+  expect(output.preToolText).toEqual([{ text: "red two", offset: 10, timestamp: 1 }]);
 });
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];

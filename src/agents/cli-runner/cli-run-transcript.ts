@@ -38,8 +38,14 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliUsage,
+} from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
@@ -258,6 +264,7 @@ function buildCliTranscriptCounters(
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
+  narrationOffset?: number;
   modelId: string;
   /** Priced turn counters from `buildCliAssistantTranscriptUsage`. */
   usage?: Usage;
@@ -271,7 +278,7 @@ export async function persistCliAssistantTranscript(params: {
   /** When the native record was written; it orders this row among native tool records. */
   timestamp?: number;
   /** Completed native text records; each gets its own native-keyed row, final excluded. */
-  nativeReplies?: Iterable<CliNativeReply>;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
 }): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
@@ -315,15 +322,22 @@ export async function persistCliAssistantTranscript(params: {
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
-      if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
+      if (
+        !("offset" in reply) &&
+        cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
+      ) {
         continue;
       }
       await persistCliAssistantTranscript({
         runParams,
         text: reply.text,
         modelId: params.modelId,
-        nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-        interim: true,
+        ...("offset" in reply
+          ? { narrationOffset: reply.offset }
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+            }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
       });
@@ -347,9 +361,11 @@ export async function persistCliAssistantTranscript(params: {
   }
   const idempotencyKey = usageOnly
     ? cliUsageItemId(runParams.runId)
-    : params.interim && params.nativeIdentity
-      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-      : cliAssistantItemId(runParams.runId);
+    : params.narrationOffset !== undefined
+      ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
+      : params.interim && params.nativeIdentity
+        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+        : cliAssistantItemId(runParams.runId);
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -377,17 +393,39 @@ export async function persistCliAssistantTranscript(params: {
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
-        return message
-          ? projectAgentHarnessTranscriptMessageForDisplay({
-              runId: runParams.runId,
-              hidden,
-              inputProvenance: runParams.inputProvenance,
-              message,
-            })
-          : null;
+        if (!message) {
+          return null;
+        }
+        let approved = message;
+        if (params.narrationOffset !== undefined) {
+          const rendered = extractAssistantTranscriptSourceText(message);
+          approved = Object.assign({}, message, {
+            endTurn: false,
+            excludeFromContext: true,
+            ...(rendered && rendered !== params.text
+              ? {
+                  openclawStreamFallback: {
+                    source: "segment",
+                    itemId: idempotencyKey,
+                    replacementText: rendered,
+                  },
+                }
+              : {}),
+          });
+        }
+        return projectAgentHarnessTranscriptMessageForDisplay({
+          runId: runParams.runId,
+          hidden,
+          inputProvenance: runParams.inputProvenance,
+          message: approved,
+        });
       },
       message: {
         ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...(params.narrationOffset !== undefined && {
+          endTurn: false,
+          excludeFromContext: true,
+        }),
         ...buildAssistantMessage({
           model: {
             api: "cli",

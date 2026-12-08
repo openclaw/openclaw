@@ -33,6 +33,7 @@ export type CliTerminalInterruption = {
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
 export type CliNativeReply = {
+  messageId?: string;
   text: string;
   cliSessionId: string;
   externalId: string;
@@ -40,9 +41,17 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
+export type CliPreToolText = {
+  messageId?: string;
+  text: string;
+  offset: number;
+  timestamp: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
+  preToolText?: CliPreToolText[];
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
   /** Indexes of held `textParts` whose own final message was a visible answer. */

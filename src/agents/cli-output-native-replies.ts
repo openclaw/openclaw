@@ -19,7 +19,8 @@ function claudeNativeReply(
   cliSessionId: string,
   externalId: string,
 ): CliNativeReply | undefined {
-  const content = isRecord(record.message) ? record.message.content : undefined;
+  const message = isRecord(record.message) ? record.message : undefined;
+  const content = message?.content;
   const text =
     Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
       ? claudeVisibleText(
@@ -39,6 +40,7 @@ function claudeNativeReply(
         text,
         cliSessionId,
         externalId,
+        ...(typeof message?.id === "string" && { messageId: message.id }),
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
       }
     : undefined;

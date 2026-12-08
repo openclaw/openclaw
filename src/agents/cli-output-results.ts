@@ -8,20 +8,49 @@ export function transformCliResultText(
   output: CliOutput,
   replacements?: PluginTextReplacement[],
 ): CliOutput {
+  let sourceOffset = 0;
+  let outputOffset = 0;
+  let index = 0;
+  const mapped: NonNullable<CliOutput["preToolText"]> = [];
+  const transformPart = (part: string) => {
+    const ranges = [];
+    const sourceEnd = sourceOffset + part.length;
+    while (output.preToolText && index < output.preToolText.length) {
+      const entry = output.preToolText[index]!;
+      if (entry.offset >= sourceEnd) {
+        break;
+      }
+      index++;
+      const start = entry.offset - sourceOffset;
+      if (start >= 0 && start + entry.text.length <= part.length) {
+        ranges.push({ start, end: start + entry.text.length, entry });
+      }
+    }
+    const rendered = applyPluginTextReplacements(part, replacements, ranges);
+    for (const { start, end, entry } of ranges) {
+      mapped.push({ ...entry, offset: outputOffset + start, text: rendered.slice(start, end) });
+    }
+    sourceOffset = sourceEnd + 2;
+    outputOffset += rendered.length + 2;
+    return rendered;
+  };
+  const mapRanges = Boolean(output.preToolText?.length && replacements?.length);
+  const transform = mapRanges
+    ? transformPart
+    : (value: string) => applyPluginTextReplacements(value, replacements);
+  const textParts = output.textParts?.map(transform);
+  const text = textParts
+    ? applyPluginTextReplacements(output.text, replacements)
+    : transform(output.text);
   return {
     ...output,
+    ...(mapRanges && { preToolText: mapped }),
     rawText: output.text,
     ...(output.pendingNativeText
       ? { pendingNativeText: applyPluginTextReplacements(output.pendingNativeText, replacements) }
       : {}),
-    text: applyPluginTextReplacements(output.text, replacements),
-    ...(output.textParts
-      ? {
-          textParts: output.textParts.map((text) =>
-            applyPluginTextReplacements(text, replacements),
-          ),
-        }
-      : {}),
+    text,
+    ...(textParts && { textParts }),
   };
 }
 
