@@ -4,7 +4,10 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -34,7 +37,7 @@ import "./app-sidebar.tsx";
 
 const parentKey = "agent:main:parent";
 const childKey = "agent:worker:child";
-const childQuery = childSessionListQuery(parentKey);
+const childQuery = childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE);
 const parentRow = { key: parentKey, kind: "direct" as const, childSessions: [childKey] };
 const child = {
   key: childKey,
