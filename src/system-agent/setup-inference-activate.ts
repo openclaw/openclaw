@@ -395,8 +395,10 @@ async function verifyAndActivateCandidate(
     if (selectRequested && staged.connection?.fallbackPolicy === "stop") {
       const target = selected.agents?.entries?.[routeAgentId];
       if (target) {
-        const primary = typeof target.model === "string" ? target.model : target.model?.primary;
-        target.model = { primary, fallbacks: [] };
+        const role = staged.modelTarget === "utility" ? "utilityModel" : "model";
+        const model = target[role];
+        const primary = typeof model === "string" ? model : model?.primary;
+        target[role] = { primary, fallbacks: [] };
       }
     }
     return staged.pendingPluginInstalls

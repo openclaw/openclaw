@@ -407,7 +407,8 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
         : normalizedConfig.entries[policyId]?.enabled === true ||
           // Selecting credentials or a model for an active provider is not a plugin toggle.
           ((entry.kind === "provider-auth-configured" ||
-            entry.kind === "provider-model-configured") &&
+            entry.kind === "provider-model-configured" ||
+            entry.kind === "agent-harness-runtime-configured") &&
             plugin?.origin === "bundled" &&
             isPluginEnabledByDefaultForPlatform(plugin));
     if (alreadyEnabled && !allowMissing) {

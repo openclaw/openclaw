@@ -994,14 +994,15 @@ describe("saved provider replacement", () => {
 });
 
 it.each([
-  { selected: false, agentId: "main" },
-  { selected: true, agentId: "main" },
-  { selected: false, agentId: undefined },
-  { selected: true, agentId: undefined },
+  { selected: false, agentId: "main", modelTarget: undefined },
+  { selected: true, agentId: "main", modelTarget: undefined },
+  { selected: false, agentId: undefined, modelTarget: undefined },
+  { selected: true, agentId: undefined, modelTarget: undefined },
+  { selected: true, agentId: "main", modelTarget: "utility" as const },
 ])(
   "preserves the current route unless a verified connection is explicitly selected ($selected, $agentId)",
-  async ({ selected, agentId }) => {
-    const setup = await fixture({ primaryModel: modelRef });
+  async ({ selected, agentId, modelTarget }) => {
+    const setup = await fixture({ primaryModel: modelRef, modelTarget });
     setup.config.agents!.defaults!.modelPolicy = { allow: [modelRef] };
     await writeConfig(setup, setup.config);
     setup.login.mockImplementationOnce(async () => ({
@@ -1015,14 +1016,20 @@ it.each([
       },
     }));
     vi.mocked(setup.prompter.select).mockResolvedValue(selected);
-    const result = await setup.activate("provider-auth", undefined, { agentId });
+    const result = await setup.activate("provider-auth", undefined, { agentId, modelTarget });
     expect(result).toMatchObject({
       ok: true,
       connection: { selected, label: "chosen@example.test" },
     });
     const after = (await readSnapshot()).sourceConfig;
     if (selected) {
-      expect(after.agents?.entries?.main?.model).toMatchObject({ fallbacks: [] });
+      const target = after.agents?.entries?.main;
+      expect(modelTarget === "utility" ? target?.utilityModel : target?.model).toMatchObject({
+        fallbacks: [],
+      });
+      if (modelTarget === "utility") {
+        expect(target?.model).toEqual(setup.config.agents?.entries?.main?.model);
+      }
     } else {
       expect(after.agents).toEqual(setup.config.agents);
     }

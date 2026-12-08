@@ -54,6 +54,20 @@ it.each<[string, OpenClawConfig]>([
     },
   ],
   [
+    "Claude CLI selection",
+    {
+      agents: {
+        defaults: { model: { primary: "anthropic/claude-sonnet-4-5" } },
+        entries: {
+          main: {
+            model: { primary: "claude-cli/claude-sonnet-4-5@claude-cli:fixture" },
+            models: { "claude-cli/claude-sonnet-4-5": { agentRuntime: { id: "claude-cli" } } },
+          },
+        },
+      },
+    },
+  ],
+  [
     "Google auth",
     { auth: { profiles: { "google:default": { provider: "google", mode: "api_key" } } } },
   ],
