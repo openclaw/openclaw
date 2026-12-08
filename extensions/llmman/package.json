@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/llmman-provider",
-  "version": "2026.12.3",
+  "version": "2026.12.9-beta.1",
   "private": true,
   "description": "OpenClaw llmman provider plugin",
   "type": "module",

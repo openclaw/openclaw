@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/clickclack",
-  "version": "2026.12.3",
+  "version": "2026.12.9-beta.1",
   "description": "OpenClaw ClickClack channel plugin",
   "type": "module",
   "exports": {
@@ -17,7 +17,7 @@
     "ws": "8.23.0"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.3"
+    "openclaw": ">=2026.12.9-beta.1"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -143,10 +143,10 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.12.3"
+      "pluginApi": ">=2026.12.9-beta.1"
     },
     "build": {
-      "openclawVersion": "2026.12.3",
+      "openclawVersion": "2026.12.9-beta.1",
       "bundledDist": false
     },
     "release": {
