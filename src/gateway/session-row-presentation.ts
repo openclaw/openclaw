@@ -489,10 +489,10 @@ export function prepareProjectedSessionPresentation(
     options: PresentationOptions,
     requireReadable?: "readable",
   ): GatewaySessionRow | null => {
-    const target = requireReadable
+    const readableTarget = requireReadable
       ? toProjectedSessionSharingTarget(record, record.membership)
       : undefined;
-    if (target && !sharing.canReadTarget(target)) {
+    if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
     const backgroundProcessActivity = readBackgroundActivity(
@@ -636,7 +636,7 @@ export function prepareProjectedSessionPresentation(
           facts,
           views: new Map(),
           previousViews,
-          target: target ?? toProjectedSessionSharingTarget(record, record.membership),
+          target: readableTarget ?? toProjectedSessionSharingTarget(record, record.membership),
         };
         publicationState.rows.set(record.materialized, published);
         publicationState.previousViews.set(
@@ -648,7 +648,9 @@ export function prepareProjectedSessionPresentation(
     }
     const views = published?.views;
     const value =
-      published?.target ?? target ?? toProjectedSessionSharingTarget(record, record.membership);
+      published?.target ??
+      readableTarget ??
+      toProjectedSessionSharingTarget(record, record.membership);
     const recipientView =
       client === undefined
         ? undefined
