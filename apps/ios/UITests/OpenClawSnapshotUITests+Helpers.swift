@@ -242,16 +242,7 @@ extension OpenClawSnapshotUITests {
             return
         }
 
-        // iOS 18 can mirror the nested SwiftUI button's accessibility frame
-        // while the visible control remains at the navigation bar's leading edge.
-        let navigationBar = app.navigationBars.firstMatch
-        XCTAssertTrue(navigationBar.waitForExistence(timeout: 5), file: file, line: line)
-        let appFrame = app.frame
-        let navigationFrame = navigationBar.frame
-        let coordinate = app.coordinate(withNormalizedOffset: CGVector(
-            dx: (navigationFrame.minX + 38) / appFrame.width,
-            dy: (navigationFrame.minY + 22) / appFrame.height))
-        coordinate.tap()
+        XCTAssertNoThrow(try self.openSidebarWithSlowEdgeDrag(file: file, line: line), file: file, line: line)
     }
 
     func openSidebarWithSlowEdgeDrag(
@@ -301,7 +292,9 @@ extension OpenClawSnapshotUITests {
 
         let destination = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
-            name, name, "\(name),")).firstMatch
+            name,
+            name,
+            "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()

@@ -775,33 +775,14 @@ extension OpenClawChatView {
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
-        ForEach(cells) { cell in
-            let bottom = spacing.bottom(cell)
-            let working = cell.id == .live && self.showsWorkingIndicator
-            Group {
-                if cell.group.runID != nil {
-                    ChatAssistantRunFrame(
-                        showsAssistantAvatar: self.showsAssistantAvatars,
-                        joinsAbove: cell.joinsAbove,
-                        joinsBelow: cell.joinsBelow)
-                    {
-                        self.listCellContent(cell, transcript: transcript, inputs: inputs)
-                            .background(ChatReadingContentMarker())
-                    }
-                } else {
-                    self.listCellContent(cell, transcript: transcript, inputs: inputs)
-                        .background(ChatReadingContentMarker())
-                }
+        let ungroupedLiveCount = cells.last?.id == .live && cells.last?.group.runID == nil ? 1 : 0
+        ForEach(cells.dropLast(ungroupedLiveCount)) { cell in
+            VStack(alignment: .leading, spacing: 0) {
+                self.listCellRow(cell, transcript: transcript, inputs: inputs, spacing: spacing)
             }
-            .padding(.top, spacing.top(cell))
-            // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
-            .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-            .background(ChatReadingRowMarker(
-                key: ChatReadingRowKey(cell),
-                owner: self.scroll.readingPosition,
-                isLiveAnswer: cell.id == .live,
-                listID: cell.id))
-            .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
+        }
+        ForEach(cells.suffix(ungroupedLiveCount)) { cell in
+            self.listCellRow(cell, transcript: transcript, inputs: inputs, spacing: spacing)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
@@ -836,6 +817,40 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
+    @ViewBuilder
+    private func listCellRow(
+        _ cell: ChatAssistantListCell,
+        transcript: TranscriptPresentation,
+        inputs: ChatRowPassInputs,
+        spacing: ChatRowSpacing) -> some View
+    {
+        let bottom = spacing.bottom(cell)
+        let working = cell.id == .live && self.showsWorkingIndicator
+        Group {
+            if cell.group.runID != nil {
+                ChatAssistantRunFrame(
+                    showsAssistantAvatar: self.showsAssistantAvatars,
+                    joinsAbove: cell.joinsAbove,
+                    joinsBelow: cell.joinsBelow)
+                {
+                    self.listCellContent(cell, transcript: transcript, inputs: inputs)
+                        .background(ChatReadingContentMarker())
+                }
+            } else {
+                self.listCellContent(cell, transcript: transcript, inputs: inputs)
+                    .background(ChatReadingContentMarker())
+            }
+        }
+        .padding(.top, spacing.top(cell))
+        .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .background(ChatReadingRowMarker(
+            key: ChatReadingRowKey(cell),
+            owner: self.scroll.readingPosition,
+            isLiveAnswer: cell.id == .live,
+            listID: cell.id))
+        .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
+    }
+
     @ViewBuilder
     private func listCellContent(
         _ cell: ChatAssistantListCell,
