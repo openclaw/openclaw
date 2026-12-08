@@ -11,7 +11,6 @@ type MemoryStatsRequest = {
   predicate: string;
 };
 
-// Four full-size stored memories fit the feature tool's 256 KiB JSON response even with escaped text.
 const importPageSize = 4;
 async function readPage(
   table: Table,
@@ -19,7 +18,6 @@ async function readPage(
   { cursor, idFilter }: NonNullable<MemoryStatsRequest["page"]>,
 ) {
   const boundaryId = idFilter ?? cursor;
-  // A deletion behind the cursor cannot shift the next unread row past this page.
   const rows = await table
     .query()
     .where(

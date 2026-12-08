@@ -4,7 +4,6 @@ import { resolveExistingMemorySource } from "./existing-memory-source.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
 
-/** The importer reads the previous provider without activating its capture hooks or creating a table. */
 export async function readMemoryImportPage(params: {
   config: OpenClawConfig;
   stateDir: string;

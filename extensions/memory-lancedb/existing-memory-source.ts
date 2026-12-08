@@ -6,7 +6,6 @@ import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
 
-/** Resolve the retained table the plugin would open, without starting the memory provider. */
 export function resolveExistingMemorySource(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -19,7 +18,6 @@ export function resolveExistingMemorySource(params: {
   if (!configured) {
     dbPath = resolveDefaultDbPath(params.stateDir);
   } else if (!configured.includes("://")) {
-    // Relative paths have the same anchor as the plugin runtime's api.resolvePath().
     dbPath = configured.startsWith("~")
       ? resolveUserPath(configured, params.env)
       : path.resolve(params.pluginRoot, configured);

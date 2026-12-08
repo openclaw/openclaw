@@ -51,7 +51,6 @@ export class MemoryScribeWork {
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
-    // A null cursor starts the scan. Later pages only advance the continuation they answered.
     if (
       pageCursor === null ||
       (pageCursor !== undefined && pageCursor === this.nextLanceDbCursor)

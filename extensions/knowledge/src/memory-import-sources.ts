@@ -179,7 +179,6 @@ sha256sum < "$1"
   return { path: file.path, sha256: hash.digest("hex") };
 }
 
-/** Read the private source before queuing checkpoint work in the destination vault. */
 export async function listLanceDbImportSources(
   tool: OpenClawPluginToolContext,
   cursor?: string,

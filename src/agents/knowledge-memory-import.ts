@@ -17,8 +17,6 @@ import {
 } from "../plugins/plugin-setup-module.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
 
-/** The selected memory slot belongs to Knowledge. Read the previous provider's data
- * through its installed public surface without starting its tools or capture hooks. */
 export async function readLanceDbImportPage(
   config: OpenClawConfig,
   agentId: string,
@@ -58,7 +56,6 @@ export async function readLanceDbImportPage(
           rejectHardlinks: shouldRejectHardlinkedPluginFiles(plugin),
         }).modulePath;
         return await withPreparedPluginSetupRead(() => {
-          // The public reader launches a worker that needs the installed package's native binding.
           const loader = getPluginSetupModuleLoader(plugin, source, location.boundaryRoot);
           const reader = loader.initialize(() => loader(source));
           if (!isRecord(reader) || typeof reader.readMemoryImportPage !== "function") {

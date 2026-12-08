@@ -87,8 +87,6 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
-  // Both embedded tools and the CLI's Gateway bridge arrive here with their admitted audience.
-  // CLI grants carry only the source selection; the host binds the reader locally.
   const scribe = options?.toolBindings?.knowledge_scribe;
   const audience = options?.memoryAudience;
   const toolBindings =

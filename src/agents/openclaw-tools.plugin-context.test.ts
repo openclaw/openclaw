@@ -44,7 +44,6 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     onTestFinished(resolution.release);
   }
   expect(memoryAudience).toBeDefined();
-  // A CLI bridge grant carries serializable selections and a separately admitted audience.
   const bindings = (sources: string[]) =>
     resolve({
       agentSessionKey: sessionKey,
