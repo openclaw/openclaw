@@ -225,7 +225,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
         title={
           <>
             {t("tabs.sessions")}
-            {/* The hub keeps one visible title; the heading still names this section. */}
             <span class="sr-only"> – {titleForRoute("worktrees")}</span>
           </>
         }
@@ -399,7 +398,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                               <span class="worktrees-details worktree-row__line">
                                 <span title={record().branch}>{record().branch}</span>
                                 <span aria-hidden="true">·</span>
-                                {/* A worktree without an owner shows no owner fact. */}
                                 <Show
                                   when={record().ownerKind === "session" && record().ownerId}
                                   fallback={

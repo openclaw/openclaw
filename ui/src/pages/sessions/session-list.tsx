@@ -21,7 +21,6 @@ type SessionListGroup = SessionRowGroup & { label?: string };
 
 const PINNED_GROUP_ID = "\u0000pinned";
 
-// Label the loaded groups together, so a duplicate name always keeps its qualifier.
 export function labelAgentGroups(
   groups: SessionRowGroup[],
   props: Pick<SessionsProps, "agents" | "agentIdentityById">,
@@ -86,10 +85,6 @@ export type SessionListProjection = {
   rootKeys: string[];
 };
 
-/**
- * Pinned first, then the chosen grouping. Subagents whose parent is loaded fold
- * under that top-level row instead of standing alone.
- */
 export function projectSessionList(
   rows: readonly GatewaySessionRow[],
   props: Pick<SessionsProps, "groupBy" | "categoryCatalog" | "agents" | "agentIdentityById">,
@@ -105,7 +100,6 @@ export function projectSessionList(
   const subagents = new Map<string, GatewaySessionRow[]>();
   const nested = new Set<string>();
   for (const row of rows) {
-    // Nested subagents join their top-level ancestor; a cycle leaves the row on top.
     const seen = new Set([row.key]);
     let root = parentOf(row);
     while (root && !seen.has(root)) {
@@ -144,7 +138,6 @@ export function projectSessionList(
   };
 }
 
-/** Keeps the DOM bounded: only the first `count` top-level rows render, in group order. */
 export function limitSessionList(
   projection: SessionListProjection,
   count: number,
@@ -209,7 +202,6 @@ export function SessionList(
                     <SessionRow
                       {...props}
                       row={row()}
-                      // Neighbouring selections read as one block.
                       joinsPrevious={
                         props.selecting &&
                         props.selectedKeys.has(group().rows[index() - 1]?.key ?? "")

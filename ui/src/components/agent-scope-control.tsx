@@ -15,7 +15,6 @@ export type AgentScopeParams = {
   selectedId?: string | null;
 };
 
-/** The picker's options and current value; undefined when there is nothing to choose. */
 export function createAgentScopeChoice(params: AgentScopeParams) {
   const roster = createMemo(() => params.agents);
   const additionalAgentIds = createMemo(() => params.additionalAgentIds);
@@ -79,7 +78,6 @@ export function createAgentScopeChoice(params: AgentScopeParams) {
   return selection;
 }
 
-/** Applies a picked value through the same capability the header picker uses. */
 export function selectAgentScope(params: AgentScopeParams, allowAll: boolean, value: string) {
   if (allowAll) {
     params.selection.setScope(value || null);

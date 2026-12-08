@@ -44,7 +44,6 @@ const SKELETON_ROW_COUNT = 4;
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
 
-// Initial load reserves the rows' geometry instead of flashing the empty state.
 function SkeletonRows() {
   return (
     <div class="session-list session-list--skeleton" aria-hidden="true">
@@ -111,7 +110,6 @@ export function SessionsView(props: SessionsProps) {
     setSelecting(false);
     props.onDeselectAll();
   };
-  // Esc leaves Select mode unless a dialog or menu owns the key.
   onSettled(() =>
     listen(document, "keydown", (event) => {
       if (
@@ -215,7 +213,6 @@ function withListPin(
   return (row.pinned === true) === pinned ? row : { ...row, pinned };
 }
 
-/** Pin order and the chosen sort, then the grouped, subagent-folded list. */
 function createSessionsProjection(props: SessionsProps) {
   const rawRows = createMemo(() => props.result?.sessions ?? []);
   const sortColumn = createMemo(() => props.sortColumn);
@@ -256,7 +253,6 @@ function createSessionsProjection(props: SessionsProps) {
         return diff * sortDirection;
       });
   });
-  // Date buckets depend on the local calendar day, not every clock tick.
   const groupDay = createMemo(() =>
     props.groupBy === "date" ? new Date(readVisibleTime(60_000)).toDateString() : null,
   );
@@ -298,7 +294,6 @@ function SessionsControls(
           onInput={(event) => props.onSearchChange(event.currentTarget.value)}
         />
       </div>
-      {/* Searching inside conversations stays one tap away, inside the search field. */}
       <TranscriptSearchForm {...props} phoneLayout />
       <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>
         <For each={STATUS_FILTERS}>
@@ -332,7 +327,6 @@ function SessionsControls(
           </button>
         }
       >
-        {/* Phone: an icon inside the search field, so it does not read as a fourth state. */}
         <IconButton
           class="sessions-select sessions-select--icon"
           icon="listChecks"

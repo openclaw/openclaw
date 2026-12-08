@@ -137,7 +137,6 @@ export function createNoopPushScenarios(): readonly EngineScenario[] {
         assert(sessionsList, "Missing Sessions list handler");
         const rowsBefore = await page.locator(".session-row").count();
         const after = await gateway.deferNext("sessions.list", { source: "sessions-page" });
-        // Explicit refresh lives in Filters; the list itself updates live.
         await page.getByRole("button", { name: "Filters", exact: true }).click();
         await page
           .locator(".sessions-filter-popover:popover-open .sessions-toolbar__refresh")

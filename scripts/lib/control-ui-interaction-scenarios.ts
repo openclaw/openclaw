@@ -1730,7 +1730,6 @@ async function inventoryReady(
       .first()
       .getByText("Interaction 0000", { exact: true })
       .waitFor();
-    // The list renders the first 50-row step of the loaded window.
     await page.waitForFunction(
       () => document.querySelectorAll(".session-list .session-row").length === 50,
     );
@@ -1777,7 +1776,6 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
     match: { source: "sessions-page", limit: 1000 },
   });
   await closeSessionFilters(page);
-  // The owner sorts 1,000 rows; the list renders them in 50-row steps.
   await page.locator(".sessions-load-more button").click();
   await page.waitForFunction(
     () => document.querySelectorAll(".session-list .session-row").length === 100,
@@ -1797,7 +1795,6 @@ async function closeSessionFilters(page: Page) {
 
 async function refreshSessions(page: Page, gateway: MockGatewayControls) {
   const after = (await gateway.getRequests("sessions.list", { source: "sessions-page" })).length;
-  // Explicit refresh lives in Filters; the list itself updates live.
   await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.locator(".sessions-filter-popover:popover-open .sessions-toolbar__refresh").click();
   await gateway.waitForRequest("sessions.list", { after, match: { source: "sessions-page" } });

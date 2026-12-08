@@ -168,7 +168,6 @@ async function prepareSessions(page: Page, count: number) {
   await filters.locator(".sessions-filter-popover__more > summary").click();
   await filters.getByLabel("Limit", { exact: true }).fill(String(count));
   await filters.getByLabel("Limit", { exact: true }).press("Tab");
-  // The list renders loaded rows in 50-row steps behind Load more.
   await page.locator(".sessions-load-more button").waitFor();
   if ((await filters.getAttribute("aria-modal")) === "true") {
     await filters.locator(".oc-sheet__close").click();

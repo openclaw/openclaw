@@ -24,7 +24,6 @@ export function renderNewSessionLink(params: {
   disabledReason?: string;
   showShortcut?: boolean;
   showTooltip?: boolean;
-  /** Primary page actions read as text; toolbar icons keep the label for assistive tech. */
   showLabel?: boolean;
   icon?: IconName;
   onOpen?: (agentId: string, target?: NewSessionTarget) => void;

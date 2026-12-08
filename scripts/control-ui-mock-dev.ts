@@ -1037,7 +1037,6 @@ function buildConfigMocks(
     fullSchema?: boolean;
     swarmEnabled?: boolean;
     workboardEnabled?: boolean;
-    /** Saved theme family; the mode follows the browser so one server covers light and dark. */
     uiTheme?: string;
   } = {},
 ) {

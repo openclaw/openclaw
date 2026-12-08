@@ -42,7 +42,6 @@ export function getAgentIdentity(
 
 type SessionFact = { key: string; text: string; icon?: "gitBranch" | "server"; mono?: boolean };
 
-/** Line 2 holds only facts the row has: group, checkout, remote host and origin. */
 function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   const facts: SessionFact[] = [];
   const group = normalizeOptionalString(row.category);
@@ -56,7 +55,6 @@ function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   }
   const node = normalizeOptionalString(row.execNode);
   if (node) {
-    // execNode is often a raw node id; shorten it like the sidebar does.
     facts.push({ key: "host", text: shortenOpaqueIdRuns(node), icon: "server", mono: true });
   }
   if (row.createdVia === "cron" || resolveSessionDisplayKind(row) === "cron") {
@@ -73,7 +71,6 @@ function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   return facts;
 }
 
-/** The plain title; origin decoration such as "Automation:" moves to the facts line. */
 function sessionTitle(row: GatewaySessionRow): string {
   return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
 }
@@ -101,7 +98,6 @@ function SessionAgentAvatar(props: {
   return <AgentIdentityAvatar agent={agent()} class="session-row__agent" />;
 }
 
-/** One fixed slot: running, failed, unread, else how long ago. */
 function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
   const state = createMemo(() => {
     const row = props.row;
@@ -170,7 +166,6 @@ export function SessionRow(props: SessionRowProps) {
   const title = createMemo(() => sessionTitle(row()));
   const facts = createMemo(() => sessionFacts(row()));
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
-  // The creator rides on the agent's avatar; agent-started sessions need no second face.
   const creator = createMemo(() => {
     const actor = row().createdActor ?? row().owner?.actor;
     return actor?.type === "human" ? actor : null;
@@ -385,7 +380,6 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
     () => normalizeOptionalString(row().modelDisplayName) ?? normalizeOptionalString(row().model),
   );
   const link = useSessionLink(props, row);
-  // A finished child reports how long it ran; without a sample, when it last moved.
   const duration = () => {
     const runtimeMs = row().runtimeMs;
     if (typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0) {
@@ -396,7 +390,6 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
   return (
     <div class="session-subagent" role="listitem" data-session-key={row().key}>
       <span class="session-row__lead">
-        {/* The platform's subagent mark, as in the chat subagent panel. */}
         <SubagentAvatarBadge sessionKey={row().key} />
       </span>
       <a

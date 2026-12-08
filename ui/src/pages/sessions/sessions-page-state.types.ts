@@ -19,7 +19,6 @@ export type SessionsPageState = TranscriptSearchState & {
   sortColumn: "key" | "updated";
   sortDir: "asc" | "desc";
   groupBy: SessionsGroupBy;
-  /** Top-level rows the list renders; grows by one step per Load more. */
   visibleRows: number;
   result: SessionsListResult | null;
   roster: Promise<null> | null;
@@ -32,11 +31,8 @@ export type SessionsPageState = TranscriptSearchState & {
   includeUnknown: boolean;
   statusFilter: SessionArchivedFilter;
   searchQuery: string;
-  /** Exact custom group; null shows every group. */
   groupFilter: string | null;
-  /** Current owner identity id; null shows every owner. */
   ownerFilter: string | null;
-  /** Owner facet from the latest read without an owner filter, so the choice stays open. */
   ownerOptions: readonly SessionOwnerOption[];
   selectedSessions: Map<string, SessionDeleteRow>;
   sessionMenu: SessionsPageMenuProps["menu"] | null;

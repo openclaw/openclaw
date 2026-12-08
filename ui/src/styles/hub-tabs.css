@@ -262,8 +262,6 @@
   }
 }
 
-/* Sessions hub (Sessions, Projects, Worktrees): the title block and a tab row with a
-   hairline under its full width and an underline exactly under the active label. */
 .content-header.hub-page-header--stacked.sessions-hub-header {
   row-gap: 0;
 }
@@ -320,7 +318,6 @@
   background: var(--indicator-color);
 }
 
-/* The agent picker keeps its frame: it changes the whole page. */
 .sessions-hub-header .agent-scope-control .agent-select__trigger {
   gap: 8px;
   width: auto;
@@ -335,8 +332,6 @@
   font-weight: 500;
 }
 
-/* One centred 840px column for the hub's header and pages, as in the approved design.
-   The page hosts outrank the shell's header column rules. */
 :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
   .content-header.hub-page-header--stacked.sessions-hub-header {
   max-width: 888px;
@@ -345,7 +340,6 @@
   line-height: 20px;
 }
 
-/* The agent picker lines up with the title's top edge. */
 .sessions-hub-header .hub-page-header__actions {
   align-self: start;
 }

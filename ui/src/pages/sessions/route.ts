@@ -5,7 +5,6 @@ import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { buildSessionsListQuery } from "./list-query.ts";
 
 export type SessionsRouteData = {
-  /** `?session=` narrows the list to that session so a link always finds it. */
   linkedSessionKey: string | null;
   statusFilter: SessionArchivedFilter;
 };

@@ -17,7 +17,6 @@ async function openSessionFilters(page: Page) {
   await page.getByRole("button", { name: "Filters" }).click();
   const popover = page.locator(".sessions-filter-popover:popover-open");
   await popover.waitFor();
-  // Updated within and Limit sit under More.
   const more = popover.locator(".sessions-filter-popover__more");
   if (!(await more.evaluate((details) => (details as HTMLDetailsElement).open))) {
     await more.locator("summary").click();
@@ -308,7 +307,6 @@ suite.define(() => {
     await expectCount(sessionsPage.getByText(sessionLabel, { exact: true }), 0);
 
     requestCount = (await gateway.getRequests("sessions.list")).length;
-    // The open popover covers the empty state; dismiss it like a user would.
     await page.keyboard.press("Escape");
     await page.locator(".sessions-filter-popover:popover-open").waitFor({ state: "detached" });
     await sessionsPage.getByRole("button", { name: "Clear filters", exact: true }).click();

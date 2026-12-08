@@ -129,7 +129,6 @@ describe("Control UI theme contrast", () => {
   const controls = (
     [
       ["components.css", ".btn.active", "var(--accent-subtle)"],
-      // The Sessions page's selected Active/Archived/All label, measured on its own fill.
       ["sessions.css", '.sessions-state__option[aria-pressed="true"]'],
     ] satisfies [string, string, string?][]
   ).flatMap(([file, selector, tint]) => {

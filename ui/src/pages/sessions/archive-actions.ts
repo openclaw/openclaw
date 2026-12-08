@@ -20,7 +20,6 @@ export function createSessionsArchive(host: {
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
 }) {
-  // Archive confirmation and Undo load with the first archive from this page.
   const loadOperations = () => import("../../components/session-organizer-archive.runtime.ts");
 
   function actionHost(scope: SessionsPageRequestScope) {
@@ -108,7 +107,6 @@ export function createSessionsArchive(host: {
     }
   }
 
-  /** Select mode archives several rows through the sidebar's batch confirm and Undo. */
   async function archiveMany(
     rows: readonly GatewaySessionRow[],
   ): Promise<SessionsPageMutationResult | void> {

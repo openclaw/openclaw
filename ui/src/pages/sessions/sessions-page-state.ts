@@ -51,10 +51,8 @@ registerSessionOrganizationEnglish();
 
 const SESSION_SEARCH_DEBOUNCE_MS = 200;
 const GROUP_BY_STORAGE_KEY = "openclaw:sessions:group-by";
-// Rows render in steps of the default server page, so a large limit never floods the DOM.
 const SESSION_LIST_STEP = 50;
 
-// Without a stored choice, sessions read as days: Today, Yesterday, This week, Older.
 function storedGroupBy() {
   const stored = getSafeLocalStorage()?.getItem(GROUP_BY_STORAGE_KEY);
   return stored ? normalizeSessionsGroupBy(stored) : ("date" as const);
@@ -112,8 +110,6 @@ export function createSessionsPage(
     isCurrent: isRequestScopeCurrent,
     listOptions: (scope) => sessionListOptions(scope.context, ""),
   });
-  // Route deep-link target (?session=...) narrows sessionListOptions so the
-  // linked session is guaranteed to load.
   let deepLinkSessionKey: string | null = null;
 
   // Async completions belong to one context/capability/connection/scope epoch. Bump
@@ -635,7 +631,6 @@ export function createSessionsPage(
       onDeleteSelected: () => actions.deleteSelected(),
       onArchive: (row: GatewaySessionRow) => actions.archive(row),
       onArchiveSelected: async () => {
-        // Archive acts on the live roster rows behind the captured selection.
         const rows = (state.result?.sessions ?? []).filter(
           (row) => state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );

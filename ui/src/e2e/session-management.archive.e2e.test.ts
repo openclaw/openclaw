@@ -213,7 +213,6 @@ suite.define(() => {
         await page.getByRole("button", { name: "Select", exact: true }).click();
         await rowFor("Alpha").locator('input[type="checkbox"]').check();
         await page.locator(".sessions-selection__count").getByText("1 selected").waitFor();
-        // Leaving Select mode drops the selection before the search narrows the list.
         await page.keyboard.press("Escape");
         await page.locator(".sessions-search__input").fill("Bravo");
 

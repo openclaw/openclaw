@@ -32,7 +32,6 @@ describe("sessions list query", () => {
       configuredAgentsOnly: true,
     };
     expect(isPrimarySessionListQuery(primary)).toBe(true);
-    // Events cannot prove a row's group membership; only list reads own it.
     expect(isPrimarySessionListQuery({ ...primary, group: "Research" })).toBe(false);
   });
 

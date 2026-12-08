@@ -1,6 +1,3 @@
-/* Sessions hub list: one quiet control row, then day groups of two-line rows.
-   Filters and transcript search keep their own blocks below. */
-
 .sessions-error {
   color: var(--danger);
   font-size: var(--control-ui-text-sm);
@@ -15,7 +12,6 @@
   line-height: 20px;
 }
 
-/* Controls: only the search well and the primary action carry a surface. */
 .sessions-controls {
   display: flex;
   flex-wrap: wrap;
@@ -74,12 +70,10 @@
   border-color: var(--border-hover);
 }
 
-/* The transcript search trigger sits at the end of the search well; its field opens on its own line. */
 .sessions-controls .sessions-transcript-search__form {
   display: contents;
 }
 
-/* In-field triggers stack above the search input they sit inside. */
 .sessions-controls .sessions-transcript-search__trigger,
 .sessions-controls .sessions-filter-popover__trigger,
 .sessions-controls .sessions-select--icon {
@@ -105,7 +99,6 @@
   order: 11;
 }
 
-/* Active, Archived, All read as text; the selection is the only fill. */
 .sessions-state {
   display: inline-flex;
   flex: none;
@@ -166,7 +159,6 @@
   color: var(--danger);
 }
 
-/* Applied filters show their count; the trigger itself stays quiet. */
 .sessions-filter-popover__count {
   min-width: 18px;
   height: 18px;
@@ -211,12 +203,10 @@
   white-space: nowrap;
 }
 
-/* The glyph, not its hit area, lines up with the time column. */
 .sessions-selection__exit {
   margin-inline-end: -6px;
 }
 
-/* List: day groups, no table and no card. */
 .session-list {
   display: flex;
   flex-direction: column;
@@ -253,7 +243,6 @@
   min-height: 64px;
 }
 
-/* The divider starts at the text, so the avatar column reads as one gutter. */
 .session-row-item + .session-row-item > .session-row::after {
   content: "";
   position: absolute;
@@ -278,7 +267,6 @@
   background: var(--surface-hover);
 }
 
-/* The checkbox carries the selection; the row gets only the neutral selected surface. */
 .session-row--selected::before,
 .session-row--selected:hover::before,
 .session-row--selected:focus-within::before {
@@ -319,7 +307,6 @@
   font-size: 17px;
 }
 
-/* The creator overlaps the agent; a cut ring separates them on any background. */
 .session-row__lead--creator .session-row__agent {
   mask-image: radial-gradient(
     circle 10px at calc(100% - 6px) calc(100% - 6px),
@@ -355,7 +342,6 @@ a.session-row__main {
   cursor: pointer;
 }
 
-/* The whole row opens the session; its controls sit above this layer. */
 .session-row__main::after {
   content: "";
   position: absolute;
@@ -376,7 +362,6 @@ a.session-row__main {
   cursor: default;
 }
 
-/* Long titles and facts fade into the row instead of ending in an ellipsis. */
 .session-row__title {
   overflow: hidden;
   color: var(--text);
@@ -434,7 +419,6 @@ a.session-row__main {
   letter-spacing: -0.01em;
 }
 
-/* One fixed slot: spinner, error, unread dot, else the short time. Hover swaps in the actions. */
 .session-row__end {
   position: relative;
   z-index: 1;
@@ -490,8 +474,6 @@ a.session-row__main {
   background: var(--accent);
 }
 
-/* Actions stay in the accessibility tree, keyboard order and hit testing; a pointer
-   over them always hovers the row first, so they are visible before any click. */
 .session-row__actions {
   position: absolute;
   inset-block: 0;
@@ -515,7 +497,6 @@ a.session-row__main {
   visibility: hidden;
 }
 
-/* The two actions are wider than the resting slot; the title gives way while they show. */
 .session-row:not(.session-row--selecting):hover .session-row__main,
 .session-row:not(.session-row--selecting):focus-within .session-row__main,
 .session-row--menu-open .session-row__main {
@@ -532,7 +513,6 @@ a.session-row__main {
   border-end-end-radius: 0;
 }
 
-/* Subagents: a quiet tail tied to the parent's avatar, collapsed by default. */
 .session-subagents-toggle {
   position: relative;
   display: inline-flex;
@@ -567,8 +547,6 @@ a.session-row__main {
   height: 12px;
 }
 
-/* One trunk leaves the parent's avatar and curves once: into "N subagents" while
-   collapsed, into the last child when open. Children in between have no hook. */
 .session-subagents-toggle::before,
 .session-subagents::before {
   content: "";
@@ -577,7 +555,6 @@ a.session-row__main {
   pointer-events: none;
 }
 
-/* From the parent avatar's bottom edge to the label's centre; 15.25px is the avatar centre. */
 .session-subagents-toggle::before {
   inset-inline-start: -28.75px;
   top: -6px;
@@ -587,14 +564,12 @@ a.session-row__main {
   border-end-start-radius: 8px;
 }
 
-/* Open, the trunk passes the label straight into the children. */
 .session-row-item--subagents-open .session-subagents-toggle::before {
   height: 34px;
   border-block-end: 0;
   border-end-start-radius: 0;
 }
 
-/* Ends on the last child's centre: 6px padding plus half its 48px row. */
 .session-subagents::before {
   inset-inline-start: 15.25px;
   top: 0;
@@ -653,7 +628,6 @@ a.session-row__main {
   width: 26px;
 }
 
-/* The checkbox takes the avatar's slot at the list's 20px size. */
 .session-row input.oc-checkbox.oc-checkbox {
   inline-size: 20px;
   block-size: 20px;
@@ -738,7 +712,6 @@ a.session-row__main {
   }
 }
 
-/* Without hover, the row menu stays reachable beside the state slot. */
 @media (hover: none) {
   .session-row__end {
     min-width: 28px;
@@ -936,7 +909,6 @@ a.session-row__main {
   padding: 0;
 }
 
-/* Labels in one column, controls in the other, at every section. */
 .sessions-filter-popover__grid {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
@@ -950,7 +922,6 @@ a.session-row__main {
   white-space: nowrap;
 }
 
-/* A label over several options lines up with the first one. */
 .sessions-filter-popover__label--top {
   align-self: start;
   line-height: 20px;
@@ -1004,7 +975,6 @@ a.session-row__main {
   letter-spacing: 0.02em;
 }
 
-/* The shared disclosure, set as a quiet "More" heading with its chevron first. */
 .sessions-filter-popover__more > .settings-disclosure__summary {
   flex-direction: row-reverse;
   justify-content: flex-end;
@@ -1055,7 +1025,6 @@ a.session-row__main {
   justify-self: start;
 }
 
-/* Refresh and archive cleanup are quiet footer actions. */
 .sessions-filter-popover__footer {
   display: flex;
   flex-wrap: wrap;
@@ -1073,7 +1042,6 @@ a.session-row__main {
   color: var(--danger);
 }
 
-/* Phone sheets give fields room and keep text large enough to avoid input zoom. */
 .oc-sheet .sessions-filter-popover__grid {
   grid-template-columns: 108px minmax(0, 1fr);
 }
@@ -1085,15 +1053,11 @@ a.session-row__main {
   font-size: 16px;
 }
 
-/* Phone width: the agent picker becomes its avatar, search takes the row, and
-   the state set and Select sit beneath it. Keep in sync with PHONE_LAYOUT_QUERY. */
 @media (max-width: 640px) {
   openclaw-sessions-page .hub-page-header .page-subtitle {
     display: none;
   }
 
-  /* The shell bar carries the title (kept for assistive tech, so its row has no
-     height) and the agent picker moves into Filters: the tabs take the full row. */
   openclaw-sessions-page .content-header.hub-page-header--stacked {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
@@ -1138,7 +1102,6 @@ a.session-row__main {
     min-width: 0;
   }
 
-  /* Chat search, Filters and Select sit inside the field's end as 40px targets. */
   .sessions-search__input {
     height: 44px;
     padding-inline: 40px 124px;
@@ -1166,7 +1129,6 @@ a.session-row__main {
     margin-inline-start: -10px;
   }
 
-  /* A zero-height break gives the state set a line of its own. */
   .sessions-controls__fill {
     order: 2;
     flex: 0 0 100%;
@@ -1186,14 +1148,12 @@ a.session-row__main {
     font-size: 15px;
   }
 
-  /* The shell's header carries New session on phones. */
   :root:not(.openclaw-native-nav, .openclaw-native-web-chrome)
     .sessions-controls
     .sessions-new-session {
     display: none;
   }
 
-  /* Select mode keeps the same two lines, so the list does not move. */
   .sessions-controls--selecting {
     row-gap: 0;
   }

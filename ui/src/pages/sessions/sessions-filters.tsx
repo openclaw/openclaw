@@ -43,9 +43,7 @@ export type SessionFilterValues = {
 };
 
 export type SessionsAdvancedFiltersProps = SessionFilterValues & {
-  /** Phone width: the trigger sits inside the search field and opens a sheet. */
   phoneLayout?: boolean;
-  /** Phone width moves the header's agent picker here, on the same selection. */
   agents?: readonly GatewayAgentRow[];
   agentSelection?: AgentSelectionCapability;
   agentScopeId?: string | null;
@@ -66,7 +64,6 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   groupWriteDisabledReason?: string;
   groupCreateDisabledReason?: string;
   onFiltersChange: (next: SessionFilterValues) => void;
-  /** The list updates live; an explicit reload stays here instead of in the control row. */
   onRefresh: () => void;
   onDeleteAllArchived: () => void;
   onGroupByChange: (mode: SessionsGroupBy) => void;
@@ -83,7 +80,6 @@ const SESSION_GROUP_MODE_LABELS = {
   date: "sessionsView.groupByDate",
 } as const satisfies Record<SessionsGroupBy, string>;
 
-/** Filters that narrow the roster; search and Active/Archived/All live in the row. */
 export function countActiveSessionFilters(values: SessionFilterValues): number {
   return [
     values.activeMinutes.trim() !== "",
@@ -95,7 +91,6 @@ export function countActiveSessionFilters(values: SessionFilterValues): number {
   ].filter(Boolean).length;
 }
 
-/** The header's agent picker as a Filters row: same options and the same selection owner. */
 function SessionsAgentFilter(props: {
   agents: readonly GatewayAgentRow[];
   selection: AgentSelectionCapability;
@@ -150,7 +145,6 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
         ["includeUnknown", t("sessionsView.unknownSender")],
       ] as const,
   );
-  // Changed window settings keep their section open so the active filter stays visible.
   const advancedActive = () =>
     props.activeMinutes.trim() !== "" || props.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT);
   const updateFilter = <Key extends keyof SessionFilterValues>(
@@ -167,7 +161,6 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
       [key]: value,
     });
   const activeCount = createMemo(() => countActiveSessionFilters(props));
-  // A chosen value stays listed even when the latest catalog no longer carries it.
   const groupOptions = createMemo(() => {
     const groups = [...props.categoryCatalog];
     if (props.groupFilter && !groups.includes(props.groupFilter)) {
@@ -327,7 +320,6 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
           </button>
         ) : undefined}
       </div>
-      {/* Window controls rarely change; they stay one click away. */}
       <SettingsDisclosure
         quiet
         class="sessions-filter-popover__more"

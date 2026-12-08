@@ -780,7 +780,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
   }
 }
 
-/* ≤560px: tighter table cells. */
 @media (max-width: 560px) {
   .data-table th,
   .data-table td {

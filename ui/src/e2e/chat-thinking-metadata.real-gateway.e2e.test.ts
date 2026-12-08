@@ -280,7 +280,6 @@ suite.define(() => {
         expect(await page.getByRole("slider").count()).toBe(0);
         await expectUnselectedUltraChoice(page, "");
 
-        // The Sessions list no longer edits effort; the chat and New session pickers own it.
         await page.goto(new URL("/sessions", url).href);
         await waitForControlUiGatewayReady(page);
         await page.locator(".session-row").filter({ hasText: "Thinking status" }).waitFor();
@@ -343,7 +342,6 @@ suite.define(() => {
       await listRow.waitFor({ state: "visible" });
       expect(await listRow.textContent()).toContain("Thinking list entry");
 
-      // The list's own New session action leads to the picker that now owns effort.
       await page
         .locator(".sessions-controls")
         .getByRole("link", { name: "New session", exact: true })

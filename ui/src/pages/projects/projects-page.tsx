@@ -203,7 +203,6 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
         title={
           <>
             {t("tabs.sessions")}
-            {/* The hub keeps one visible title; the heading still names this section. */}
             <span class="sr-only"> – {titleForRoute("projects")}</span>
           </>
         }

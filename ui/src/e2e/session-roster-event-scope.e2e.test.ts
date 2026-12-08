@@ -24,7 +24,6 @@ suite.define(() => {
       let heldRequest = false;
       try {
         await page.goto(`${suite.server.baseUrl}sessions`);
-        // Refresh lives in Filters; the list itself updates live.
         await page.getByRole("button", { name: "Filters", exact: true }).click();
         const refresh = page
           .locator(".sessions-filter-popover:popover-open")

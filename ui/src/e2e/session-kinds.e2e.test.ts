@@ -63,14 +63,12 @@ suite.define(() => {
         for (let index = 1; index < boxes.length; index++) {
           expect(boxes[index - 1]!.left).toBeLessThan(boxes[index]!.left);
         }
-        // One line; only the search well and the primary action carry a surface.
         expect(new Set(boxes.map((box) => Math.round(box.top / 20))).size).toBe(1);
         expect(boxes[0]!.background).not.toBe("rgba(0, 0, 0, 0)");
         expect(
           [boxes[1], boxes[2], boxes[3]].every((box) => box!.background === "rgba(0, 0, 0, 0)"),
         ).toBe(true);
         expect(boxes[4]!.background).not.toBe("rgba(0, 0, 0, 0)");
-        // The search-in-chats trigger sits inside the search well.
         const [well, trigger] = await Promise.all([
           searchBox.boundingBox(),
           searchChats.boundingBox(),
@@ -95,7 +93,6 @@ suite.define(() => {
         await browserExpect(
           popover.getByRole("checkbox", { name: "Global session" }),
         ).toBeChecked();
-        // Window settings stay folded under More until changed.
         await browserExpect(popover.getByLabel("Limit", { exact: true })).toBeHidden();
         await popover.getByRole("button", { name: "Refresh" }).waitFor();
         await page.keyboard.press("Escape");
@@ -142,8 +139,6 @@ suite.define(() => {
         for (const control of [searchBox, searchChats, filter, select]) {
           await control.waitFor({ state: "visible" });
         }
-        // The search takes the row; chat search, Filters and Select sit inside the field
-        // as 40px targets, after the placeholder.
         const [well, chatsBox, filterBox, selectBox, row] = await Promise.all([
           searchBox.boundingBox(),
           searchChats.boundingBox(),
@@ -173,7 +168,6 @@ suite.define(() => {
           );
         });
         expect(placeholderEnd).toBeLessThan(chatsBox!.x);
-        // The tab row carries only the tabs; the agent picker lives in Filters.
         const headerPicker = page.locator(".sessions-hub-header openclaw-agent-select");
         await headerPicker.waitFor({ state: "attached" });
         expect(await headerPicker.isVisible()).toBe(false);
@@ -190,7 +184,6 @@ suite.define(() => {
         await transcriptInput.press("Escape");
         await filter.click();
         const sheet = page.locator(".sessions-filter-popover:popover-open");
-        // Same selection owner as the header picker, not a copy.
         await sheet.getByRole("combobox", { name: "Agent", exact: true }).selectOption({
           label: "Reviewer",
         });
@@ -224,7 +217,6 @@ suite.define(() => {
         const first = page.locator(".session-row").first();
         await first.getByRole("checkbox").check();
         await page.locator(".sessions-selection__count").getByText("1 selected").waitFor();
-        // The checkbox takes the avatar's place, so the title does not move.
         const checkbox = await first.getByRole("checkbox").boundingBox();
         const titleBox = await first.locator(".session-row__title").boundingBox();
         expect(checkbox!.x + checkbox!.width).toBeLessThan(titleBox!.x);

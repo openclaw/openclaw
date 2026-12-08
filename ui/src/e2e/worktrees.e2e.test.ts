@@ -35,7 +35,6 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}worktrees`);
       await evaluateControlUiContext(page, (context) => context.theme.setMode("dark"));
       await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
-      // The hub shows one title; the heading still names the section for assistive tech.
       const title = await page
         .getByRole("heading", { name: "Sessions – Worktrees", exact: true, level: 1 })
         .boundingBox();

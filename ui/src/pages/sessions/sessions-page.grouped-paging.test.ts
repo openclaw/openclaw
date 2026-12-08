@@ -71,7 +71,6 @@ it.each([50, 1_000])(
       [...page.querySelectorAll(".session-list__heading")].map((heading) => heading.textContent);
     expect(titles()[0]).toBe("Session 0");
     expect(titles()).toHaveLength(50);
-    // Known empty groups stay drop targets.
     expect(headings()).toEqual(["Empty", "A", "B"]);
 
     refreshList.mockClear();
@@ -91,7 +90,6 @@ it.each([50, 1_000])(
     receive(changed);
     expect(titles()[0]).toBe("Session 1");
     if (size === 50) {
-      // Every row is shown, so the moved row's new group is too.
       expect(headings()).toContain("C");
     }
     sessions.state.groups = ["New empty", "A"];

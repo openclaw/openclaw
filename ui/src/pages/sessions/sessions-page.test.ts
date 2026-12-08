@@ -216,7 +216,6 @@ describe("sessions page lifecycle", () => {
     const context = { ...createContext(connection.gateway, managed.sessions), agentIdentity };
     const row = sessionRow("webchat:identity");
     const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
-    // The agent's name labels the row's avatar.
     const label = () => page.querySelector(".session-row__agent")?.getAttribute("aria-label");
     await waitForFast(() => expect(label()).toContain("Before"));
 

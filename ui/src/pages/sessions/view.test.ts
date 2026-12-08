@@ -453,7 +453,6 @@ describe("sessions view", () => {
     expect(toggle.textContent?.trim()).toBe("2 subagents");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(query(".session-subagents")).toBeNull();
-    // The parent shows only its own state.
     expect(query(".session-row__spinner", query(".session-row")!)).toBeNull();
     toggle.click();
     flush();
@@ -628,7 +627,6 @@ describe("sessions transcript search view", () => {
       const trigger = transcriptTrigger();
       expect(rosterFilter?.value).toBe("agent label");
       expect(rosterFilter?.getAttribute("aria-label")).toBe("Search sessions…");
-      // Searching inside conversations lives in the search field, beside the roster filter.
       expect(trigger?.previousElementSibling).toBeNull();
       expect(trigger?.closest(".sessions-controls")).not.toBeNull();
       expect(trigger?.getAttribute("aria-label")).toBe(available ? "Search chats" : unavailable);
@@ -690,7 +688,6 @@ describe("sessions view at phone width", () => {
     expect(onSearchChange).toHaveBeenCalledWith("alp");
 
     const trigger = getButton(".sessions-filter-popover__trigger");
-    // On phones the trigger is an icon inside the search field.
     expect(trigger?.textContent).not.toContain("Filters");
     trigger?.click();
     flush();

@@ -387,7 +387,6 @@ describe("sessions page lifecycle", () => {
     const next = sessionsResult([{ ...target, label: "After edit" }], 2);
     onTestFinished(() => localStorage.removeItem("openclaw:sessions:group-by"));
     try {
-      // Moving the session to Ungrouped is a presented patch command.
       page.onGroupByChange("category");
       await page.updateComplete;
       const ungrouped = [...page.querySelectorAll(".session-list__group")].at(-1)!;

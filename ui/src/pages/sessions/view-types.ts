@@ -20,9 +20,7 @@ export type SessionsProps = Omit<
     sessionMenu: { key: string } | null;
     agents: readonly GatewayAgentRow[];
     commandPending?: boolean;
-    /** Phone width moves the filter trigger into the search field. */
     phoneLayout?: boolean;
-    /** Phone width shows the header's agent picker inside Filters. */
     agentSelection?: AgentSelectionCapability;
     agentScopeId?: string | null;
   };

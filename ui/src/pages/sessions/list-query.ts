@@ -42,7 +42,6 @@ export function buildSessionsListQuery(
     includeLastMessage: false,
     archivedFilter: filters.statusFilter,
     ...(scopeAgentId ? { agentId: scopeAgentId } : {}),
-    // A deep link must find its session whatever the person or group filter says.
     ...(!deepLinkSessionKey && filters.groupFilter ? { group: filters.groupFilter } : {}),
     ...(!deepLinkSessionKey && filters.ownerFilter ? { ownerId: filters.ownerFilter } : {}),
   };
