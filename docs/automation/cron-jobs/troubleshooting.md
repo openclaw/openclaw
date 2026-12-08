@@ -13,6 +13,15 @@ A command ladder and the common failure shapes for scheduled jobs. Part of the [
 
 ## Troubleshooting
 
+### Editing an automation from chat
+
+With automation access, you can edit any automation you own or created from any chat.
+You do not need to own the chat, return to the original chat, or recreate the job.
+In a channel or group, use the account linked to your OpenClaw profile.
+
+If an explicit tool policy disables automations in that chat, use **Edit** on the
+**Automations** page. If the job is not yours, ask its owner or creator.
+
 ### Command ladder
 
 ```bash
@@ -21,27 +30,46 @@ openclaw gateway status
 openclaw automations status
 openclaw automations list
 openclaw automations runs <jobId> --limit 20
-openclaw system heartbeat last
+openclaw automations show <jobId>
 openclaw logs --follow
 openclaw doctor
 ```
 
 <AccordionGroup>
+  <Accordion title="Reminder creation rejected">
+    - Empty delivery targets are rejected before normalization. Supply a valid target, or omit the unused optional object (for example, `delivery.failureDestination`) instead of filling its fields with empty strings.
+    - A one-time `schedule.kind: "at"` cannot have a `trigger`. Remove `trigger` for an ordinary reminder. If the condition is intentional, use a recurring `every` or `cron` schedule instead. Rejected requests do not create a job; correct the named field before retrying.
+
+  </Accordion>
   <Accordion title="Automations not firing">
-    - Check `cron.enabled` and the `OPENCLAW_SKIP_CRON` env var.
+    - `Default cron partition selection is unresolved` means older state was moved before its default partition was recorded. The Gateway continues running, but cron waits for an explicit choice. Run `openclaw doctor --fix` interactively, review the partition inventory, choose **Select the default cron partition**, then restart the Gateway. `--yes` and noninteractive runs leave the choice unresolved. Upgraded state retains its recorded partition when moved or restored to another directory.
+    - Check the `cron.enabled` config setting and `OPENCLAW_SKIP_CRON` in the Gateway's launch environment. Either can disable automatic runs; clear both disable settings and restart the Gateway to enable scheduling.
     - Confirm the Gateway is running continuously.
+    - If you delete an automation or reschedule an enabled job before its queued run starts, the old run is skipped without sending a retry message to its chat. A rescheduled job keeps its new time.
+    - `cron: queue drain delayed` after Gateway resume means a queued run could not be activated, for example because a storage write failed. The Gateway stays running and the request remains queued; inspect the accompanying error and repair the storage problem. A manual run still reports its storage error to the caller.
+    - Use `openclaw automations list --all` to find disabled jobs and `openclaw doctor` to inspect recorded auto-disable reasons. A failed run never disables a job; only repeated schedule errors do. Fix the cause before running `openclaw automations enable <jobId>`. Operator cancellations and restart interruptions remain visible in run history, but do not increase consecutive failures or trigger failure alerts or automatic repair. A job failure completed before webhook delivery was interrupted still counts. Enabled, unchanged time-scheduled agent-turn jobs interrupted before delivery retry once through cron, including one-shots. Other interrupted one-shots stay disabled to avoid replaying uncertain work; inspect their history before continuing manually.
+    - A job disabled without an auto-disable reason may have paused because the conversation that created it was removed or archived, or lost its worktree. Its run history shows the skip reason and names the conversation. Restore the conversation, or accept running without it, before running `openclaw automations enable <jobId>`.
     - For `cron` schedules, verify timezone (`--tz`) vs the host timezone.
     - `reason: not-due` in run output means the manual run was checked with `openclaw automations run <jobId> --due` and the job was not due yet.
+    - If the job's execution agent cannot be resolved, automatic and manual attempts record a failed task and a skipped run-history entry with the reason. Select an agent with `openclaw automations edit <jobId> --agent <id>`.
+    - Scheduled runs use the same account selection as chat turns of their agent. If the provider has no usable account, sign in or configure a provider key. To pin an agent-turn automation to a specific account, use `openclaw automations edit <jobId> --model <provider/model>@<profileId>`. See [Inference account continuity](/automation/cron-jobs/payloads#inference-account-continuity).
+    - A run can finish `ok` after an exec call fails and the agent replies. Check `diagnostic:` in `openclaw automations show <jobId>` or `diagnostics` in run history; unresolved exec failures produce a warning without exposing command arguments.
+    - `Automation migration is incomplete; run openclaw doctor --fix` means a converted monitor still has pending migration work. Complete Doctor's reported repair before running it.
+    - If a capped job's stored named creator account is unavailable, the run fails before model/tool execution. The error names the channel and account it checked. Compare the process registry with the job's scoped registry: `plugin not loaded` differs from `account not listed`, and `no scope` means there was no scoped registry to check. An account listed only in the scoped registry does not authorize the run. Check the named channel before changing its configuration; the delivery `--account` does not change creator authority. Legacy jobs without account metadata keep their existing execution policy.
+    - `Scheduled account "<account>" is unavailable: the job has no recorded creator channel` means the job's account-scoped tool cap has no creator channel to check the account against: no creator origin is recorded, and the owner conversation is not a group or channel conversation (for example, a direct message). The origin can be missing because the job predates origin recording, or because a later change to its prompt, tools, schedule, or other executable behavior was made without fresh creator authorization (for example, an operator edit from the CLI), which clears the recorded origin. The run fails before model/tool execution. This check runs before the account list is read, so the error does not show whether the account is still configured. `openclaw automations status` counts these jobs as `reauthorizationRequired`, and each affected job's details and list entries flag `reauthorizationRequired: true`. Recovery: re-save the job's tool cap from the creator's authenticated turn in that conversation (for example, ask the agent to update the automation's `tools` to the same cap) to record a fresh origin, or recreate the automation from the intended account. If a later run reports the account unavailable without this reason, follow the previous entry. Changing the delivery `--account` does not change creator authority.
 
   </Accordion>
   <Accordion title="Job fired but no delivery">
+    - `followup queue: input withheld; refusing replay` means a queued continuation lost its original authority and was consumed without running again. The log identifies the session, job, and run when known, and lists the recorded history/session-notice paths or explicit reasons a path was unavailable. Inspect the run history and the session's `withheld` notice before starting fresh authorized work; the original occurrence's result is preserved.
+    - A session queue capacity error means the target cannot admit another turn. Let its existing work settle before retrying. Main-session system events stay running until their turn settles; a restart before adoption records one interrupted error without replaying the reminder.
     - Delivery mode `none` means no runner fallback send is expected. The agent can still send directly with the `message` tool when a chat route is available.
     - Delivery target missing/invalid (`channel`/`to`) means outbound was skipped.
     - For Matrix, copied or legacy jobs with lowercased `delivery.to` room IDs can fail because Matrix room IDs are case-sensitive. Edit the job to the exact `!room:server` or `room:!room:server` value from Matrix.
     - Channel auth errors (`unauthorized`, `Forbidden`) mean delivery was blocked by credentials.
     - When the dispatcher records intentional suppression, job state, run history, and finished events include `deliverySuppressionReason` (`empty`, `silent`, `heartbeat`, or `channel_transform`). This is separate from `lastDeliveryError` / `deliveryError`; required delivery failures also log an error when they happen.
-    - If the isolated run returns only the silent token (`NO_REPLY` / `no_reply`), OpenClaw suppresses direct outbound delivery and the fallback queued-summary path, so nothing is posted back to chat.
+    - For text-only isolated announcements, only a completed final that trims to uppercase `NO_REPLY` suppresses the text and fallback queued summary. Lowercase, wrapped forms, and trailing tokens remain visible. See [Silent token suppression](/cli/cron#silent-token-suppression) for the leading-line form and media behavior.
     - If the agent should message the user itself, check that the job has a usable route (`channel: "last"` with a previous chat, or an explicit channel/target).
+    - With `delivery.target: "owner"`, no resolved owner DM means delivery is unavailable; it does not skip execution or fall back to the last group conversation. `delivery.directPolicy: "block"` intentionally suppresses DM delivery. Inspect and edit the job's delivery settings.
 
   </Accordion>
   <Accordion title="Automations or heartbeat appear to prevent /new-style rollover">
@@ -53,7 +81,7 @@ openclaw doctor
   <Accordion title="Timezone gotchas">
     - Cron expressions without `--tz` use the gateway host timezone.
     - `at` schedules without timezone are treated as UTC.
-    - Heartbeat `activeHours` uses configured timezone resolution.
+    - Job `activeHours` has its own timezone (`user`, `local`, or an IANA zone), independent of the cron expression's `--tz`.
 
   </Accordion>
 </AccordionGroup>

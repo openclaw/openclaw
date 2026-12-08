@@ -1,10 +1,16 @@
 #if os(iOS)
+import ImageIO
+import OpenClawKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 struct ChatComposerTextViewIOS: UIViewRepresentable {
+    @Environment(\.isEnabled) private var effectiveEnvironmentEnabled
     @Binding var text: String
+    /// Dictated words not yet in the draft. They follow it in a secondary color; typing waits until they land.
+    var provisionalText: String = ""
     var focusRequested: Bool
     var isEnabled: Bool
     var minHeight: CGFloat
@@ -12,6 +18,12 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     var onFocusChange: (Bool) -> Void
     var onHistoryUp: (Bool) -> Bool
     var onHistoryDown: () -> Bool
+    /// Nil leaves paste entirely to UIKit.
+    var onPasteImageAttachment: ((_ data: Data, _ fileName: String, _ mimeType: String) -> Void)?
+
+    private var interactionEnabled: Bool {
+        self.isEnabled && self.effectiveEnvironmentEnabled
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -21,44 +33,27 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
         textView.text = self.text
-        self.configureHistoryHandlers(textView)
+        textView.inputRouter = context.coordinator
         return textView
     }
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         context.coordinator.parent = self
-        textView.isEditable = self.isEnabled
-        textView.isSelectable = self.isEnabled
-        self.configureHistoryHandlers(textView)
+        context.coordinator.scheduleInteractionUpdate(textView)
 
-        // UIKit owns user-initiated focus. A false focus request is not a blur request;
-        // conflating the two cancels a tap before SwiftUI observes first-responder state.
-        if self.focusRequested, self.isEnabled, !textView.isFirstResponder {
-            textView.becomeFirstResponder()
-        } else if !self.isEnabled, textView.isFirstResponder {
-            textView.resignFirstResponder()
-        }
-
+        // Publishing native input can re-enter SwiftUI with the previous rendered value.
+        guard !context.coordinator.isReportingTextChange else { return }
         let isEcho = context.coordinator.lastReportedText == self.text
-        if textView.isFirstResponder, isEcho {
+        let provisionalChanged = context.coordinator.lastProvisionalText != self.provisionalText
+        if textView.isFirstResponder, isEcho, !provisionalChanged {
             return
         }
 
-        if textView.text != self.text {
-            context.coordinator.isProgrammaticUpdate = true
-            defer { context.coordinator.isProgrammaticUpdate = false }
-            textView.text = self.text
-            if textView.isFirstResponder {
-                textView.selectedRange = NSRange(location: (self.text as NSString).length, length: 0)
-            }
-            textView.invalidateIntrinsicContentSize()
-        }
+        context.coordinator.isProgrammaticUpdate = true
+        textView.applyDraftText(self.text, provisional: self.provisionalText)
+        context.coordinator.isProgrammaticUpdate = false
         context.coordinator.lastReportedText = self.text
-    }
-
-    private func configureHistoryHandlers(_ textView: ChatComposerUITextView) {
-        textView.onHistoryUp = self.onHistoryUp
-        textView.onHistoryDown = self.onHistoryDown
+        context.coordinator.lastProvisionalText = self.provisionalText
     }
 
     func sizeThatFits(
@@ -78,10 +73,51 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ChatComposerTextViewIOS
         var isProgrammaticUpdate = false
+        private(set) var isReportingTextChange = false
         var lastReportedText: String?
+        var lastProvisionalText = ""
+        private var interactionUpdateScheduled = false
 
         init(_ parent: ChatComposerTextViewIOS) {
             self.parent = parent
+        }
+
+        func scheduleInteractionUpdate(_ textView: ChatComposerUITextView) {
+            guard !self.interactionUpdateScheduled else { return }
+            self.interactionUpdateScheduled = true
+            // Disabling a focused UITextView synchronously resigns first responder.
+            // Inside updateUIView that re-enters SwiftUI's responder graph and can
+            // spin in AttributeGraph. Apply UIKit state after the graph update,
+            // reading the latest parent so a queued disable cannot outlive recovery.
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self else { return }
+                self.interactionUpdateScheduled = false
+                guard let textView else { return }
+                let isEnabled = self.parent.interactionEnabled
+                if textView.isEditable != isEnabled {
+                    textView.isEditable = isEnabled
+                }
+                if textView.isSelectable != isEnabled {
+                    textView.isSelectable = isEnabled
+                }
+                // UIKit owns user-initiated focus; false is not a blur request.
+                if self.parent.focusRequested, isEnabled,
+                   !textView.isFirstResponder
+                {
+                    textView.becomeFirstResponder()
+                } else if !isEnabled, textView.isFirstResponder {
+                    textView.resignFirstResponder()
+                }
+            }
+        }
+
+        func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
+            self.parent.interactionEnabled
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            // The field shows words that are not in the draft yet; an edit now would mix the two.
+            self.parent.interactionEnabled && self.parent.provisionalText.isEmpty
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -94,6 +130,8 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !self.isProgrammaticUpdate, textView.isFirstResponder else { return }
+            self.isReportingTextChange = true
+            defer { self.isReportingTextChange = false }
             self.lastReportedText = textView.text
             self.parent.text = textView.text
             textView.invalidateIntrinsicContentSize()
@@ -103,8 +141,95 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
 @MainActor
 final class ChatComposerUITextView: UITextView {
-    var onHistoryUp: ((Bool) -> Bool)?
-    var onHistoryDown: (() -> Bool)?
+    /// SwiftUI owns the coordinator and refreshes its parent before UIKit routes input.
+    weak var inputRouter: ChatComposerTextViewIOS.Coordinator?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // UIKit has no public correction-decoration style. Match only the observed text canvas
+        // hierarchy; a changed hierarchy should bring back the underline, not hide other content.
+        // Changing only the layer's opacity preserves hit testing and UIKit's correction state.
+        for container in self.subviews where NSStringFromClass(type(of: container)) == "_UITextContainerView" {
+            for canvas in container.subviews where NSStringFromClass(type(of: canvas)) == "_UITextLayoutCanvasView" {
+                for overlay in canvas.subviews where type(of: overlay) == UIView.self {
+                    for mark in overlay.subviews where NSStringFromClass(type(of: mark)) == "_UITextUnderlineView" {
+                        // The same container also owns UIKit's range/revert highlight. Leave it alone.
+                        for rule in mark.subviews where type(of: rule) == UIView.self && rule.subviews.isEmpty {
+                            let size = rule.bounds.size
+                            if size.height > 0, size.height <= 2, size.width > size.height,
+                               rule.layer.backgroundColor != nil, rule.layer.opacity != 0
+                            {
+                                rule.layer.opacity = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The one way app code changes the field's text (send, draft restore, skill, slash, dictation).
+    /// The keyboard keeps autocorrection and marked-text state for the words it saw; a change it is not
+    /// told about strands that state, and its tinted correction underline stays with no word under it.
+    /// So end composition, then tell the input delegate around the change, as UITextInput asks for edits
+    /// the text system did not make. Unlike `reloadInputViews()` or a resign, this keeps the keyboard up.
+    ///
+    /// `provisional` is dictation still being recognized: shown after the draft in the secondary text color,
+    /// joined the way the finished words will be, and never part of the draft.
+    func applyDraftText(_ text: String, provisional: String = "") {
+        let shown = provisional.isEmpty ? text : Self.joined(draft: text, dictation: provisional)
+        guard self.text != shown || self.isShowingProvisional != !provisional.isEmpty else { return }
+        if self.markedTextRange != nil {
+            self.unmarkText()
+        }
+        self.inputDelegate?.textWillChange(self)
+        if !provisional.isEmpty {
+            let draftAttributes = self.draftAttributes
+            let attributed = NSMutableAttributedString(
+                string: String(shown.prefix(text.count)),
+                attributes: draftAttributes)
+            var dictationAttributes = draftAttributes
+            dictationAttributes[.foregroundColor] = OpenClawIOSBrand.secondaryText
+            attributed.append(NSAttributedString(
+                string: String(shown.dropFirst(text.count)),
+                attributes: dictationAttributes))
+            self.attributedText = attributed
+            self.isShowingProvisional = true
+        } else if self.isShowingProvisional {
+            // Back to plain draft styling, so typing after dictation is not gray.
+            self.attributedText = NSAttributedString(string: text, attributes: self.draftAttributes)
+            self.typingAttributes = self.draftAttributes
+            self.isShowingProvisional = false
+        } else {
+            self.text = text
+        }
+        if self.isFirstResponder {
+            self.selectedRange = NSRange(location: (shown as NSString).length, length: 0)
+        }
+        self.inputDelegate?.textDidChange(self)
+        self.invalidateIntrinsicContentSize()
+    }
+
+    private var isShowingProvisional = false
+
+    private var draftAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: OpenClawChatTypography.bodyUIFont,
+            .foregroundColor: UIColor.label,
+        ]
+    }
+
+    /// Mirrors how finished dictation joins the draft (`appendDictationTranscript`).
+    static func joined(draft: String, dictation: String) -> String {
+        guard !draft.isEmpty else { return dictation }
+        return draft + (draft.last?.isWhitespace == true ? "" : " ") + dictation
+    }
+
+    override var accessibilityTraits: UIAccessibilityTraits {
+        // Preserve UIKit's dynamic keyboard-focus traits when exposing disabled input.
+        get { self.isEditable ? super.accessibilityTraits : super.accessibilityTraits.union(.notEnabled) }
+        set { super.accessibilityTraits = newValue }
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var unhandledPresses = presses
@@ -118,18 +243,51 @@ final class ChatComposerUITextView: UITextView {
         super.pressesBegan(unhandledPresses, with: event)
     }
 
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        // UITextView offers Paste only for text; screenshots and copied photos are image-only.
+        // `hasImages` inspects types without reading contents, so it does not trigger the paste prompt.
+        if action == #selector(self.paste(_:)), self.isEditable, self.inputRouter?.parent.onPasteImageAttachment != nil,
+           UIPasteboard.general.hasImages
+        {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if !self.pasteImageAttachments(from: UIPasteboard.general) {
+            super.paste(sender)
+        }
+    }
+
+    /// Internal so tests can use a private pasteboard instead of the general one.
+    func pasteImageAttachments(from pasteboard: UIPasteboard) -> Bool {
+        guard let onPasteImageAttachment = self.inputRouter?.parent.onPasteImageAttachment,
+              pasteboard.hasImages
+        else { return false }
+        let attachments = ChatComposerPasteSupport.imageAttachments(from: pasteboard)
+        for attachment in attachments {
+            onPasteImageAttachment(attachment.data, attachment.fileName, attachment.mimeType)
+        }
+        return !attachments.isEmpty
+    }
+
     /// Internal for focused responder-level keyboard routing coverage.
     func handleHardwareKey(
         _ keyCode: UIKeyboardHIDUsage,
         modifierFlags: UIKeyModifierFlags) -> Bool
     {
         let commandModifiers: UIKeyModifierFlags = [.shift, .control, .alternate, .command]
-        guard modifierFlags.isDisjoint(with: commandModifiers) else { return false }
+        // UIKit owns composition and selection even while history recall is active.
+        guard modifierFlags.isDisjoint(with: commandModifiers),
+              self.markedTextRange == nil,
+              self.selectedRange.length == 0
+        else { return false }
         switch keyCode {
         case .keyboardUpArrow:
-            return self.onHistoryUp?(self.caretOnFirstLine) == true
+            return self.inputRouter?.parent.onHistoryUp(self.caretOnFirstLine) == true
         case .keyboardDownArrow:
-            return self.onHistoryDown?() == true
+            return self.inputRouter?.parent.onHistoryDown() == true
         default:
             return false
         }
@@ -139,6 +297,31 @@ final class ChatComposerUITextView: UITextView {
         let location = min(max(self.selectedRange.location, 0), (self.text as NSString).length)
         let prefix = (self.text as NSString).substring(to: location)
         return !prefix.contains("\n") && !prefix.contains("\r")
+    }
+}
+
+enum ChatComposerPasteSupport {
+    typealias ImageAttachment = (data: Data, fileName: String, mimeType: String)
+
+    /// Upload transcoding decodes with ImageIO, so skip image types it cannot read, such as SVG.
+    private static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+
+    /// Keeps each item's first decodable image representation, in the order the source app offered them.
+    static func imageAttachments(from pasteboard: UIPasteboard) -> [ImageAttachment] {
+        (0..<pasteboard.numberOfItems).compactMap { index in
+            let itemSet = IndexSet(integer: index)
+            for identifier in pasteboard.types(forItemSet: itemSet)?.first ?? [] {
+                guard self.decodableTypes.contains(identifier), let type = UTType(identifier),
+                      let mimeType = type.preferredMIMEType,
+                      let data = pasteboard.data(forPasteboardType: identifier, inItemSet: itemSet)?.first,
+                      !data.isEmpty
+                else { continue }
+                let fileExtension = type.preferredFilenameExtension ?? "img"
+                let fileName = "\(OpenClawChatGeneratedAttachmentName.pasted(index: index)).\(fileExtension)"
+                return (data: data, fileName: fileName, mimeType: mimeType)
+            }
+            return nil
+        }
     }
 }
 

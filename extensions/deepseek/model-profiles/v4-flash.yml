@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: deepseek-v4-flash
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/018908f8c9b52f0bc6478ae66727e290f4540e82/extensions/deepseek/openclaw.plugin.json
+      revision: 018908f8c9b52f0bc6478ae66727e290f4540e82
+extends: openclaw/base
+appliesTo:
+  providers: [deepseek]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

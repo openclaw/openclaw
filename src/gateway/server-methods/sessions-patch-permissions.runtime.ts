@@ -6,12 +6,16 @@ import {
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { prepareEmbeddedRunPermissionChange } from "../../agents/embedded-agent-runner/run-permissions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { beginSessionPermissionChange } from "../session-permission-change.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export type ActiveSessionPermissionChange = {
-  apply: (mode: SessionPermissionMode | null) => Promise<ErrorShape | undefined>;
+  apply: (
+    mode: SessionPermissionMode | null,
+    fullAccessConsentSessionId?: string,
+  ) => Promise<ErrorShape | undefined>;
   finish: () => void;
 };
 
@@ -21,20 +25,21 @@ export function prepareSessionPatchPermissionChange(params: {
   sessionId: string;
   sessionKey: string;
   agentId: string;
+  storePath: string;
+  lifecycleIdentities: readonly (string | undefined)[];
   assertCurrent: () => ErrorShape | undefined;
-}): { ok: false; error: ErrorShape } | { ok: true; change?: ActiveSessionPermissionChange } {
-  const change = prepareEmbeddedRunPermissionChange(params.sessionId);
+}): { ok: true; change?: ActiveSessionPermissionChange } {
+  const change = prepareEmbeddedRunPermissionChange(
+    captureSessionTarget({
+      storeScope: params.storePath,
+      sessionKey: params.sessionKey,
+      aliases: params.lifecycleIdentities,
+      agentId: params.agentId,
+      incarnation: params.sessionId,
+    }),
+  );
   if (change.kind === "idle") {
     return { ok: true };
-  }
-  if (change.kind === "unsupported") {
-    return {
-      ok: false,
-      error: errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        "This run cannot apply permissions while active. Stop the run, then change permissions.",
-      ),
-    };
   }
   const finish = beginSessionPermissionChange(params.sessionId);
   const publish = () =>
@@ -46,16 +51,26 @@ export function prepareSessionPatchPermissionChange(params: {
   return {
     ok: true,
     change: {
-      apply: async (mode) => {
+      apply: async (mode, fullAccessConsentSessionId) => {
         publish();
         try {
           const authorizationFailure = params.assertCurrent();
           if (authorizationFailure) {
             throw new Error(authorizationFailure.message);
           }
-          const applied = await change.apply(mode, (authority) =>
-            params.context.cancelRunBoundApprovals?.(authority),
+          const cancellations: Promise<number>[] = [];
+          const applied = await change.apply(
+            mode,
+            (authority) => {
+              const cancellation = params.context.cancelRunBoundApprovals?.(authority);
+              if (cancellation) {
+                void cancellation.catch(() => undefined);
+                cancellations.push(cancellation);
+              }
+            },
+            fullAccessConsentSessionId,
           );
+          await Promise.all(cancellations);
           if (!applied) {
             throw new Error("The active run ended or was replaced before applying permissions.");
           }

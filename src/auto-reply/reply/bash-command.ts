@@ -1,35 +1,32 @@
-/** Handles /bash and ! shell command chat shortcuts. */
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { cancelBackgroundExecSession } from "../../agents/bash-process-control.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   getFinishedSession,
   getSession,
 } from "../../agents/bash-process-registry.js";
 import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
 import { createExecTool } from "../../agents/bash-tools.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox.js";
+import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
+import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { isCommandFlagEnabled } from "../../config/commands.flags.js";
+import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { clampInt } from "../../utils.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
+import { isBangCommandInput } from "./bash-command-input.js";
 import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
-import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
+import { stripMentions } from "./mentions.js";
+import type { resolveElevatedPermissions } from "./reply-elevated.js";
 
 const CHAT_BASH_SCOPE_KEY = "chat:bash";
 const DEFAULT_FOREGROUND_MS = 2000;
-const MAX_FOREGROUND_MS = 30_000;
 
 type BashRequest =
   | { action: "help" }
@@ -38,23 +35,14 @@ type BashRequest =
   | { action: "stop"; sessionId?: string };
 
 type ActiveBashJob =
-  | { state: "starting"; startedAt: number; command: string }
+  | { state: "starting" }
   | {
       state: "running";
       sessionId: string;
-      startedAt: number;
-      command: string;
     };
 
-let activeJob: ActiveBashJob | null = null;
-
-function resolveForegroundMs(cfg: OpenClawConfig): number {
-  const raw = cfg.commands?.bashForegroundMs;
-  if (typeof raw !== "number" || Number.isNaN(raw)) {
-    return DEFAULT_FOREGROUND_MS;
-  }
-  return clampInt(raw, 0, MAX_FOREGROUND_MS);
-}
+// One job slot per scope: host jobs share the Gateway-wide scope, a required session's jobs its own.
+const activeJobs = new Map<string, ActiveBashJob>();
 
 function formatSessionSnippet(sessionId: string) {
   const trimmed = sessionId.trim();
@@ -72,16 +60,12 @@ function formatOutputBlock(text: string) {
   return `\`\`\`txt\n${trimmed}\n\`\`\``;
 }
 
-function parseBashRequest(raw: string): BashRequest | null {
-  const trimmed = raw.trimStart();
+function parseBashRequest(trimmed: string): BashRequest | null {
+  const match = trimmed.match(/^\/bash(?:\s*:\s*|\s+|$)([\s\S]*)$/i);
   let restSource;
-  if (normalizeLowercaseStringOrEmpty(trimmed).startsWith("/bash")) {
-    const match = trimmed.match(/^\/bash(?:\s*:\s*|\s+|$)([\s\S]*)$/i);
-    if (!match) {
-      return null;
-    }
+  if (match) {
     restSource = match[1] ?? "";
-  } else if (trimmed.startsWith("!")) {
+  } else if (isBangCommandInput(trimmed)) {
     restSource = trimmed.slice(1);
     if (restSource.trimStart().startsWith(":")) {
       restSource = restSource.trimStart().slice(1);
@@ -95,14 +79,10 @@ function parseBashRequest(raw: string): BashRequest | null {
     return { action: "help" };
   }
   const tokenMatch = rest.match(/^(\S+)(?:\s+([\s\S]+))?$/);
-  const token = normalizeOptionalString(tokenMatch?.[1]) ?? "";
   const remainder = normalizeOptionalString(tokenMatch?.[2]) ?? "";
-  const lowered = normalizeLowercaseStringOrEmpty(token);
-  if (lowered === "poll") {
-    return { action: "poll", sessionId: remainder || undefined };
-  }
-  if (lowered === "stop") {
-    return { action: "stop", sessionId: remainder || undefined };
+  const lowered = tokenMatch?.[1]?.toLowerCase() ?? "";
+  if (lowered === "poll" || lowered === "stop") {
+    return { action: lowered, sessionId: remainder || undefined };
   }
   if (lowered === "help") {
     return { action: "help" };
@@ -110,80 +90,34 @@ function parseBashRequest(raw: string): BashRequest | null {
   return { action: "run", command: rest };
 }
 
-function resolveRawCommandBody(params: {
-  ctx: MsgContext;
-  cfg: OpenClawConfig;
-  agentId?: string;
-  isGroup: boolean;
-}) {
-  const source = params.ctx.commandText ?? "";
-  const stripped = stripStructuralPrefixes(source);
-  return params.isGroup
-    ? stripMentions(stripped, params.ctx, params.cfg, params.agentId)
-    : stripped;
-}
-
-function getScopedSession(sessionId: string) {
+function getScopedSession(scopeKey: string, sessionId: string) {
   const running = getSession(sessionId);
-  if (running && running.scopeKey === CHAT_BASH_SCOPE_KEY) {
+  if (running && running.scopeKey === scopeKey) {
     return { running };
   }
   const finished = getFinishedSession(sessionId);
-  if (finished && finished.scopeKey === CHAT_BASH_SCOPE_KEY) {
+  if (finished && finished.scopeKey === scopeKey) {
     return { finished };
   }
   return {};
 }
 
-function ensureActiveJobState() {
-  if (!activeJob) {
-    return null;
-  }
-  if (activeJob.state === "starting") {
-    return activeJob;
-  }
-  const { running, finished } = getScopedSession(activeJob.sessionId);
-  if (running) {
-    return activeJob;
-  }
-  if (finished) {
-    activeJob = null;
-    return null;
-  }
-  activeJob = null;
-  return null;
-}
-
-function buildUsageReply(): ReplyPayload {
-  return {
-    text: [
-      "⚙️ Usage:",
-      "- ! <command>",
-      "- !poll | ! poll",
-      "- !stop | ! stop",
-      "- /bash ... (alias; same subcommands as !)",
-    ].join("\n"),
-  };
-}
-
-/** Parses, authorizes, starts, polls, or stops chat-driven bash commands. */
 export async function handleBashChatCommand(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
   agentId?: string;
   sessionKey: string;
+  sessionEntry?: SessionEntry;
+  runtimePolicySessionKey: string;
+  workspaceDir: string;
   isGroup: boolean;
-  elevated: {
-    enabled: boolean;
-    allowed: boolean;
-    failures: Array<{ gate: string; key: string }>;
-  };
+  elevated: ReturnType<typeof resolveElevatedPermissions>;
 }): Promise<ReplyPayload> {
   if (!isCommandFlagEnabled(params.cfg, "bash")) {
     return buildDisabledCommandReply({
       label: "bash",
       configKey: "bash",
-      docsUrl: "https://docs.openclaw.ai/tools/slash-commands#config",
+      docsUrl: "https://docs.openclaw.ai/tools/slash-commands#configuration",
     });
   }
 
@@ -194,100 +128,97 @@ export async function handleBashChatCommand(params: {
       config: params.cfg,
     });
 
+  const runtime = await resolveSandboxRuntimeStatusAsync({
+    cfg: params.cfg,
+    agentId,
+    sessionKey: params.sessionKey,
+    classificationSessionKey: params.runtimePolicySessionKey,
+  });
+  // A required session runs bash in its own sandbox and never reaches the Gateway-wide host job.
+  const scopeKey = runtime.sandboxRequired
+    ? `${CHAT_BASH_SCOPE_KEY}:${params.sessionKey}`
+    : CHAT_BASH_SCOPE_KEY;
   if (!params.elevated.enabled || !params.elevated.allowed) {
-    const runtimeSandboxed = resolveSandboxRuntimeStatus({
-      cfg: params.cfg,
-      agentId,
-      sessionKey: params.sessionKey,
-      classificationSessionKey: resolveRuntimePolicySessionKey({
-        agentId,
-        cfg: params.cfg,
-        ctx: params.ctx,
-        sessionKey: params.sessionKey,
-      }),
-    }).sandboxed;
     return {
       text: formatElevatedUnavailableMessage({
-        runtimeSandboxed,
+        runtimeSandboxed: runtime.sandboxed,
         failures: params.elevated.failures,
         sessionKey: params.sessionKey,
       }),
     };
   }
 
-  const rawBody = resolveRawCommandBody({
-    ctx: params.ctx,
-    cfg: params.cfg,
-    agentId,
-    isGroup: params.isGroup,
-  }).trim();
+  const raw = params.ctx.commandText ?? "";
+  const rawBody = (
+    params.isGroup ? stripMentions(raw, params.ctx, params.cfg, agentId) : raw
+  ).trim();
   const request = parseBashRequest(rawBody);
   if (!request) {
     return { text: "⚠️ Unrecognized bash request." };
   }
 
-  const liveJob = ensureActiveJobState();
-
-  if (request.action === "help") {
-    return buildUsageReply();
+  let liveJob = activeJobs.get(scopeKey);
+  if (liveJob?.state === "running" && !getScopedSession(scopeKey, liveJob.sessionId).running) {
+    activeJobs.delete(scopeKey);
+    liveJob = undefined;
   }
 
-  if (request.action === "poll") {
-    const sessionId =
-      normalizeOptionalString(request.sessionId) ||
-      (liveJob?.state === "running" ? liveJob.sessionId : "");
-    if (!sessionId) {
-      return { text: "⚙️ No active bash job." };
-    }
-    const { running, finished } = getScopedSession(sessionId);
-    if (running) {
-      const runtimeSec = Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000));
-      const tail = running.tail || "(no output yet)";
-      return {
-        text: [
-          `⚙️ bash still running (session ${formatSessionSnippet(sessionId)}, ${runtimeSec}s).`,
-          formatOutputBlock(tail),
-          "Hint: !stop (or /bash stop)",
-        ].join("\n"),
-      };
-    }
-    if (finished) {
-      if (activeJob?.state === "running" && activeJob.sessionId === sessionId) {
-        activeJob = null;
-      }
-      const exitLabel = renderExecExitLabel(finished);
-      const prefix = finished.terminalStatus === "completed" ? "⚙️" : "⚠️";
-      return setReplyPayloadMetadata(
-        {
-          text: [
-            `${prefix} bash finished (session ${formatSessionSnippet(sessionId)}).`,
-            `Exit: ${exitLabel}`,
-            formatOutputBlock(finished.aggregated || finished.tail),
-          ].join("\n"),
-        },
-        { onFinalDeliverySuccess: () => acknowledgeNotifyOnExit(finished) },
-      );
-    }
-    if (activeJob?.state === "running" && activeJob.sessionId === sessionId) {
-      activeJob = null;
-    }
+  if (request.action === "help") {
     return {
-      text: `⚙️ No bash session found for ${formatSessionSnippet(sessionId)}.`,
+      text: [
+        "⚙️ Usage:",
+        "- ! <command>",
+        "- !poll | ! poll",
+        "- !stop | ! stop",
+        "- /bash ... (alias; same subcommands as !)",
+      ].join("\n"),
     };
   }
 
-  if (request.action === "stop") {
-    const sessionId =
-      normalizeOptionalString(request.sessionId) ||
-      (liveJob?.state === "running" ? liveJob.sessionId : "");
+  if (request.action === "poll" || request.action === "stop") {
+    const sessionId = request.sessionId || (liveJob?.state === "running" ? liveJob.sessionId : "");
     if (!sessionId) {
       return { text: "⚙️ No active bash job." };
     }
-    const { running } = getScopedSession(sessionId);
-    if (!running) {
-      if (activeJob?.state === "running" && activeJob.sessionId === sessionId) {
-        activeJob = null;
+    const { running, finished } = getScopedSession(scopeKey, sessionId);
+    if (!running && liveJob?.state === "running" && liveJob.sessionId === sessionId) {
+      activeJobs.delete(scopeKey);
+    }
+    if (request.action === "poll") {
+      if (running) {
+        const runtimeSec = Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000));
+        const tail = running.tail || "(no output yet)";
+        return {
+          text: [
+            `⚙️ bash still running (session ${formatSessionSnippet(sessionId)}, ${runtimeSec}s).`,
+            formatOutputBlock(tail),
+            "Hint: !stop (or /bash stop)",
+          ].join("\n"),
+        };
       }
+      if (finished) {
+        const exitLabel = renderExecExitLabel(finished);
+        const prefix = finished.terminalStatus === "completed" ? "⚙️" : "⚠️";
+        return setReplyPayloadMetadata(
+          {
+            text: [
+              `${prefix} bash finished (session ${formatSessionSnippet(sessionId)}).`,
+              `Exit: ${exitLabel}`,
+              formatOutputBlock(finished.aggregated || finished.tail),
+            ].join("\n"),
+          },
+          {
+            onFinalDeliverySuccess: () =>
+              acknowledgeNotifyOnExitFrom(finished, { agentId, sessionKey: params.sessionKey }),
+          },
+        );
+      }
+      return {
+        text: `⚙️ No bash session found for ${formatSessionSnippet(sessionId)}.`,
+      };
+    }
+
+    if (!running) {
       return {
         text: `⚙️ No running bash job found for ${formatSessionSnippet(sessionId)}.`,
       };
@@ -307,7 +238,6 @@ export async function handleBashChatCommand(params: {
     };
   }
 
-  // request.action === "run"
   if (liveJob) {
     const label =
       liveJob.state === "running" ? formatSessionSnippet(liveJob.sessionId) : "starting";
@@ -316,29 +246,60 @@ export async function handleBashChatCommand(params: {
     };
   }
 
-  const commandText = request.command.trim();
-  if (!commandText) {
-    return buildUsageReply();
-  }
+  const commandText = request.command;
 
-  activeJob = {
-    state: "starting",
-    startedAt: Date.now(),
-    command: commandText,
-  };
+  activeJobs.set(scopeKey, { state: "starting" });
 
   try {
-    const foregroundMs = resolveForegroundMs(params.cfg);
+    const foregroundMs = params.cfg.commands?.bashForegroundMs ?? DEFAULT_FOREGROUND_MS;
     const shouldBackgroundImmediately = foregroundMs <= 0;
     const timeoutSec = params.cfg.tools?.exec?.timeoutSeconds;
     const notifyOnExit = params.cfg.tools?.exec?.notifyOnExit;
     const notifyOnExitEmptySuccess = params.cfg.tools?.exec?.notifyOnExitEmptySuccess;
+    const entrySessionId = params.sessionEntry?.sessionId;
+    // Loaded on demand: sandbox placement and provisioning pull a large runtime graph that host
+    // bash never needs.
+    using placement =
+      runtime.sandboxRequired && entrySessionId
+        ? await (
+            await import("../../agents/session-placement-admission.js")
+          ).prepareSessionPlacementSandbox({
+            agentId,
+            config: params.cfg,
+            sessionId: entrySessionId,
+            sessionKey: params.sessionKey,
+            workspaceDir: params.workspaceDir,
+          })
+        : undefined;
+    const sandbox = runtime.sandboxRequired
+      ? (placement?.sandbox ??
+        (await (
+          await import("../../agents/sandbox/context.js")
+        ).resolveSandboxContext({
+          config: params.cfg,
+          agentId,
+          sessionKey: params.sessionKey,
+          workspaceDir: params.workspaceDir,
+          preparedRuntimeStatus: runtime,
+        })))
+      : null;
+    // A started background job keeps its sandbox through the backend's process cleanup.
+    using sandboxLifetime = {
+      [Symbol.dispose]: () => {
+        if (!placement?.sandbox) {
+          sandbox?.[Symbol.dispose]?.();
+        }
+      },
+    };
+    void sandboxLifetime;
     const execTool = createExecTool({
-      scopeKey: CHAT_BASH_SCOPE_KEY,
+      scopeKey,
       agentId,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,
+      ...(runtime.sandboxRequired ? { sandboxRequired: true } : {}),
+      sandbox: sandbox ? createBashSandboxConfig(sandbox) : undefined,
       eventRouting: {
         mainKey: params.cfg.session?.mainKey,
         sessionScope: params.cfg.session?.scope,
@@ -356,34 +317,31 @@ export async function handleBashChatCommand(params: {
       background: shouldBackgroundImmediately,
       yieldMs: shouldBackgroundImmediately ? undefined : foregroundMs,
       timeoutSeconds: timeoutSec,
-      elevated: true,
+      elevated: !runtime.sandboxRequired,
     });
 
     if (result.details?.status === "running") {
       const sessionId = result.details.sessionId;
-      activeJob = {
+      activeJobs.set(scopeKey, {
         state: "running",
         sessionId,
-        startedAt: result.details.startedAt,
-        command: commandText,
-      };
-      const snippet = formatSessionSnippet(sessionId);
-      logVerbose(`Started bash session ${snippet}: ${commandText}`);
+      });
+      logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
       return {
         text: `⚙️ bash started (session ${sessionId}). Still running; use !poll / !stop (or /bash poll / /bash stop).`,
       };
     }
 
-    // Completed in foreground.
-    activeJob = null;
+    activeJobs.delete(scopeKey);
     const exitDetails =
       result.details?.status === "completed" || result.details?.status === "failed"
         ? result.details
         : {};
     const exitLabel = renderExecExitLabel(exitDetails);
+    // Warnings carry what OpenClaw has to say about the run, such as a process left running.
     const output =
       result.details?.status === "completed"
-        ? result.details.aggregated
+        ? [result.details.warningText, result.details.aggregated].filter(Boolean).join("\n\n")
         : result.content.map((chunk) => (chunk.type === "text" ? chunk.text : "")).join("\n");
     return {
       text: [
@@ -393,7 +351,7 @@ export async function handleBashChatCommand(params: {
       ].join("\n"),
     };
   } catch (err) {
-    activeJob = null;
+    activeJobs.delete(scopeKey);
     const message = formatErrorMessage(err);
     return {
       text: [`⚠️ bash failed: ${commandText}`, formatOutputBlock(message)].join("\n"),

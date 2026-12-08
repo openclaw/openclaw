@@ -1,10 +1,14 @@
 {
   "id": "sglang",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["sglang"],
+  "providerNames": {
+    "sglang": "SGLang"
+  },
   "modelCatalog": {
     "discovery": {
       "sglang": "refreshable"

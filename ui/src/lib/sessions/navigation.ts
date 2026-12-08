@@ -3,12 +3,17 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
+import {
+  isCronSessionDisplayKey,
+  isSystemCreatedSessionRow,
+} from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { isCronSessionKey } from "../session-display.ts";
 import { parseCatalogSessionKey } from "./catalog-key.ts";
 import {
   isUiGlobalSessionKey,
+  isDashboardSessionKey,
   isSessionKeyTiedToAgent,
   isSubagentSessionKey,
   normalizeAgentId,
@@ -21,7 +26,7 @@ import {
   uiConversationMatches,
   uiSessionRowMatchesSelectedChat,
 } from "./session-key.ts";
-export type SessionArchivedFilter = "active" | "archived" | "all";
+export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
 
 type SessionNavigationInput = {
   result: SessionsListResult | null;
@@ -34,15 +39,10 @@ type SessionNavigationInput = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
-};
-
-type SessionNavigation = {
-  currentSessionKey: string;
-  selectedAgentId: string;
-  defaultAgentId: string;
-  selectedSession?: GatewaySessionRow;
-  visibleSessions: GatewaySessionRow[];
-  activeRowKey: string | null;
+  projectRows?: (
+    rows: readonly GatewaySessionRow[],
+    options: VisibleSessionRowOptions,
+  ) => GatewaySessionRow[];
 };
 
 export type SessionScopeHost = {
@@ -137,10 +137,16 @@ export function visibleSessionMatches(
 
 export function filterSessionRows(
   result: SessionsListResult,
-  options: { archivedFilter: SessionArchivedFilter },
+  options: {
+    archivedFilter: SessionArchivedFilter;
+    isHidden?: (row: GatewaySessionRow) => boolean;
+  },
 ): SessionsListResult {
   const sessions = result.sessions.filter(
-    (row) => row.key && sessionMatchesArchivedFilter(row, options.archivedFilter),
+    (row) =>
+      row.key &&
+      sessionMatchesArchivedFilter(row, options.archivedFilter) &&
+      !options.isHidden?.(row),
   );
   return {
     ...result,
@@ -158,36 +164,6 @@ type VisibleSessionRowOptions = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
 };
-
-/**
- * Machine-created probe/system rows (health-check turns, internal effect
- * sessions), classified from recorded creation provenance only — never from
- * message text, which rots and false-positives real chats. Rows without
- * recorded provenance (legacy stores) stay visible.
- *
- * Accepted tradeoff: a profile-less client's unnamed `run` session is
- * indistinguishable from a probe and hides by default too. Operator-named CLI
- * sessions are stamped at creation and remain visible. Unnamed rows stay fully
- * reachable: the selected session always renders in the sidebar, the Sessions
- * page never applies this filter, and the sort-menu toggle reveals all rows.
- */
-export function isSystemCreatedSessionRow(row: GatewaySessionRow): boolean {
-  // Cron rows are owned by the automation toggle; cron creation stamps a
-  // system actor, so classifying them here would demand both toggles at once.
-  if (isCronSessionKey(row.key)) {
-    return false;
-  }
-  if (row.createdActor?.type === "system") {
-    return true;
-  }
-  if (row.createdVia !== "run" && row.createdVia !== "internal") {
-    return false;
-  }
-  if (row.createdActor?.type === "human") {
-    return false;
-  }
-  return !(row.label?.trim() || row.displayName?.trim() || row.subject?.trim());
-}
 
 export function sessionMatchesArchivedFilter(
   row: GatewaySessionRow,
@@ -207,7 +183,8 @@ export function sessionMatchesVisibleSessionScope(
     sessionMatchesArchivedFilter(row, options.archivedFilter) &&
     row.kind !== "global" &&
     row.kind !== "unknown" &&
-    (options.showCron === true || !isCronSessionKey(row.key)) &&
+    row.isDock !== true &&
+    (options.showCron === true || !isCronSessionDisplayKey(row.key)) &&
     (options.showSystem === true || !isSystemCreatedSessionRow(row)) &&
     (!options.filterByAgent ||
       isSessionKeyTiedToAgent(row.key, options.agentId, options.defaultAgentId))
@@ -221,26 +198,28 @@ export function filterVisibleSessionRows(
   return rows.filter((row) => {
     if (
       row.key === options.currentSessionKey &&
+      row.isDock !== true &&
       ((options.archivedFilter ?? "active") === "active" ||
         sessionMatchesArchivedFilter(row, options.archivedFilter))
     ) {
       return true;
     }
-    return (
-      sessionMatchesVisibleSessionScope(row, options) &&
-      !isSubagentSessionKey(row.key) &&
-      !row.spawnedBy
-    );
+    return !isSubagentSessionKey(row.key) && sessionMatchesVisibleSessionScope(row, options);
   });
 }
 
-export function getVisibleSessionRows(
-  result: SessionsListResult | null,
-  options: VisibleSessionRowOptions,
-): GatewaySessionRow[] {
-  return filterVisibleSessionRows(result?.sessions ?? [], options);
+function compareSessionRowsByTimestamp(
+  a: GatewaySessionRow,
+  b: GatewaySessionRow,
+  timestamp: (row: GatewaySessionRow) => number,
+): number {
+  const timeDiff = timestamp(b) - timestamp(a);
+  // Stable key tie-break mirrors the gateway comparator (session-list-order.ts)
+  // so tied rows don't swap when the canonical refresh replaces an event merge.
+  return timeDiff !== 0 ? timeDiff : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
+/** Gateway list order: metadata writes (rename, pin, settings) also advance updatedAt. */
 export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySessionRow): number {
   const pinnedStateDiff = Number(b.pinned === true) - Number(a.pinned === true);
   if (pinnedStateDiff !== 0) {
@@ -250,13 +229,19 @@ export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySe
   if (pinnedDiff !== 0) {
     return pinnedDiff;
   }
-  const updatedDiff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-  // Stable key tie-break mirrors the gateway comparator (session-list-order.ts)
-  // so tied rows don't swap when the canonical refresh replaces an event merge.
-  return updatedDiff !== 0 ? updatedDiff : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  return compareSessionRowsByTimestamp(a, b, (row) => row.updatedAt ?? 0);
 }
 
-export function resolveSessionNavigation(input: SessionNavigationInput): SessionNavigation {
+/**
+ * Sidebar "Last updated": conversation activity (messages and run results), falling back to
+ * updatedAt for sessions recorded before the activity clocks existed. Personal pins have
+ * their own saved order; shared stored pin metadata must not prioritize ordinary rows.
+ */
+export function compareSessionRowsByActivity(a: GatewaySessionRow, b: GatewaySessionRow): number {
+  return compareSessionRowsByTimestamp(a, b, sessionActivityTimestamp);
+}
+
+export function resolveSessionNavigation(input: SessionNavigationInput) {
   const currentSessionKey = resolveSessionKey(input.sessionKey, input.hello);
   const defaultAgentId = resolveUiSelectedGlobalAgentId({
     assistantAgentId: input.assistantAgentId,
@@ -282,9 +267,17 @@ export function resolveSessionNavigation(input: SessionNavigationInput): Session
     currentSessionKey &&
     currentSessionKey.toLowerCase() !== "unknown" &&
     !parseCatalogSessionKey(currentSessionKey)
-      ? { ...(selectedSession ?? { kind: "direct", updatedAt: null }), key: currentSessionKey }
+      ? {
+          ...(selectedSession ?? {
+            kind: "direct",
+            updatedAt: null,
+            // A route-only dashboard row has no title facts yet. Do not paint a made-up name.
+            titlePending: isDashboardSessionKey(currentSessionKey),
+          }),
+          key: currentSessionKey,
+        }
       : undefined;
-  const sortedSessions = getVisibleSessionRows(input.result, {
+  const visibilityOptions: VisibleSessionRowOptions = {
     currentSessionKey: currentSessionKey || undefined,
     agentId: selectedAgentId,
     defaultAgentId,
@@ -292,13 +285,31 @@ export function resolveSessionNavigation(input: SessionNavigationInput): Session
     showCron: input.showCron,
     showSystem: input.showSystem,
     archivedFilter: input.archivedFilter,
-  }).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
+  };
+  // A listed visible row needs no selection exception. Its roster projection
+  // can be shared while the selected identity and presentation stay current.
+  if (
+    selectedSession?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
+  ) {
+    visibilityOptions.currentSessionKey = undefined;
+  }
+  const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
+    input.result?.sessions ?? [],
+    visibilityOptions,
+  ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   // The sidebar is the session list, not a recent-session preview. Keep every
   // active row in its sorted slot so selecting a session never reshuffles or
   // hides another one behind a separate route.
   let visibleSessions = sortedSessions;
   let activeRow = visibleSessions.find(matchesCurrentSession);
-  if (!activeRow && activeSession && input.archivedFilter !== "archived") {
+  if (
+    !activeRow &&
+    activeSession &&
+    activeSession.isDock !== true &&
+    input.archivedFilter !== "archived"
+  ) {
     // Deep-linked and archived sessions still need a visible selected row.
     activeRow = activeSession;
     visibleSessions = [activeRow, ...visibleSessions];
@@ -308,6 +319,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput): Session
     selectedAgentId,
     defaultAgentId,
     selectedSession: activeSession,
+    routeOnlyRow: selectedSession ? undefined : activeSession,
     visibleSessions,
     activeRowKey: activeRow?.key ?? null,
   };

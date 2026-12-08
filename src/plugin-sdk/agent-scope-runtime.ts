@@ -1,6 +1,7 @@
 // Narrow agent-scope helpers for control-plane and migration paths.
 
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { listAgentIds as readAgentIds } from "../agents/agent-roster.js";
 import {
   AgentSelectionRequiredError,
   tryResolveAmbientOwnerAgentId,
@@ -12,7 +13,6 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 
 export {
-  listAgentIds,
   resolveAgentConfig,
   resolveAgentDir,
   resolveDefaultAgentId,
@@ -21,22 +21,26 @@ export {
 
 export { resolveSessionAgentIdStrict, resolveSessionAgentIdsStrict };
 
+/** Preserve the SDK's writable array while core readers share immutable roster facts. */
+function listAgentIdsCompatibility(config: Parameters<typeof readAgentIds>[0]): string[] {
+  return [...readAgentIds(config)];
+}
+
 type SessionAgentResolutionParams = Parameters<typeof resolveSessionAgentIdsStrict>[0];
 
 /**
  * @deprecated Use `resolveSessionAgentIdsStrict` with an explicit or prepared
- * owner. Retained through 2026-11-29 for plugins shipped before strict
- * multi-agent ownership was introduced.
+ * owner. Retained until a published-plugin artifact sweep confirms migration.
  */
 function resolveSessionAgentIdsCompatibility(params: SessionAgentResolutionParams): {
   defaultAgentId: string;
   sessionAgentId: string;
 } {
+  const normalized = { ...params, agentId: normalizeOptionalString(params.agentId) };
   try {
-    return resolveSessionAgentIdsStrict(params);
+    return resolveSessionAgentIdsStrict(normalized);
   } catch (error) {
-    const requestedAgentId =
-      normalizeOptionalString(params.agentId) ?? normalizeOptionalString(params.fallbackAgentId);
+    const requestedAgentId = normalized.agentId ?? normalizeOptionalString(params.fallbackAgentId);
     const config = params.config ?? {};
     if (
       !(error instanceof AgentSelectionRequiredError) ||
@@ -49,20 +53,20 @@ function resolveSessionAgentIdsCompatibility(params: SessionAgentResolutionParam
     if (!ambientAgentId) {
       throw error;
     }
-    return resolveSessionAgentIdsStrict({ ...params, fallbackAgentId: ambientAgentId });
+    return resolveSessionAgentIdsStrict({ ...normalized, fallbackAgentId: ambientAgentId });
   }
 }
 
 /**
  * @deprecated Use `resolveSessionAgentIdStrict` with an explicit or prepared
- * owner. Retained through 2026-11-29 for plugins shipped before strict
- * multi-agent ownership was introduced.
+ * owner. Retained until a published-plugin artifact sweep confirms migration.
  */
 function resolveSessionAgentIdCompatibility(params: SessionAgentResolutionParams): string {
   return resolveSessionAgentIdsCompatibility(params).sessionAgentId;
 }
 
 export {
+  listAgentIdsCompatibility as listAgentIds,
   resolveSessionAgentIdCompatibility as resolveSessionAgentId,
   resolveSessionAgentIdsCompatibility as resolveSessionAgentIds,
 };

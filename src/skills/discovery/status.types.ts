@@ -1,5 +1,5 @@
 import type { RequirementConfigCheck, Requirements } from "../../shared/requirements.js";
-import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/clawhub.js";
+import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/workspace-types.js";
 import type { SkillInstallSpec } from "../types.js";
 
 export type SkillInstallOption = {
@@ -41,6 +41,8 @@ export type SkillStatusEntry = {
   install: SkillInstallOption[];
   clawhub?: ClawHubSkillStatusLink;
   skillCard?: LocalSkillCardStatus;
+  /** The skill file mentions files that are not there; `openclaw skills lint` lists them. */
+  missingFiles?: { count: number; first: { target: string; line: number } };
 };
 
 export type SkillStatusReport = {
@@ -49,4 +51,17 @@ export type SkillStatusReport = {
   agentId?: string;
   agentSkillFilter?: string[];
   skills: SkillStatusEntry[];
+};
+
+/** Filesystem facts, separate from Gateway policy and execution-host requirements. */
+export type WorkspaceSkillStatusFacts = {
+  workspaceDir: string;
+  managedSkillsDir: string;
+  files: Array<{
+    name: string;
+    filePath: string;
+    clawhub?: ClawHubSkillStatusLink;
+    skillCard?: LocalSkillCardStatus & { content?: string };
+    missingFiles?: SkillStatusEntry["missingFiles"];
+  }>;
 };

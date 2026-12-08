@@ -4,9 +4,11 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import {
   loadConfigMock,
   resetPairingSecurityMocks,
@@ -35,6 +37,7 @@ export const mockLoadConfig: typeof loadConfigMock = loadConfigMock;
 export const upsertPairingRequestMock = pairingUpsertPairingRequestMock;
 
 type MockSock = {
+  authState: { creds: { accountSyncCounter: number } };
   ev: EventEmitter;
   end: AnyMockFn;
   ws: { close: AnyMockFn };
@@ -187,6 +190,7 @@ function createAcceptedSendMessageMock() {
 function createMockSock(): MockSock {
   const ev = new EventEmitter();
   return {
+    authState: { creds: { accountSyncCounter: 0 } },
     ev,
     end: vi.fn(),
     ws: { close: vi.fn() },
@@ -240,8 +244,8 @@ export function getSock(): MockSock {
   return sessionState.sock;
 }
 
-type MonitorWebInbox = typeof import("./inbound.js").monitorWebInbox;
-type ResetWebInboundDedupe = typeof import("./inbound.js").resetWebInboundDedupe;
+type MonitorWebInbox = typeof import("./inbound/monitor.js").monitorWebInbox;
+type ResetWebInboundDedupe = typeof import("./inbound/dedupe.js").resetWebInboundDedupe;
 export type InboxOnMessage = NonNullable<Parameters<MonitorWebInbox>[0]["onMessage"]>;
 export type InboxMonitorOptions = Parameters<MonitorWebInbox>[0];
 let monitorWebInbox: MonitorWebInbox;
@@ -260,51 +264,10 @@ export async function settleInboundWork() {
   });
 }
 
-type InboundWorkTracker = { pending: number };
-const inboundWorkTrackers = new Set<InboundWorkTracker>();
-let inboundIdle: { promise: Promise<void>; release: () => void } | undefined;
+const inboundWork = createInboundWorkDrain();
 
-function hasPendingInboundWork(): boolean {
-  for (const tracker of inboundWorkTrackers) {
-    if (tracker.pending > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function publishInboundPendingWork(tracker: InboundWorkTracker, pending: number) {
-  tracker.pending = pending;
-  if (inboundIdle && !hasPendingInboundWork()) {
-    inboundIdle.release();
-    inboundIdle = undefined;
-  }
-}
-
-// Event-driven drain: resolves when every harness-started listener reports zero
-// pending inbound work. Unlike a vi.waitFor deadline, this cannot fail spuriously
-// when a saturated no-isolate worker stalls mid-flow (sync module fetches against
-// the shared transform queue starve waitFor's interval timers). Do not call it
-// while a handler or debounced batch is intentionally held open — it would wait
-// for that work too; use settleInboundWork/waitForMessageCalls there.
 export async function waitForInboundWorkDrained() {
-  if (inboundWorkTrackers.size === 0) {
-    throw new Error("waitForInboundWorkDrained requires a listener started via startInboxMonitor");
-  }
-  if (hasPendingInboundWork()) {
-    if (!inboundIdle) {
-      let release!: () => void;
-      const promise = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      inboundIdle = { promise, release };
-    }
-    await inboundIdle.promise;
-  }
-  // One extra tick lets drained-callback continuations (delivery bookkeeping) run.
-  await new Promise((resolve) => {
-    setImmediate(resolve);
-  });
+  await inboundWork.waitForDrained();
 }
 
 export function resetWebInboundDedupeForTests() {
@@ -329,7 +292,7 @@ export async function startInboxMonitor(
   extraOptions: Partial<InboxMonitorOptions> = {},
 ) {
   if (!monitorWebInbox) {
-    ({ monitorWebInbox } = await import("./inbound.js"));
+    ({ monitorWebInbox } = await import("./inbound/monitor.js"));
   }
   const merged = {
     cfg: mockLoadConfig() as never,
@@ -339,13 +302,12 @@ export async function startInboxMonitor(
     authDir: getAuthDir(),
     ...extraOptions,
   };
-  const tracker: InboundWorkTracker = { pending: 0 };
-  inboundWorkTrackers.add(tracker);
+  const publishPendingWork = inboundWork.trackListener();
   const callerOnPendingWorkChanged = merged.onPendingWorkChanged;
   const listener = await monitorWebInbox({
     ...merged,
     onPendingWorkChanged: (pendingWorkCount: number, at?: number) => {
-      publishInboundPendingWork(tracker, pendingWorkCount);
+      publishPendingWork(pendingWorkCount);
       callerOnPendingWorkChanged?.(pendingWorkCount, at);
     },
   });
@@ -408,15 +370,15 @@ export function installWebMonitorInboxUnitTestHooks() {
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();
-    inboundWorkTrackers.clear();
-    inboundIdle = undefined;
+    inboundWork.reset();
     channelActivityMocks.recordChannelActivity.mockClear();
     pluginRuntimeMocks.reset();
     setWhatsAppRuntime({
-      channel: {},
+      channel: createPluginRuntimeMock().channel,
       state: {
         resolveStateDir: pluginRuntimeMocks.stateDir,
         openKeyedStore: pluginRuntimeMocks.openKeyedStore,
+        openKeyedStoreV2: pluginRuntimeMocks.openKeyedStore,
         openChannelIngressQueue: (
           options?: Omit<Parameters<typeof createChannelIngressQueueForTests>[0], "channelId">,
         ) => createChannelIngressQueueForTests({ ...options, channelId: "whatsapp" }),
@@ -425,9 +387,8 @@ export function installWebMonitorInboxUnitTestHooks() {
     sessionState.sock = createMockSock();
     resetPairingSecurityMocks(DEFAULT_WEB_INBOX_CONFIG);
     if (!monitorWebInbox || !resetWebInboundDedupe) {
-      const inboundModule = await import("./inbound.js");
-      monitorWebInbox = inboundModule.monitorWebInbox;
-      resetWebInboundDedupe = inboundModule.resetWebInboundDedupe;
+      ({ monitorWebInbox } = await import("./inbound/monitor.js"));
+      ({ resetWebInboundDedupe } = await import("./inbound/dedupe.js"));
     }
     resetWebInboundDedupe();
     authDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "openclaw-auth-"));

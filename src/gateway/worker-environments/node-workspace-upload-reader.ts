@@ -2,32 +2,39 @@ import { createHash } from "node:crypto";
 import fsp, { type FileHandle } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
-import type { NodeWorkspaceTransferInvalidReason } from "../../worker/node-workspace-transfer-protocol.js";
+import { writeFileWindowFully } from "../../infra/file-descriptor.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import {
+  MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
+  type NodeWorkspaceTransferInvalidReason,
+} from "../../worker/node-workspace-transfer-protocol.js";
 import { nodeWorkspaceTransferEntryPath } from "./node-workspace-transfer-snapshot.js";
-import { MAX_WORKSPACE_MANIFEST_BYTES } from "./workspace-inventory-limits.js";
+import {
+  MAX_WORKSPACE_INVENTORY_ENTRIES,
+  MAX_WORKSPACE_MANIFEST_BYTES,
+} from "./workspace-inventory-limits.js";
+import { parseWorkspaceManifestPair } from "./workspace-manifest-worker.js";
 import {
   MAX_RECONCILIATION_TOTAL_BYTES,
-  MAX_RECONCILIATION_ENTRIES,
-  parseWorkerWorkspaceManifest,
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
 import { assertWorkspaceMatchesManifest } from "./workspace-reconcile.js";
-import { workerWorkspaceTransferPaths } from "./workspace-result-staging.js";
+import {
+  WorkerWorkspaceGitHistorySchema,
+  type WorkerWorkspaceGitHistory,
+} from "./workspace-result-inventory.js";
 
 const MAX_UPLOAD_BYTES =
   MAX_WORKSPACE_MANIFEST_BYTES * 2 +
   MAX_RECONCILIATION_TOTAL_BYTES +
-  MAX_RECONCILIATION_ENTRIES * 8 +
+  MAX_WORKSPACE_INVENTORY_ENTRIES * 8 +
   8;
+const MAX_GIT_HISTORY_BYTES = 1024;
+const MAX_V2_UPLOAD_BYTES =
+  MAX_UPLOAD_BYTES + MAX_GIT_HISTORY_BYTES + 12 + MAX_WORKSPACE_RESULT_GIT_PACK_BYTES;
 export class NodeWorkspaceTransferLimitError extends Error {
   readonly code = "workspace-transfer-limit";
-}
-
-export function isNodeWorkspaceTransferLimitError(
-  error: unknown,
-): error is NodeWorkspaceTransferLimitError {
-  return error instanceof NodeWorkspaceTransferLimitError;
 }
 
 class NodeWorkspaceTransferInvalidError extends Error {
@@ -52,11 +59,18 @@ class RequestByteReader {
   readonly #iterator: AsyncIterator<unknown>;
   readonly #signal: AbortSignal;
   readonly #assertCurrent: () => void;
+  readonly #maxBytes: number;
   #pending: Buffer = Buffer.alloc(0);
   #done = false;
   bytesRead = 0;
 
-  constructor(request: IncomingMessage, signal: AbortSignal, assertCurrent: () => void) {
+  constructor(
+    request: IncomingMessage,
+    signal: AbortSignal,
+    assertCurrent: () => void,
+    maxBytes: number,
+  ) {
+    this.#maxBytes = maxBytes;
     this.#iterator = request[Symbol.asyncIterator]();
     this.#signal = signal;
     this.#assertCurrent = assertCurrent;
@@ -91,7 +105,7 @@ class RequestByteReader {
     this.#pending =
       count === this.#pending.length ? Buffer.alloc(0) : this.#pending.subarray(count);
     this.bytesRead += value.byteLength;
-    if (this.bytesRead > MAX_UPLOAD_BYTES) {
+    if (this.bytesRead > this.#maxBytes) {
       throw new NodeWorkspaceTransferLimitError("Workspace transfer upload exceeds its byte limit");
     }
     return value;
@@ -148,21 +162,10 @@ async function streamUploadFile(params: {
       );
     }
     hash.update(chunk);
-    let chunkOffset = 0;
-    while (chunkOffset < chunk.length) {
-      const { bytesWritten } = await params.handle.write(
-        chunk,
-        chunkOffset,
-        chunk.length - chunkOffset,
-        offset + chunkOffset,
-      );
-      // A short write adds another await, so each suffix retry needs its own authority fence.
-      params.assertCurrent();
-      if (bytesWritten === 0) {
-        throw new Error("Workspace transfer upload write made no progress");
-      }
-      chunkOffset += bytesWritten;
-    }
+    await writeFileWindowFully(params.handle, chunk, offset, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    params.assertCurrent();
     offset += chunk.length;
   }
   if (hash.digest("hex") !== params.entry.sha256) {
@@ -181,78 +184,103 @@ export type NodeWorkspaceTransferUpload = {
   currentManifestRef: string;
   currentRaw: string;
   stagingRoot: string;
+  gitHistory?: WorkerWorkspaceGitHistory;
+  gitPackPath?: string;
 };
+
+/** The upload owns both the manifest tree and its optional sibling Git pack. */
+export async function removeNodeWorkspaceUpload(
+  upload: Pick<NodeWorkspaceTransferUpload, "stagingRoot" | "gitPackPath">,
+): Promise<void> {
+  try {
+    await fsp.rm(upload.stagingRoot, { recursive: true, force: true });
+  } finally {
+    if (upload.gitPackPath) {
+      await fsp.rm(upload.gitPackPath, { force: true });
+    }
+  }
+}
 
 /** Stages one bounded upload before its context owner publishes the authenticated result. */
 export async function readNodeWorkspaceUpload(params: {
   request: IncomingMessage;
   baseManifestRef: string;
+  resultVersion?: 2;
   temporaryRoot: string;
   signal: AbortSignal;
   assertCurrent: () => void;
   isAuthorized: () => boolean;
 }): Promise<NodeWorkspaceTransferUpload> {
   const { assertCurrent } = params;
+  const wrapValidationError = (
+    error: unknown,
+    reason: NodeWorkspaceTransferInvalidReason,
+    message: string,
+  ) =>
+    error instanceof WorkerTaskError || (params.signal.aborted && error === params.signal.reason)
+      ? error
+      : new NodeWorkspaceTransferInvalidError(reason, message, { cause: error });
+
   let stagingRoot: string | undefined;
   try {
     assertCurrent();
-    const contentLength = Number(params.request.headers["content-length"]);
+    const maxBytes = params.resultVersion === 2 ? MAX_V2_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
+    const contentType = params.request.headers["content-type"];
     if (
-      !Number.isSafeInteger(contentLength) ||
-      contentLength < 8 ||
-      contentLength > MAX_UPLOAD_BYTES
+      contentType !== undefined &&
+      contentType !==
+        `application/vnd.openclaw.worker-workspace-reconcile-v${params.resultVersion ?? 1}`
+    ) {
+      throw new NodeWorkspaceTransferInvalidError(
+        "payload",
+        "Workspace result version was not negotiated",
+      );
+    }
+    const declaredContentLength = params.request.headers["content-length"];
+    const contentLength = Number(declaredContentLength);
+    if (
+      declaredContentLength !== undefined &&
+      (!Number.isSafeInteger(contentLength) || contentLength < 8 || contentLength > maxBytes)
     ) {
       throw new NodeWorkspaceTransferLimitError("Workspace transfer upload exceeds its byte limit");
     }
-    const reader = new RequestByteReader(params.request, params.signal, assertCurrent);
-    const readManifest = async (expectedRef?: string) => {
+    const reader = new RequestByteReader(params.request, params.signal, assertCurrent, maxBytes);
+    const readManifest = async () => {
       const bytes = (await reader.readExactly(4)).readUInt32BE();
       if (bytes < 2 || bytes > MAX_WORKSPACE_MANIFEST_BYTES) {
         throw new NodeWorkspaceTransferLimitError(
           "Workspace transfer manifest exceeds its byte limit",
         );
       }
-      const raw = (await reader.readExactly(bytes)).toString("utf8");
-      const ref = expectedRef ?? `sha256:${createHash("sha256").update(raw).digest("hex")}`;
-      try {
-        return { raw, ref, manifest: parseWorkerWorkspaceManifest(raw, ref) };
-      } catch (error) {
-        throw new NodeWorkspaceTransferInvalidError(
-          "manifest",
-          "Workspace transfer manifest is invalid",
-          { cause: error },
-        );
-      }
+      return (await reader.readExactly(bytes)).toString("utf8");
     };
-    const base = await readManifest(params.baseManifestRef);
+    const baseRaw = await readManifest();
     assertCurrent();
-    const current = await readManifest();
-    assertCurrent();
-    let transferPaths: string[];
-    try {
-      transferPaths = workerWorkspaceTransferPaths(current.manifest, base.manifest);
-    } catch (error) {
-      throw new NodeWorkspaceTransferInvalidError(
+    const currentRaw = await readManifest();
+    const {
+      base,
+      current,
+      currentRef,
+      entries: transferEntries,
+    } = await parseWorkspaceManifestPair(
+      { baseRaw, baseRef: params.baseManifestRef, currentRaw, enforceChangeLimit: true },
+      params.signal,
+    ).catch((error: unknown) => {
+      throw wrapValidationError(
+        error,
         "manifest",
         "Workspace transfer manifests cannot be reconciled",
-        { cause: error },
       );
-    }
-    const transferPathSet = new Set(transferPaths);
+    });
     stagingRoot = await fsp.mkdtemp(path.join(params.temporaryRoot, "upload-"));
-    const currentByPath = new Map(current.manifest.entries.map((entry) => [entry.path, entry]));
-    for (const relative of transferPaths) {
-      const entry = currentByPath.get(relative);
-      if (!entry) {
-        continue;
-      }
-      try {
-        const destination = nodeWorkspaceTransferEntryPath(stagingRoot, relative);
+    try {
+      const symlinks: { destination: string; target: string }[] = [];
+      for (const entry of transferEntries) {
+        const destination = nodeWorkspaceTransferEntryPath(stagingRoot, entry.path);
         await fsp.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
         assertCurrent();
         if (entry.type === "symlink") {
-          await fsp.symlink(entry.target, destination);
-          assertCurrent();
+          symlinks.push({ destination, target: entry.target });
         } else {
           const handle = await fsp.open(destination, "wx", entry.mode);
           try {
@@ -262,23 +290,82 @@ export async function readNodeWorkspaceUpload(params: {
           }
           assertCurrent();
         }
-      } catch (error) {
-        if (error instanceof NodeWorkspaceTransferInvalidError) {
-          throw error;
-        }
-        if (params.signal.aborted || !params.isAuthorized()) {
-          throw error;
-        }
-        throw new NodeWorkspaceTransferInvalidError(
-          "staging",
-          "Workspace transfer payload could not be staged",
-          { cause: error },
+      }
+      // No parent-directory or file writes may follow an uploaded symlink.
+      for (const { destination, target } of symlinks) {
+        await fsp.symlink(target, destination);
+        assertCurrent();
+      }
+    } catch (error) {
+      if (error instanceof NodeWorkspaceTransferInvalidError) {
+        throw error;
+      }
+      if (params.signal.aborted || !params.isAuthorized()) {
+        throw error;
+      }
+      throw new NodeWorkspaceTransferInvalidError(
+        "staging",
+        "Workspace transfer payload could not be staged",
+        { cause: error },
+      );
+    }
+    let gitHistory: WorkerWorkspaceGitHistory | undefined;
+    let gitPackPath: string | undefined;
+    if (params.resultVersion === 2) {
+      const historyBytes = (await reader.readExactly(4)).readUInt32BE();
+      if (historyBytes > MAX_GIT_HISTORY_BYTES) {
+        throw new NodeWorkspaceTransferLimitError(
+          "Workspace Git history metadata exceeds its byte limit",
         );
+      }
+      try {
+        const metadata: unknown = JSON.parse(
+          (await reader.readExactly(historyBytes)).toString("utf8"),
+        );
+        gitHistory =
+          metadata === null ? undefined : WorkerWorkspaceGitHistorySchema.parse(metadata);
+        if (gitHistory && gitHistory.baseCommit !== base.baseCommit) {
+          throw new Error("Git history does not match dispatch base");
+        }
+      } catch (error) {
+        throw wrapValidationError(error, "payload", "Workspace Git history is invalid");
+      }
+      const packBytes = (await reader.readExactly(8)).readBigUInt64BE();
+      if (packBytes > BigInt(MAX_WORKSPACE_RESULT_GIT_PACK_BYTES)) {
+        throw new NodeWorkspaceTransferLimitError("Workspace Git pack exceeds its byte limit");
+      }
+      const needsPack =
+        gitHistory?.descendsFromBase &&
+        !gitHistory.unavailableReason &&
+        gitHistory.headCommit !== gitHistory.baseCommit;
+      if (Boolean(needsPack) !== packBytes > 0n) {
+        throw new NodeWorkspaceTransferInvalidError(
+          "payload",
+          "Workspace Git pack does not match its history",
+        );
+      }
+      if (packBytes > 0n) {
+        // A sibling keeps transport data outside manifest-controlled workspace paths.
+        gitPackPath = path.join(stagingRoot, "../", `${path.basename(stagingRoot)}.pack`);
+        const handle = await fsp.open(gitPackPath, "wx", 0o600);
+        try {
+          let offset = 0;
+          while (offset < Number(packBytes)) {
+            const chunk = await reader.readExactly(Math.min(64 * 1024, Number(packBytes) - offset));
+            await writeFileWindowFully(handle, chunk, offset, {
+              assertBeforeMutation: assertCurrent,
+            });
+            assertCurrent();
+            offset += chunk.length;
+          }
+        } finally {
+          await handle.close();
+        }
       }
     }
     await reader.assertEnd();
     assertCurrent();
-    if (reader.bytesRead !== contentLength) {
+    if (declaredContentLength !== undefined && reader.bytesRead !== contentLength) {
       throw new NodeWorkspaceTransferInvalidError(
         "content_length",
         "Workspace transfer upload length is inconsistent",
@@ -287,29 +374,31 @@ export async function readNodeWorkspaceUpload(params: {
     try {
       await assertWorkspaceMatchesManifest({
         root: stagingRoot,
-        manifest: current.manifest,
-        entries: current.manifest.entries.filter((entry) => transferPathSet.has(entry.path)),
+        entries: transferEntries,
       });
     } catch (error) {
-      throw new NodeWorkspaceTransferInvalidError(
+      // Discard joins this validation; a later cancellation must not hide its failure.
+      throw wrapValidationError(
+        error,
         "staging",
         "Workspace transfer payload did not match its staged result",
-        { cause: error },
       );
     }
     assertCurrent();
     return {
-      base: base.manifest,
+      base,
       baseManifestRef: params.baseManifestRef,
-      baseRaw: base.raw,
-      current: current.manifest,
-      currentManifestRef: current.ref,
-      currentRaw: current.raw,
+      baseRaw,
+      current,
+      currentManifestRef: currentRef,
+      currentRaw,
       stagingRoot,
+      ...(gitHistory ? { gitHistory } : {}),
+      ...(gitPackPath ? { gitPackPath } : {}),
     };
   } catch (error) {
     if (stagingRoot) {
-      await fsp.rm(stagingRoot, { recursive: true, force: true });
+      await removeNodeWorkspaceUpload({ stagingRoot, gitPackPath: `${stagingRoot}.pack` });
     }
     throw error;
   }

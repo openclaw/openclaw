@@ -1,10 +1,8 @@
-// Signal plugin module implements approval handler behavior.
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import {
   buildChannelApprovalExpiredText,
   buildChannelApprovalResolvedText,
-  createChannelApprovalNativeRuntimeAdapter,
-  type PendingApprovalView,
+  createChannelApprovalNativeRuntimeAdapterAsync,
   resolvePreparedApprovalAccountId,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
@@ -12,11 +10,11 @@ import {
   buildApprovalReactionPendingContent,
   type ApprovalReactionPendingContent,
 } from "openclaw/plugin-sdk/approval-reaction-runtime";
-import type {
-  ExecApprovalRequest,
-  PluginApprovalRequest,
-  SystemAgentApprovalRequest,
-} from "openclaw/plugin-sdk/approval-runtime";
+import {
+  buildOutboundSessionContext,
+  sendDurableMessageBatch,
+} from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDefaultSignalAccountId } from "./accounts.js";
@@ -33,14 +31,11 @@ import { sendMessageSignal, sendTypingSignal } from "./send.js";
 
 const log = createSubsystemLogger("signal/approvals");
 
-type ApprovalRequest = ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
-type SignalPendingDelivery = ApprovalReactionPendingContent;
 type PreparedSignalApprovalTarget = {
   to: string;
   accountId: string;
   baseUrl?: string;
   account?: string;
-  accountUuid?: string;
   targetAuthorKeys: readonly string[];
 };
 type PendingSignalApprovalEntry = {
@@ -57,39 +52,58 @@ type SignalFinalPayload = {
   text: string;
 };
 
-type SignalApprovalRuntimeContext = {
-  baseUrl?: string;
-  account?: string;
-  accountUuid?: string;
-};
-
-function readSignalApprovalRuntimeContext(context: unknown): SignalApprovalRuntimeContext {
+function readSignalApprovalRuntimeContext(context: unknown) {
   const value = context as
     | { baseUrl?: unknown; account?: unknown; accountUuid?: unknown }
     | null
     | undefined;
   return {
-    baseUrl:
-      typeof value?.baseUrl === "string" && value.baseUrl.trim() ? value.baseUrl.trim() : undefined,
-    account:
-      typeof value?.account === "string" && value.account.trim() ? value.account.trim() : undefined,
-    accountUuid:
-      typeof value?.accountUuid === "string" && value.accountUuid.trim()
-        ? value.accountUuid.trim()
-        : undefined,
+    baseUrl: normalizeOptionalString(value?.baseUrl),
+    account: normalizeOptionalString(value?.account),
+    accountUuid: normalizeOptionalString(value?.accountUuid),
   };
 }
 
-function buildPendingPayload(params: {
-  request: ApprovalRequest;
-  nowMs: number;
-  view: PendingApprovalView;
-}): SignalPendingDelivery {
-  return buildApprovalReactionPendingContent(params);
+// Signal cannot edit, so the prompt and its outcome are both new messages. Core delivery
+// records them in the receiving chat's history; the requesting chat's own turn keeps its own.
+async function sendSignalApprovalMessage(params: {
+  cfg: OpenClawConfig;
+  target: { to: string; accountId: string; baseUrl?: string; account?: string };
+  text: string;
+  request: { request: { agentId?: string | null; sessionKey?: string | null } };
+}): Promise<string | undefined> {
+  const { baseUrl, account } = params.target;
+  const sent = await sendDurableMessageBatch({
+    cfg: params.cfg,
+    channel: "signal",
+    to: params.target.to,
+    accountId: params.target.accountId,
+    payloads: [{ text: params.text }],
+    // A replayed prompt after a restart would ask about an approval that no longer exists.
+    skipQueue: true,
+    // Keep the monitor's daemon endpoint and account for this send.
+    deps: {
+      signal: (to: string, text: string, opts: Parameters<typeof sendMessageSignal>[2]) =>
+        sendMessageSignal(to, text, {
+          ...opts,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(account ? { account } : {}),
+        }),
+    },
+    session: buildOutboundSessionContext({
+      cfg: params.cfg,
+      sessionKey: params.request.request.sessionKey,
+      agentId: params.request.request.agentId,
+    }),
+  });
+  if (sent.status === "failed" || sent.status === "partial_failed") {
+    throw sent.error;
+  }
+  return sent.results.at(-1)?.messageId;
 }
 
-export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapter<
-  SignalPendingDelivery,
+export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
+  ApprovalReactionPendingContent,
   PreparedSignalApprovalTarget,
   PendingSignalApprovalEntry,
   true,
@@ -101,8 +115,7 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
     shouldHandle: ({ context }) => Boolean(context),
   },
   presentation: {
-    buildPendingPayload: ({ request, nowMs, view }) =>
-      buildPendingPayload({ request, nowMs, view }),
+    buildPendingPayload: buildApprovalReactionPendingContent,
     buildResolvedResult: ({ request, resolved, view }) => ({
       kind: "update",
       payload: { text: buildChannelApprovalResolvedText({ request, resolved, view }) },
@@ -151,7 +164,6 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         accountId: preparedAccountId,
         ...(runtimeContext.baseUrl ? { baseUrl: runtimeContext.baseUrl } : {}),
         ...(runtimeContext.account ? { account: runtimeContext.account } : {}),
-        ...(runtimeContext.accountUuid ? { accountUuid: runtimeContext.accountUuid } : {}),
         targetAuthorKeys,
       };
       return {
@@ -161,7 +173,7 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         target: prepared,
       };
     },
-    deliverPending: async ({ cfg, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({ cfg, preparedTarget, pendingPayload, request }) => {
       await sendTypingSignal(preparedTarget.to, {
         cfg,
         accountId: preparedTarget.accountId,
@@ -174,17 +186,13 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       const payload = reactionsActive
         ? pendingPayload.reactionPayload
         : pendingPayload.manualFallbackPayload;
-      const result = await sendMessageSignal(preparedTarget.to, payload.text ?? "", {
+      const messageId = await sendSignalApprovalMessage({
         cfg,
-        accountId: preparedTarget.accountId,
-        ...(preparedTarget.baseUrl ? { baseUrl: preparedTarget.baseUrl } : {}),
-        ...(preparedTarget.account ? { account: preparedTarget.account } : {}),
-        // Approval prompts carry bold headers/labels; render them via
-        // markdownToSignalText so Signal shows native styling rather than
-        // literal `**` markers.
-        textMode: "markdown",
+        target: preparedTarget,
+        text: payload.text ?? "",
+        request,
       });
-      if (!result.messageId || result.messageId === "unknown") {
+      if (!messageId || messageId === "unknown") {
         return null;
       }
       const conversationKey = resolveSignalApprovalConversationKey(preparedTarget.to);
@@ -195,29 +203,23 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         accountId: preparedTarget.accountId,
         to: preparedTarget.to,
         conversationKey,
-        messageId: result.messageId,
+        messageId,
         targetAuthorKeys: preparedTarget.targetAuthorKeys,
         reactionsActive,
         ...(preparedTarget.baseUrl ? { baseUrl: preparedTarget.baseUrl } : {}),
         ...(preparedTarget.account ? { account: preparedTarget.account } : {}),
       };
     },
-    updateEntry: async ({ cfg, entry, payload }) => {
-      await sendMessageSignal(entry.to, payload.text, {
-        cfg,
-        accountId: entry.accountId,
-        ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
-        ...(entry.account ? { account: entry.account } : {}),
-        textMode: "markdown",
-      });
+    updateEntry: async ({ cfg, entry, payload, request }) => {
+      await sendSignalApprovalMessage({ cfg, target: entry, text: payload.text, request });
     },
   },
   interactions: {
-    bindPending: ({ entry, request, view, pendingPayload }) => {
+    bindPending: async ({ entry, request, view, pendingPayload }) => {
       if (!entry.reactionsActive) {
         return null;
       }
-      return registerSignalApprovalReactionTarget({
+      return (await registerSignalApprovalReactionTarget({
         accountId: entry.accountId,
         conversationKey: entry.conversationKey,
         messageId: entry.messageId,
@@ -227,33 +229,16 @@ export const signalApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         targetAuthorKeys: entry.targetAuthorKeys,
         route: {
           deliveryMode: "session",
-          ...(normalizeOptionalString(request.request.agentId)
-            ? { agentId: normalizeOptionalString(request.request.agentId) }
-            : {}),
-          ...(normalizeOptionalString(request.request.sessionKey)
-            ? { sessionKey: normalizeOptionalString(request.request.sessionKey) }
-            : {}),
+          agentId: request.request.agentId ?? undefined,
+          sessionKey: request.request.sessionKey ?? undefined,
         },
-        routeAllowed: true,
         ttlMs: Math.max(1, view.expiresAtMs - Date.now()),
-      })
+      }))
         ? true
         : null;
     },
-    unbindPending: ({ entry }) => {
-      unregisterSignalApprovalReactionTarget({
-        accountId: entry.accountId,
-        conversationKey: entry.conversationKey,
-        messageId: entry.messageId,
-      });
-    },
-    cancelDelivered: ({ entry }) => {
-      unregisterSignalApprovalReactionTarget({
-        accountId: entry.accountId,
-        conversationKey: entry.conversationKey,
-        messageId: entry.messageId,
-      });
-    },
+    unbindPending: ({ entry }) => unregisterSignalApprovalReactionTarget(entry),
+    cancelDelivered: ({ entry }) => unregisterSignalApprovalReactionTarget(entry),
   },
   observe: {
     onDeliveryError: ({ error, request }) => {

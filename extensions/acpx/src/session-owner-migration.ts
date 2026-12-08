@@ -1,12 +1,14 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   archiveLegacyStateSource,
   asObjectRecord,
+  decodeUtf8Input,
+  Utf8InputError,
   type PluginDoctorStateMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { movePathWithCopyFallback } from "openclaw/plugin-sdk/security-runtime";
 import { resolveAcpxPluginConfig } from "./config.js";
 import {
   hashAcpxProcessCommand,
@@ -20,7 +22,191 @@ type Claim = Awaited<
   ReturnType<NonNullable<MigrationInput["context"]["inspectAcpSessionClaims"]>>
 >["claims"][number];
 
-function sessionDirectory(input: MigrationInput): string {
+type StateDirectoryInput = {
+  rawConfig: unknown;
+  workspaceDir?: string;
+  stateDir: string;
+  openKeyedStore: MigrationInput["context"]["openPluginStateKeyedStore"];
+  assertCurrent?: () => void;
+};
+
+function openStateDirectoryMarker(input: StateDirectoryInput) {
+  return input.openKeyedStore<{ destination: string; completed: boolean }>({
+    namespace: "state-directory-migration",
+    maxEntries: 1,
+  });
+}
+
+async function directoryContents(directory: string) {
+  return fs.readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+    if (asObjectRecord(error)?.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  });
+}
+
+function legacyStateDirectory(input: StateDirectoryInput): string | undefined {
+  const explicit = asObjectRecord(input.rawConfig)?.stateDir;
+  return typeof explicit === "string" && explicit.trim()
+    ? undefined
+    : path.resolve(input.workspaceDir?.trim() || process.cwd(), "state");
+}
+
+async function inspectSessionDirectory(directory: string) {
+  const root = await directoryContents(directory);
+  const names: string[] = [];
+  if (!root.some((entry) => entry.name === "sessions" && entry.isDirectory())) {
+    return { names, exclusive: false };
+  }
+  const files = await directoryContents(path.join(directory, "sessions"));
+  const records = files.filter((entry) => entry.isFile() && entry.name.endsWith(".json"));
+  if (!records.length) {
+    return { names, exclusive: false };
+  }
+  const { createFileSessionStore } = await import("acpx/runtime");
+  const store = createFileSessionStore({ stateDir: directory });
+  for (const { name } of records) {
+    let id: string;
+    try {
+      id = decodeURIComponent(name.slice(0, -5));
+    } catch {
+      continue;
+    }
+    if (`${encodeURIComponent(id)}.json` === name && (await store.load(id))) {
+      names.push(name);
+    }
+  }
+  return { names, exclusive: root.length === 1 && names.length === files.length };
+}
+
+/** Startup and offline Doctor share this one-time relocation of the former default. */
+export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
+  const result: {
+    stateDir: string;
+    changes: string[];
+    warnings: string[];
+    sessionNames?: string[];
+  } = {
+    stateDir: input.stateDir,
+    changes: [],
+    warnings: [],
+  };
+  const source = legacyStateDirectory(input);
+  if (!source || source === input.stateDir) {
+    return result;
+  }
+  let published = false;
+  let legacyFallback = false;
+  try {
+    const marker = openStateDirectoryMarker(input);
+    const previous = await marker.lookup("workspace-state-v1");
+    if (previous?.destination === input.stateDir && previous.completed) {
+      return result;
+    }
+    if (previous?.destination === source && previous.completed) {
+      legacyFallback = true;
+      const { names } = await inspectSessionDirectory(source);
+      return names.length ? { ...result, stateDir: source, sessionNames: names } : result;
+    }
+    const destinationEmpty = (await directoryContents(input.stateDir)).length === 0;
+    if (!destinationEmpty) {
+      if (previous?.destination !== input.stateDir) {
+        return result;
+      }
+      if ((await inspectSessionDirectory(input.stateDir)).names.length) {
+        published = true;
+        await marker.register(
+          "workspace-state-v1",
+          { destination: input.stateDir, completed: true },
+          { assertCurrent: input.assertCurrent },
+        );
+        result.changes.push(`Completed ACPX session state adoption at ${input.stateDir}.`);
+        if ((await directoryContents(source)).length > 0) {
+          result.warnings.push(
+            `ACPX uses ${input.stateDir}. Files remain at ${source}; do not remove unrelated workspace data.`,
+          );
+        }
+        return result;
+      }
+    }
+    // An unreadable legacy directory still needs the documented override, not an empty store.
+    legacyFallback = true;
+    const { names, exclusive } = await inspectSessionDirectory(source);
+    legacyFallback = names.length > 0;
+    if (!legacyFallback) {
+      return result;
+    }
+    if (!destinationEmpty) {
+      throw new Error("Destination became occupied before ACPX state adoption completed");
+    }
+    if (
+      !(await fs.lstat(source)).isDirectory() ||
+      input.stateDir.startsWith(`${source}${path.sep}`)
+    ) {
+      throw new Error("Legacy state must be a directory outside the new state directory");
+    }
+    if (!exclusive) {
+      await marker.register(
+        "workspace-state-v1",
+        { destination: source, completed: true },
+        { assertCurrent: input.assertCurrent },
+      );
+      result.changes.push(
+        `Keeping ACPX sessions at ${source}: the directory also contains unrecognized files. Nothing was moved.`,
+      );
+      return { ...result, stateDir: source, sessionNames: names };
+    }
+    input.assertCurrent?.();
+    await marker.register(
+      "workspace-state-v1",
+      { destination: input.stateDir, completed: false },
+      { assertCurrent: input.assertCurrent },
+    );
+    await fs.mkdir(input.stateDir, { recursive: true });
+    await movePathWithCopyFallback({
+      from: path.join(source, "sessions"),
+      to: path.join(input.stateDir, "sessions"),
+      assertBeforeMutation: input.assertCurrent,
+      onDestinationPublished() {
+        published = true;
+      },
+    });
+    await fs.rmdir(source);
+    result.changes.push(`Migrated ACPX session state from ${source} to ${input.stateDir}.`);
+    await marker.register(
+      "workspace-state-v1",
+      { destination: input.stateDir, completed: true },
+      {
+        assertCurrent: input.assertCurrent,
+      },
+    );
+  } catch (error) {
+    // Once published, the destination owns the complete copy even if source cleanup fails.
+    result.stateDir = !published && legacyFallback ? source : input.stateDir;
+    result.warnings.push(
+      published
+        ? `ACPX state adopted at ${input.stateDir}; migration cleanup needs attention: ${String(error)}. Run openclaw doctor --fix.`
+        : legacyFallback
+          ? `ACPX state migration failed: ${String(error)}. Using ${source} for this process; set plugins.entries.acpx.config.stateDir to ${JSON.stringify(source)} to keep the old location.`
+          : `ACPX state migration could not be inspected: ${String(error)}. Keeping ${input.stateDir}; run openclaw doctor --fix.`,
+    );
+  }
+  return result;
+}
+
+function stateDirectoryInput(input: MigrationInput): StateDirectoryInput {
+  return {
+    rawConfig: input.config.plugins?.entries?.acpx?.config,
+    workspaceDir: input.serviceWorkspaceDir,
+    stateDir: path.dirname(sessionDirectory(input)),
+    openKeyedStore: input.context.openPluginStateKeyedStore,
+  };
+}
+
+function sessionDirectory(
+  input: Pick<MigrationInput, "config" | "serviceWorkspaceDir" | "stateDir">,
+): string {
   if (!input.serviceWorkspaceDir) {
     throw new Error(
       "ACP ownership repair requires the Gateway service workspace; upgrade OpenClaw Doctor.",
@@ -30,19 +216,18 @@ function sessionDirectory(input: MigrationInput): string {
     resolveAcpxPluginConfig({
       rawConfig: input.config.plugins?.entries?.acpx?.config,
       workspaceDir: input.serviceWorkspaceDir,
+      stateDir: input.stateDir,
     }).stateDir,
     "sessions",
   );
 }
 
-async function legacyRecords(input: MigrationInput): Promise<{ directory: string; ids: string[] }> {
-  const directory = sessionDirectory(input);
-  const names = await fs.readdir(directory).catch((error: unknown) => {
-    if (asObjectRecord(error)?.code === "ENOENT") {
-      return [];
-    }
-    throw error;
-  });
+async function legacyRecords(
+  input: MigrationInput,
+  directory = sessionDirectory(input),
+  retainedNames?: string[],
+): Promise<{ directory: string; ids: string[] }> {
+  const names = retainedNames ?? (await directoryContents(directory)).map((entry) => entry.name);
   const ids = names
     .filter((name) => name.endsWith(".json"))
     .map((name) => decodeURIComponent(name.slice(0, -5)))
@@ -152,8 +337,8 @@ async function migrateRecord(
   warnings: string[],
 ): Promise<void> {
   const sourcePath = recordPath(directory, oldId);
-  const sourceBytes = await fs.readFile(sourcePath, "utf8");
-  const raw = asObjectRecord(JSON.parse(sourceBytes));
+  const sourceBytes = await fs.readFile(sourcePath);
+  const raw = asObjectRecord(JSON.parse(decodeUtf8Input(sourceBytes, `ACP record ${sourcePath}`)));
   if (
     !raw ||
     raw.acpx_record_id !== oldId ||
@@ -179,13 +364,13 @@ async function migrateRecord(
     ),
   );
   if (candidates.length !== 1) {
-    throw new Error("exactly one current canonical owner claim is required");
+    throw new Error("exactly one current owner claim is required");
   }
   const claim = candidates[0]!;
   const resource = resolveAcpxSessionResource(claim);
   const oneshot = claim.meta.mode === "oneshot";
   if (oneshot !== (raw.name !== oldId)) {
-    throw new Error("canonical claim and backend record mode disagree");
+    throw new Error("current claim and backend record mode disagree");
   }
   // A preceding source repair can make its published destination current during
   // this pass. Its matching claim was verified above; never archive that resource.
@@ -228,17 +413,23 @@ async function migrateRecord(
   if (!source) {
     throw new Error("pinned ACPX reader rejected the source record");
   }
-  const temporaryId = `.openclaw-owner-${randomUUID()}`;
-  const temporaryPath = recordPath(directory, temporaryId);
-  const file = await fs.open(temporaryPath, "wx", 0o600);
+  // ACPX requires the filename to match the record ID. A private store on the
+  // same filesystem validates the real locator before atomic publication.
+  const temporaryDirectory = await fs.mkdtemp(path.join(directory, ".openclaw-owner-"));
+  const temporarySessions = path.join(temporaryDirectory, "sessions");
+  const temporaryPath = recordPath(temporarySessions, recordId);
   try {
+    await fs.mkdir(temporarySessions, { mode: 0o700 });
+    const file = await fs.open(temporaryPath, "wx", 0o600);
     try {
       await file.writeFile(candidateBytes);
       await file.sync();
     } finally {
       await file.close();
     }
-    const interpreted = await store.load(temporaryId);
+    const interpreted = await createFileSessionStore({ stateDir: temporaryDirectory }).load(
+      recordId,
+    );
     if (
       !interpreted ||
       !isDeepStrictEqual(
@@ -248,7 +439,7 @@ async function migrateRecord(
     ) {
       throw new Error("rekey would alter interpreted history/event references; source retained");
     }
-    const existing = await fs.readFile(destinationPath, "utf8").catch((error: unknown) => {
+    const existing = await fs.readFile(destinationPath).catch((error: unknown) => {
       if (asObjectRecord(error)?.code === "ENOENT") {
         return undefined;
       }
@@ -258,7 +449,13 @@ async function migrateRecord(
     if (!oneshot && originalLocator.name === resource && existing === undefined) {
       throw new Error("migrated metadata has no published destination; source retained");
     }
-    if (existing !== undefined && !isDeepStrictEqual(JSON.parse(existing), candidate)) {
+    if (
+      existing !== undefined &&
+      !isDeepStrictEqual(
+        JSON.parse(decodeUtf8Input(existing, `ACP record ${destinationPath}`)),
+        candidate,
+      )
+    ) {
       throw new Error("destination conflicts; no files were overwritten");
     }
     // The source remains the recovery record until both file publication and canonical
@@ -272,10 +469,17 @@ async function migrateRecord(
     } finally {
       await publicationDirectory.close();
     }
-    if ((await fs.readFile(sourcePath, "utf8")) !== sourceBytes) {
+    if (!(await fs.readFile(sourcePath)).equals(sourceBytes)) {
       throw new Error("source changed during repair");
     }
-    if (!isDeepStrictEqual(JSON.parse(await fs.readFile(destinationPath, "utf8")), candidate)) {
+    if (
+      !isDeepStrictEqual(
+        JSON.parse(
+          decodeUtf8Input(await fs.readFile(destinationPath), `ACP record ${destinationPath}`),
+        ),
+        candidate,
+      )
+    ) {
       throw new Error("destination changed during repair");
     }
     for (const { row } of matchingLeases) {
@@ -305,7 +509,7 @@ async function migrateRecord(
           isDeepStrictEqual(item.binding, claim.binding),
       )
     ) {
-      throw new Error("canonical metadata verification failed; source retained for rerun");
+      throw new Error("stored metadata verification failed; source retained for rerun");
     }
     changes.push(
       `Migrated ACP backend history for ${claim.agentId}/${claim.sessionKey} to its owner-qualified resource.`,
@@ -321,7 +525,7 @@ async function migrateRecord(
       });
     }
   } finally {
-    await fs.rm(temporaryPath, { force: true });
+    await fs.rm(temporaryDirectory, { recursive: true, force: true });
   }
 }
 
@@ -330,8 +534,54 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
   label: "ACP session owners",
   doctorOnly: true,
   phase: "after-session-repair",
+  collectBackupResources(input) {
+    const destination = sessionDirectory(input);
+    const explicit = asObjectRecord(input.config.plugins?.entries?.acpx?.config)?.stateDir;
+    return [
+      path.dirname(destination),
+      ...(!explicit && input.serviceWorkspaceDir
+        ? [path.join(input.serviceWorkspaceDir, "state")]
+        : []),
+    ].map((directory) => ({ path: directory, kind: "directory" as const }));
+  },
   async detectLegacyState(input) {
-    const { ids } = await legacyRecords(input);
+    let retainedDirectory: string | undefined;
+    let retainedNames: string[] | undefined;
+    try {
+      const directoryInput = stateDirectoryInput(input);
+      const source = legacyStateDirectory(directoryInput);
+      const marker = source
+        ? await openStateDirectoryMarker(directoryInput).lookup("workspace-state-v1")
+        : undefined;
+      const matchingMarker = marker?.destination === directoryInput.stateDir;
+      if (source && marker?.destination === source && marker.completed) {
+        const { names } = await inspectSessionDirectory(source);
+        if (names.length) {
+          retainedDirectory = path.join(source, "sessions");
+          retainedNames = names;
+        }
+      } else if (
+        !(matchingMarker && marker.completed) &&
+        ((matchingMarker && !marker.completed) ||
+          (source &&
+            source !== directoryInput.stateDir &&
+            !(await directoryContents(directoryInput.stateDir)).length &&
+            (await inspectSessionDirectory(source)).names.length > 0))
+      ) {
+        return {
+          preview: [
+            "ACPX will migrate sessions from <workspace>/state only if it contains nothing else.",
+          ],
+        };
+      }
+    } catch (error) {
+      return {
+        preview: [
+          `ACPX legacy state could not be inspected: ${String(error)}. Run openclaw doctor --fix.`,
+        ],
+      };
+    }
+    const { ids } = await legacyRecords(input, retainedDirectory, retainedNames);
     return ids.length
       ? {
           preview: [
@@ -341,15 +591,23 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
       : null;
   },
   async migrateLegacyState(input) {
-    const changes: string[] = [];
-    const warnings: string[] = [];
+    const { stateDir, changes, warnings, sessionNames } = await adoptAcpxStateDirectory(
+      stateDirectoryInput(input),
+    );
+    if (warnings.length) {
+      return { changes, warnings, warningDisposition: "recoverable" };
+    }
     if (!input.context.inspectAcpSessionClaims || !input.context.updateAcpSessionIdentity) {
       return {
         changes,
         warnings: ["ACP owner repair requires current offline Doctor maintenance authority."],
       };
     }
-    const { directory, ids } = await legacyRecords(input);
+    const { directory, ids } = await legacyRecords(
+      input,
+      path.join(stateDir, "sessions"),
+      sessionNames,
+    );
     const evidence = await input.context.inspectAcpSessionClaims();
     if (evidence.incomplete.length) {
       return {
@@ -359,17 +617,27 @@ export const acpxSessionOwnerMigration: PluginDoctorStateMigration = {
         ],
       };
     }
+    let recoverableWarnings = 0;
     for (const oldId of ids) {
       try {
         const current = await input.context.inspectAcpSessionClaims();
         if (current.incomplete.length) {
-          throw new Error("canonical ownership evidence became incomplete");
+          throw new Error("current ownership evidence became incomplete");
         }
         await migrateRecord(input, directory, oldId, current.claims, changes, warnings);
       } catch (error) {
+        if (error instanceof Utf8InputError) {
+          recoverableWarnings++;
+        }
         warnings.push(`ACP record ${oldId} retained: ${String(error)}`);
       }
     }
-    return { changes, warnings };
+    return {
+      changes,
+      warnings,
+      ...(warnings.length > 0 && warnings.length === recoverableWarnings
+        ? { warningDisposition: "recoverable" as const }
+        : {}),
+    };
   },
 };

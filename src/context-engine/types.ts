@@ -1,28 +1,23 @@
-// Context-engine public types define the pluggable context-management lifecycle.
-import type { AgentMessage } from "../agents/runtime/index.js";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { NormalizedUsage } from "../agents/usage.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
-
-// Result types
 
 export type AssembleResult = {
   /** Ordered messages to use as model context */
   messages: AgentMessage[];
-  /** Estimated total tokens in assembled context */
+  /** Engine estimate of assembled tokens; does not control host request admission. */
   estimatedTokens: number;
   /**
-   * Controls which token estimate the runner treats as authoritative for
-   * preemptive overflow prechecks. The returned `messages` are always the
-   * prompt sent to the model; this only affects the precheck's token comparison.
+   * Controls the history included in host token-pressure diagnostics.
+   * The returned `messages` remain the model context.
    *
-   * - "assembled": the generic precheck uses only the assembled prompt's estimate
-   *   unless the engine owns compaction; owning engines manage prompt admission.
-   * - "preassembly_may_overflow": the precheck takes the maximum of the
-   *   assembled estimate and the pre-assembly (unwindowed) session-history
-   *   estimate. Engines opt into this when their assembled view can hide an
-   *   overflow that would still affect the underlying transcript. This opt-in
-   *   keeps the generic precheck active even for engines that own compaction.
+   * - "assembled": diagnostics use the host's assembled prompt estimate.
+   * - "preassembly_may_overflow": diagnostics take the maximum of the host's
+   *   assembled and pre-assembly (unwindowed) history estimates. This maximum
+   *   does not block a fitting outgoing request.
    *
-   * Defaults to "assembled".
+   * Defaults to "assembled". Neither value disables host request admission
+   * checks for engines that own compaction.
    */
   promptAuthority?: "assembled" | "preassembly_may_overflow";
   /** Optional context-engine-provided instructions prepended to the runtime system prompt */
@@ -36,6 +31,38 @@ export type AssembleResult = {
    * legacy per-turn projection behavior.
    */
   contextProjection?: ContextEngineProjection;
+  /**
+   * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
+   * call `compact({ force: true, reason: "budget" })` at the next settled tool
+   * boundary, then continue the same turn. Return it again on later assemblies
+   * until `compact()` runs; ignored in pre-turn assembly and once
+   * `budget.compactionDeclined` is true.
+   */
+  requestCompaction?: boolean;
+};
+
+/**
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction, but it
+ * refuses to send an assembled view over the context window.
+ */
+export type ContextEngineAssembleBudget = {
+  /** Context window the host budgets this run with. */
+  contextWindowTokens: number;
+  /** Compaction reserve from the session settings. */
+  reserveTokens: number;
+  /**
+   * Next request size before assembly: the last request's provider-reported
+   * tokens plus an estimate of messages appended since, or a full estimate.
+   * Assumes the engine keeps the previous request's assembled history.
+   */
+  promptTokens: number;
+  /** Whether `promptTokens` starts from a provider measurement or is a local estimate. */
+  source: "provider_context_usage" | "transcript_estimate";
+  /** Provider-reported context tokens of the last request (input including cached, plus output). */
+  measuredTokens?: number;
+  /** A compaction the engine requested earlier in this run compacted nothing; requests are ignored. */
+  compactionDeclined: boolean;
 };
 
 export type ContextEngineProjection = {
@@ -49,7 +76,7 @@ export type ContextEngineProjection = {
 
 export type ContextEngineOperation = "agent-run" | "manual-compact" | "subagent-spawn";
 
-export type ContextEngineRuntimeMode = "normal" | "fallback" | "degraded";
+type ContextEngineRuntimeMode = "normal" | "fallback" | "degraded";
 
 export type ContextEngineSelectionSource = "configured" | "default" | "unknown";
 
@@ -183,13 +210,29 @@ export type ContextEngineInfo = {
     currentTurnFence?: "before-current-turn-entry-v1";
     turnAdvancementIdempotency?: "atomic-idempotent-v1";
   };
-  /** True when the engine manages its own compaction lifecycle. */
+  /**
+   * True when the engine manages compaction instead of built-in auto-compaction.
+   * The embedded host checks every outgoing provider request, including the first,
+   * using matching measured current-run usage plus appended content when available,
+   * or a fresh estimate of the actual system prompt, messages, and tools otherwise.
+   * The engine's estimatedTokens never controls host request admission.
+   */
   ownsCompaction?: boolean;
+  /**
+   * Tool-loop assembly of an admitted turn passes the active turn (the admitted user
+   * message and every assistant, tool and runtime-context message since) after the
+   * accepted history, instead of only the history. The engine returns the active turn
+   * last and in order, and may replace only the `content` of its tool results. Any
+   * other change to the active turn is refused, and that request is sent unassembled.
+   */
+  activeTurnProjection?: "tool-results";
   /**
    * Controls how turn-triggered maintenance should be executed.
    *
    * Engines remain compatible by default unless the host explicitly opts into
    * background turn maintenance.
+   * Background maintenance is optional: any foreground turn may cancel it.
+   * Engines must settle their work and cleanup before yielding the session.
    */
   turnMaintenanceMode?: "foreground" | "background";
   /**
@@ -214,7 +257,7 @@ export type TranscriptRewriteReplacement = {
 };
 
 // Local-only: engines consume this shape structurally via rewriteTranscriptEntries;
-// the last named importer was the deleted destructive rewrite path (#115271).
+// the last named importer was the deleted destructive rewrite path.
 type TranscriptRewriteRequest = {
   /** Message entry replacements to apply in one branch-and-reappend pass. */
   replacements: TranscriptRewriteReplacement[];
@@ -237,27 +280,26 @@ export type ContextEngineMaintenanceResult = TranscriptRewriteResult;
 
 type ContextEnginePromptCacheRetention = "none" | "short" | "long" | "in_memory" | "24h";
 
-type ContextEnginePromptCacheUsage = {
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  contextUsage?:
-    | { state: "available"; promptTokens: number; totalTokens: number }
-    | { state: "unavailable" };
-  total?: number;
-};
+type ContextEnginePromptCacheUsage = Pick<
+  NormalizedUsage,
+  "input" | "output" | "cacheRead" | "cacheWrite" | "contextUsage" | "total"
+>;
 
 type ContextEnginePromptCacheObservationChangeCode =
+  | "historyRewrite"
+  | "compaction"
+  | "pruning"
+  | "runtimeContextCarrier"
   | "aggregateToolResultTruncation"
   | "cacheRetention"
   | "model"
   | "streamStrategy"
   | "systemPrompt"
+  | "systemPromptSuffix"
   | "tools"
   | "transport";
 
-type ContextEnginePromptCacheObservationChange = {
+export type ContextEnginePromptCacheObservationChange = {
   code: ContextEnginePromptCacheObservationChangeCode;
   detail: string;
 };
@@ -306,6 +348,16 @@ export type ContextEngineSessionTarget = {
   threadId?: string | number;
 };
 
+/**
+ * Why the host requested a compaction:
+ * - `manual`: an operator asked for it (`/compact`).
+ * - `preflight`: the next prompt cannot be submitted until context shrinks.
+ * - `overflow`: the provider rejected a request for exceeding its context window.
+ * - `budget`: context crossed the host's compaction budget.
+ * - `timeout`: recovery after a model call timed out under large context.
+ */
+type ContextEngineCompactionReason = "manual" | "preflight" | "overflow" | "budget" | "timeout";
+
 export type ContextEngineRuntimeContext = Record<string, unknown> & {
   /** Runtime task working directory; workspaceDir remains the agent bootstrap workspace. */
   cwd?: string;
@@ -338,8 +390,8 @@ export type ContextEngineRuntimeContext = Record<string, unknown> & {
   /** LLM completion capability for engines that need model inference. */
   llm?: {
     complete: (
-      params: import("../plugins/runtime/types-core.js").LlmCompleteParams,
-    ) => Promise<import("../plugins/runtime/types-core.js").LlmCompleteResult>;
+      params: import("../plugins/runtime/runtime-llm.types.js").LlmCompleteParams,
+    ) => Promise<import("../plugins/runtime/runtime-llm.types.js").LlmCompleteResult>;
   };
 };
 
@@ -381,8 +433,12 @@ export interface ContextEngine {
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
     /**
-     * Optional caller cancellation for maintenance work that may block.
-     * Engines should reject promptly when this signal aborts.
+     * Caller cancellation for maintenance work that may block. Background
+     * maintenance is canceled when a foreground turn needs the session.
+     * Host-provided LLM calls inherit this signal; engines must forward it to
+     * other blocking operations and check it before publication. Stop optional
+     * work, release claims/resources, and reject after actual cleanup;
+     * cancellation must not mark unfinished work complete.
      */
     abortSignal?: AbortSignal;
   }): Promise<ContextEngineMaintenanceResult>;
@@ -394,8 +450,6 @@ export interface ContextEngine {
     sessionId: string;
     sessionKey?: string;
     message: AgentMessage;
-    /** True when the message belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestResult>;
 
   /**
@@ -405,8 +459,6 @@ export interface ContextEngine {
     sessionId: string;
     sessionKey?: string;
     messages: AgentMessage[];
-    /** True when the batch belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestBatchResult>;
 
   /**
@@ -425,8 +477,6 @@ export interface ContextEngine {
     prePromptMessageCount: number;
     /** Optional auto-compaction summary emitted by the runtime. */
     autoCompactionSummary?: string;
-    /** True when this turn belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
     /** Optional model context token budget for proactive compaction. */
     tokenBudget?: number;
     /** Optional runtime-owned context for engines that need caller state. */
@@ -449,7 +499,6 @@ export interface ContextEngine {
     sessionTarget?: ContextEngineSessionTarget;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
-    isHeartbeat?: boolean;
   }): Promise<{ status: "committed" | "duplicate" }>;
 
   /**
@@ -472,6 +521,8 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    /** Mid-turn tool-loop assembly only: host-measured size of the next request. */
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
   /**
@@ -494,6 +545,8 @@ export interface ContextEngine {
     tokenBudget?: number;
     /** Force compaction even below the default trigger threshold. */
     force?: boolean;
+    /** Why the host requested this compaction, when the caller knows it. */
+    reason?: ContextEngineCompactionReason;
     /** Optional live token estimate from the caller's active context. */
     currentTokenCount?: number;
     /** Controls convergence target; defaults to budget. */
@@ -508,6 +561,12 @@ export interface ContextEngine {
      * fires; engines should stop work and reject promptly when it aborts.
      */
     abortSignal?: AbortSignal;
+    /**
+     * Report meaningful compaction progress to refresh the host's idle window.
+     * Requires "onProgress" in info.acceptedHostParams. The same ten-window
+     * overall ceiling applies; reports after completion or abort have no effect.
+     */
+    onProgress?: () => void;
   }): Promise<CompactResult>;
 
   /**

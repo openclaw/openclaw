@@ -1,10 +1,14 @@
 {
   "id": "chutes",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["chutes"],
+  "providerNames": {
+    "chutes": "Chutes"
+  },
   "modelPricing": {
     "providers": {
       "chutes": { "chutes": { "provider": "chutes" } }
@@ -37,6 +41,7 @@
       "method": "oauth",
       "choiceId": "chutes",
       "appGuidedAuth": "oauth",
+      "credentialOnly": true,
       "choiceLabel": "Chutes (OAuth)",
       "choiceHint": "Browser sign-in",
       "groupId": "chutes",
@@ -76,7 +81,7 @@
         "models": [
           {
             "id": "deepseek-ai/DeepSeek-V3.2-TEE",
-            "name": "deepseek-ai/DeepSeek-V3.2-TEE",
+            "name": "DeepSeek V3.2 TEE",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
@@ -90,7 +95,7 @@
           },
           {
             "id": "moonshotai/Kimi-K2.6-TEE",
-            "name": "moonshotai/Kimi-K2.6-TEE",
+            "name": "Kimi K2.6 TEE",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -103,24 +108,8 @@
             }
           },
           {
-            "id": "moonshotai/Kimi-K2.5-TEE",
-            "name": "moonshotai/Kimi-K2.5-TEE",
-            "reasoning": true,
-            "input": ["text", "image"],
-            "contextWindow": 262144,
-            "maxTokens": 65535,
-            "cost": {
-              "input": 0.44,
-              "output": 2,
-              "cacheRead": 0.22,
-              "cacheWrite": 0
-            },
-            "status": "deprecated",
-            "replacedBy": "moonshotai/Kimi-K2.6-TEE"
-          },
-          {
             "id": "zai-org/GLM-5.2-TEE",
-            "name": "zai-org/GLM-5.2-TEE",
+            "name": "GLM-5.2 TEE",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 1048576,
@@ -133,22 +122,8 @@
             }
           },
           {
-            "id": "MiniMaxAI/MiniMax-M2.5-TEE",
-            "name": "MiniMaxAI/MiniMax-M2.5-TEE",
-            "reasoning": true,
-            "input": ["text"],
-            "contextWindow": 196608,
-            "maxTokens": 65536,
-            "cost": {
-              "input": 0.15,
-              "output": 1.2,
-              "cacheRead": 0.075,
-              "cacheWrite": 0
-            }
-          },
-          {
             "id": "Qwen/Qwen3.6-27B-TEE",
-            "name": "Qwen/Qwen3.6-27B-TEE",
+            "name": "Qwen3.6 27B TEE",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -162,7 +137,7 @@
           },
           {
             "id": "Qwen/Qwen3.5-397B-A17B-TEE",
-            "name": "Qwen/Qwen3.5-397B-A17B-TEE",
+            "name": "Qwen3.5 397B A17B TEE",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,

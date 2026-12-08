@@ -1,4 +1,3 @@
-// Single agent-turn command registration; delegates execution to the Gateway-backed agent command.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
@@ -7,12 +6,8 @@ import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { formatHelpExamples } from "../help-format.js";
+import { collectOption } from "./helpers.js";
 
-function collectFallback(value: string, previous: string[]): string[] {
-  return [...previous, value];
-}
-
-/** Register `openclaw agent` for one Gateway-backed agent turn. */
 export function registerAgentTurnCommand(
   program: Command,
   args: { agentChannelOptions: string },
@@ -21,7 +16,7 @@ export function registerAgentTurnCommand(
     .command("agent")
     .description("Run an agent turn via the Gateway (use --local for embedded)")
     .option("-m, --message <text>", "Message body for the agent")
-    .option("--message-file <path>", "Read the agent message body from a UTF-8 file (max 4 MiB)")
+    .option("--message-file <path>", "Read UTF-8 from a file, or - for stdin (max 4 MiB)")
     .option("-t, --to <number>", "Recipient number in E.164 used to derive the session key")
     .option("--session-key <key>", "Explicit session key (agent:<id>:<key>, or scoped to --agent)")
     .option("--session-id <id>", "Use an explicit session id")
@@ -48,7 +43,7 @@ export function registerAgentTurnCommand(
     .option("--json", "Output result as JSON", false)
     .option(
       "--timeout <seconds>",
-      "Override agent command timeout (seconds, default 600 or config value)",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
     )
     .addHelpText(
       "after",
@@ -115,6 +110,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
       "--config <path>",
       "Run against this config file instead of the ambient config (pins a reproducible run)",
     )
+    .option(
+      "--config-override <json>",
+      "Overlay a JSON object on this run's config (repeatable; does not save changes)",
+      collectOption,
+      [],
+    )
     .option("--isolated", "Ignore the ambient config and run against exec defaults only", false)
     .option("--model <provider/model>", "Use an explicit primary model for this run")
     .option("--code-mode <mode>", "Tool mode: direct | auto | code")
@@ -126,12 +127,15 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
     .option(
       "--fallback <provider/model>",
       "Add an ordered fallback model (repeatable; requires --model)",
-      collectFallback,
+      collectOption,
       [],
     )
     .option("--auth-env-only", "Use provider credentials from environment variables only", false)
     .option("--no-auth-env-only", "Allow stored and external CLI credential discovery")
-    .option("--timeout <seconds>", "Agent deadline in seconds", "600")
+    .option(
+      "--timeout <seconds>",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
+    )
     .option("--json", "Emit the stable agent-exec JSON envelope", false)
     .addHelpText(
       "after",
@@ -143,7 +147,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
             "Read a prompt file and set the workspace.",
           ],
           [
-            'openclaw agent exec "Summarize this repo" --model openai/gpt-5.6-sol --fallback anthropic/claude-sonnet-4-6 --json',
+            'openclaw agent exec "Summarize this repo" --model openai/gpt-6-astra --fallback anthropic/claude-sonnet-4-6 --json',
             "Use an explicit fallback chain and JSON output.",
           ],
           [
@@ -167,8 +171,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
         messageFile: opts.messageFile ?? parentOpts?.messageFile,
         model: opts.model ?? parentOpts?.model,
         thinking: opts.thinking ?? parentOpts?.thinking,
-        // Exec --timeout defaults to "600"; inherit a parent flag only when the
-        // leaf source is default. An explicit nested --timeout must win.
+        // Inherit a parent --timeout only when the leaf has none. An explicit nested --timeout wins.
         timeout: inheritOptionFromParent<string>(command, "timeout") ?? opts.timeout,
         json: opts.json === true || parentOpts?.json === true,
       };

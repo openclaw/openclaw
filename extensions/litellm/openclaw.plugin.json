@@ -1,10 +1,14 @@
 {
   "id": "litellm",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["litellm"],
+  "providerNames": {
+    "litellm": "LiteLLM"
+  },
   "modelCatalog": {
     "discovery": {
       "litellm": "runtime"

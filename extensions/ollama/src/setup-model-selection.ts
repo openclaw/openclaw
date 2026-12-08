@@ -1,11 +1,14 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { selectPreferredLocalModelId } from "openclaw/plugin-sdk/provider-model-shared";
-import { normalizeOllamaCloudModelId, OLLAMA_CLOUD_DEFAULT_MODELS } from "./defaults.js";
 import {
-  buildDefaultOllamaCloudModelDefinition,
+  selectPreferredLocalModelId,
+  type ModelDefinitionConfig,
+} from "openclaw/plugin-sdk/provider-model-shared";
+import { isHostedOllamaCloud } from "./defaults.js";
+import { getOllamaLatestDedupeKey } from "./model-id.js";
+import {
   buildOllamaModelDefinition,
+  capLocalOllamaModelContext,
   enrichOllamaModelsWithContext,
-  fetchOllamaModels,
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
   isReasoningModelHeuristic,
@@ -13,13 +16,15 @@ import {
   readOllamaModelShowInfo,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
+  type OllamaModelShowInfo,
+  type OllamaTagModel,
 } from "./provider-models.js";
+
+export { findAvailableOllamaModelName } from "./model-id.js";
 
 const OLLAMA_CONTEXT_ENRICH_LIMIT = 200;
 const OLLAMA_TOOLS_SCAN_CONCURRENCY = 8;
-export const OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS = 16_384;
-
-type OllamaCloudDefaultModel = (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number];
+const OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS = 16_384;
 
 export function normalizeOllamaModelName(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
@@ -29,11 +34,6 @@ export function normalizeOllamaModelName(value: string | undefined): string | un
   return trimmed.toLowerCase().startsWith("ollama/")
     ? trimmed.slice("ollama/".length).trim() || undefined
     : trimmed;
-}
-
-function getOllamaLatestDedupeKey(name: string): string {
-  const normalized = name.trim().toLowerCase();
-  return normalized.endsWith(":latest") ? normalized.slice(0, -":latest".length) : normalized;
 }
 
 export function mergeUniqueModelNames(...groups: string[][]): string[] {
@@ -54,19 +54,6 @@ export function mergeUniqueModelNames(...groups: string[][]): string[] {
   return [...mergedByKey.values()];
 }
 
-export function findAvailableOllamaModelName(
-  modelName: string,
-  availableModelNames: Iterable<string>,
-): string | undefined {
-  const wantedKey = getOllamaLatestDedupeKey(modelName);
-  for (const available of availableModelNames) {
-    if (getOllamaLatestDedupeKey(available) === wantedKey) {
-      return available;
-    }
-  }
-  return undefined;
-}
-
 export function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string[] {
   const remaining = [...modelIds];
   const ordered: string[] = [];
@@ -81,32 +68,6 @@ export function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string
   return ordered;
 }
 
-function selectAppGuidedOllamaModelId(
-  models: Iterable<{
-    id: string;
-    contextWindow?: number;
-    supportsTools?: boolean;
-    reasoning?: boolean;
-    size?: number;
-  }>,
-): string | undefined {
-  const eligible = [...models].filter(
-    (model) =>
-      model.supportsTools === true &&
-      model.contextWindow !== undefined &&
-      model.contextWindow >= OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS,
-  );
-  const nonReasoning = eligible.filter((model) => model.reasoning !== true);
-  const pool = nonReasoning.length > 0 ? nonReasoning : eligible;
-  const measuredSizes = pool
-    .map((model) => model.size)
-    .filter((size): size is number => typeof size === "number" && size > 0);
-  const smallestSize = measuredSizes.length > 0 ? Math.min(...measuredSizes) : undefined;
-  const fastest =
-    smallestSize === undefined ? pool : pool.filter((model) => model.size === smallestSize);
-  return orderPreferredOllamaModelIds(fastest.map((model) => model.id))[0];
-}
-
 function isOllamaToolsCapableModel(model: OllamaModelWithContext): boolean {
   return !isOllamaEmbeddingOnlyModel(model) && model.capabilities?.includes("tools") === true;
 }
@@ -114,41 +75,81 @@ function isOllamaToolsCapableModel(model: OllamaModelWithContext): boolean {
 export function selectAppGuidedOllamaModelFromDiscovery(
   models: Iterable<OllamaModelWithContext>,
 ): string | undefined {
-  return selectAppGuidedOllamaModelId(
-    [...models].map((model) => ({
-      id: model.name,
-      contextWindow: model.contextWindow,
-      supportsTools: isOllamaToolsCapableModel(model),
-      reasoning: model.capabilities?.includes("thinking") ?? isReasoningModelHeuristic(model.name),
-      size: model.size,
-    })),
+  const eligible = [...models].filter(
+    (model) =>
+      isOllamaToolsCapableModel(model) &&
+      model.contextWindow !== undefined &&
+      model.contextWindow >= OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS,
+  );
+  const nonReasoning = eligible.filter(
+    (model) => !(model.capabilities?.includes("thinking") ?? isReasoningModelHeuristic(model.name)),
+  );
+  const pool = nonReasoning.length > 0 ? nonReasoning : eligible;
+  const measuredSizes = pool
+    .map((model) => model.size)
+    .filter((size): size is number => typeof size === "number" && size > 0);
+  const smallestSize = measuredSizes.length > 0 ? Math.min(...measuredSizes) : undefined;
+  const fastest =
+    smallestSize === undefined ? pool : pool.filter((model) => model.size === smallestSize);
+  return orderPreferredOllamaModelIds(fastest.map((model) => model.name))[0];
+}
+
+export function buildAppGuidedOllamaModel(params: {
+  baseUrl: string;
+  model: OllamaTagModel;
+  showInfo: OllamaModelShowInfo;
+  configuredCloudModel?: ModelDefinitionConfig;
+  configuredMaxTokens?: number;
+}): ModelDefinitionConfig | undefined {
+  const { baseUrl, model, showInfo, configuredCloudModel } = params;
+  const contextWindow = showInfo.contextWindow ?? configuredCloudModel?.contextWindow;
+  const supportsTools =
+    showInfo.capabilities?.includes("tools") ?? configuredCloudModel?.compat?.supportsTools;
+  const supportsCompletion =
+    showInfo.capabilities?.includes("completion") ?? Boolean(configuredCloudModel);
+  if (
+    !supportsTools ||
+    !supportsCompletion ||
+    contextWindow === undefined ||
+    contextWindow < OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS
+  ) {
+    return undefined;
+  }
+  const definition =
+    configuredCloudModel ??
+    buildOllamaModelDefinition(model.name, contextWindow, showInfo.capabilities, {
+      ...showInfo,
+      remote: isHostedOllamaCloud(baseUrl) || isOllamaRemoteModel(model),
+    });
+  return capLocalOllamaModelContext(
+    {
+      ...definition,
+      maxTokens: params.configuredMaxTokens ?? definition.maxTokens,
+      ...(showInfo.parameterCount !== undefined ? { parameterCount: showInfo.parameterCount } : {}),
+      thinkingLevelMap: definition.thinkingLevelMap ?? showInfo.thinkingLevelMap,
+      contextWindow,
+      compat: { ...definition.compat, supportsTools: true },
+    },
+    baseUrl,
   );
 }
 
 export function buildOllamaModelsConfig(
   modelNames: string[],
   discoveredModelsByName?: Map<string, OllamaModelWithContext>,
-  defaultModels: readonly OllamaCloudDefaultModel[] = [],
 ) {
-  return modelNames.map((name) => {
+  return modelNames.flatMap((name) => {
     const discovered = discoveredModelsByName?.get(name);
-    // Cloud suggestions arrive suffixed (`kimi-k3:cloud`); the default table is keyed bare.
-    // Match through the suffix for context/capabilities, but keep the requested id: the
-    // suffixed spelling is what gets written into config.
-    const defaultModel = defaultModels.find(
-      (model) => model.id === normalizeOllamaCloudModelId(name),
-    );
-    if (defaultModel && !discovered && defaultModel.id === name) {
-      return buildDefaultOllamaCloudModelDefinition(defaultModel);
+    if (discovered && isOllamaEmbeddingOnlyModel(discovered)) {
+      return [];
     }
-    const capabilities =
-      discovered?.capabilities ?? (defaultModel ? [...defaultModel.capabilities] : undefined);
-    return buildOllamaModelDefinition(
+    const { parameterCount: _parameterCount, ...model } = buildOllamaModelDefinition(
       name,
-      discovered?.contextWindow ?? defaultModel?.contextWindow,
-      capabilities,
-      { showInspectionFailed: discovered?.showInspectionFailed },
+      discovered?.contextWindow,
+      discovered?.capabilities,
+      discovered ? { ...discovered, remote: isOllamaRemoteModel(discovered) } : undefined,
     );
+    return [model];
   });
 }
 
@@ -188,48 +189,35 @@ export async function inspectOllamaModelsForSetup(
   return { inspected, inspectionFailures };
 }
 
-export async function discoverOllamaModelsForSetup(params: {
+export async function scanOllamaModelsForSetup(params: {
   baseUrl: string;
-  includeRemoteModels?: boolean;
+  models: OllamaTagModel[];
   inspectTools?: boolean;
   signal?: AbortSignal;
 }) {
-  const { reachable, models: listedModels } = await fetchOllamaModels(params.baseUrl, {
-    signal: params.signal,
-  });
-  // Filter before probe caps so remote stubs cannot crowd out Local only models.
-  const models =
-    params.includeRemoteModels === false
-      ? listedModels.filter((model) => !isOllamaRemoteModel(model))
-      : listedModels;
+  const { baseUrl, models, signal } = params;
   const firstModels = models.slice(0, OLLAMA_CONTEXT_ENRICH_LIMIT);
   const inspection: { inspected: OllamaModelWithContext[]; inspectionFailures: string[] } =
-    !reachable
-      ? { inspected: [], inspectionFailures: [] }
-      : params.inspectTools
-        ? await inspectOllamaModelsForSetup(params.baseUrl, firstModels, params.signal)
-        : {
-            inspected: await enrichOllamaModelsWithContext(params.baseUrl, firstModels, {
-              signal: params.signal,
-            }),
-            inspectionFailures: [],
-          };
+    params.inspectTools
+      ? await inspectOllamaModelsForSetup(baseUrl, firstModels, signal)
+      : {
+          inspected: await enrichOllamaModelsWithContext(baseUrl, firstModels, { signal }),
+          inspectionFailures: [],
+        };
   if (
     params.inspectTools &&
     !inspection.inspected.some(isOllamaToolsCapableModel) &&
     models.length > OLLAMA_CONTEXT_ENRICH_LIMIT
   ) {
     const remainingScan = await inspectOllamaModelsForSetup(
-      params.baseUrl,
+      baseUrl,
       models.slice(OLLAMA_CONTEXT_ENRICH_LIMIT),
-      params.signal,
+      signal,
     );
     inspection.inspected.push(...remainingScan.inspected);
     inspection.inspectionFailures.push(...remainingScan.inspectionFailures);
   }
   return {
-    reachable,
-    models,
     inspectedModels: inspection.inspected,
     discoveredModelsByName: new Map(inspection.inspected.map((model) => [model.name, model])),
     inspectionFailures: inspection.inspectionFailures,

@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { FallbackStatus, ToolStreamEntry } from "./tool-stream-contract.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -12,7 +12,6 @@ type MutableHost = ToolStreamHost & {
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
-  requestUpdate?: () => void;
 };
 
 export const TOOL_STREAM_TEST_NOW = new Date("2026-05-09T00:00:00.000Z").getTime();
@@ -33,7 +32,7 @@ export function createHost(overrides?: Partial<MutableHost>): MutableHost {
     toolStreamSyncTimer: null,
     sessions: {
       state: { modelOverrides },
-      refreshReplacement: vi.fn(async () => null),
+      reconcileMutation: vi.fn(async () => ({ status: "refreshed" as const })),
     },
     compactionStatus: null,
     compactionClearTimer: null,
@@ -63,4 +62,26 @@ export function agentEvent(
 export function useToolStreamFakeTimers(): void {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(TOOL_STREAM_TEST_NOW);
+}
+
+export function registerToolStreamNodeHooks(): void {
+  const globalWithWindow = globalThis as typeof globalThis & {
+    window?: Window & typeof globalThis;
+  };
+  let installedTestWindow = false;
+
+  beforeAll(() => {
+    if (!globalWithWindow.window) {
+      globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
+      installedTestWindow = true;
+    }
+  });
+
+  afterAll(() => {
+    if (installedTestWindow) {
+      Reflect.deleteProperty(globalWithWindow, "window");
+    }
+  });
+
+  afterEach(() => vi.useRealTimers());
 }

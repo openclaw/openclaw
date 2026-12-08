@@ -1,19 +1,20 @@
-// Implements TUI session actions such as switching, forking, and resuming.
 import type { TUI } from "@earendil-works/pi-tui";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
+import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
 import {
-  agentSessionKeysMatchByRequestKey,
   normalizeAgentId,
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
-import { refreshTuiAgentList } from "./tui-agent-list-refresh.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
   formatPrimitiveString,
@@ -21,29 +22,41 @@ import {
   formatTuiErrorMessage,
   isCommandMarkedMessage,
 } from "./tui-formatters.js";
-import { readTuiSessionUserMessage } from "./tui-session-events.js";
+import { extractTuiImageSources } from "./tui-images.js";
 import {
+  captureTuiSessionIncarnation,
+  captureTuiSessionSelection,
+  matchesTuiSessionMetadata,
+  matchesTuiSessionSelection,
+  readTuiSessionUserMessage,
+} from "./tui-session-events.js";
+import { readTuiSessionHistory } from "./tui-session-history.js";
+import {
+  copyDefinedSessionInfo,
   sessionInfoUiEquals,
   type SessionInfoDefaults,
   type SessionInfoEntry,
 } from "./tui-session-info.js";
-import { TUI_SESSION_LOOKUP_LIMIT } from "./tui-session-list-policy.js";
+import { isListedTuiSession } from "./tui-session-list-policy.js";
 import {
   getTuiSessionProjection,
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
 } from "./tui-session-projection.js";
+import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
-import type { TuiHistoryLoadResult, TuiOptions, TuiStateAccess } from "./tui-types.js";
-
-type SessionActionBtwPresenter = {
-  clear: () => void;
-};
+import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
+import type {
+  TuiHistoryLoadResult,
+  TuiOptions,
+  TuiSessionRow,
+  TuiStateAccess,
+} from "./tui-types.js";
 
 type SessionActionContext = {
   client: TuiBackend;
   chatLog: ChatLog;
-  btw: SessionActionBtwPresenter;
+  btw: { clear: () => void };
   tui: TUI;
   opts: TuiOptions;
   state: TuiStateAccess;
@@ -51,13 +64,15 @@ type SessionActionContext = {
   initialSessionInput: string;
   initialSessionAgentId: string | null;
   resolveSessionSelection: (raw?: string, agentId?: string) => { key: string; agentId: string };
-  updateHeader: () => void;
+  updateHeader: (resolvedAlias?: boolean) => void;
   updateFooter: () => void;
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
+  onSessionSelection?: () => void;
+  flushEditorSubmit?: () => void;
 };
 
 export function createSessionActions(context: SessionActionContext) {
@@ -79,24 +94,24 @@ export function createSessionActions(context: SessionActionContext) {
     invalidateRunOwnership,
     clearLocalRunIds,
     rememberSessionKey,
+    onSessionSelection,
   } = context;
   let historyLoadGeneration = 0;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
 
-  const captureSessionSelection = () => ({
-    sessionKey: state.currentSessionKey,
-    agentId: state.currentAgentId,
-  });
-
   const applySessionSelection = (nextSelection: { key: string; agentId: string }) => {
-    const previousSelection = captureSessionSelection();
     if (
-      nextSelection.agentId === previousSelection.agentId &&
-      agentSessionKeysMatchByRequestKey(nextSelection.key, previousSelection.sessionKey)
+      matchesTuiSessionSelection(state, {
+        sessionKey: nextSelection.key,
+        agentId: nextSelection.agentId,
+      })
     ) {
       return false;
     }
 
+    // Flush Enter against its original chat before changing the send target.
+    context.flushEditorSubmit?.();
+    client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     // Retire the previous session's runs before history can adopt a new
     // in-flight owner; otherwise its completion can promote an old run.
     invalidateRunOwnership?.();
@@ -119,22 +134,8 @@ export function createSessionActions(context: SessionActionContext) {
     btw.clear();
     updateHeader();
     updateFooter();
+    updateAutocompleteProvider();
     return true;
-  };
-
-  const isCurrentSessionSelection = (selection: { sessionKey: string; agentId: string }): boolean =>
-    state.currentAgentId === selection.agentId &&
-    agentSessionKeysMatchByRequestKey(state.currentSessionKey, selection.sessionKey);
-
-  const isCurrentSessionMutation = (result: { key?: string }): boolean => {
-    if (!result.key) {
-      return true;
-    }
-    const parsed = parseAgentSessionKey(result.key);
-    return isCurrentSessionSelection({
-      sessionKey: result.key,
-      agentId: parsed ? normalizeAgentId(parsed.agentId) : state.currentAgentId,
-    });
   };
 
   const applyAgentsResult = (result: TuiAgentsList) => {
@@ -179,22 +180,36 @@ export function createSessionActions(context: SessionActionContext) {
     updateFooter();
   };
 
-  const refreshAgents = (ownsRefresh: () => boolean = () => true) =>
-    refreshTuiAgentList({
-      load: () => client.listAgents(),
-      apply: (result) => ownsRefresh() && applyAgentsResult(result),
-      reportError: (error) => ownsRefresh() && chatLog.addSystem(`agents list failed: ${error}`),
-    });
+  const refreshAgents = async (ownsRefresh: () => boolean = () => true): Promise<boolean> => {
+    try {
+      const result = await client.listAgents();
+      if (ownsRefresh()) {
+        applyAgentsResult(result);
+      }
+      return true;
+    } catch (error) {
+      const message = formatTuiErrorMessage(error);
+      if (ownsRefresh()) {
+        chatLog.addSystem(`agents list failed: ${message}`);
+      }
+      return false;
+    }
+  };
 
-  const updateAgentFromSessionKey = (key: string) => {
+  const adoptSessionKey = (key: string | undefined, resolvedAlias = false) => {
+    if (!key || key === state.currentSessionKey) {
+      return false;
+    }
     const parsed = parseAgentSessionKey(key);
-    if (!parsed) {
-      return;
+    if (parsed) {
+      const agentId = normalizeAgentId(parsed.agentId);
+      if (agentId !== state.currentAgentId) {
+        state.currentAgentId = agentId;
+      }
     }
-    const next = normalizeAgentId(parsed.agentId);
-    if (next !== state.currentAgentId) {
-      state.currentAgentId = next;
-    }
+    state.currentSessionKey = key;
+    updateHeader(resolvedAlias);
+    return true;
   };
 
   const resolveModelSelection = (entry?: SessionInfoEntry) => {
@@ -242,38 +257,22 @@ export function createSessionActions(context: SessionActionContext) {
     }
 
     const next = { ...state.sessionInfo };
-    if (entry?.thinkingLevel !== undefined) {
-      next.thinkingLevel = entry.thinkingLevel;
-    }
+    copyDefinedSessionInfo(next, entry, [
+      "thinkingLevel",
+      "agentRuntime",
+      "fastMode",
+      "verboseLevel",
+      "traceLevel",
+      "reasoningLevel",
+      "responseUsage",
+      "effectiveResponseUsage",
+      "inputTokens",
+      "outputTokens",
+      "displayName",
+      "updatedAt",
+    ]);
     if (entry?.thinkingLevels !== undefined || defaults?.thinkingLevels !== undefined) {
       next.thinkingLevels = entry?.thinkingLevels ?? defaults?.thinkingLevels;
-    }
-    if (entry?.agentRuntime !== undefined) {
-      next.agentRuntime = entry.agentRuntime;
-    }
-    if (entry?.fastMode !== undefined) {
-      next.fastMode = entry.fastMode;
-    }
-    if (entry?.verboseLevel !== undefined) {
-      next.verboseLevel = entry.verboseLevel;
-    }
-    if (entry?.traceLevel !== undefined) {
-      next.traceLevel = entry.traceLevel;
-    }
-    if (entry?.reasoningLevel !== undefined) {
-      next.reasoningLevel = entry.reasoningLevel;
-    }
-    if (entry?.responseUsage !== undefined) {
-      next.responseUsage = entry.responseUsage;
-    }
-    if (entry?.effectiveResponseUsage !== undefined) {
-      next.effectiveResponseUsage = entry.effectiveResponseUsage;
-    }
-    if (entry?.inputTokens !== undefined) {
-      next.inputTokens = entry.inputTokens;
-    }
-    if (entry?.outputTokens !== undefined) {
-      next.outputTokens = entry.outputTokens;
     }
     if (entry?.totalTokens !== undefined) {
       next.totalTokens = entry.totalTokens;
@@ -281,7 +280,7 @@ export function createSessionActions(context: SessionActionContext) {
     } else if (entry?.totalTokensFresh === true) {
       // Fresh session: the total is known to be 0. The gateway strips the 0 via
       // resolvePositiveNumber but still flags it fresh, so render 0 (not "?"),
-      // mirroring the /status fix in #93798. See followup to #93771.
+      // matching /status.
       next.totalTokens = 0;
       next.totalTokensFresh = true;
     }
@@ -304,20 +303,8 @@ export function createSessionActions(context: SessionActionContext) {
       next.contextTokens =
         entry?.contextTokens ?? defaults?.contextTokens ?? state.sessionInfo.contextTokens;
     }
-    if (entry?.displayName !== undefined) {
-      next.displayName = entry.displayName;
-    }
-    if (entry?.updatedAt !== undefined) {
-      next.updatedAt = entry.updatedAt;
-    }
 
-    const selection = resolveModelSelection(entry);
-    if (selection.modelProvider !== undefined) {
-      next.modelProvider = selection.modelProvider;
-    }
-    if (selection.model !== undefined) {
-      next.model = selection.model;
-    }
+    copyDefinedSessionInfo(next, resolveModelSelection(entry), ["modelProvider", "model"]);
 
     const previous = state.sessionInfo;
     const uiChanged = !sessionInfoUiEquals(previous, next);
@@ -333,45 +320,28 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   const runRefreshSessionInfo = async () => {
-    const selection = captureSessionSelection();
+    const selection = captureTuiSessionSelection(state);
     const historyGeneration = historyLoadGeneration;
     const sessionGeneration = state.sessionGeneration ?? 0;
     const isCurrentRefresh = () =>
       historyGeneration === historyLoadGeneration &&
       sessionGeneration === (state.sessionGeneration ?? 0) &&
-      isCurrentSessionSelection(selection);
+      matchesTuiSessionSelection(state, selection);
     try {
-      const resolveListAgentId = () => {
-        if (selection.sessionKey === "global") {
-          return selection.agentId;
-        }
-        if (selection.sessionKey === "unknown") {
-          return undefined;
-        }
-        const parsed = parseAgentSessionKey(selection.sessionKey);
-        return parsed?.agentId ? normalizeAgentId(parsed.agentId) : selection.agentId;
-      };
-      const listAgentId = resolveListAgentId();
-      const result = await client.listSessions({
-        limit: TUI_SESSION_LOOKUP_LIMIT,
-        search: selection.sessionKey,
-        includeGlobal: selection.sessionKey === "global",
-        includeUnknown: selection.sessionKey === "unknown",
-        agentId: listAgentId,
+      const result = await client.describeSession({
+        sessionKey: selection.sessionKey,
+        ...(!parseAgentSessionKey(selection.sessionKey) && selection.sessionKey !== "unknown"
+          ? { agentId: selection.agentId }
+          : {}),
       });
-      // Agent-scoped list results may expand a legacy alias to its canonical key,
-      // but cannot move the selection to another agent.
       if (!isCurrentRefresh()) {
         return;
       }
-      const entry = result.sessions.find((row) => {
-        return agentSessionKeysMatchByRequestKey(row.key, selection.sessionKey);
-      });
-      if (entry?.key && entry.key !== state.currentSessionKey) {
-        updateAgentFromSessionKey(entry.key);
-        state.currentSessionKey = entry.key;
-        updateHeader();
+      const entry = result.session;
+      if (entry && (!entry.key || !matchesTuiSessionMetadata(state, entry))) {
+        return;
       }
+      adoptSessionKey(entry?.key);
       state.currentSessionId = typeof entry?.sessionId === "string" ? entry.sessionId : null;
       applySessionInfo({
         entry,
@@ -381,28 +351,35 @@ export function createSessionActions(context: SessionActionContext) {
       if (!isCurrentRefresh()) {
         return;
       }
-      chatLog.addSystem(`sessions list failed: ${formatTuiErrorMessage(err)}`);
+      chatLog.addSystem(`session description failed: ${formatTuiErrorMessage(err)}`);
     }
   };
 
   // Many TUI paths ask for the same session snapshot at once; bursts need only
   // one active lookup and one follow-up with the latest selection.
-  const refreshSessionInfoRunner = createTuiRefreshCoalescer(async () => {
-    await runRefreshSessionInfo();
-  });
+  const refreshSessionInfoRunner = createTuiRefreshCoalescer(runRefreshSessionInfo);
   const refreshSessionInfo = () => refreshSessionInfoRunner.run();
+
+  /**
+   * Applies the row a selected-session event carries. Rows the picker hides
+   * fall back to the description path, which reports them as missing.
+   */
+  const applySessionEventRow = (row: TuiSessionRow) => {
+    if (!isListedTuiSession(row)) {
+      return false;
+    }
+    adoptSessionKey(row.key);
+    applySessionInfo({ entry: row });
+    return true;
+  };
 
   const applySessionInfoFromPatch = (
     result?: SessionsPatchResult | TuiSessionMutationResult | null,
   ) => {
-    if (!result?.entry || !isCurrentSessionMutation(result)) {
+    if (!result?.entry || !matchesTuiSessionMetadata(state, result)) {
       return;
     }
-    if (result.key && result.key !== state.currentSessionKey) {
-      updateAgentFromSessionKey(result.key);
-      state.currentSessionKey = result.key;
-      updateHeader();
-    }
+    adoptSessionKey(result.key);
     const resolved = result.resolved;
     const entry = resolved
       ? {
@@ -419,11 +396,15 @@ export function createSessionActions(context: SessionActionContext) {
 
   const applySessionMutationResult = (
     result?: TuiSessionMutationResult | null,
-    requestSelection = captureSessionSelection(),
+    requestSelection = captureTuiSessionSelection(state),
   ): boolean => {
     // A reset can legitimately return a replacement key. Reject results using
     // the request's original selection, not the key the response must adopt.
-    if (!result?.entry || !isCurrentSessionSelection(requestSelection)) {
+    if (!matchesTuiSessionSelection(state, requestSelection)) {
+      return false;
+    }
+    onSessionSelection?.();
+    if (!result?.entry) {
       return false;
     }
     // Invalidate same-key history/session-info readers before adopting the replacement epoch.
@@ -433,11 +414,7 @@ export function createSessionActions(context: SessionActionContext) {
       type: "sessionReset",
       scope: readTuiSessionProjectionScope(state),
     });
-    if (result.key && result.key !== state.currentSessionKey) {
-      updateAgentFromSessionKey(result.key);
-      state.currentSessionKey = result.key;
-      updateHeader();
-    }
+    adoptSessionKey(result.key);
     const sessionId = result.entry.sessionId;
     state.currentSessionId = typeof sessionId === "string" ? sessionId : null;
     applySessionInfoFromPatch(result);
@@ -450,27 +427,45 @@ export function createSessionActions(context: SessionActionContext) {
     return true;
   };
 
-  const loadHistory = async (): Promise<TuiHistoryLoadResult> => {
+  const dropPendingRun = (runId: string) => {
+    reduceTuiSessionProjection(state, {
+      type: "sendFailed",
+      runId,
+      scope: readTuiSessionProjectionScope(state),
+    });
+    chatLog.dropPendingUser(runId);
+  };
+
+  const loadHistory = async ({
+    preserveBtw = false,
+  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     // History rebuilds mutate shared UI state after multiple awaits. Only the
     // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
     const sessionGeneration = state.sessionGeneration ?? 0;
-    const selection = captureSessionSelection();
+    const selection = captureTuiSessionSelection(state);
     const isCurrentLoad = () =>
       generation === historyLoadGeneration &&
       (state.sessionGeneration ?? 0) === sessionGeneration &&
-      isCurrentSessionSelection(selection);
+      matchesTuiSessionSelection(state, selection);
     try {
-      const history = await client.loadHistory({
+      const read = await readTuiSessionHistory({
+        client,
         sessionKey: selection.sessionKey,
-        ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
+        agentId: selection.agentId,
+        homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
         limit: opts.historyLimit ?? 200,
+        pendingRunId: state.pendingSubmit?.runId,
+        isCurrent: isCurrentLoad,
       });
-      if (!isCurrentLoad()) {
+      if (!read || !isCurrentLoad()) {
         return { loaded: false };
       }
-      const record = history as {
+      const record = read.history as {
         messages?: unknown[];
+        inputReceipts?: ChatInputReceipts;
+        activity?: AgentHistoryActivity[];
         sessionId?: string;
         sessionInfo?: SessionInfoEntry &
           Partial<Pick<SessionEntry, "abortedLastRun" | "lastRunError" | "status">> & {
@@ -485,12 +480,10 @@ export function createSessionActions(context: SessionActionContext) {
         runtimePluginsPrewarm?: { status?: string; error?: string };
       };
       const sessionInfo = record.sessionInfo;
-      if (sessionInfo?.key && sessionInfo.key !== state.currentSessionKey) {
-        updateAgentFromSessionKey(sessionInfo.key);
-        state.currentSessionKey = sessionInfo.key;
+      const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
+      if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
         selection.agentId = state.currentAgentId;
-        updateHeader();
       }
       const historySessionInfo =
         sessionInfo && sessionInfo.thinkingLevel === undefined && record.thinkingLevel !== undefined
@@ -519,6 +512,14 @@ export function createSessionActions(context: SessionActionContext) {
           return { loaded: false };
         }
       }
+      for (const receipt of record.inputReceipts ?? []) {
+        if (
+          (receipt.state === "consumed" || receipt.cancelled) &&
+          submit.clearPendingSubmit(state, receipt.runId)
+        ) {
+          dropPendingRun(receipt.runId);
+        }
+      }
       const pendingRunIds = new Set(
         getTuiSessionProjection(state).entries.flatMap((entry) =>
           entry.pending && entry.pendingRunId ? [entry.pendingRunId] : [],
@@ -530,15 +531,16 @@ export function createSessionActions(context: SessionActionContext) {
         scope: readTuiSessionProjectionScope(state),
         options: {
           shouldIncludeMessage: (message) =>
-            Boolean(message) &&
-            typeof message === "object" &&
-            ((message as { role?: unknown }).role !== "toolResult" ||
-              (state.sessionInfo.verboseLevel ?? "off") !== "off"),
+            includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
+      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
       btw.clear();
       chatLog.addSystem(`session ${state.currentSessionKey}`);
+      const activityByMessageId = new Map(
+        record.activity?.map((entry) => [entry.messageId, entry.items]),
+      );
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
         if (isCommandMarkedMessage(message)) {
@@ -557,9 +559,12 @@ export function createSessionActions(context: SessionActionContext) {
             } else if (entry.live && liveUserMessage) {
               chatLog.addLiveUser(text, liveUserMessage);
             } else if (liveUserMessage) {
-              chatLog.addUser(text, { messageId: liveUserMessage.messageId });
+              chatLog.addUser(text, {
+                messageId: liveUserMessage.messageId,
+                ...(liveUserMessage.images ? { images: liveUserMessage.images } : {}),
+              });
             } else {
-              chatLog.addUser(text);
+              chatLog.addUser(text, { images: extractTuiImageSources(message) });
             }
           }
           continue;
@@ -569,28 +574,21 @@ export function createSessionActions(context: SessionActionContext) {
             includeThinking: state.showThinking,
           });
           if (text) {
-            chatLog.finalizeAssistant(text);
+            const privateRunId = readPrivateCommandDisplay(message)
+              ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
+              : undefined;
+            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
           }
           continue;
         }
         if (message.role === "toolResult") {
-          const toolCallId = formatPrimitiveString(message.toolCallId, "");
-          const toolName = formatPrimitiveString(message.toolName, "tool");
-          const component = chatLog.startTool(toolCallId, toolName, {});
-          component.setResult(
-            state.sessionInfo.verboseLevel === "full"
-              ? {
-                  content: Array.isArray(message.content)
-                    ? (message.content as Record<string, unknown>[])
-                    : [],
-                  details:
-                    typeof message.details === "object" && message.details
-                      ? (message.details as Record<string, unknown>)
-                      : undefined,
-                }
-              : { content: [] },
-            { isError: Boolean(message.isError) },
-          );
+          const messageId = entry.identity?.id;
+          renderTuiHistoryToolResult({
+            chatLog,
+            message,
+            items: messageId ? activityByMessageId.get(messageId) : undefined,
+            verboseLevel: state.sessionInfo.verboseLevel,
+          });
         }
       }
       submit.reconcilePendingSubmitHistory(
@@ -615,6 +613,7 @@ export function createSessionActions(context: SessionActionContext) {
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
         );
       }
+      restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
       tui.requestRender(true);
       const status = sessionInfo?.status;
@@ -646,54 +645,68 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   const setSession = async (rawKey: string, agentId?: string) => {
-    if (applySessionSelection(resolveSessionSelection(rawKey, agentId)) || !state.historyLoaded) {
+    const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
+    state.initialSessionApplied = true;
+    onSessionSelection?.();
+    if (changed || !state.historyLoaded) {
       await loadHistory();
+    } else {
+      void rememberSessionKey?.(state.currentSessionKey);
     }
   };
 
-  const abortActive = async (params?: { preferActive?: boolean }) => {
+  const abortActive = async (params?: { wholeSession?: boolean }) => {
+    const admission = submit.resolveTuiSessionActionAdmission(state);
+    if (admission.status === "blocked") {
+      chatLog.addSystem(submit.tuiSessionActionBlockedMessage(admission, opts.local === true));
+      tui.requestRender();
+      return;
+    }
     if (
       opts.local === true &&
       state.activityStatus === "finishing context" &&
-      !params?.preferActive &&
+      !params?.wholeSession &&
       !submit.getPendingSubmitAcceptedRunId(state)
     ) {
       chatLog.addSystem("agent is finishing context; wait for it to finish before aborting");
       tui.requestRender();
       return;
     }
-    const selection = captureSessionSelection();
-    const sessionId = state.currentSessionId;
-    const sessionGeneration = state.sessionGeneration ?? 0;
+    const { selection, isCurrent: isCurrentAbort } = captureTuiSessionIncarnation(state);
     const pendingRunId = submit.getPendingSubmitAcceptedRunId(state);
+    const pendingSubmissionId = state.pendingSubmit?.runId;
     const activeRunId = state.activeChatRunId;
-    const isCurrentAbort = () =>
-      isCurrentSessionSelection(selection) &&
-      (state.sessionGeneration ?? 0) === sessionGeneration &&
-      (sessionId === null || state.currentSessionId === sessionId);
-    const dropPendingRun = (runId: string) => {
-      reduceTuiSessionProjection(state, {
-        type: "sendFailed",
-        runId,
-        scope: readTuiSessionProjectionScope(state),
-      });
-      chatLog.dropPendingUser(runId);
-    };
     try {
       // Session-scoped abort is the only reliable TUI stop contract: queued
       // chat.send calls can terminalize before the queue drains, so their run
       // ids may no longer exist in local UI state.
-      const result = await client.abortChat({
+      const target = {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
-      });
+      };
+      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
+      const history = result.aborted
+        ? undefined
+        : await client.loadHistory({ ...target, limit: 1 });
+      const sessionInfo = asOptionalRecord(asOptionalRecord(history)?.sessionInfo);
       if (!isCurrentAbort()) {
         return;
       }
-      if (!result.aborted) {
-        chatLog.addSystem("no active run", { coalesceConsecutive: true });
+      if (!result.aborted && sessionInfo?.hasActiveRun !== false) {
+        chatLog.addSystem(
+          result.turnOnly ? TUI_TURN_ONLY_STOP : "run is still active; waiting for completion",
+          { coalesceConsecutive: true },
+        );
         tui.requestRender();
         return;
+      }
+      const clearIdleRun =
+        !result.aborted &&
+        state.activeChatRunId === activeRunId &&
+        submit.getPendingSubmitAcceptedRunId(state) === pendingRunId &&
+        state.pendingSubmit?.phase !== "sending";
+      if (!result.aborted) {
+        chatLog.addSystem("no active run", { coalesceConsecutive: true });
       }
       for (const runId of result.runIds ?? []) {
         const stillTracked =
@@ -707,12 +720,37 @@ export function createSessionActions(context: SessionActionContext) {
       if (pendingRunId) {
         // Re-read after abortChat: an event may already have dropped the queued row.
         const pendingDraft = submit.getPendingSubmitDraft(state);
-        submit.clearPendingSubmit(state, pendingRunId ?? undefined);
+        submit.clearPendingSubmit(state, pendingRunId);
         if (pendingDraft?.runId === pendingRunId) {
           dropPendingRun(pendingRunId);
         }
       }
-      setActivityStatus("aborted");
+      if (clearIdleRun) {
+        invalidateRunOwnership?.();
+        state.activeChatRunId = null;
+      }
+      const hasNewerRun = state.activeChatRunId && state.activeChatRunId !== activeRunId;
+      const hasNewerSubmission =
+        state.pendingSubmit && state.pendingSubmit.runId !== pendingSubmissionId;
+      const hasTerminalProjection = [activeRunId, pendingRunId, ...(result.runIds ?? [])].some(
+        (runId) => {
+          const run = runId ? state.sessionProjection?.runs[runId] : undefined;
+          return run && run.status !== "streaming";
+        },
+      );
+      // The event owns terminal presentation; the RPC acknowledgment only fills a missing one.
+      if (
+        !hasNewerRun &&
+        !hasNewerSubmission &&
+        !hasTerminalProjection &&
+        (result.aborted || (!state.activeChatRunId && !submit.hasPendingSubmit(state)))
+      ) {
+        setActivityStatus(result.aborted ? "aborted" : "idle");
+      }
+      const note = await describeTuiStop(client, target, result, { ...params, local: opts.local });
+      if (note && isCurrentAbort()) {
+        chatLog.addSystem(note);
+      }
     } catch (err) {
       if (!isCurrentAbort()) {
         return;
@@ -724,9 +762,10 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   return {
-    applyAgentsResult,
     refreshAgents,
+    applySessionSelection,
     refreshSessionInfo,
+    applySessionEventRow,
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,

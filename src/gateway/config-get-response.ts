@@ -3,91 +3,115 @@ import { redactConfigSnapshot } from "../config/redact-snapshot.js";
 import { getRuntimeConfigAppliedHash, hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
 import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
+import { projectPublicConfig } from "./config-public-projection.js";
 import type { GatewayHotReloadStatus } from "./config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "./config-revision-token.js";
 
-type ConfigGetResponse = ReturnType<typeof createConfigGetResponse>;
-let configGetResponseCache:
-  | {
-      getHotReloadStatus: () => GatewayHotReloadStatus | undefined;
-      revisionProjector: GatewayConfigRevisionProjector;
-      appliedConfigHash: string | null;
-      pluginRegistryVersion: number;
-      promise: Promise<ConfigGetResponse>;
-    }
-  | undefined;
+/** admin: the redacted snapshot; read: the public projection with no source text. */
+export type ConfigDisclosureTier = "admin" | "read";
 
-function createConfigGetResponse(
+type ConfigGetResponse = Awaited<ReturnType<typeof createConfigGetResponse>>;
+const configGetResponseCache = new Map<
+  ConfigDisclosureTier,
+  {
+    getHotReloadStatus: () => GatewayHotReloadStatus | undefined;
+    revisionProjector: GatewayConfigRevisionProjector;
+    appliedConfigHash: string | null;
+    pluginRegistryVersion: number;
+    promise: Promise<ConfigGetResponse>;
+  }
+>();
+
+async function discloseConfigSnapshot(snapshot: ConfigFileSnapshot, tier: ConfigDisclosureTier) {
+  if (tier === "admin") {
+    const { loadGatewayConfigRedactionHints } = await import("../config/runtime-schema.js");
+    return redactConfigSnapshot(snapshot, loadGatewayConfigRedactionHints());
+  }
+  const config = projectPublicConfig(snapshot.runtimeConfig);
+  return {
+    path: snapshot.path,
+    exists: snapshot.exists,
+    raw: null,
+    parsed: null,
+    sourceConfig: config,
+    resolved: config,
+    valid: snapshot.valid,
+    runtimeConfig: config,
+    config,
+    hash: snapshot.hash,
+    issues: [],
+    warnings: [],
+    legacyIssues: [],
+  };
+}
+
+async function createConfigGetResponse(
   snapshot: ConfigFileSnapshot,
-  uiHints: Parameters<typeof redactConfigSnapshot>[1],
+  tier: ConfigDisclosureTier,
   revisionProjector: GatewayConfigRevisionProjector,
 ) {
-  const redacted = redactConfigSnapshot(snapshot, uiHints);
+  const disclosed = await discloseConfigSnapshot(snapshot, tier);
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   return {
-    ...redacted,
-    hash: redacted.hash ? revisionProjector.projectRawHash(redacted.hash) : redacted.hash,
-    configRevisionHash: revisionProjector.projectResolvedHash(
-      hashRuntimeConfigValue(snapshot.sourceConfig),
-    ),
+    ...disclosed,
+    hash: disclosed.hash ? revisionProjector.projectRawHash(disclosed.hash) : disclosed.hash,
+    // Diagnostic snapshots have no resolved revision until config is valid.
+    configRevisionHash: snapshot.valid
+      ? revisionProjector.projectResolvedHash(hashRuntimeConfigValue(snapshot.sourceConfig))
+      : null,
     appliedConfigHash: appliedConfigHash
       ? revisionProjector.projectResolvedHash(appliedConfigHash)
       : null,
   };
 }
 
-/** Reads and projects config.get once per watcher-owned runtime and plugin-schema revision. */
+/** Reads and projects config.get once per disclosure tier and watcher-owned revision. */
 export async function readConfigGetResponse(params: {
+  disclosure: ConfigDisclosureTier;
   getHotReloadStatus?: () => GatewayHotReloadStatus | undefined;
-  loadUiHints: () => Parameters<typeof redactConfigSnapshot>[1];
   revisionProjector: GatewayConfigRevisionProjector;
 }): Promise<ConfigGetResponse> {
+  const tier = params.disclosure;
+  const readResponse = async () =>
+    createConfigGetResponse(await readConfigFileSnapshot(), tier, params.revisionProjector);
   const getHotReloadStatus = params.getHotReloadStatus;
   if (!getHotReloadStatus || getHotReloadStatus() !== "active") {
-    return createConfigGetResponse(
-      await readConfigFileSnapshot(),
-      params.loadUiHints(),
-      params.revisionProjector,
-    );
+    return readResponse();
   }
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   const pluginRegistryVersion = getActivePluginRegistryVersion();
-  // With an active watcher, cache hits never re-read the file. External edits
-  // become visible after its successful commit; the write path invalidates early.
+  const cached = configGetResponseCache.get(tier);
+  // With an active watcher, cache hits never re-read the file. Candidate
+  // observation invalidates persisted bytes before runtime acceptance.
   if (
-    configGetResponseCache?.getHotReloadStatus === getHotReloadStatus &&
-    configGetResponseCache.revisionProjector === params.revisionProjector &&
-    configGetResponseCache.appliedConfigHash === appliedConfigHash &&
-    configGetResponseCache.pluginRegistryVersion === pluginRegistryVersion
+    cached?.getHotReloadStatus === getHotReloadStatus &&
+    cached.revisionProjector === params.revisionProjector &&
+    cached.appliedConfigHash === appliedConfigHash &&
+    cached.pluginRegistryVersion === pluginRegistryVersion
   ) {
-    return await configGetResponseCache.promise;
+    return await cached.promise;
   }
 
-  const promise = (async () =>
-    createConfigGetResponse(
-      await readConfigFileSnapshot(),
-      params.loadUiHints(),
-      params.revisionProjector,
-    ))();
-  configGetResponseCache = {
+  const promise = readResponse();
+  configGetResponseCache.set(tier, {
     getHotReloadStatus,
     revisionProjector: params.revisionProjector,
     appliedConfigHash,
     // Metadata notification precedes registry activation; this version changes at handoff.
     pluginRegistryVersion,
     promise,
-  };
+  });
   try {
     return await promise;
   } catch (error) {
-    if (configGetResponseCache?.promise === promise) {
-      configGetResponseCache = undefined;
+    if (configGetResponseCache.get(tier)?.promise === promise) {
+      configGetResponseCache.delete(tier);
     }
     throw error;
   }
 }
 
-/** Invalidates cached config.get work after the watcher accepts a config candidate. */
+/** Invalidates cached config.get work when the watcher observes or accepts a candidate. */
 export function invalidateConfigGetResponseCache(): void {
-  configGetResponseCache = undefined;
+  configGetResponseCache.clear();
 }

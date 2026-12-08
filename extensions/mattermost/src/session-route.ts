@@ -1,4 +1,3 @@
-// Mattermost plugin module implements session route behavior.
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
@@ -58,7 +57,7 @@ export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSes
   // addressed as `channel:<id>` (the same prefix as a public channel). Without an
   // authoritative signal the outbound route would key it as `channel`, forking a
   // phantom `channel:<id>` session from the inbound `group:<id>` one and breaking
-  // threaded/scheduled delivery (#95646). Honor a group signal from the resolved
+  // threaded/scheduled delivery. Honor a group signal from the resolved
   // target, an explicit `group:` prefix, or the inbound session key for this peer.
   const isGroup =
     !isUser &&

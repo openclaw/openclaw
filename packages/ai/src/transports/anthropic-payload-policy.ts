@@ -1,23 +1,30 @@
 import type { BetaContextManagementConfig } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/messages.js";
-import type { Model } from "@openclaw/llm-core";
+import type { Model, PreparedSystemPrompt } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
 import type { AnthropicContextManagementOptions } from "../provider-options.js";
 import { isAnthropicOAuthApiKey } from "../providers/anthropic-auth-headers.js";
-import { ANTHROPIC_CLAUDE_CODE_BILLING_SYSTEM_BLOCK } from "../providers/anthropic-model-contract.js";
+import {
+  ANTHROPIC_CLAUDE_CODE_VERSION,
+  resolveClaudeOpus5ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
+  usesClaudeFable5MessagesContract,
+} from "../providers/anthropic-model-contract.js";
+import {
+  ANTHROPIC_SERVER_SIDE_FALLBACK_BETA,
+  ANTHROPIC_SERVER_SIDE_FALLBACKS,
+} from "../providers/anthropic-server-fallback.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
-  splitSystemPromptCacheBoundary,
+  splitSystemPromptCacheBoundaryForWire,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+  splitSystemPromptRelocatableBoundary,
   stripSystemPromptCacheBoundary,
+  stripSystemPromptRelocatableBoundary,
 } from "../utils/system-prompt-cache-boundary.js";
-/**
- * Anthropic-family request payload policy helpers.
- * Applies service-tier and cache-control markers only when provider endpoint
- * capabilities allow them.
- */
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -37,82 +44,37 @@ type AnthropicPayloadPolicyInput = {
   cacheTtlPruning?: AnthropicContextManagementOptions["cacheTtlPruning"];
   contextWindow?: unknown;
   enableCacheControl?: boolean;
-  enableServerCompaction?: boolean;
-  extraParams?: Record<string, unknown>;
   provider?: string;
   serviceTier?: AnthropicServiceTier;
 };
 
 const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
-const ANTHROPIC_COMPACT_THRESHOLD_MIN = 50_000;
 
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
-type AnthropicPayloadPolicy = {
-  allowsServiceTier: boolean;
-  cacheControl: AnthropicEphemeralCacheControl | undefined;
-  compactThreshold: number;
-  serviceTier: AnthropicServiceTier | undefined;
-  useServerCompaction: boolean;
-  toolClearing?: {
-    trigger: number;
-    clearAtLeast: number;
-    tools: NonNullable<AnthropicContextManagementOptions["cacheTtlPruning"]>["tools"];
-  };
-};
+type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
-/** Resolve the Anthropic input-token trigger, including the API's minimum. */
-function resolveAnthropicCompactThreshold(contextWindow: unknown, configured: unknown): number {
-  const configuredThreshold = parsePositiveInteger(configured);
-  if (configuredThreshold !== undefined) {
-    return Math.max(ANTHROPIC_COMPACT_THRESHOLD_MIN, configuredThreshold);
-  }
-  const resolvedContextWindow = parsePositiveInteger(contextWindow);
-  return Math.max(
-    ANTHROPIC_COMPACT_THRESHOLD_MIN,
-    resolvedContextWindow === undefined
-      ? ANTHROPIC_COMPACT_THRESHOLD_MIN
-      : Math.floor(resolvedContextWindow * 0.7),
-  );
-}
-
-/** Resolve the server-compaction gate and effective threshold for an Anthropic route. */
-export function resolveAnthropicServerCompactionPlan(
-  model: {
-    provider?: unknown;
-    api?: unknown;
-    baseUrl?: string;
-    contextWindow?: unknown;
-  },
-  extraParams?: Record<string, unknown>,
-  apiKey?: string,
-): { enabled: boolean; threshold?: number } {
-  const enabled =
-    extraParams?.anthropicServerCompaction === true &&
-    !isAnthropicOAuthApiKey(apiKey) &&
-    normalizeOptionalLowercaseString(model.api) === "anthropic-messages" &&
-    isDirectAnthropicModel(model);
-  return {
-    enabled,
-    ...(enabled
-      ? {
-          threshold: resolveAnthropicCompactThreshold(
-            model.contextWindow,
-            extraParams?.anthropicCompactThreshold,
-          ),
-        }
-      : {}),
-  };
-}
-
-export function isDirectAnthropicModel(model: { provider?: unknown; baseUrl?: string }): boolean {
-  const baseUrl = model.baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim();
+export function isDirectAnthropicModel(
+  model: { provider?: unknown; baseUrl?: string },
+  env: { ANTHROPIC_BASE_URL?: string } = process.env,
+): boolean {
+  const baseUrl = model.baseUrl?.trim() || env.ANTHROPIC_BASE_URL?.trim();
   const endpointModel = baseUrl === model.baseUrl ? model : { ...model, baseUrl };
   const endpointClass = resolveProviderEndpoint(endpointModel).endpointClass;
   return (
     normalizeOptionalLowercaseString(model.provider) === "anthropic" &&
     (endpointClass === "anthropic-public" ||
       (endpointClass === "default" &&
-        (!baseUrl || resolveBaseUrlHostname(baseUrl) === "api.anthropic.com")))
+        (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
+  );
+}
+
+// Proxies reject this first-party beta; callers additionally exclude OAuth requests.
+export function supportsAnthropicServerSideFallback(model: Model<"anthropic-messages">): boolean {
+  return (
+    (usesClaudeFable5MessagesContract(model) ||
+      resolveClaudeOpus5ModelIdentity(model) !== undefined ||
+      resolveClaudeSonnet55ModelIdentity(model) !== undefined) &&
+    isDirectAnthropicModel(model)
   );
 }
 
@@ -130,19 +92,11 @@ export function isAnthropicServerToolClearingEnabled(
   );
 }
 
-function resolveBaseUrlHostname(baseUrl: string): string | undefined {
-  try {
-    return new URL(baseUrl).hostname;
-  } catch {
-    return undefined;
-  }
-}
-
 function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
   if (typeof baseUrl !== "string") {
     return false;
   }
-  const hostname = resolveBaseUrlHostname(baseUrl);
+  const hostname = URL.parse(baseUrl)?.hostname;
   if (!hostname) {
     return false;
   }
@@ -190,21 +144,51 @@ export function resolveAnthropicCacheOptions(
   };
 }
 
+// Session revisions own these projections; the four cache policies cannot evict each other.
+const normalizedSystemBlocks = new WeakMap<PreparedSystemPrompt, Map<string, TextBlockParam[]>>();
+
+// Dynamic system text that precedes the Runtime facts. Sessions of one agent usually send it
+// byte-identical, but only a session's opening request can spare a checkpoint for it.
+const sessionSharedSystemBlocks = new WeakSet<object>();
+
 export function buildAnthropicSystemBlocks(
   systemPrompt: string | undefined,
   isOAuthToken: boolean,
   cacheControl: AnthropicEphemeralCacheControl | undefined,
+  claudeCodeVersion = ANTHROPIC_CLAUDE_CODE_VERSION,
+  preparedSystemPrompt?: PreparedSystemPrompt,
 ): TextBlockParam[] | undefined {
-  const blocks: TextBlockParam[] = systemPrompt
-    ? [{ type: "text", text: sanitizeSurrogates(systemPrompt) }]
-    : [];
-  if (cacheControl) {
-    applyAnthropicCacheControlToSystem(blocks, cacheControl);
-  } else {
-    stripAnthropicSystemPromptBoundary(blocks);
+  const revision = preparedSystemPrompt?.text === systemPrompt ? preparedSystemPrompt : undefined;
+  const policy = cacheControl ? (cacheControl.ttl ?? "default") : "none";
+  let variants = revision && normalizedSystemBlocks.get(revision);
+  let blocks = variants?.get(policy);
+  if (!blocks) {
+    blocks = systemPrompt ? [{ type: "text", text: sanitizeSurrogates(systemPrompt) }] : [];
+    normalizeAnthropicSystemBlocks(
+      blocks,
+      revision && cacheControl ? { ...cacheControl } : cacheControl,
+    );
+    if (systemPrompt && blocks.length === 0) {
+      blocks.push({ type: "text", text: "" });
+    }
+    if (revision) {
+      variants ??= new Map();
+      variants.set(policy, blocks);
+      normalizedSystemBlocks.set(revision, variants);
+    }
   }
-  if (systemPrompt && blocks.length === 0) {
-    blocks.push({ type: "text", text: "" });
+  if (revision) {
+    // Payload hooks and OAuth identity blocks remain request-local and editable.
+    blocks = blocks.map((block) => {
+      const editable = {
+        ...block,
+        ...(block.cache_control ? { cache_control: { ...block.cache_control } } : {}),
+      };
+      if (sessionSharedSystemBlocks.has(block)) {
+        sessionSharedSystemBlocks.add(editable);
+      }
+      return editable;
+    });
   }
   if (isOAuthToken) {
     // The stable application prompt covers the OAuth preamble too; keep slots for history.
@@ -212,7 +196,10 @@ export function buildAnthropicSystemBlocks(
       ? undefined
       : cacheControl;
     blocks.unshift(
-      { type: "text", text: ANTHROPIC_CLAUDE_CODE_BILLING_SYSTEM_BLOCK },
+      {
+        type: "text",
+        text: `x-anthropic-billing-header: cc_version=${claudeCodeVersion}; cc_entrypoint=sdk-cli;`,
+      },
       {
         type: "text",
         text: "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -239,20 +226,82 @@ export function applyAnthropicRequestCacheControl(
       lastTool.cache_control = cacheControl;
     }
   }
-  const usedMarkers =
+  const messages = payload.messages;
+  let usedMarkers =
     countAnthropicCacheControlMarkers(payload.system) +
     countAnthropicCacheControlMarkers(payload.tools);
-  applyAnthropicCacheControlToMessages(
-    payload.messages,
-    cacheControl,
-    ANTHROPIC_CACHE_CONTROL_LIMIT - usedMarkers,
-    cacheBreakpointOptOutMessageIndexes,
-  );
+  // A new session otherwise rewrites the whole dynamic suffix because the Runtime facts that
+  // end it name the session. Its opening request has no history to protect, so one of the two
+  // history checkpoints lets the next session read that suffix instead. Later requests keep both.
+  const opensSession =
+    Array.isArray(messages) &&
+    !messages.some((message) => isRecord(message) && message.role === "assistant");
+  if (opensSession && Array.isArray(payload.system)) {
+    for (const block of payload.system) {
+      if (
+        usedMarkers < ANTHROPIC_CACHE_CONTROL_LIMIT - 1 &&
+        isRecord(block) &&
+        sessionSharedSystemBlocks.has(block) &&
+        block.cache_control === undefined
+      ) {
+        block.cache_control = cacheControl;
+        usedMarkers++;
+      }
+    }
+  }
+  const markerLimit = ANTHROPIC_CACHE_CONTROL_LIMIT - usedMarkers;
+  if (!Array.isArray(messages) || messages.length === 0 || markerLimit <= 0) {
+    return;
+  }
+
+  let stableEnd = messages.length;
+  for (const index of cacheBreakpointOptOutMessageIndexes) {
+    stableEnd = Math.min(stableEnd, index);
+  }
+  let marked = 0;
+  for (let i = stableEnd - 1; i >= 0 && marked < Math.min(markerLimit, 2); i--) {
+    const record = messages[i];
+    if (!isRecord(record) || record.role !== "user") {
+      continue;
+    }
+
+    const content = record.content;
+    const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+    if (!Array.isArray(blocks)) {
+      continue;
+    }
+
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const blockRecord = blocks[j];
+      if (!isRecord(blockRecord)) {
+        continue;
+      }
+      if (
+        blockRecord.type === "text" ||
+        blockRecord.type === "image" ||
+        blockRecord.type === "tool_result"
+      ) {
+        // Keep a prior write reachable beyond the 20-block lookback, before transient context.
+        if (Object.isFrozen(record) || Object.isFrozen(blocks) || Object.isFrozen(blockRecord)) {
+          const markedBlocks = blocks.slice();
+          markedBlocks[j] = { ...blockRecord, cache_control: cacheControl };
+          messages[i] = { ...record, content: markedBlocks };
+        } else {
+          blockRecord.cache_control = cacheControl;
+          if (typeof content === "string") {
+            record.content = blocks;
+          }
+        }
+        marked++;
+        break;
+      }
+    }
+  }
 }
 
-function applyAnthropicCacheControlToSystem(
+function normalizeAnthropicSystemBlocks(
   system: unknown,
-  cacheControl: AnthropicEphemeralCacheControl,
+  cacheControl: AnthropicEphemeralCacheControl | undefined,
 ): void {
   if (!Array.isArray(system)) {
     return;
@@ -265,13 +314,22 @@ function applyAnthropicCacheControlToSystem(
       continue;
     }
     const record = block as Record<string, unknown>;
-    if (record.type !== "text" || typeof record.text !== "string") {
+    const blockText = record.text;
+    if (record.type !== "text" || typeof blockText !== "string") {
       normalizedBlocks.push(block);
       continue;
     }
-    const split = splitSystemPromptCacheBoundary(record.text);
+    if (!cacheControl) {
+      record.text = stripSystemPromptCacheBoundary(blockText);
+      continue;
+    }
+    // This transport relocates nothing, so the relocatable marker must not
+    // survive into the payload; the cache boundary stays for the breakpoint.
+    record.text = stripSystemPromptRelocatableBoundary(blockText);
+    const split = splitSystemPromptCacheBoundaryForWire(blockText);
     if (!split) {
-      if (record.cache_control === undefined) {
+      // An already split prompt keeps its shared block for the opening-request checkpoint.
+      if (record.cache_control === undefined && !sessionSharedSystemBlocks.has(record)) {
         record.cache_control = cacheControl;
       }
       normalizedBlocks.push(record);
@@ -279,113 +337,34 @@ function applyAnthropicCacheControlToSystem(
     }
 
     const { cache_control: existingCacheControl, ...rest } = record;
-    if (split.stablePrefix) {
+    const stablePrefix = stripSystemPromptRelocatableBoundary(split.stablePrefix);
+    if (stablePrefix) {
       normalizedBlocks.push({
         ...rest,
-        text: split.stablePrefix,
+        text: stablePrefix,
         cache_control: existingCacheControl ?? cacheControl,
       });
     }
-    if (split.dynamicSuffix) {
-      normalizedBlocks.push({
-        ...rest,
-        text: split.dynamicSuffix,
-      });
+    const runtimeFactsStart = splitSystemPromptRelocatableBoundary(split.dynamicSuffix)
+      ? split.dynamicSuffix.indexOf(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY)
+      : -1;
+    const sessionShared =
+      runtimeFactsStart > 0 ? split.dynamicSuffix.slice(0, runtimeFactsStart) : "";
+    const sessionOwned = stripSystemPromptRelocatableBoundary(
+      sessionShared.trim() ? split.dynamicSuffix.slice(runtimeFactsStart) : split.dynamicSuffix,
+    );
+    const dynamicSuffix = stripSystemPromptRelocatableBoundary(split.dynamicSuffix);
+    if (sessionShared.trim() && sessionOwned) {
+      const sharedBlock = { ...rest, text: sessionShared };
+      sessionSharedSystemBlocks.add(sharedBlock);
+      normalizedBlocks.push(sharedBlock, { ...rest, text: sessionOwned });
+    } else if (dynamicSuffix) {
+      normalizedBlocks.push({ ...rest, text: dynamicSuffix });
     }
   }
 
-  system.splice(0, system.length, ...normalizedBlocks);
-}
-
-function stripAnthropicSystemPromptBoundary(system: unknown): void {
-  if (!Array.isArray(system)) {
-    return;
-  }
-
-  for (const block of system) {
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-    const record = block as Record<string, unknown>;
-    if (record.type === "text" && typeof record.text === "string") {
-      record.text = stripSystemPromptCacheBoundary(record.text);
-    }
-  }
-}
-
-/** Apply one shared deepest-stable-message cache breakpoint policy. */
-function applyAnthropicCacheControlToMessages(
-  messages: unknown,
-  cacheControl: AnthropicEphemeralCacheControl,
-  markerLimit: number,
-  cacheBreakpointOptOutMessageIndexes: ReadonlySet<number>,
-): void {
-  if (!Array.isArray(messages) || messages.length === 0 || markerLimit <= 0) {
-    return;
-  }
-
-  let fallbackToolResult: Record<string, unknown> | undefined;
-
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (!message || typeof message !== "object") {
-      continue;
-    }
-
-    const record = message as Record<string, unknown>;
-    if (record.role !== "user" || cacheBreakpointOptOutMessageIndexes.has(i)) {
-      continue;
-    }
-
-    const content = record.content;
-    if (typeof content === "string") {
-      if (fallbackToolResult && markerLimit === 1) {
-        fallbackToolResult.cache_control = cacheControl;
-        return;
-      }
-      record.content = [
-        {
-          type: "text",
-          text: content,
-          cache_control: cacheControl,
-        },
-      ];
-      if (fallbackToolResult && markerLimit > 1) {
-        fallbackToolResult.cache_control = cacheControl;
-      }
-      return;
-    }
-
-    if (!Array.isArray(content)) {
-      continue;
-    }
-
-    for (let j = content.length - 1; j >= 0; j--) {
-      const block = content[j];
-      if (!block || typeof block !== "object") {
-        continue;
-      }
-
-      const blockRecord = block as Record<string, unknown>;
-      if (blockRecord.type === "text" || blockRecord.type === "image") {
-        if (fallbackToolResult && markerLimit === 1) {
-          fallbackToolResult.cache_control = cacheControl;
-          return;
-        }
-        blockRecord.cache_control = cacheControl;
-        if (fallbackToolResult && markerLimit > 1) {
-          fallbackToolResult.cache_control = cacheControl;
-        }
-        return;
-      }
-      if (blockRecord.type === "tool_result" && fallbackToolResult === undefined) {
-        fallbackToolResult = blockRecord;
-      }
-    }
-  }
-
-  if (fallbackToolResult) {
-    fallbackToolResult.cache_control = cacheControl;
+  if (cacheControl) {
+    system.splice(0, system.length, ...normalizedBlocks);
   }
 }
 
@@ -404,10 +383,7 @@ function countAnthropicCacheControlMarkers(blocks: unknown): number {
 }
 
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
-export function resolveAnthropicPayloadPolicy(
-  input: AnthropicPayloadPolicyInput,
-  model?: Model,
-): AnthropicPayloadPolicy {
+export function resolveAnthropicPayloadPolicy(input: AnthropicPayloadPolicyInput, model?: Model) {
   const capabilities = resolveProviderRequestCapabilities(
     {
       provider: input.provider,
@@ -418,22 +394,13 @@ export function resolveAnthropicPayloadPolicy(
     },
     model,
   );
-  const serverCompactionPlan = resolveAnthropicServerCompactionPlan(input, input.extraParams);
-
   return {
     allowsServiceTier: capabilities.allowsAnthropicServiceTier,
     cacheControl:
       input.enableCacheControl === true
         ? resolveAnthropicEphemeralCacheControl(input.baseUrl, input.cacheRetention)
         : undefined,
-    compactThreshold:
-      serverCompactionPlan.threshold ??
-      resolveAnthropicCompactThreshold(
-        input.contextWindow,
-        input.extraParams?.anthropicCompactThreshold,
-      ),
     serviceTier: input.serviceTier,
-    useServerCompaction: input.enableServerCompaction === true && serverCompactionPlan.enabled,
     ...(input.cacheTtlPruning &&
     normalizeOptionalLowercaseString(input.api) === "anthropic-messages" &&
     isDirectAnthropicModel(input)
@@ -527,13 +494,6 @@ function applyAnthropicContextManagementEdits(
       clear_tool_inputs: false,
     });
   }
-  // Clear cheap-to-discard tool results before asking the server to summarize the remaining context.
-  if (policy.useServerCompaction) {
-    edits.push({
-      type: "compact_20260112",
-      trigger: { type: "input_tokens", value: policy.compactThreshold },
-    });
-  }
   if (edits.length > 0) {
     payload.context_management = { edits };
   }
@@ -545,10 +505,7 @@ export function applyAnthropicContextManagementToRequest(
   options: AnthropicContextManagementOptions | undefined,
   directApiKeyBetaHeader: string | undefined,
 ): void {
-  if (
-    directApiKeyBetaHeader === undefined ||
-    (!options?.cacheTtlPruning && !options?.anthropicServerCompaction)
-  ) {
+  if (directApiKeyBetaHeader === undefined || !options?.cacheTtlPruning) {
     return;
   }
   applyAnthropicContextManagementEdits(
@@ -557,35 +514,35 @@ export function applyAnthropicContextManagementToRequest(
       ...model,
       // This adapter owns the wire API; simple-dispatch aliases remain on the replay identity.
       api: "anthropic-messages",
-      enableServerCompaction: true,
-      extraParams: { ...options },
       cacheTtlPruning: options?.cacheTtlPruning,
     }),
   );
 }
 
-export function resolveAnthropicContextManagementBetaHeader(
-  payload: AnthropicContextManagementPayload,
+export function resolveAnthropicRequestBetaHeader(
+  payload: AnthropicContextManagementPayload & { fallbacks?: unknown },
   directApiKeyBetaHeader: string | undefined,
 ): string | undefined {
-  if (directApiKeyBetaHeader === undefined || !isRecord(payload.context_management)) {
+  if (directApiKeyBetaHeader === undefined) {
     return directApiKeyBetaHeader;
   }
-  const edits = payload.context_management.edits;
+  const edits = isRecord(payload.context_management) ? payload.context_management.edits : undefined;
   const betas = new Set(
     directApiKeyBetaHeader
       .split(",")
       .map((beta) => beta.trim())
       .filter(Boolean),
   );
+  // Payload-required betas must survive model and per-request header overrides.
+  if (payload.fallbacks === ANTHROPIC_SERVER_SIDE_FALLBACKS) {
+    betas.add(ANTHROPIC_SERVER_SIDE_FALLBACK_BETA);
+  }
   for (const edit of Array.isArray(edits) ? edits : []) {
     if (!isRecord(edit)) {
       continue;
     }
     if (edit.type === "clear_tool_uses_20250919") {
       betas.add("context-management-2025-06-27");
-    } else if (edit.type === "compact_20260112") {
-      betas.add("compact-2026-01-12");
     }
   }
   return [...betas].join(",");
@@ -636,11 +593,7 @@ export function applyAnthropicPayloadPolicyToParams(
     payloadObj.service_tier = policy.serviceTier;
   }
 
-  if (policy.cacheControl) {
-    applyAnthropicCacheControlToSystem(payloadObj.system, policy.cacheControl);
-  } else {
-    stripAnthropicSystemPromptBoundary(payloadObj.system);
-  }
+  normalizeAnthropicSystemBlocks(payloadObj.system, policy.cacheControl);
 
   applyAnthropicContextManagementEdits(payloadObj, policy);
 

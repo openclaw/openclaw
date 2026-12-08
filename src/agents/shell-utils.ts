@@ -1,20 +1,22 @@
-/**
- * Shell execution helpers.
- *
- * Resolves platform shell commands and sanitizes binary output.
- */
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsiForStreamChunk } from "../../packages/terminal-core/src/ansi.js";
+import type { ExecTarget } from "../infra/exec-approvals-core.js";
+import {
+  isExecutableFile,
+  isExecutableFileAsync,
+  resolveExecutableFromPathEnv,
+} from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
 
 type ShellConfig = {
   shell: string;
   args: string[];
-} & ({ commandTransport: "argv" } | { commandTransport: "stdin" });
+  commandTransport: "argv" | "stdin";
+};
 
 type ShellCommandInvocation =
   | { argv: [string, ...string[]]; input?: undefined; stdin: "ignore" }
@@ -24,23 +26,30 @@ function createArgvShellConfig(shell: string, args: string[]): ShellConfig {
   return { shell, args, commandTransport: "argv" };
 }
 
-function resolvePowerShellPath(): string {
+function shellPathExists(candidate: string): Promise<boolean> {
+  return fsp.access(candidate).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function resolvePowerShellPath(): Promise<string> {
   // Prefer PowerShell 7 when available; PS 5.1 lacks "&&" support.
   const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || "C:\\Program Files";
   const pwsh7 = path.join(programFiles, "PowerShell", "7", "pwsh.exe");
-  if (fs.existsSync(pwsh7)) {
+  if (await shellPathExists(pwsh7)) {
     return pwsh7;
   }
 
   const programW6432 = process.env.ProgramW6432;
   if (programW6432 && programW6432 !== programFiles) {
     const pwsh7Alt = path.join(programW6432, "PowerShell", "7", "pwsh.exe");
-    if (fs.existsSync(pwsh7Alt)) {
+    if (await shellPathExists(pwsh7Alt)) {
       return pwsh7Alt;
     }
   }
 
-  const pwshInPath = resolveShellFromPath("pwsh");
+  const pwshInPath = await resolveShellFromPathAsync("pwsh");
   if (pwshInPath) {
     return pwshInPath;
   }
@@ -54,25 +63,16 @@ function resolvePowerShellPath(): string {
       "v1.0",
       "powershell.exe",
     );
-    if (fs.existsSync(candidate)) {
+    if (await shellPathExists(candidate)) {
       return candidate;
     }
   }
   return "powershell.exe";
 }
 
-// Non-interactive placeholder shells that reject "-c"-style invocations.
-// macOS LaunchDaemon service users commonly use /usr/bin/false so login sessions
-// cannot be opened; honoring SHELL in that case causes every exec to exit 1.
-// See https://github.com/openclaw/openclaw/issues/69077.
+// Service users get placeholder shells (macOS LaunchDaemons /usr/bin/false, Linux
+// /usr/sbin/nologin) that exit 1 for every command, so exec never runs them.
 const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
-
-function isNonInteractiveShell(shellPath: string): boolean {
-  if (!shellPath) {
-    return false;
-  }
-  return NON_INTERACTIVE_SHELLS.has(path.basename(shellPath));
-}
 
 function getPosixShellArgs(shellPath: string): string[] {
   switch (path.basename(shellPath)) {
@@ -178,58 +178,37 @@ export function buildShellCommandInvocation(
   return { argv: [config.shell, ...config.args, command], stdin: "ignore" };
 }
 
-export function getShellConfig(customShellPath?: string): ShellConfig {
-  if (customShellPath) {
-    if (!fs.existsSync(customShellPath)) {
-      throw new Error(`Custom shell path not found: ${customShellPath}`);
-    }
-    return createArgvShellConfig(customShellPath, getPosixShellArgs(customShellPath));
-  }
-
+export async function getShellConfig(): Promise<ShellConfig> {
   if (process.platform === "win32") {
     // Use PowerShell instead of cmd.exe on Windows.
     // Problem: Many Windows system utilities (ipconfig, systeminfo, etc.) write
     // directly to the console via WriteConsole API, bypassing stdout pipes.
     // When Node.js spawns cmd.exe with piped stdio, these utilities produce no output.
     // PowerShell properly captures and redirects their output to stdout.
-    return createArgvShellConfig(resolvePowerShellPath(), [
+    return createArgvShellConfig(await resolvePowerShellPath(), [
       "-NoProfile",
       "-NonInteractive",
       "-Command",
     ]);
   }
 
-  const rawEnvShell = process.env.SHELL?.trim();
-  const envShell = rawEnvShell && !isNonInteractiveShell(rawEnvShell) ? rawEnvShell : undefined;
-  const shellName = envShell ? path.basename(envShell) : "";
-  // Fish rejects common bashisms used by tools, so prefer bash when detected.
-  if (shellName === "fish") {
-    const bash = resolveShellFromPath("bash");
-    if (bash) {
-      return createArgvShellConfig(bash, getPosixShellArgs(bash));
-    }
-    const sh = resolveShellFromPath("sh");
-    if (sh) {
-      return createArgvShellConfig(sh, getPosixShellArgs(sh));
-    }
-  }
-  if (envShell) {
-    return createArgvShellConfig(envShell, getPosixShellArgs(envShell));
-  }
-  // Placeholder SHELL (or unset): prefer a resolved sh/bash on PATH so we do not
-  // re-invoke the placeholder and get a spurious exitCode=1.
-  const shell = resolveShellFromPath("sh") ?? resolveShellFromPath("bash") ?? "sh";
+  const envShell = process.env.SHELL?.trim();
+  const envShellName = envShell ? path.basename(envShell) : "";
+  let shell =
+    envShell && envShellName !== "fish" && !NON_INTERACTIVE_SHELLS.has(envShellName)
+      ? envShell
+      : undefined;
+  // Models write bash: placeholder, unset and fish SHELL use bash, then sh, from PATH.
+  // Fish rejects bashisms, so it runs only when neither exists.
+  shell ??=
+    (await resolveShellFromPathAsync("bash")) ??
+    (await resolveShellFromPathAsync("sh")) ??
+    (envShellName === "fish" ? envShell : undefined) ??
+    "sh";
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
 }
 
-export function getBashShellConfig(customShellPath?: string): ShellConfig {
-  if (customShellPath) {
-    if (!fs.existsSync(customShellPath)) {
-      throw new Error(`Custom shell path not found: ${customShellPath}`);
-    }
-    return resolveBashCommandConfig(customShellPath);
-  }
-
+export function getBashShellConfig(): ShellConfig {
   if (process.platform === "win32") {
     const bash = resolveWindowsBashPath();
     if (bash) {
@@ -242,57 +221,60 @@ export function getBashShellConfig(customShellPath?: string): ShellConfig {
     return resolveBashCommandConfig("/bin/bash");
   }
 
-  const shell =
-    resolveShellFromPath("bash") ??
-    resolveShellFromWhich("bash") ??
-    resolveShellFromPath("sh") ??
-    "sh";
-  return resolveBashCommandConfig(shell);
+  let shell = resolveShellFromPath("bash");
+  if (!shell) {
+    try {
+      // The which fallback also searched cwd for empty PATH entries.
+      shell = resolveExecutableFromPathEnv("bash", process.env.PATH ?? "", process.env, {
+        cwd: process.cwd(),
+        useCache: false,
+      });
+    } catch {
+      // An unavailable cwd must not prevent the remaining sh fallback.
+    }
+  }
+  return resolveBashCommandConfig(shell ?? resolveShellFromPath("sh") ?? "sh");
 }
 
-function resolveShellFromPath(
-  name: string,
-  env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
+function* shellExecutableCandidates(name: string, env: NodeJS.ProcessEnv): Generator<string> {
   const envPath = env.PATH ?? "";
   if (!envPath) {
-    return undefined;
+    return;
   }
   const entries = envPath.split(path.delimiter).filter(Boolean);
   const executableNames =
     process.platform === "win32" && !path.extname(name) ? [`${name}.exe`, name] : [name];
   for (const executableName of executableNames) {
     for (const entry of entries) {
-      const candidate = path.join(entry, executableName);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // Ignore missing or non-executable entries.
-      }
+      yield path.join(entry, executableName);
+    }
+  }
+}
+
+function resolveShellFromPath(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  for (const candidate of shellExecutableCandidates(name, env)) {
+    // App-execution aliases can pass access(X_OK) but fail to launch across
+    // Windows logon sessions. Require a regular executable file instead.
+    if (isExecutableFile(candidate, { env })) {
+      return candidate;
     }
   }
   return undefined;
 }
 
-function resolveShellFromWhich(name: string): string | undefined {
-  if (process.platform === "win32") {
-    return undefined;
-  }
-  try {
-    const result = spawnSync("which", [name], {
-      encoding: "utf8",
-      timeout: 5_000,
-      windowsHide: true,
-    });
-    if (result.status !== 0 || !result.stdout) {
-      return undefined;
+async function resolveShellFromPathAsync(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  for (const candidate of shellExecutableCandidates(name, env)) {
+    if (await isExecutableFileAsync(candidate, { env })) {
+      return candidate;
     }
-    const firstMatch = result.stdout.trim().split(/\r?\n/)[0]?.trim();
-    return firstMatch || undefined;
-  } catch {
-    return undefined;
   }
+  return undefined;
 }
 
 function normalizeShellName(value: string): string {
@@ -306,50 +288,17 @@ function normalizeShellName(value: string): string {
     .replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
-export function detectRuntimeShell(): string | undefined {
-  const overrideShell = process.env.OPENCLAW_SHELL?.trim();
-  if (overrideShell) {
-    const name = normalizeShellName(overrideShell);
-    if (name) {
-      return name;
-    }
+/** Names the shell host exec runs; a container or paired node shell is not visible here. */
+export async function resolveRuntimeShell(
+  params: {
+    execHost?: ExecTarget;
+    sandboxed?: boolean;
+  } = {},
+): Promise<string | undefined> {
+  if (params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
+    return undefined;
   }
-
-  if (process.platform === "win32") {
-    if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-      return "pwsh";
-    }
-    return "powershell";
-  }
-
-  const envShell = process.env.SHELL?.trim();
-  if (envShell && !isNonInteractiveShell(envShell)) {
-    const name = normalizeShellName(envShell);
-    if (name) {
-      return name;
-    }
-  }
-
-  if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-    return "pwsh";
-  }
-  if (process.env.BASH_VERSION) {
-    return "bash";
-  }
-  if (process.env.ZSH_VERSION) {
-    return "zsh";
-  }
-  if (process.env.FISH_VERSION) {
-    return "fish";
-  }
-  if (process.env.KSH_VERSION) {
-    return "ksh";
-  }
-  if (process.env.NU_VERSION || process.env.NUSHELL_VERSION) {
-    return "nu";
-  }
-
-  return undefined;
+  return normalizeShellName((await getShellConfig()).shell);
 }
 
 export function sanitizeBinaryOutput(
@@ -367,34 +316,22 @@ export function sanitizeBinaryOutput(
 
 /** Keep one ANSI parser per process stream so control sequences can span callbacks. */
 export function createStreamingBinaryOutputSanitizer(
-  onCsi?: (sequence: string) => void,
+  onControl?: (sequence: string) => void,
 ): (text: string) => string {
-  const ansiStripper = new AnsiSequenceStripper(onCsi);
+  const ansiStripper = new AnsiSequenceStripper(onControl);
   return (text) => sanitizeStrippedBinaryOutput(ansiStripper.write(text));
 }
 
 function sanitizeStrippedBinaryOutput(text: string): string {
-  const scrubbed = text.replace(/[\p{Format}\p{Surrogate}]/gu, "");
-  if (!scrubbed) {
-    return scrubbed;
-  }
-  const chunks: string[] = [];
-  for (const char of scrubbed) {
-    const code = char.codePointAt(0);
-    if (code == null) {
-      continue;
-    }
-    if (code === 0x09 || code === 0x0a || code === 0x0d) {
-      chunks.push(char);
-      continue;
-    }
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
-      chunks.push(`\\x${code.toString(16).padStart(2, "0")}`);
-      continue;
-    }
-    chunks.push(char);
-  }
-  return chunks.join("");
+  // Joiners are part of valid words and emoji sequences, including filenames.
+  const scrubbed = text.replace(/[\p{Format}\p{Surrogate}]/gu, (character) =>
+    character === "\u200c" || character === "\u200d" ? character : "",
+  );
+  return scrubbed.replace(
+    // eslint-disable-next-line no-control-regex -- Escape C0/C1 controls except tab, LF and CR.
+    /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g,
+    (control) => `\\x${control.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
 }
 
 function getShellEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -406,9 +343,10 @@ function getShellEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const pathKey = process.platform === "win32" ? "PATH" : (sourcePathKey ?? "PATH");
   const currentPath = sourcePathKey ? (sourceEnv[sourcePathKey] ?? "") : "";
   const pathEntries = currentPath.split(path.delimiter).filter(Boolean);
-  const updatedPath = pathEntries.includes(binDir)
-    ? currentPath
-    : [binDir, currentPath].filter(Boolean).join(path.delimiter);
+  const updatedPath =
+    !binDir || pathEntries.includes(binDir)
+      ? currentPath
+      : [binDir, currentPath].filter(Boolean).join(path.delimiter);
   const env = { ...sourceEnv };
   if (process.platform === "win32") {
     for (const key of pathKeys) {

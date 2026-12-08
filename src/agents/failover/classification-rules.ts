@@ -2,44 +2,61 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
   extractLeadingHttpStatus,
+  extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
   isRateLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
-const FAILOVER_TIMEOUT_ERROR_CODES = new Set([
-  "EHOSTDOWN",
-  "ENETRESET",
-  "ERR_STREAM_PREMATURE_CLOSE",
-]);
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;
+const REDACTION_DESTROYED_BODY_RE =
+  /^\[(?:(?:Malformed|Oversized) diagnostic JSON redacted|Unserializable)\]$/;
+const PRESERVED_NOT_FOUND_OR_GONE_REASONS = new Set<FailoverReason | null>([
+  "session_expired",
+  "billing",
+  "auth_permanent",
+  "auth",
+]);
 function stripErrorPrefix(raw: string): string {
   return raw.replace(/^error:\s*/i, "").trim();
 }
 export function inferSignalStatus(signal: FailoverSignal): number | undefined {
-  if (typeof signal.status === "number" && Number.isFinite(signal.status)) {
+  if (Number.isFinite(signal.status)) {
     return signal.status;
   }
-  return extractLeadingHttpStatus(stripErrorPrefix(signal.message?.trim() ?? ""))?.code;
+  const message = stripErrorPrefix(signal.message?.trim() ?? "");
+  return extractLeadingHttpStatus(message)?.code ?? extractProviderWrappedHttpStatus(message)?.code;
 }
-function isExplicitNoBodyHttpMessage(raw: string | undefined, status?: number): boolean {
+/** A refused socket never reached the provider. An HTTP rejection must still fail over. */
+export function isRefusedProviderRoute(
+  reason: FailoverReason | null | undefined,
+  signal?: FailoverSignal,
+): boolean {
+  return (
+    reason === "route_unavailable" &&
+    signal?.code === "ECONNREFUSED" &&
+    signal.errorType === "local_daemon_connection_refused" &&
+    inferSignalStatus(signal) === undefined
+  );
+}
+
+function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return false;
   }
-  const candidate = extractLeadingHttpStatus(trimmed) ? trimmed : stripErrorPrefix(trimmed);
+  const candidate = stripErrorPrefix(trimmed);
   const leadingStatus = extractLeadingHttpStatus(candidate);
-  if (leadingStatus) {
-    if (typeof status === "number" && leadingStatus.code !== status) {
-      return false;
-    }
-    return NO_BODY_HTTP_WRAPPER_RE.test(leadingStatus.rest);
-  }
-  return NO_BODY_HTTP_WRAPPER_RE.test(candidate);
+  return (
+    (!leadingStatus || leadingStatus.code === status) &&
+    NO_BODY_HTTP_WRAPPER_RE.test(leadingStatus?.rest ?? candidate)
+  );
 }
 export function isUnclassifiedNoBodyHttpSignal(signal: FailoverSignal): boolean {
   const status = inferSignalStatus(signal);
@@ -124,7 +141,12 @@ function hasKnownBareLeading402Signal(text: string): boolean {
   );
 }
 function normalize402Message(raw: string): string {
-  return normalizeOptionalLowercaseString(raw)?.replace(LEADING_402_WRAPPER_RE, "").trim() ?? "";
+  return (
+    normalizeOptionalLowercaseString(raw)
+      ?.replace(LEADING_402_WRAPPER_RE, "")
+      .replace(/\bhttps?:\/\/[^\s<>"']+/g, " ")
+      .trim() ?? ""
+  );
 }
 function classify402Message(message: string): PaymentRequiredFailoverReason {
   const normalized = normalize402Message(message);
@@ -137,10 +159,7 @@ function classify402Message(message: string): PaymentRequiredFailoverReason {
   if (hasExplicit402BillingSignal(normalized)) {
     return "billing";
   }
-  if (isRateLimitErrorMessage(normalized)) {
-    return "rate_limit";
-  }
-  if (hasRetryable402TransientSignal(normalized)) {
+  if (isRateLimitErrorMessage(normalized) || hasRetryable402TransientSignal(normalized)) {
     return "rate_limit";
   }
   return "billing";
@@ -176,16 +195,40 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+export function classifyAuthWrappedTransientHttpStatusReason(
+  raw: string | undefined,
+): FailoverReason | null {
+  const wrappedStatus = extractAuthWrappedTransientHttpStatus(raw);
+  if (wrappedStatus === undefined) {
+    return null;
+  }
+  if (wrappedStatus === 429) {
+    return "rate_limit";
+  }
+  if (wrappedStatus === 503 || wrappedStatus === 529) {
+    return "overloaded";
+  }
+  if (wrappedStatus === 504 || wrappedStatus === 522 || wrappedStatus === 524) {
+    return "timeout";
+  }
+  return "server_error";
+}
+function classifyAuthWrappedTransientReason(raw: string | undefined): FailoverReason | null {
+  return (
+    classifyAuthWrappedTransientHttpStatusReason(raw) ??
+    (isTooManyConcurrentRequestsErrorMessage(raw) ? "overloaded" : null)
+  );
+}
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: { preserveProviderSignalClassification?: boolean },
+  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
-  if (typeof status !== "number" || !Number.isFinite(status)) {
+  if (status === undefined || !Number.isFinite(status)) {
     return null;
   }
   if (status === 402) {
@@ -205,6 +248,14 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification(classify402Message(message));
   }
   if (status === 429) {
+    // Only quota classifications refine HTTP 429. A generic provider fallback
+    // such as timeout must not erase its billing or rate-limit semantics.
+    if (
+      opts?.preserveProviderSignalClassification &&
+      (messageReason === "billing" || messageReason === "rate_limit")
+    ) {
+      return messageClassification;
+    }
     if (messageReason === "billing" && !isAmbiguousGeneric429BalanceMessage(message ?? "")) {
       return toReasonClassification("billing");
     }
@@ -225,6 +276,18 @@ export function classifyFailoverClassificationFromHttpStatus(
     if (messageReason === "billing") {
       return toReasonClassification("billing");
     }
+    // Auth edges can wrap an upstream 5xx/429 or concurrency overload inside
+    // HTTP 401/403; treat it as transient rather than poisoning the credential.
+    const wrappedTransientReason =
+      classifyAuthWrappedTransientReason(message) ??
+      opts?.details?.reduce<FailoverReason | null>(
+        (found, detail) => found ?? classifyAuthWrappedTransientReason(detail),
+        null,
+      ) ??
+      null;
+    if (wrappedTransientReason) {
+      return toReasonClassification(wrappedTransientReason);
+    }
     return toReasonClassification("auth");
   }
   if (status === 408) {
@@ -233,10 +296,8 @@ export function classifyFailoverClassificationFromHttpStatus(
   if (status === 410) {
     // Generic 410/no-body responses behave like transport failures, not session expiry.
     if (
-      messageReason === "session_expired" ||
-      messageReason === "billing" ||
-      messageReason === "auth_permanent" ||
-      messageReason === "auth"
+      PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
+      messageReason === "model_not_found"
     ) {
       return messageClassification;
     }
@@ -247,13 +308,7 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageClassification;
   }
   if (status === 404) {
-    if (
-      messageReason === "session_expired" ||
-      messageReason === "billing" ||
-      messageReason === "auth_permanent" ||
-      messageReason === "auth" ||
-      messageReason === "format"
-    ) {
+    if (PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) || messageReason === "format") {
       return messageClassification;
     }
     return toReasonClassification("model_not_found");
@@ -263,94 +318,87 @@ export function classifyFailoverClassificationFromHttpStatus(
   }
   if (status === 499 || (status >= 500 && status < 600)) {
     // Gateways can wrap a deterministic request rejection in a 5xx response.
-    return messageReason === "overloaded" ||
+    if (
+      messageReason === "overloaded" ||
       messageReason === "server_error" ||
+      messageReason === "route_unavailable" ||
       (status >= 500 && messageReason === "format")
-      ? messageClassification
-      : toReasonClassification("timeout");
+    ) {
+      return messageClassification;
+    }
+    return toReasonClassification(
+      status === 499 || status === 504 || status === 522 || status === 524
+        ? "timeout"
+        : "server_error",
+    );
   }
   if (status === 400 || status === 422) {
     // 400/422 are ambiguous: inspect the payload first so provider-specific
     // rate limits, auth failures, model-not-found errors, and billing signals
     // are not collapsed into generic "format" failures.
-    if (messageClassification && messageReason !== "server_error") {
+    if (
+      messageClassification &&
+      (messageReason !== "server_error" || opts?.preserveProviderSignalClassification)
+    ) {
       return messageClassification;
     }
-    // When the response has no body at all, or only surfaces as an HTTP wrapper
-    // like "400 status code (no body)", return null instead of defaulting to
-    // "format". These shapes are likely transient proxy issues — classifying
-    // them as "format" triggers a compaction loop that cannot recover.
-    if (isUnclassifiedNoBodyHttpSignal({ status, message })) {
+    // An empty or fully redacted body cannot establish request-format semantics.
+    const diagnostic = stripErrorPrefix(message?.trim() ?? "");
+    const body = extractLeadingHttpStatus(diagnostic)?.rest ?? diagnostic;
+    if (
+      isUnclassifiedNoBodyHttpSignal({ status, message }) ||
+      REDACTION_DESTROYED_BODY_RE.test(body.trim())
+    ) {
       return null;
     }
-    // Body exists but couldn't be classified — still treat as format error
-    // since the provider rejected the request schema.
+    // Other unclassified bodies retain the provider's request-format rejection.
     return toReasonClassification("format");
   }
   return null;
 }
-// Only cross-provider structured codes classify in core; provider-native
+// Cross-provider and host-authored structured codes classify in core; provider-native
 // mappings belong to provider hooks.
+const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
+  ["OPENAI_ACCESS_PROGRAM_UNAVAILABLE", "format"],
+  ["UNKNOWN_PARAMETER", "format"],
+  ["RESOURCE_EXHAUSTED", "rate_limit"],
+  ["RATE_LIMIT", "rate_limit"],
+  ["RATE_LIMITED", "rate_limit"],
+  ["RATE_LIMIT_EXCEEDED", "rate_limit"],
+  ["TOO_MANY_REQUESTS", "rate_limit"],
+  ["THROTTLED", "rate_limit"],
+  ["THROTTLING", "rate_limit"],
+  ["THROTTLINGEXCEPTION", "rate_limit"],
+  ["THROTTLING_EXCEPTION", "rate_limit"],
+  ["DEACTIVATED_WORKSPACE", "auth_permanent"],
+  ["SELECTED_AUTH_PROFILE_UNAVAILABLE", "auth"],
+  ["OVERLOADED", "overloaded"],
+  ["OVERLOADED_ERROR", "overloaded"],
+  ["EHOSTDOWN", "timeout"],
+  ["ENETRESET", "timeout"],
+  ["ERR_STREAM_PREMATURE_CLOSE", "timeout"],
+]);
 export function classifyFailoverReasonFromCode(raw: string | undefined): FailoverReason | null {
   const normalized = raw?.trim().toUpperCase();
   if (!normalized) {
     return null;
   }
-  switch (normalized) {
-    case "UNKNOWN_PARAMETER":
-      return "format";
-    case "RESOURCE_EXHAUSTED":
-    case "RATE_LIMIT":
-    case "RATE_LIMITED":
-    case "RATE_LIMIT_EXCEEDED":
-    case "TOO_MANY_REQUESTS":
-    case "THROTTLED":
-    case "THROTTLING":
-    case "THROTTLINGEXCEPTION":
-    case "THROTTLING_EXCEPTION":
-      return "rate_limit";
-    case "DEACTIVATED_WORKSPACE":
-      return "auth_permanent";
-    case "OVERLOADED":
-    case "OVERLOADED_ERROR":
-      return "overloaded";
-    default:
-      return FAILOVER_TIMEOUT_ERROR_CODES.has(normalized) ||
-        isTransientNetworkError({ code: normalized })
-        ? "timeout"
-        : null;
-  }
+  return (
+    FAILOVER_CODE_REASONS.get(normalized) ??
+    (isTransientNetworkError({ code: normalized }) ? "timeout" : null)
+  );
 }
+const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
+  ["invalid_request_error", "format"],
+  ["server_error", "server_error"],
+  ["upstream_error", "server_error"],
+  ["overloaded_error", "overloaded"],
+]);
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
-  switch (normalized) {
-    case "invalid_request_error":
-      return "format";
-    case "server_error":
-    case "upstream_error":
-      return "server_error";
-    case "overloaded_error":
-      return "overloaded";
-    default:
-      return null;
-  }
-}
-export function classifyFailoverClassificationFromErrorType(
-  raw: string | undefined,
-): FailoverClassification | null {
-  const reason = classifyCoreFailoverReasonFromErrorType(raw);
-  return reason ? toReasonClassification(reason) : null;
-}
-function isProvider(provider: string | undefined, match: string): boolean {
-  const normalized = normalizeOptionalLowercaseString(provider);
-  return Boolean(normalized && normalized.includes(match));
-}
-function hasProviderBilling429Override(provider: string | undefined): boolean {
-  return (
-    isProvider(provider, "xai") || isProvider(provider, "moonshot") || isProvider(provider, "kimi")
-  );
+  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
   if (hasBillingApiErrorType(raw)) {
@@ -373,38 +421,40 @@ function isBilling429MessageForProvider(raw: string, provider: string | undefine
   if (!isBillingErrorMessage(raw)) {
     return false;
   }
-  return hasProviderBilling429Override(provider) || !isAmbiguousGeneric429BalanceMessage(raw);
+  const normalizedProvider = normalizeOptionalLowercaseString(provider) ?? "";
+  return (
+    ["xai", "moonshot", "kimi"].some((name) => normalizedProvider.includes(name)) ||
+    !isAmbiguousGeneric429BalanceMessage(raw)
+  );
 }
 const REPLAY_INVALID_RE =
   /\bprevious_response_id\b.*\b(?:invalid|unknown|not found|does not exist|expired|mismatch)\b|\btool_(?:use|call)\.(?:input|arguments)\b.*\b(?:missing|required)\b|\bincorrect role information\b|\broles must alternate\b|\binput item id does not belong to this connection\b/i;
 const THINKING_SIGNATURE_ERROR_RE =
   /\b(?:invalid|expired)\b.*\bsignature\b|\bsignature\b.*\b(?:invalid|expired)\b/i;
-function isThinkingSignatureReplayInvalidErrorMessage(raw: string): boolean {
-  return /\bthinking\b/i.test(raw) && THINKING_SIGNATURE_ERROR_RE.test(raw);
-}
 export function isReplayInvalidErrorMessage(raw: string): boolean {
-  return REPLAY_INVALID_RE.test(raw) || isThinkingSignatureReplayInvalidErrorMessage(raw);
+  return (
+    REPLAY_INVALID_RE.test(raw) ||
+    (/\bthinking\b/i.test(raw) && THINKING_SIGNATURE_ERROR_RE.test(raw))
+  );
 }
 // shared model runtime providers throw `Error("An unknown error occurred")` provider-agnostically
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }
 export function isExactUnknownNoDetailsError(raw: string): boolean {
-  return (
-    normalizeOptionalLowercaseString(raw)?.trim() === "unknown error (no error details in response)"
-  );
+  return normalizeOptionalLowercaseString(raw) === "unknown error (no error details in response)";
 }
 export function isClaudeCliAuthError(raw: string, provider?: string): boolean {
   // These upstream phrases overlap generic session/auth wording. Provider identity
   // must come from runner metadata so other CLIs cannot inherit Claude policy.
-  if (normalizeOptionalLowercaseString(provider)?.trim() !== "claude-cli") {
+  if (normalizeOptionalLowercaseString(provider) !== "claude-cli") {
     return false;
   }
-  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*oauth session expired and could not be refreshed\b/i.test(
+  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*(?:oauth token revoked|oauth session expired and could not be refreshed|this login reached its time limit and cannot be renewed)\b/i.test(
     raw,
   );
 }

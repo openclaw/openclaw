@@ -1,4 +1,3 @@
-// Validates and normalizes provider asset attachments for music generation.
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
@@ -9,33 +8,22 @@ import { readResponseWithLimit } from "../infra/http-body.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  fetchProviderDownloadResponse,
+  fetchProviderDownload,
   type ProviderOperationDeadline,
 } from "../media-understanding/shared.js";
 import type { GeneratedMusicAsset } from "./types.js";
+
+/** Candidate audio file returned by a provider before download. */
+type GeneratedMusicFileCandidate = {
+  url: string;
+  mimeType?: string;
+  fileName?: string;
+};
 
 type GeneratedMusicResponseHandle = {
   response: Response;
   release?: () => Promise<void>;
   mimeType?: string;
-};
-
-type GeneratedMusicResponseFactory = (params: {
-  deadline: ProviderOperationDeadline;
-  timeoutMs: () => number;
-}) => Promise<GeneratedMusicResponseHandle>;
-
-/**
- * Asset extraction and download helpers for music generation providers.
- *
- * Providers may return audio as URLs, file objects, or base64 payloads; these
- * helpers normalize those shapes into bounded in-memory GeneratedMusicAsset values.
- */
-/** Candidate audio file returned by a provider before download. */
-export type GeneratedMusicFileCandidate = {
-  url: string;
-  mimeType?: string;
-  fileName?: string;
 };
 
 function normalizeSpecificAudioMimeType(value: unknown): string | undefined {
@@ -45,35 +33,6 @@ function normalizeSpecificAudioMimeType(value: unknown): string | undefined {
     return undefined;
   }
   return mimeType;
-}
-
-function pushGeneratedMusicFileCandidate(
-  candidates: GeneratedMusicFileCandidate[],
-  value: unknown,
-): void {
-  if (typeof value === "string") {
-    const url = normalizeOptionalString(value);
-    if (url) {
-      candidates.push({ url });
-    }
-    return;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  const url = normalizeOptionalString(value.url);
-  if (!url) {
-    return;
-  }
-  candidates.push({
-    url,
-    ...(normalizeOptionalString(value.content_type)
-      ? { mimeType: normalizeOptionalString(value.content_type) }
-      : {}),
-    ...(normalizeOptionalString(value.file_name)
-      ? { fileName: normalizeOptionalString(value.file_name) }
-      : {}),
-  });
 }
 
 /** Extract URL/file candidates from common provider response keys. */
@@ -86,7 +45,28 @@ export function extractGeneratedMusicFileCandidates(
   }
   const candidates: GeneratedMusicFileCandidate[] = [];
   for (const key of keys) {
-    pushGeneratedMusicFileCandidate(candidates, payload[key]);
+    const value = payload[key];
+    if (typeof value === "string") {
+      const url = normalizeOptionalString(value);
+      if (url) {
+        candidates.push({ url });
+      }
+      continue;
+    }
+    if (!isRecord(value)) {
+      continue;
+    }
+    const url = normalizeOptionalString(value.url);
+    if (!url) {
+      continue;
+    }
+    const mimeType = normalizeOptionalString(value.content_type);
+    const fileName = normalizeOptionalString(value.file_name);
+    candidates.push({
+      url,
+      ...(mimeType ? { mimeType } : {}),
+      ...(fileName ? { fileName } : {}),
+    });
   }
   return candidates;
 }
@@ -120,8 +100,13 @@ export async function downloadGeneratedMusicAsset(params: {
   index?: number;
   maxBytes?: number;
   validateBinaryResponse?: boolean;
+  /** Zero disables the binary reader's idle timeout without changing the total deadline. */
+  chunkTimeoutMs?: number;
   includeSourceUrl?: boolean;
-  fetchResponse?: GeneratedMusicResponseFactory;
+  fetchResponse?: (params: {
+    deadline: ProviderOperationDeadline;
+    timeoutMs: () => number;
+  }) => Promise<GeneratedMusicResponseHandle>;
 }): Promise<GeneratedMusicAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -131,18 +116,15 @@ export async function downloadGeneratedMusicAsset(params: {
     deadline,
     defaultTimeoutMs: params.timeoutMs,
   });
-  const handle = params.fetchResponse
+  const handle: GeneratedMusicResponseHandle = params.fetchResponse
     ? await params.fetchResponse({ deadline, timeoutMs })
-    : {
-        response: await fetchProviderDownloadResponse({
-          url: params.candidate.url,
-          init: { method: "GET" },
-          deadline,
-          fetchFn: params.fetchFn,
-          provider: params.provider,
-          requestFailedMessage: params.requestFailedMessage,
-        }),
-      };
+    : await fetchProviderDownload({
+        url: params.candidate.url,
+        timeoutMs,
+        fetchFn: params.fetchFn,
+        provider: params.provider,
+        requestFailedMessage: params.requestFailedMessage,
+      });
   try {
     const mimeType =
       handle.mimeType ??
@@ -153,6 +135,7 @@ export async function downloadGeneratedMusicAsset(params: {
     const maxBytes = params.maxBytes ?? maxBytesForKind("audio");
     const readOptions = {
       maxBytes,
+      chunkTimeoutMs: params.chunkTimeoutMs,
       timeoutMs,
       onTimeout: ({ timeoutMs: bodyTimeoutMs }: { timeoutMs: number }) =>
         new Error(

@@ -1,25 +1,26 @@
-// Shared provider usage labels, ids, and timeout helpers.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import bundledProviderNames from "../shared/provider-names.generated.js";
 import type { UsageProviderId } from "./provider-usage.types.js";
 
 /** One provider cannot hold the aggregate usage response beyond this deadline. */
 export const PROVIDER_USAGE_TIMEOUT_MS = 5000;
 
+// Preserve the shipped SDK's closed-key export, deriving every value from the manifest owner.
 export const PROVIDER_LABELS = {
-  anthropic: "Claude",
-  clawrouter: "ClawRouter",
-  deepseek: "DeepSeek",
-  "github-copilot": "Copilot",
-  "google-gemini-cli": "Gemini",
-  minimax: "MiniMax",
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-  venice: "Venice",
-  xai: "xAI",
-  xiaomi: "Xiaomi",
-  "xiaomi-token-plan": "Xiaomi Token Plan",
-  zai: "z.ai",
+  anthropic: bundledProviderNames.anthropic,
+  clawrouter: bundledProviderNames.clawrouter,
+  deepseek: bundledProviderNames.deepseek,
+  "github-copilot": bundledProviderNames["github-copilot"],
+  "google-gemini-cli": bundledProviderNames["google-gemini-cli"],
+  minimax: bundledProviderNames.minimax,
+  openai: bundledProviderNames.openai,
+  openrouter: bundledProviderNames.openrouter,
+  venice: bundledProviderNames.venice,
+  xai: bundledProviderNames.xai,
+  xiaomi: bundledProviderNames.xiaomi,
+  "xiaomi-token-plan": bundledProviderNames["xiaomi-token-plan"],
+  zai: bundledProviderNames.zai,
 } as const satisfies Readonly<Record<string, string>>;
 
 /** Dynamic-key lookup view; closed-key reads should use PROVIDER_LABELS directly. */
@@ -42,14 +43,10 @@ export function resolveUsageProviderId(
     return undefined;
   }
   const normalized = normalizeProviderId(provider);
-  if (
-    normalized === "openai" &&
-    (options?.credentialType === "oauth" || options?.credentialType === "token")
-  ) {
-    return "openai";
-  }
   if (normalized === "openai") {
-    return undefined;
+    return options?.credentialType === "oauth" || options?.credentialType === "token"
+      ? normalized
+      : undefined;
   }
   // Claude CLI-backed models bill against the same Anthropic subscription as
   // native anthropic OAuth; without this mapping claude-cli-only setups get
@@ -78,24 +75,26 @@ export const ignoredErrors = new Set([
 export const clampPercent = (value: number) =>
   Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
-/** Resolves a promise with a fallback when usage collection exceeds the timeout. */
+/** Aborts usage collection and returns a fallback when its deadline expires. */
 export const raceUsageTimeout = async <T>(
-  work: Promise<T>,
+  work: (signal: AbortSignal) => Promise<T>,
   ms: number,
   fallback: T,
 ): Promise<T> => {
   let timeout: NodeJS.Timeout | undefined;
+  const controller = new AbortController();
   const timeoutMs = resolveTimerTimeoutMs(ms, 1);
   try {
     return await Promise.race([
-      work,
       new Promise<T>((resolve) => {
-        timeout = setTimeout(() => resolve(fallback), timeoutMs);
+        timeout = setTimeout(() => {
+          resolve(fallback);
+          controller.abort(new DOMException("Usage collection timed out", "TimeoutError"));
+        }, timeoutMs);
       }),
+      work(controller.signal),
     ]);
   } finally {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
+    clearTimeout(timeout);
   }
 };

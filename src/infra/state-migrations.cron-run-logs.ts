@@ -1,12 +1,16 @@
-/** One-shot import of legacy cron run history into the authoritative task ledger. */
+/** One-shot import of legacy Cron history into the released task_runs table. */
 import type { DatabaseSync } from "node:sqlite";
-import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import { safeParseJson } from "@openclaw/normalization-core";
 import {
-  cronRunLogEntryToTaskDetail,
-  cronRunStatusToTaskStatus,
+  cronRunLogEntryToDetail,
+  cronRunStorageStatus,
   parseCronRunLogEntryObject,
-} from "../cron/task-run-detail.js";
+} from "../cron/run-history-detail.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
+import { jsonPathValue, jsonType, jsonValid } from "./database-engine/json-values.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { coerceRequiredSqliteNumber, normalizeSqliteNumber } from "./sqlite-number.js";
+import { hasLegacyCronRunLogs } from "./state-legacy-cron-presence.js";
 
 type CronRunLogEntry = import("../cron/run-log-types.js").CronRunLogEntry;
 type CronDeliveryStatus = import("../cron/types.js").CronDeliveryStatus;
@@ -41,7 +45,7 @@ type LegacyCronRunLogRow = {
 type MirroredTask = {
   source_id: string | null;
   ended_at: number | bigint | null;
-  detail_json: string | null;
+  run_id: unknown;
 };
 
 type MirroredIdentity = { endedAt: number | null; runId?: string };
@@ -53,38 +57,55 @@ type CronRunLogTaskImportResult = {
   skipped: boolean;
 };
 
-export function hasLegacyCronRunLogs(db: DatabaseSync): boolean {
-  return Boolean(
-    db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_run_logs' LIMIT 1",
-      )
-      .get(),
-  );
-}
-
-function parseDetail(raw: string | null): Record<string, unknown> | undefined {
-  return raw ? safeParseJsonRecord(raw) : undefined;
-}
-
 function collectMirroredTasks(db: DatabaseSync): Map<string, MirroredIdentity[]> {
-  const rows = db
-    .prepare(
-      `SELECT source_id, ended_at, detail_json
-       FROM task_runs
-       WHERE runtime = 'cron' AND source_id IS NOT NULL AND detail_json IS NOT NULL`,
+  const query = getNodeSqliteKysely<Pick<DB, "task_runs">>(db);
+  const safeTaskRuns = query
+    .selectFrom("task_runs")
+    .select(["runtime", "source_id", "ended_at"])
+    .select((eb) =>
+      eb
+        .case()
+        .when(jsonValid(db, eb.ref("detail_json")))
+        .then(eb.ref("detail_json"))
+        .else(eb.val(null))
+        .end()
+        .as("safe_detail_json"),
     )
-    .all() as MirroredTask[];
+    .as("safe_task_runs");
+  const rows = iterateSqliteQuerySync<MirroredTask>(
+    db,
+    query
+      .selectFrom(safeTaskRuns)
+      .select((eb) => [
+        "source_id",
+        "ended_at",
+        jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.runId")).as(
+          "run_id",
+        ),
+      ])
+      .where("runtime", "=", "cron")
+      .where("source_id", "is not", null)
+      .where("safe_detail_json", "is not", null)
+      .where((eb) =>
+        eb(jsonType(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")), "=", "text"),
+      )
+      .where((eb) =>
+        eb(
+          jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")),
+          "=",
+          "cron-run",
+        ),
+      ),
+  );
   const bySource = new Map<string, MirroredIdentity[]>();
   for (const row of rows) {
-    const detail = parseDetail(row.detail_json);
-    if (!row.source_id || detail?.kind !== "cron-run") {
+    if (!row.source_id) {
       continue;
     }
     const identities = bySource.get(row.source_id) ?? [];
     identities.push({
       endedAt: normalizeSqliteNumber(row.ended_at) ?? null,
-      ...(typeof detail.runId === "string" && detail.runId ? { runId: detail.runId } : {}),
+      ...(typeof row.run_id === "string" && row.run_id ? { runId: row.run_id } : {}),
     });
     bySource.set(row.source_id, identities);
   }
@@ -111,13 +132,9 @@ function integerToBoolean(value: number | bigint | null | undefined): boolean | 
 
 /** Legacy rows trust write-time errorReason and diagnostic redaction without recomputation. */
 function parseLegacyRow(row: LegacyCronRunLogRow): CronRunLogEntry | null {
-  let rawEntry: unknown;
-  try {
-    rawEntry = JSON.parse(row.entry_json ?? "");
-  } catch {
-    return null;
-  }
-  const parsed = parseCronRunLogEntryObject(rawEntry, { jobId: row.job_id });
+  const parsed = parseCronRunLogEntryObject(safeParseJson(row.entry_json ?? ""), {
+    jobId: row.job_id,
+  });
   if (!parsed) {
     return null;
   }
@@ -141,10 +158,6 @@ function parseLegacyRow(row: LegacyCronRunLogRow): CronRunLogEntry | null {
     model: row.model ?? parsed.model,
     provider: row.provider ?? parsed.provider,
   };
-}
-
-function ordinalKey(jobId: string, ts: number): string {
-  return `${jobId}\0${ts}`;
 }
 
 /** Runs inside the state schema transaction and removes the retired table after import. */
@@ -191,7 +204,7 @@ export function migrateLegacyCronRunLogsToTaskRuns(db: DatabaseSync): CronRunLog
         malformed++;
         continue;
       }
-      const key = ordinalKey(entry.jobId, entry.ts);
+      const key = `${entry.jobId}\0${entry.ts}`;
       const ordinal = (ordinals.get(key) ?? 0) + 1;
       ordinals.set(key, ordinal);
       const identities = mirrored.get(entry.jobId) ?? [];
@@ -200,11 +213,11 @@ export function migrateLegacyCronRunLogsToTaskRuns(db: DatabaseSync): CronRunLog
         continue;
       }
       const taskId = `cron-runlog-import:${entry.jobId}:${entry.ts}:${ordinal}`;
-      const status = cronRunStatusToTaskStatus(entry);
+      const status = cronRunStorageStatus(entry);
       insert.run({
         task_id: taskId,
         source_id: entry.jobId,
-        child_session_key: entry.sessionKey ?? null,
+        child_session_key: entry.sessionKey?.trim() || null,
         run_id: taskId,
         task: entry.jobId,
         status,
@@ -214,9 +227,7 @@ export function migrateLegacyCronRunLogsToTaskRuns(db: DatabaseSync): CronRunLog
         error: entry.error ?? null,
         terminal_summary: entry.summary ?? null,
         terminal_outcome: status === "succeeded" ? "succeeded" : null,
-        detail_json: JSON.stringify(
-          cronRunLogEntryToTaskDetail(entry, { storeKey: row.store_key }),
-        ),
+        detail_json: JSON.stringify(cronRunLogEntryToDetail(entry, { storeKey: row.store_key })),
       });
       imported++;
     }

@@ -22,8 +22,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { reportLimitViolations } from "./lib/check-limits.mts";
+import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
+import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import {
-  MAX_PRIVATE_QA_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES,
   MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES,
   PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES,
   evaluatePluginSdkDeclarationBudget,
@@ -34,23 +36,14 @@ import { findUndeclaredBundlerHelperDtsExports } from "./lib/sanitize-bundler-he
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
-const nativePreviewPackageJsonPath = resolve(
-  repoRoot,
-  "node_modules/@typescript/native-preview/package.json",
-);
-const nativePreviewPackageJson = JSON.parse(readFileSync(nativePreviewPackageJsonPath, "utf8")) as {
-  bin?: { tsgo?: string };
-};
-const nativePreviewTsgoBin = nativePreviewPackageJson.bin?.tsgo;
-if (!nativePreviewTsgoBin) {
-  throw new Error("@typescript/native-preview does not declare the tsgo binary");
-}
-const tsgoPath = resolve(dirname(nativePreviewPackageJsonPath), nativePreviewTsgoBin);
+const tsgoPath = resolveRepoToolBinPath("tsgo", { cwd: repoRoot });
 const forbiddenPublicDeclarationSpecifiers = ["@openclaw/llm-core"];
 const FORBIDDEN_PUBLIC_PROTOCOL_REGISTRY_RE = /\bdeclare\s+const\s+ProtocolSchemas(?:\$\d+)?\b/u;
 const RELATIVE_DECLARATION_SPECIFIER_RE = /\b(?:from|import)\s*(?:\(\s*)?["']([^"']+)["']/gu;
 const requiredSubpathExports: Record<string, string[]> = {
+  "reply-payload": ["isHostNoticePayload"],
   "diagnostic-flags": ["isDiagnosticFlagEnabled"],
+  "diagnostic-runtime": ["areDiagnosticsEnabledForProcess", "createSubsystemLogger"],
   "secret-input-runtime": [
     "assertPluginCapabilitySecretAvailable",
     "coerceSecretRef",
@@ -61,6 +54,25 @@ const requiredSubpathExports: Record<string, string[]> = {
     "resolveSecretInputString",
   ],
 };
+
+// These private runtime facades have declarations only in the private-QA profile.
+// Do not require their types from ordinary public-package builds.
+const privateRuntimeConsumers = isPrivateQaPluginSdkBuild(process.env)
+  ? `import { SessionManager, type SessionEntry } from "openclaw/plugin-sdk/agent-sessions";
+import type { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
+
+type RecoveryDeliver = NonNullable<Parameters<typeof drainPendingDeliveries>[0]["deliver"]>;
+type RecoveryParams = Parameters<RecoveryDeliver>[0];
+type RecoveryContextIsPrivate = RequireNever<Extract<keyof RecoveryParams, PrivateQueueContextKeys>>;
+
+// Private facade declarations must preserve callable access to persist.
+declare const sessionManager: SessionManager;
+declare const sessionEntry: SessionEntry;
+sessionManager.persist(sessionEntry);
+sessionManager.persist(sessionEntry, {});
+// @ts-expect-error Persist still requires a complete session entry.
+sessionManager.persist({});`
+  : "";
 
 let missing = 0;
 
@@ -73,7 +85,32 @@ let missing = 0;
       join(consumerRoot, "index.ts"),
       `import { buildChannelConfigSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
+import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { AgentHarnessV3 as PublicHarnessV3 } from "openclaw/plugin-sdk/agent-harness";
+import type {
+  AgentHarness,
+  AgentHarnessV2,
+  AgentHarnessV3,
+  AgentHarnessAttemptParams as HarnessAttempt,
+  AgentHarnessAttemptParamsV2 as HarnessAttemptV2,
+  AgentHarnessAttemptParamsV3 as HarnessAttemptV3,
+  EmbeddedRunAttemptParams as EmbeddedAttempt,
+  EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
+  EmbeddedRunAttemptParamsV3 as EmbeddedAttemptV3,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
+import type {
+  EmbeddingBatchChunk,
+  EmbeddingBatchOptions,
+  EmbeddingProviderBatchRuntime,
+} from "openclaw/plugin-sdk/embedding-provider-runtime-contract";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import type {
+  ProviderPlugin,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { identityEntryAuthenticationClassifier, meetsIdentifierAuthentication } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type {
   ChannelIngressIdentitySubjectInput,
@@ -87,8 +124,297 @@ import { prepareHostChannelContextAdmissionEvidence } from "openclaw/plugin-sdk/
 import { registerChannelAdmissionEvidenceOwner } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { createPluginRuntimeStore, type PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { buildModelsProviderData, buildPreparedModelsProviderData, ModelsProviderData } from "openclaw/plugin-sdk/models-provider-runtime";
-import type { buildModelsProviderData as buildCommandAuthModelsProviderData } from "openclaw/plugin-sdk/command-auth";
+import type { ClientRequestArgs } from "node:http";
+import type { ClientOptions as PublishedClientOptions, WebSocket as PublishedWebSocket } from "ws";
+import { WebSocket, type ClientOptions } from "openclaw/plugin-sdk/websocket-runtime";
 import { z } from "zod";
+${privateRuntimeConsumers}
+
+// Installed declarations must expose both optional hooks with their public contexts.
+type ProfilePolicy = Pick<ProviderPlugin, "resolveModelProfileClasses" | "prepareModelProfileExtraParams">;
+const noProfilePolicy: ProfilePolicy = {};
+const profilePolicy: ProfilePolicy = {
+  resolveModelProfileClasses: (ctx: ProviderModelProfileClassesContext) => ctx.classes,
+  prepareModelProfileExtraParams: (ctx: ProviderModelProfileExtraParamsContext) => ({ ...ctx.extraParams }),
+};
+void noProfilePolicy;
+void profilePolicy;
+
+type RequireNever<T extends never> = T;
+type RequireTrue<T extends true> = T;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
+  (<T>() => T extends B ? 1 : 2) ? true : false;
+// Registration accepts both released contracts without changing either input shape.
+type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
+type LegacyRegistration = (AgentHarness | AgentHarnessV2) & { attemptContractVersion?: never };
+type RegistrationVersions = RequireTrue<Equal<RegistrationInput, LegacyRegistration | AgentHarnessV3>>;
+type RequiredThinking<T extends { thinkLevel?: unknown }> = Equal<Pick<T, "thinkLevel">, { thinkLevel: T["thinkLevel"] }>;
+type HarnessThinkingRequired = RequireTrue<RequiredThinking<HarnessAttempt>>;
+type HarnessV2ThinkingRequired = RequireTrue<RequiredThinking<HarnessAttemptV2>>;
+type EmbeddedThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttempt>>;
+type EmbeddedV2ThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttemptV2>>;
+type HarnessThinkingDefined = RequireTrue<Equal<Extract<HarnessAttempt["thinkLevel"], undefined>, never>>;
+type HarnessV2ThinkingDefined = RequireTrue<Equal<Extract<HarnessAttemptV2["thinkLevel"], undefined>, never>>;
+type EmbeddedThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttempt["thinkLevel"], undefined>, never>>;
+type EmbeddedV2ThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttemptV2["thinkLevel"], undefined>, never>>;
+type LegacyHostOptional = RequireTrue<Equal<{} extends Pick<HarnessAttempt, "hostCapabilities"> ? true : false, true>>;
+type V2HostRequired = RequireTrue<Equal<{} extends Pick<HarnessAttemptV2, "hostCapabilities"> ? true : false, false>>;
+declare const pluginApi: OpenClawPluginApi;
+declare const legacyHarness: AgentHarness;
+declare const currentHarness: AgentHarnessV2;
+pluginApi.registerAgentHarness(legacyHarness);
+pluginApi.registerAgentHarness(currentHarness);
+
+// Unannotated inline callbacks retain the legacy context, not any or a union.
+pluginApi.registerAgentHarness({
+  id: "inline-harness-type-check",
+  label: "Inline harness type check",
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Unrecognized fields must not be accepted through any.
+    params.unknownAttemptField;
+    // @ts-expect-error Thinking remains the declared finite level union.
+    params.thinkLevel = "unknown-thinking-level";
+    return legacyHarness.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Classification retains the legacy attempt shape.
+    params.unknownClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type LegacyFinalization = Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0];
+    type InferredFinalization = RequireTrue<Equal<typeof params, LegacyFinalization>>;
+    // @ts-expect-error Finalization retains the declared attempt shape.
+    params.attempt.unknownFinalizationField;
+    return Promise.reject(new Error("compile-only finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type LegacySideQuestion = Parameters<NonNullable<AgentHarness["runSideQuestion"]>>[0];
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, LegacySideQuestion>>;
+    // @ts-expect-error Side questions retain their declared shape.
+    params.unknownSideQuestionField;
+    return { text: "compile-only side question" };
+  },
+});
+
+// V3 preserves native omission across each coupled callback.
+type Native<T> = Extract<T, { expectedSessionRuntimeOwnership: { model: "native"; auth: "native" } }>;
+type HostH3 = RequireTrue<Equal<Exclude<HarnessAttemptV3, Native<HarnessAttemptV3>>, HarnessAttemptV2>>;
+type HostE3 = RequireTrue<Equal<Exclude<EmbeddedAttemptV3, Native<EmbeddedAttemptV3>>, EmbeddedAttemptV2>>;
+type NativeH3 = RequireTrue<Equal<Pick<Native<HarnessAttemptV3>, "thinkLevel">, { thinkLevel?: HarnessAttemptV2["thinkLevel"] }>>;
+type NativeE3 = RequireTrue<Equal<Pick<Native<EmbeddedAttemptV3>, "thinkLevel">, { thinkLevel?: EmbeddedAttemptV2["thinkLevel"] }>>;
+type NativeOwnership = RequireTrue<Equal<Native<HarnessAttemptV3>["expectedSessionRuntimeOwnership"], NonNullable<HarnessAttemptV2["expectedSessionRuntimeOwnership"]> & { model: "native"; auth: "native" }>>;
+type V3Version = RequireTrue<Equal<AgentHarnessV3["attemptContractVersion"], 3>>;
+type V3Facade = RequireTrue<Equal<AgentHarnessV3, PublicHarnessV3>>;
+type V3Run = RequireTrue<Equal<Parameters<AgentHarnessV3["runAttempt"]>[0], HarnessAttemptV3>>;
+type V3Classify = RequireTrue<Equal<Parameters<NonNullable<AgentHarnessV3["classify"]>>[1], HarnessAttemptV3>>;
+type V3Final = Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]["attempt"];
+type NativeFinal = RequireTrue<Equal<Pick<Native<V3Final>, "thinkLevel">, { thinkLevel?: HarnessAttemptV2["thinkLevel"] }>>;
+type FinalAuthority = RequireTrue<Equal<V3Final["hostCapabilities"], undefined>>;
+type V3Authority = RequireTrue<Equal<{} extends Pick<HarnessAttemptV3, "hostCapabilities"> ? true : false, false>>;
+declare const harnessV3: AgentHarnessV3;
+pluginApi.registerAgentHarness(harnessV3);
+const markedLegacyRun = { ...harnessV3, runAttempt: currentHarness.runAttempt };
+const markedLegacyClassify = { ...harnessV3, classify: currentHarness.classify };
+const markedLegacyFinalize = { ...harnessV3, finalizeSettledTurn: currentHarness.finalizeSettledTurn };
+const markedLegacyV2 = { ...currentHarness, attemptContractVersion: harnessV3.attemptContractVersion };
+// @ts-expect-error A predeclared marker cannot route narrow run callbacks through a legacy arm.
+pluginApi.registerAgentHarness(markedLegacyRun);
+// @ts-expect-error A marked classifier must accept the complete V3 attempt contract.
+pluginApi.registerAgentHarness(markedLegacyClassify);
+// @ts-expect-error A marked finalizer must accept native omission after projection.
+pluginApi.registerAgentHarness(markedLegacyFinalize);
+// @ts-expect-error Adding the marker to an otherwise valid V2 implementation is not V3 opt-in.
+pluginApi.registerAgentHarness(markedLegacyV2);
+// The version marker must contextually type actual inline public callbacks.
+pluginApi.registerAgentHarness({
+  id: "inline-v3-harness-type-check",
+  label: "Inline V3 harness type check",
+  attemptContractVersion: 3,
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttemptV3>>;
+    // @ts-expect-error An unknown property cannot be hidden by an any context.
+    params.unknownNativeAttemptField;
+    // @ts-expect-error Native requests retain the finite thinking-level contract.
+    params.thinkLevel = "unknown-thinking-level";
+    return harnessV3.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttemptV3>>;
+    // @ts-expect-error Classification shares the exact native-aware attempt shape.
+    params.unknownNativeClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type InferredFinalization = RequireTrue<Equal<typeof params, Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]>>;
+    // @ts-expect-error Finalization never receives live host capabilities.
+    params.attempt.hostCapabilities.assertActive();
+    return Promise.reject(new Error("compile-only V3 finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, Parameters<NonNullable<AgentHarnessV2["runSideQuestion"]>>[0]>>;
+    // @ts-expect-error V3 does not widen the side-question contract.
+    params.unknownNativeSideQuestionField;
+    return { text: "compile-only V3 side question" };
+  },
+});
+declare const nativeAttempt: Native<HarnessAttemptV3>;
+declare const nativeWithoutThinking: Omit<Native<HarnessAttemptV3>, "thinkLevel">;
+const validNativeAttempt: HarnessAttemptV3 = nativeWithoutThinking;
+declare const hostWithoutThinking: Omit<HarnessAttemptV2, "thinkLevel">;
+type V2Final = Parameters<NonNullable<AgentHarnessV2["finalizeSettledTurn"]>>[0]["attempt"];
+declare const hostFinal: V2Final;
+const validHostFinal: V3Final = hostFinal;
+declare const hostFinalWithoutThinking: Omit<V2Final, "thinkLevel">;
+// @ts-expect-error A native omission cannot enter the legacy required-level contract.
+const badLegacyAttempt: HarnessAttemptV2 = nativeAttempt;
+// @ts-expect-error Host-auth attempts still require a resolved level.
+const badHostAttempt: HarnessAttemptV3 = hostWithoutThinking;
+// @ts-expect-error Host finalization must also retain its resolved level.
+const badHostFinal: V3Final = hostFinalWithoutThinking;
+const badRunHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error V3 callbacks must accept native omission, not only V2 inputs.
+  runAttempt: currentHarness.runAttempt,
+};
+const badClassifyHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error Classifiers share the same native-aware input contract.
+  classify: currentHarness.classify,
+};
+const badFinalizeHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error Finalizers share native omission after authority projection.
+  finalizeSettledTurn: currentHarness.finalizeSettledTurn,
+};
+void validNativeAttempt; void validHostFinal; void badLegacyAttempt; void badHostAttempt; void badHostFinal;
+void badRunHarness; void badClassifyHarness; void badFinalizeHarness;
+
+type PrivateQueueContextKeys =
+  | "conversationDeliveryTarget"
+  | "deliveryQueueStateContext"
+  | "databaseAgentId"
+  | "supervisorMode"
+  | "env";
+// A plugin can index the protected session writer through the public runtime.
+type RunParams = Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0];
+type Manager = NonNullable<RunParams["sessionManager"]>;
+type Admission = Parameters<Manager["persistWorkerRecord"]>[2];
+type Actor = Extract<Admission, { actor: unknown }>["actor"];
+type Outcome = Awaited<ReturnType<Actor["appendTranscriptEvent"]>>;
+type Append = NonNullable<Extract<Outcome, { kind: "committed" }>["receipt"]["transcript"]["append"]>;
+type Reload = NonNullable<Extract<Append, { kind: "metadata" }>["value"]["reload"]>;
+type WorkerNode = NonNullable<Extract<Reload, { ok: false }>["error"]>["nodes"][number];
+type StandaloneTag = "state-admission-pending" | "state-offline-maintenance" | "ownership-metadata"
+  | "state-owner-contention" | "auth-profile-store-unreadable" | "mcp-oauth-corruption"
+  | "sandbox-state-owner-required" | "state-maintenance-scope" | "session-worktree-owner-mismatch";
+type MissingTag = { [K in StandaloneTag]: Extract<WorkerNode, { type: K }> extends never ? K : never }[StandaloneTag];
+type AllTagsExtractable = RequireNever<MissingTag>;
+declare const workerNode: WorkerNode;
+const holderPid: number | undefined = workerNode.holderPid;
+if (workerNode.type === "state-admission-pending") {
+  const narrowedPid: number | undefined = workerNode.holderPid;
+  void narrowedPid;
+}
+void holderPid;
+if ("refusal" in workerNode) {
+  const tag: "session-transcript-writer-claim-rebound" = workerNode.type;
+  void tag;
+}
+if ("blockedByRun" in workerNode) {
+  const tag: "worktree-removal-contention" = workerNode.type;
+  void tag;
+}
+if ("blobCode" in workerNode) {
+  const tag: "plugin-blob" = workerNode.type;
+  void tag;
+}
+if ("libraryCode" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+if ("currentRevision" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+
+type SendParams = Parameters<typeof sendDurableMessageBatch>[0];
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+// Database context stays private even when public aliases derive from core types.
+type SendContextIsPrivate = RequireNever<Extract<keyof SendParams, PrivateQueueContextKeys>>;
+type CompletionContextIsPrivate = RequireNever<
+  Extract<KeysOfUnion<NonNullable<SendParams["deliveryCompletion"]>>, PrivateQueueContextKeys>
+>;
+type QueueOwner = NonNullable<SendParams["deliveryQueueOwner"]>;
+type FailureRecorder = Parameters<QueueOwner["fail"]>[0];
+type FailureRecorderArgsUnchanged = RequireTrue<Equal<Parameters<FailureRecorder>, [
+  id: string,
+  error: string,
+  stateDir?: string,
+  expectedPlatformSendAttemptId?: string | null,
+]>>;
+type AckOptionsUnchanged = RequireTrue<Equal<NonNullable<Parameters<QueueOwner["ack"]>[0]>, {
+  retainSpoolArtifacts?: boolean;
+  suppressCompletionReceipt?: boolean;
+  expectedPlatformSendAttemptId?: string | null;
+}>>;
+
+// The shipped thinking resolver accepts named catalog rows and public resolver options.
+type ThinkingDefaultParams = Parameters<typeof resolveThinkingDefault>[0];
+type ThinkingDefaultCatalogNameUnchanged = RequireTrue<
+  Equal<NonNullable<ThinkingDefaultParams["catalog"]>[number]["name"], string>
+>;
+type PreparedThinkingProfileIsPrivate = RequireNever<
+  Extract<keyof ThinkingDefaultParams, "preparedModelProfile">
+>;
+resolveThinkingDefault({
+  cfg: {},
+  provider: "fixture-provider",
+  model: "fixture-model",
+  catalog: [{
+    provider: "fixture-provider",
+    id: "fixture-model",
+    name: "Fixture Model",
+    reasoning: true,
+  }],
+  agentId: "fixture-agent",
+  agentRuntime: "openclaw",
+  withoutAgentThinkingDefault: true,
+  providerPolicySource: "active",
+  catalogResolver: ({ provider, model }) => provider && model ? { provider, id: model } : undefined,
+});
+
+// Compile-only consumers retain the WebSocket contract shipped in v2026.9.6.
+type WebSocketOptionsUnchanged = RequireTrue<Equal<ClientOptions, PublishedClientOptions>>;
+type WebSocketConstructorUnchanged = RequireTrue<Equal<typeof WebSocket, typeof PublishedWebSocket>>;
+const legacyWebSocketOptions: ClientOptions = {
+  checkServerIdentity: (hostname, certificate) => hostname.length > 0 && certificate.length > 0,
+};
+const legacySocket = new WebSocket("wss://gateway.example", legacyWebSocketOptions);
+new WebSocket(null);
+new WebSocket(new URL("wss://gateway.example"), {
+  checkServerIdentity: (hostname, certificate) => hostname.length > 0 && certificate.length > 0,
+});
+new WebSocket("wss://gateway.example", ["fixture"], {
+  checkServerIdentity: (hostname, certificate) => hostname.length > 0 && certificate.length > 0,
+});
+new WebSocket("wss://gateway.example", "fixture", legacyWebSocketOptions);
+const httpWebSocketOptions: ClientRequestArgs = { agent: false };
+new WebSocket("wss://gateway.example", undefined, httpWebSocketOptions);
+const legacySocketArgs: ConstructorParameters<typeof WebSocket> = [
+  new URL("wss://gateway.example"), undefined, legacyWebSocketOptions,
+];
+new WebSocket(...legacySocketArgs);
+const closedSocketState: typeof PublishedWebSocket.CLOSED = WebSocket.CLOSED;
+legacySocket.on("message", (_data, isBinary) => {
+  const binary: boolean = isBinary;
+  void binary;
+});
+void closedSocketState;
 
 // Stable v2026.7.1-2 consumers construct these results and supply typed adapters.
 const legacyModelsData = {
@@ -99,9 +425,8 @@ const legacyModelsData = {
 };
 const modelsData: ModelsProviderData = legacyModelsData;
 const modelsAdapter: typeof buildModelsProviderData = async () => legacyModelsData;
-const commandAuthModelsAdapter: typeof buildCommandAuthModelsProviderData = modelsAdapter;
 void modelsData;
-void commandAuthModelsAdapter;
+void modelsAdapter;
 declare const preparedModelsData: Awaited<ReturnType<typeof buildPreparedModelsProviderData>>;
 const preparedCatalog: { id: string; provider: string; contextWindow?: number }[] = preparedModelsData.modelCatalog;
 void preparedCatalog;
@@ -123,6 +448,23 @@ const classifyEntryAuthentication = identityEntryAuthenticationClassifier({
 });
 const entryAuthentication: IdentifierAuthentication | undefined = classifyEntryAuthentication("provider-user-id");
 void entryAuthentication;
+
+const batchEmbed: EmbeddingProviderBatchRuntime["batchEmbed"] = async (options: EmbeddingBatchOptions) => {
+  const chunks: EmbeddingBatchChunk[] = options.chunks;
+  return chunks.map(() => [1]);
+};
+const batchRuntimes: EmbeddingProviderBatchRuntime[] = [
+  { batchEmbed },
+  { batchEmbed, sourceWideBatchEmbed: true },
+  { batchEmbed, sourceWideBatchEmbed: false },
+];
+const batchRuntimeWithInternalPolicy = {
+  batchEmbed,
+  // @ts-expect-error Cache identity is not part of the public batch contract.
+  cacheKeyData: {},
+} satisfies EmbeddingProviderBatchRuntime;
+void batchRuntimes;
+void batchRuntimeWithInternalPolicy;
 
 const runtimeStore = createPluginRuntimeStore<PluginRuntime>({
   pluginId: "package-consumer",
@@ -166,15 +508,19 @@ export default defineChannelPluginEntry({
     const openclawPackagePath = join(consumerRoot, "node_modules", "openclaw");
     mkdirSync(dirname(openclawPackagePath), { recursive: true });
     symlinkSync(repoRoot, openclawPackagePath, process.platform === "win32" ? "junction" : "dir");
-    symlinkSync(
-      join(repoRoot, "node_modules", "zod"),
-      join(consumerRoot, "node_modules", "zod"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
+    for (const dependency of ["zod", "ws", "@types/ws"]) {
+      const dependencyPath = join(consumerRoot, "node_modules", dependency);
+      mkdirSync(dirname(dependencyPath), { recursive: true });
+      symlinkSync(
+        join(repoRoot, "node_modules", dependency),
+        dependencyPath,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    }
 
     const result = spawnSync(
-      process.execPath,
-      [tsgoPath, "-p", join(consumerRoot, "tsconfig.json"), "--pretty", "false"],
+      tsgoPath,
+      ["-p", join(consumerRoot, "tsconfig.json"), "--pretty", "false"],
       { cwd: consumerRoot, encoding: "utf8" },
     );
     if (result.error) {
@@ -275,35 +621,30 @@ while (declarationQueue.length > 0) {
   }
 }
 
-const declarationBytes = Array.from(declarationPaths).reduce<number>(
-  (total, dtsPath) => total + statSync(dtsPath).size,
-  0,
-);
-const declarationBudget = evaluatePluginSdkDeclarationBudget({
-  buildPrivateQa: isPrivateQaPluginSdkBuild(process.env),
-  declarationBytes,
-});
-if (declarationBudget.shouldFail) {
-  const budgetLabel =
-    declarationBudget.budgetKind === "private-qa-public-entry"
-      ? "PRIVATE QA PUBLIC-ENTRY PLUGIN SDK"
-      : "PLUGIN SDK";
-  console.error(
-    `${budgetLabel} DTS TOO LARGE: ${declarationBytes} bytes exceeds ${declarationBudget.budgetBytes} bytes.`,
+// Only the public build is published; private entrypoints change its chunk topology.
+if (!isPrivateQaPluginSdkBuild(process.env)) {
+  const declarationBytes = Array.from(declarationPaths).reduce<number>(
+    (total, dtsPath) => total + statSync(dtsPath).size,
+    0,
   );
-  console.error(
-    `Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance.`,
-  );
-  console.error("Keep plugin SDK declarations in the canonical unified tsdown graph.");
-  missing += 1;
-} else if (declarationBudget.budgetKind === "private-qa-public-entry") {
-  console.log(
-    `Private QA build public-entry declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PRIVATE_QA_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance); publication ratchet ${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES} bytes is not applied.`,
-  );
-} else {
-  console.log(
-    `Public plugin SDK declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance).`,
-  );
+  const declarationBudget = evaluatePluginSdkDeclarationBudget({ declarationBytes });
+  if (declarationBudget.shouldFail) {
+    if (
+      reportLimitViolations([
+        {
+          file: "scripts/lib/plugin-sdk-declaration-budget.mts",
+          title: "Plugin SDK declaration size budget",
+          message: `PLUGIN SDK DTS TOO LARGE: ${declarationBytes} bytes exceeds ${declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
+        },
+      ])
+    ) {
+      missing += 1;
+    }
+  } else {
+    console.log(
+      `Public plugin SDK declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance).`,
+    );
+  }
 }
 
 {
@@ -312,31 +653,41 @@ if (declarationBudget.shouldFail) {
     console.error("UNDECLARED BUNDLER HELPER DTS EXPORT: missing dist/ for helper export scan");
     missing += 1;
   } else {
-    const queue = [rootDist];
-    const visitedDirs = new Set<string>();
-    while (queue.length > 0) {
-      const dir = queue.pop()!;
-      if (visitedDirs.has(dir)) {
-        continue;
-      }
-      visitedDirs.add(dir);
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const fullPath = join(dir, entry.name);
-        if (entry.isDirectory()) {
-          queue.push(fullPath);
+    // tsx's synchronous lexer misparses emitted `using` helpers with this shebang.
+    const parser = createNativeTypeScriptParser({ cwd: repoRoot });
+    try {
+      const queue = [rootDist];
+      const visitedDirs = new Set<string>();
+      while (queue.length > 0) {
+        const dir = queue.pop()!;
+        if (visitedDirs.has(dir)) {
           continue;
         }
-        if (!entry.isFile() || !/\.d\.(?:ts|mts|cts)$/u.test(entry.name)) {
-          continue;
-        }
-        const sourceText = readFileSync(fullPath, "utf8");
-        for (const finding of findUndeclaredBundlerHelperDtsExports(sourceText, fullPath)) {
-          console.error(
-            `UNDECLARED BUNDLER HELPER DTS EXPORT: ${relative(resolve(scriptDir, ".."), fullPath)}:${finding.line} exports ${finding.name} without a local declaration`,
-          );
-          missing += 1;
+        visitedDirs.add(dir);
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const fullPath = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            queue.push(fullPath);
+            continue;
+          }
+          if (!entry.isFile() || !/\.d\.(?:ts|mts|cts)$/u.test(entry.name)) {
+            continue;
+          }
+          const sourceText = readFileSync(fullPath, "utf8");
+          for (const finding of findUndeclaredBundlerHelperDtsExports(
+            sourceText,
+            fullPath,
+            parser,
+          )) {
+            console.error(
+              `UNDECLARED BUNDLER HELPER DTS EXPORT: ${relative(resolve(scriptDir, ".."), fullPath)}:${finding.line} exports ${finding.name} without a local declaration`,
+            );
+            missing += 1;
+          }
         }
       }
+    } finally {
+      parser.close();
     }
   }
 }

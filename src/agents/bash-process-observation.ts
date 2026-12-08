@@ -1,0 +1,142 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  SESSION_PROCESS_NAME_MAX_CHARS,
+  SESSION_PROCESS_TAIL_MAX_CHARS,
+  SESSION_PROCESSES_MAX_BYTES,
+  SESSION_PROCESSES_MAX_ROWS,
+  type SessionProcessSummary,
+} from "../../packages/gateway-protocol/src/schema/session-processes.js";
+import {
+  cancelBackgroundExecSession,
+  isBackgroundExecCancellable,
+  isConfirmedRequestedStop,
+} from "./bash-process-control.js";
+import {
+  compareProcessSessionStartOrder,
+  getSession,
+  listFinishedSessions,
+  listRunningSessions,
+  processSessionInstanceId,
+  tail,
+  type ProcessSession,
+} from "./bash-process-registry.js";
+import { deriveSessionName } from "./bash-tools.shared.js";
+
+export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
+
+function inScope(session: ProcessSession, scope: ProcessObservationScope): boolean {
+  return Boolean(
+    session.scopeKey &&
+    scope.scopeKeys.includes(session.scopeKey) &&
+    (session.agentId === undefined || session.agentId === scope.agentId) &&
+    (session.scopeKey !== "global" || session.agentId === scope.agentId),
+  );
+}
+
+type BackgroundProcessActivity = { count: number; waiting: boolean };
+
+function isAwaited(session: ProcessSession): boolean {
+  return session.resumesYieldedRun === true;
+}
+
+/** Live row metadata must not inherit the process panel's output and row limits. */
+export function readBackgroundProcessActivity(
+  scope: ProcessObservationScope,
+): BackgroundProcessActivity {
+  const sessions = listRunningSessions().filter(
+    (session) => !session.exited && inScope(session, scope),
+  );
+  return { count: sessions.length, waiting: sessions.some(isAwaited) };
+}
+
+/** One synchronous presentation shares a snapshot; recreate after yielding. */
+export function prepareBackgroundProcessActivity() {
+  const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
+  for (const session of listRunningSessions()) {
+    const { scopeKey, agentId } = session;
+    if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
+      continue;
+    }
+    let agents = activity.get(scopeKey);
+    if (!agents) {
+      activity.set(scopeKey, (agents = new Map()));
+    }
+    const current = agents.get(agentId);
+    agents.set(agentId, {
+      count: (current?.count ?? 0) + 1,
+      waiting: current?.waiting === true || isAwaited(session),
+    });
+  }
+  return ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
+    let count = 0;
+    let waiting = false;
+    for (let i = 0; i < scopeKeys.length; i++) {
+      const key = scopeKeys[i]!;
+      if (scopeKeys.indexOf(key) !== i) {
+        continue;
+      }
+      const agents = activity.get(key);
+      const owned = agents?.get(agentId);
+      const legacy = agents?.get(undefined);
+      count += (owned?.count ?? 0) + (legacy?.count ?? 0);
+      waiting ||= owned?.waiting === true || legacy?.waiting === true;
+    }
+    return { count, waiting };
+  };
+}
+
+/** Non-consuming observation: never drains poll output or acknowledges an exit notification. */
+export function readBackgroundProcesses(scope: ProcessObservationScope): {
+  processes: SessionProcessSummary[];
+  truncated: boolean;
+} {
+  const sessions = [...listRunningSessions(), ...listFinishedSessions()]
+    .filter((session) => inScope(session, scope))
+    .toSorted(
+      (a, b) => Number(a.exited) - Number(b.exited) || compareProcessSessionStartOrder(a, b),
+    );
+  const processes: SessionProcessSummary[] = [];
+  let bytes = 0;
+  for (const session of sessions) {
+    const output = tail(session.tail, SESSION_PROCESS_TAIL_MAX_CHARS);
+    const row: SessionProcessSummary = {
+      processId: session.id,
+      instanceId: processSessionInstanceId(session),
+      name: truncateUtf16Safe(
+        session.title || deriveSessionName(session.command) || session.command,
+        SESSION_PROCESS_NAME_MAX_CHARS,
+      ),
+      status: isConfirmedRequestedStop(session) ? "killed" : (session.terminalStatus ?? "running"),
+      startedAt: session.startedAt,
+      ...(session.endedAt !== undefined ? { endedAt: session.endedAt } : {}),
+      tail: output,
+      truncated: session.truncated || session.totalOutputChars > output.length,
+      canStop: isBackgroundExecCancellable(session) && !session.cancellationRequested,
+      ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
+      ...(session.exitSignal !== undefined ? { exitSignal: session.exitSignal } : {}),
+      ...(session.exitReason !== undefined ? { exitReason: session.exitReason } : {}),
+    };
+    bytes += Buffer.byteLength(JSON.stringify(row), "utf8");
+    if (processes.length >= SESSION_PROCESSES_MAX_ROWS || bytes > SESSION_PROCESSES_MAX_BYTES) {
+      break;
+    }
+    processes.push(row);
+  }
+  return { processes, truncated: processes.length < sessions.length };
+}
+
+/** The session authority is checked by the caller; this owner checks the exact process object. */
+export function stopBackgroundProcess(
+  scope: ProcessObservationScope,
+  target: { processId: string; instanceId: string },
+): { requested: boolean } {
+  const session = getSession(target.processId);
+  return {
+    requested: Boolean(
+      session &&
+      inScope(session, scope) &&
+      processSessionInstanceId(session) === target.instanceId &&
+      cancelBackgroundExecSession(session.id),
+    ),
+  };
+}

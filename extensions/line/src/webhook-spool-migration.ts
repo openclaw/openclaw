@@ -1,8 +1,7 @@
-// Line plugin module converts pre-drain spool rows to the canonical queue contract.
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
+import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  errorText,
   eventIdFor,
   laneKeyFor,
   legacyEventIdFor,
@@ -13,7 +12,7 @@ import {
   type LineWebhookSpoolPayload,
 } from "./webhook-spool-contract.js";
 
-/** Pre-drain (#109655) rows stored the event object under `event` instead of the
+/** Pre-drain rows stored the event object under `event` instead of the
  *  canonical serialized `rawEvent`; anything else is not a migratable row. */
 function parseLegacySpoolPayload(payload: unknown): { destination: string; event: unknown } | null {
   if (!isRecord(payload) || "rawEvent" in payload) {
@@ -73,7 +72,7 @@ export async function countLegacySpoolRows(queue: LineSpoolInspectionQueue): Pro
   );
 }
 
-/** One-time upgrade migration: rewrite pre-drain (#109655) rows into the canonical
+/** One-time upgrade migration: rewrite pre-drain rows into the canonical
  *  payload and message:/event: keyspace before the spool drains, so the runtime
  *  reader keeps a single row contract. Idempotent — enqueue deduplicates by id, so
  *  a rerun after a crash only re-completes the leftover legacy rows. */
@@ -110,7 +109,7 @@ export async function migrateLineLegacySpoolRows(
         result.recovered += 1;
       }
     } catch (error) {
-      result.failures.push(`row ${row.id}: ${errorText(error)}`);
+      result.failures.push(`row ${row.id}: ${coerceErrorMessage(error)}`);
     }
   }
   const pending = await queue.listPending({ limit: "all", orderBy: "received" });
@@ -130,7 +129,7 @@ export async function migrateLineLegacySpoolRows(
     } catch (error) {
       await queue.fail(record.id, {
         reason: LINE_WEBHOOK_SPOOL_INVALID_EVENT_REASON,
-        message: errorText(error),
+        message: coerceErrorMessage(error),
       });
       result.deadLettered += 1;
       continue;
@@ -160,7 +159,7 @@ export async function migrateLineLegacySpoolRows(
     } catch (error) {
       // One failed rewrite must not abandon the remaining rows; the leftover row
       // stays pending and the idempotent migration retries it on the next run.
-      result.failures.push(`row ${record.id}: ${errorText(error)}`);
+      result.failures.push(`row ${record.id}: ${coerceErrorMessage(error)}`);
     }
   }
   return result;

@@ -1,46 +1,28 @@
-// Zalouser plugin module implements session route behavior.
 import {
   buildChannelOutboundSessionRoute,
+  stripChannelTargetPrefix,
   type ChannelOutboundSessionRouteParams,
 } from "openclaw/plugin-sdk/core";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-
-function stripZalouserTargetPrefix(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^(zalouser|zlu):/i, "")
-    .trim();
-}
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function normalizeZalouserTarget(raw: string): string | undefined {
-  const trimmed = stripZalouserTargetPrefix(raw);
+  const trimmed = stripChannelTargetPrefix(raw, "zalouser", "zlu");
   if (!trimmed) {
     return undefined;
   }
 
   const lower = normalizeLowercaseStringOrEmpty(trimmed);
-  if (lower.startsWith("group:")) {
-    const id = trimmed.slice("group:".length).trim();
-    return id ? `group:${id}` : undefined;
-  }
-  if (lower.startsWith("g:")) {
-    const id = trimmed.slice("g:".length).trim();
-    return id ? `group:${id}` : undefined;
-  }
-  if (lower.startsWith("user:")) {
-    const id = trimmed.slice("user:".length).trim();
-    return id ? `user:${id}` : undefined;
-  }
-  if (lower.startsWith("dm:")) {
-    const id = trimmed.slice("dm:".length).trim();
-    return id ? `user:${id}` : undefined;
-  }
-  if (lower.startsWith("u:")) {
-    const id = trimmed.slice("u:".length).trim();
-    return id ? `user:${id}` : undefined;
+  for (const [prefix, kind] of [
+    ["group:", "group"],
+    ["g:", "group"],
+    ["user:", "user"],
+    ["dm:", "user"],
+    ["u:", "user"],
+  ] as const) {
+    if (lower.startsWith(prefix)) {
+      const id = trimmed.slice(prefix.length).trim();
+      return id ? `${kind}:${id}` : undefined;
+    }
   }
   if (/^g-\S+$/i.test(trimmed)) {
     return `group:${trimmed}`;
@@ -52,6 +34,12 @@ export function normalizeZalouserTarget(raw: string): string | undefined {
   return trimmed;
 }
 
+// Zalo thread ids do not encode the chat kind: a bare id is a user thread, and `group:`
+// is the only marker of a group. Every stored or reply address is built here.
+export function formatZalouserTarget(kind: "direct" | "group", id: string): string {
+  return kind === "group" ? `zalouser:group:${id}` : `zalouser:${id}`;
+}
+
 export function parseZalouserOutboundTarget(raw: string): {
   threadId: string;
   isGroup: boolean;
@@ -60,19 +48,12 @@ export function parseZalouserOutboundTarget(raw: string): {
   if (!normalized) {
     throw new Error("Zalouser target is required");
   }
-  const lowered = normalizeLowercaseStringOrEmpty(normalized);
-  if (lowered.startsWith("group:")) {
-    const threadId = normalized.slice("group:".length).trim();
-    if (!threadId) {
-      throw new Error("Zalouser group target is missing group id");
-    }
+  if (normalized.startsWith("group:")) {
+    const threadId = normalized.slice("group:".length);
     return { threadId, isGroup: true };
   }
-  if (lowered.startsWith("user:")) {
-    const threadId = normalized.slice("user:".length).trim();
-    if (!threadId) {
-      throw new Error("Zalouser user target is missing user id");
-    }
+  if (normalized.startsWith("user:")) {
+    const threadId = normalized.slice("user:".length);
     return { threadId, isGroup: false };
   }
   // Backward-compatible fallback for bare IDs.
@@ -85,15 +66,10 @@ export function parseZalouserDirectoryGroupId(raw: string): string {
   if (!normalized) {
     throw new Error("Zalouser group target is required");
   }
-  const lowered = normalizeLowercaseStringOrEmpty(normalized);
-  if (lowered.startsWith("group:")) {
-    const groupId = normalized.slice("group:".length).trim();
-    if (!groupId) {
-      throw new Error("Zalouser group target is missing group id");
-    }
-    return groupId;
+  if (normalized.startsWith("group:")) {
+    return normalized.slice("group:".length);
   }
-  if (lowered.startsWith("user:")) {
+  if (normalized.startsWith("user:")) {
     throw new Error("Zalouser group members lookup requires a group target (group:<id>)");
   }
   return normalized;
@@ -104,20 +80,18 @@ export function resolveZalouserOutboundSessionRoute(params: ChannelOutboundSessi
   if (!normalized) {
     return null;
   }
-  const isGroup = (normalizeOptionalLowercaseString(normalized) ?? "").startsWith("group:");
-  const peerId = normalized.replace(/^(group|user):/i, "").trim();
+  const kind = normalized.startsWith("group:") ? "group" : "direct";
+  const peerId = normalized.replace(/^(group|user):/i, "");
+  const address = formatZalouserTarget(kind, peerId);
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
     channel: "zalouser",
     accountId: params.accountId,
-    recipientSessionExact: isGroup,
-    peer: {
-      kind: isGroup ? "group" : "direct",
-      id: peerId,
-    },
-    chatType: isGroup ? "group" : "direct",
-    from: isGroup ? `zalouser:group:${peerId}` : `zalouser:${peerId}`,
-    to: `zalouser:${peerId}`,
+    recipientSessionExact: kind === "group",
+    peer: { kind, id: peerId },
+    chatType: kind,
+    from: address,
+    to: address,
   });
 }

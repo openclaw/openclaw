@@ -73,7 +73,7 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
   it(
     "uses delivered skill paths and recovers failed cleanup before a no-skill turn",
     { timeout: 660_000 },
-    async () => {
+    async ({ signal }) => {
       const root = await fs.realpath(tempDirs.make("openclaw-worker-skill-live-"));
       const nodeHome = path.join(root, "node-home");
       const nodeState = path.join(root, "node-state");
@@ -105,7 +105,7 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
           try {
             await Promise.all(
               [nodeHome, nodeState, nodeTmp, path.join(skillDir, "scripts")].map((dir) =>
-                fs.mkdir(dir, { recursive: true }),
+                fs.mkdir(dir, { recursive: true, mode: 0o700 }),
               ),
             );
             for (const file of files) {
@@ -202,10 +202,10 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
             });
             expect(nodeEnv.OPENAI_API_KEY).toBeUndefined();
             const port = Number(new URL(gateway.baseUrl).port);
-            node = startNodeProcess(port, nodeEnv);
+            node = await startNodeProcess(port, nodeEnv, signal);
             const nodeId = await approvePairing(gateway, "device");
             await stopChild(node);
-            node = startNodeProcess(port, nodeEnv);
+            node = await startNodeProcess(port, nodeEnv, signal);
             await approvePairing(gateway, "node", nodeId);
             const nodePid = node.child.pid;
             expect(nodePid).toBeGreaterThan(0);
@@ -327,7 +327,17 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
                 await fs.writeFile(path.join(remote, "cleanup-release"), "release\n");
                 const failed = await wait(runId);
                 expect(failed).toMatchObject({ status: "error" });
-                expect(failed.error).toMatch(/cleanup/iu);
+                await expect(operator.request("sessions.describe", { key })).resolves.toMatchObject(
+                  {
+                    session: {
+                      key,
+                      status: "failed",
+                      lastRunId: runId,
+                      lastRunError:
+                        "Skill resource cleanup failed. Retry this turn after reconnecting the execution environment.",
+                    },
+                  },
+                );
                 expect(await fs.readFile(path.join(abandoned, ".gitignore"), "utf8")).toBe("*\n");
                 expect(await fs.readFile(path.join(abandoned, "0/payload.txt"))).toEqual(payload);
               },

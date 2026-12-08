@@ -21,6 +21,22 @@ Default: `OPENCLAW_WORKSPACE_DIR` when set, otherwise `<state-dir>/workspace`. T
 
 An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WORKSPACE_DIR`. A sole agent uses this path directly. In a multi-agent fleet, agents without their own `workspace` use an agent-id subdirectory so no implicit owner claims the shared root.
 
+## `agents.defaults.workspaceFileMode`
+
+Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
+`agents.entries.<agentId>.workspaceFileMode`.
+
+Controls newly created memory-core `DREAMS.md`, `MEMORY.md`, and
+`memory/dreaming/` reports. Existing file modes are preserved. Unset means exact
+mode `0600`; an explicit value is restricted by the writing host's umask
+(`"0660"` with umask `022` becomes `0640`), including remote execution hosts.
+Daily memory, the `memory/.dreams/` session corpus, credentials, configuration,
+logs, and other state remain private.
+
+Operators must provision directory traversal and default ACLs separately; this
+option does not repair directory access. See [Sharing generated memory
+files](/concepts/agent-workspace#sharing-generated-memory-files).
+
 ## `agents.defaults.cwd`
 
 Optional working directory for agent reply runs. Use it to run coding tools in an
@@ -80,7 +96,9 @@ Optional default skill allowlist for agents that do not set
 
 ## `agents.defaults.skipBootstrap`
 
-Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`).
+Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`), not injection of existing files. For the embedded runtime, use `contextInjection: "never"` to disable injection, unless overridden per agent.
+
+One-shot runs (`openclaw agent --local` and `openclaw agent exec`) do not create these files in the agent workspace, even when this setting is off, because the bootstrap conversation needs a later turn. The first Gateway or chat run creates them. A sandbox with `workspaceAccess: "none"` still seeds its own private copy unless `skipBootstrap` is set.
 
 ```json5
 {
@@ -104,10 +122,11 @@ Skips creation of selected optional workspace files while still writing required
 
 ## `agents.defaults.contextInjection`
 
-Controls when workspace bootstrap files are injected into the system prompt. Default: `"always"`.
+Controls workspace bootstrap-file injection in the embedded runtime. Default: `"always"`. These modes do not control CLI-backed prompt preparation or prevent an agent from reading files with tools.
 
-- `"continuation-skip"`: safe continuation turns (after a completed assistant response) skip workspace bootstrap re-injection, reducing prompt size. Heartbeat runs and post-compaction retries still rebuild context.
-- `"never"`: disable workspace bootstrap and context-file injection on every turn. Use this only for agents that fully own their prompt lifecycle (custom context engines, native runtimes that build their own context, or specialized bootstrap-free workflows). Heartbeat and compaction-recovery turns also skip injection.
+- `"always"`: use normal workspace bootstrap injection, subject to the run's context mode and file filters.
+- `"continuation-skip"`: eligible continuation turns after a successful turn that delivered workspace context skip bootstrap re-injection, including workspaces whose setup is already complete. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution.
+- `"never"`: disable workspace bootstrap and context-file injection on every turn, including heartbeat and compaction-recovery turns. Use this for embedded agents with specialized bootstrap-free workflows.
 
 ```json5
 {
@@ -121,6 +140,8 @@ Per-agent override: `agents.entries.*.contextInjection`. Omitted values inherit
 ## `agents.defaults.bootstrapMaxChars`
 
 Max characters per workspace bootstrap file before truncation. Default: `20000`.
+Exception: `USER.md` has a fixed 4,000-character cap; this setting can only
+lower it for `USER.md`, never raise it. See [User model](/concepts/user-model).
 
 ```json5
 {
@@ -143,6 +164,25 @@ Max total characters injected across all workspace bootstrap files. Default: `60
 
 Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`. Omitted values
 inherit `agents.defaults.bootstrapTotalMaxChars`.
+
+## `agents.entries.*.sharedUserDir`
+
+Directory holding a `USER.md` that several agents share. When set, the agent
+loads that file in place of its workspace `USER.md`. Agents without it keep
+their workspace file. The workspace path guard is unchanged: the directory is
+read only for bootstrap and is not exposed to workspace file tools. See
+[One USER.md for several agents](/concepts/user-model#one-user-md-for-several-agents).
+
+```json5
+{
+  agents: {
+    entries: {
+      work: { sharedUserDir: "~/openclaw-user" },
+      home: { sharedUserDir: "~/openclaw-user" },
+    },
+  },
+}
+```
 
 ## Per-agent bootstrap profile overrides
 
@@ -232,7 +272,6 @@ Shared defaults for bounded runtime context surfaces.
     defaults: {
       contextLimits: {
         memoryGetMaxChars: 12000,
-        postCompactionMaxChars: 1800,
       },
     },
   },
@@ -245,8 +284,6 @@ Shared defaults for bounded runtime context surfaces.
   then applies `memoryGetMaxChars`.
 - Live tool results use a model-context auto cap: `16000` chars below 100K
   tokens, `32000` chars at 100K+ tokens, and `64000` chars at 200K+ tokens.
-- `postCompactionMaxChars`: AGENTS.md excerpt cap used during post-compaction
-  refresh injection.
 
 ### `agents.entries.*.contextLimits`
 
@@ -314,7 +351,7 @@ Higher values preserve more visual detail.
 Image-tool compression/detail preference for images loaded from file paths, URLs, and media references.
 Default: `auto`.
 
-OpenClaw adapts the resize ladder to the selected image model. For example, Claude Opus 4.8, OpenAI GPT-5.6 Sol, Qwen VL, and hosted Llama 4 vision models can use larger images than older/default high-detail vision paths, while multi-image turns are compressed more aggressively in `auto` mode to control token and latency cost.
+OpenClaw adapts the resize ladder to the selected image model. For example, Claude Opus 4.8, OpenAI GPT-6 Astra, Qwen VL, and hosted Llama 4 vision models can use larger images than older/default high-detail vision paths, while multi-image turns are compressed more aggressively in `auto` mode to control token and latency cost.
 
 Values:
 

@@ -1,11 +1,15 @@
 {
   "id": "vydra",
+  "categories": ["media"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["vydra"],
+  "providerNames": {
+    "vydra": "Vydra"
+  },
   "setup": {
     "providers": [
       {

@@ -1,11 +1,16 @@
 {
   "id": "stepfun",
+  "categories": ["models"],
   "name": "StepFun",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["stepfun", "stepfun-plan"],
+  "providerNames": {
+    "stepfun": "StepFun",
+    "stepfun-plan": "StepFun Step Plan"
+  },
   "autoEnableWhenConfiguredProviders": ["stepfun", "stepfun-plan"],
   "setup": {
     "providers": [
@@ -20,6 +25,16 @@
     ]
   },
   "modelCatalog": {
+    "aliases": {
+      "stepfun-ai": {
+        "provider": "stepfun",
+        "api": "openai-completions"
+      },
+      "stepfun-ai-step-plan": {
+        "provider": "stepfun-plan",
+        "api": "openai-completions"
+      }
+    },
     "modelsDev": {
       "stepfun": "stepfun-ai",
       "stepfun-plan": "stepfun-ai-step-plan"
@@ -28,6 +43,7 @@
       "stepfun": {
         "baseUrl": "https://api.stepfun.ai/v1",
         "api": "openai-completions",
+        "family": "stepfun",
         "models": [
           {
             "id": "step-3.7-flash",
@@ -88,6 +104,7 @@
       "stepfun-plan": {
         "baseUrl": "https://api.stepfun.ai/step_plan/v1",
         "api": "openai-completions",
+        "family": "stepfun",
         "models": [
           {
             "id": "step-3.7-flash",

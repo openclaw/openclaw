@@ -1,4 +1,3 @@
-// Discord plugin module implements retry behavior.
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -15,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { RateLimitError } from "./internal/discord.js";
+import { parseDiscordRetryAfterBodySeconds } from "./retry-after.js";
 
 const DISCORD_RETRY_DEFAULTS = {
   attempts: 3,
@@ -33,8 +33,12 @@ type DiscordDeliveryFailure = "rejected" | "pre-connect" | "ambiguous" | "unknow
 export type DiscordRetryRunner = <T>(
   fn: () => Promise<T>,
   label?: string,
-  options?: { safety: DiscordRetrySafety },
+  options?: { safety?: DiscordRetrySafety; allowDmOpenThrottleRetry?: boolean },
 ) => Promise<T>;
+
+function collectDiscordErrorCandidates(error: unknown) {
+  return collectErrorGraphCandidates(error, (current) => [current.cause, current.error]);
+}
 
 function readDiscordErrorStatus(err: unknown): number | undefined {
   if (!err || typeof err !== "object") {
@@ -50,10 +54,7 @@ function readDiscordErrorStatus(err: unknown): number | undefined {
 }
 
 export function classifyDiscordDeliveryFailure(error: unknown): DiscordDeliveryFailure {
-  const candidates = collectErrorGraphCandidates(error, (current) => [
-    current.cause,
-    current.error,
-  ]);
+  const candidates = collectDiscordErrorCandidates(error);
 
   // An HTTP response proves the request reached Discord, even with a nested transport error.
   for (const candidate of candidates) {
@@ -102,7 +103,7 @@ export function recordDiscordMessageCreateAmbiguity(error: unknown): void {
 }
 
 export function hasDiscordMessageCreateAmbiguity(error: unknown): boolean {
-  return collectErrorGraphCandidates(error, (current) => [current.cause, current.error]).some(
+  return collectDiscordErrorCandidates(error).some(
     (candidate) =>
       candidate !== null &&
       typeof candidate === "object" &&
@@ -118,41 +119,47 @@ export function canFallbackDiscordWebhookSend(error: unknown): boolean {
   return failure === "rejected" || failure === "pre-connect";
 }
 
+// Discord rejects opening a DM with code 40003 ("You are opening direct
+// messages too fast") on a non-429 response, so neither the REST scheduler's
+// RateLimitError requeue nor the 429 check below sees it. Only DM-open call
+// sites opt in: there the channel was not created, so a bounded retry that
+// honors the reported cooldown is safe. Other operations keep rejecting.
+const DISCORD_DM_OPEN_THROTTLE_CODE = 40003;
+
+function readDiscordErrorCode(err: unknown): number | undefined {
+  if (!err || typeof err !== "object" || !("discordCode" in err)) {
+    return undefined;
+  }
+  return parseStrictNonNegativeInteger(err.discordCode);
+}
+
+function hasDiscordDmOpenThrottleRejection(error: unknown): boolean {
+  return collectDiscordErrorCandidates(error).some(
+    (candidate) => readDiscordErrorCode(candidate) === DISCORD_DM_OPEN_THROTTLE_CODE,
+  );
+}
+
 function hasDiscordRateLimitRejection(error: unknown): boolean {
   return (
     error instanceof RateLimitError ||
-    collectErrorGraphCandidates(error, (current) => [current.cause, current.error]).some(
+    collectDiscordErrorCandidates(error).some(
       (candidate) => readDiscordErrorStatus(candidate) === 429,
     )
   );
 }
 
-function isRetryableDiscordTransientError(error: unknown): boolean {
+function isRetryableDiscordError(
+  error: unknown,
+  safety: DiscordRetrySafety = "idempotent",
+  allowDmOpenThrottleRetry = false,
+): boolean {
   const failure = classifyDiscordDeliveryFailure(error);
   return (
-    failure === "ambiguous" || failure === "pre-connect" || hasDiscordRateLimitRejection(error)
-  );
-}
-
-function isRetryableDiscordPreConnectError(error: unknown): boolean {
-  const failure = classifyDiscordDeliveryFailure(error);
-  return (
-    failure === "pre-connect" || (failure === "rejected" && hasDiscordRateLimitRejection(error))
-  );
-}
-
-function resolveDiscordRetryPredicate(safety: DiscordRetrySafety) {
-  return safety === "non-idempotent-create"
-    ? isRetryableDiscordPreConnectError
-    : isRetryableDiscordTransientError;
-}
-
-function isRetryableDiscordGatewayTransportError(err: unknown): boolean {
-  if (!isRetryableDiscordTransientError(err) || err instanceof RateLimitError) {
-    return false;
-  }
-  return !collectErrorGraphCandidates(err, (current) => [current.cause, current.error]).some(
-    (candidate) => readDiscordErrorStatus(candidate) !== undefined,
+    failure === "pre-connect" ||
+    (allowDmOpenThrottleRetry && hasDiscordDmOpenThrottleRejection(error)) ||
+    (safety === "non-idempotent-create"
+      ? failure === "rejected" && hasDiscordRateLimitRejection(error)
+      : failure === "ambiguous" || hasDiscordRateLimitRejection(error))
   );
 }
 
@@ -170,8 +177,13 @@ export function createDiscordRetryRunner(params: {
       ? retryConfig.attempts + DISCORD_GATEWAY_RECONNECT_EXTRA_ATTEMPTS
       : retryConfig.attempts;
 
-  return <T>(fn: () => Promise<T>, label?: string, options?: { safety: DiscordRetrySafety }) => {
-    const isRetryable = resolveDiscordRetryPredicate(options?.safety ?? "idempotent");
+  return <T>(
+    fn: () => Promise<T>,
+    label?: string,
+    options?: { safety?: DiscordRetrySafety; allowDmOpenThrottleRetry?: boolean },
+  ) => {
+    const safety = options?.safety ?? "idempotent";
+    const allowDmOpenThrottleRetry = options?.allowDmOpenThrottleRetry === true;
     let observedGatewayDisconnect = false;
     const runRequest = async () => {
       if (params.signal?.aborted) {
@@ -188,11 +200,34 @@ export function createDiscordRetryRunner(params: {
       }
     };
     const shouldRetry = (err: unknown, attempt: number) =>
-      isRetryable(err) &&
+      isRetryableDiscordError(err, safety, allowDmOpenThrottleRetry) &&
       (attempt < retryConfig.attempts ||
-        (observedGatewayDisconnect && isRetryableDiscordGatewayTransportError(err)));
-    const retryAfterMs = (err: unknown) =>
-      err instanceof RateLimitError ? err.retryAfter * 1000 : undefined;
+        (observedGatewayDisconnect &&
+          !(err instanceof RateLimitError) &&
+          !collectDiscordErrorCandidates(err).some(
+            (candidate) => readDiscordErrorStatus(candidate) !== undefined,
+          )));
+    const retryAfterMs = (err: unknown) => {
+      if (err instanceof RateLimitError) {
+        return err.retryAfter * 1000;
+      }
+      if (!allowDmOpenThrottleRetry || !hasDiscordDmOpenThrottleRejection(err)) {
+        return undefined;
+      }
+      // The DM-open throttle arrives as a plain DiscordError; its cooldown is
+      // the body retry_after or the Retry-After header, parsed at construction.
+      for (const candidate of collectDiscordErrorCandidates(err)) {
+        const seconds = parseDiscordRetryAfterBodySeconds(
+          candidate && typeof candidate === "object" && "retryAfterSeconds" in candidate
+            ? candidate.retryAfterSeconds
+            : undefined,
+        );
+        if (seconds !== undefined) {
+          return seconds * 1000;
+        }
+      }
+      return undefined;
+    };
     const signal = params.signal;
     if (signal) {
       return retryAsync(runRequest, {

@@ -1,88 +1,129 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  MAX_TOOL_SEARCH_RESULTS,
-  type ToolSearchConfig,
-  type ToolSearchMode,
-} from "./tool-search-types.js";
+import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
+import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
+import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
-const DEFAULT_CODE_TIMEOUT_MS = 10_000;
-const DEFAULT_SEARCH_LIMIT = 8;
-const DEFAULT_MAX_SEARCH_LIMIT = 20;
+/** A session lists one tool set; an isolated cron run or a sessionless call has none to share. */
+export function listsFixedToolSet(sessionKey?: string): boolean {
+  return Boolean(sessionKey) && !isCronRunSessionKey(sessionKey);
+}
 
-function readToolSearchConfig(config?: OpenClawConfig): Record<string, unknown> {
-  const tools = isRecord(config?.tools) ? config.tools : undefined;
-  const toolSearch = tools?.toolSearch;
-  if (toolSearch === true) {
-    return { enabled: true };
+export type ToolSearchLimitAdjustment = {
+  requested: number;
+  effective: number;
+} & (
+  | { field: "maxSearchLimit"; reason: "protocol-cap" }
+  | { field: "searchDefaultLimit"; reason: "max-search-limit" }
+);
+
+function clampToolSearchLimits(
+  requestedMaxSearchLimit: number,
+  requestedSearchDefaultLimit: number,
+  recordLimitAdjustment?: (adjustment: ToolSearchLimitAdjustment) => void,
+) {
+  const maxSearchLimit = Math.min(MAX_TOOL_SEARCH_RESULTS, requestedMaxSearchLimit);
+  const searchDefaultLimit = Math.min(maxSearchLimit, requestedSearchDefaultLimit);
+  if (requestedMaxSearchLimit > maxSearchLimit) {
+    recordLimitAdjustment?.({
+      field: "maxSearchLimit",
+      requested: requestedMaxSearchLimit,
+      effective: maxSearchLimit,
+      reason: "protocol-cap",
+    });
   }
-  if (toolSearch === false) {
-    return { enabled: false };
+  if (requestedSearchDefaultLimit > searchDefaultLimit) {
+    recordLimitAdjustment?.({
+      field: "searchDefaultLimit",
+      requested: requestedSearchDefaultLimit,
+      effective: searchDefaultLimit,
+      reason: "max-search-limit",
+    });
   }
-  return isRecord(toolSearch) ? toolSearch : {};
+  return { searchDefaultLimit, maxSearchLimit };
 }
 
-function resolveBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function readInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
-}
-
-let toolSearchCodeModeSupportedForTest: boolean | undefined;
-let toolSearchMinCodeTimeoutMsForTest: number | undefined;
-
-export function isToolSearchCodeModeSupported(): boolean {
-  if (toolSearchCodeModeSupportedForTest !== undefined) {
-    return toolSearchCodeModeSupportedForTest;
-  }
-  // Electron advertises Node flags but process.execPath remains the host binary,
-  // so the isolated code child cannot be launched as a plain Node process.
-  return (
-    typeof process.versions.electron !== "string" &&
-    process.allowedNodeEnvironmentFlags.has("--permission")
-  );
-}
-
-function resolveMinCodeTimeoutMs(): number {
-  return toolSearchMinCodeTimeoutMsForTest ?? 1000;
-}
-
-export function resolveToolSearchConfig(config?: OpenClawConfig): ToolSearchConfig {
-  const raw = readToolSearchConfig(config);
-  const rawMode = typeof raw.mode === "string" ? raw.mode : "code";
-  const requestedMode: ToolSearchMode =
-    rawMode === "tools" || rawMode === "directory" || rawMode === "code" ? rawMode : "code";
-  const mode: ToolSearchMode =
-    requestedMode === "code" && !isToolSearchCodeModeSupported() ? "tools" : requestedMode;
-  const configured = Object.keys(raw).some((key) => key !== "enabled");
-  const maxSearchLimit = Math.max(
-    1,
-    Math.min(MAX_TOOL_SEARCH_RESULTS, readInteger(raw.maxSearchLimit, DEFAULT_MAX_SEARCH_LIMIT)),
-  );
+/** Serialize the prepared settings without sharing mutable data with the runtime. */
+export function copyToolSearchConfig(
+  config: ToolSearchConfig,
+): AgentToolSurfacePresentation["toolSearch"] {
+  const { enabled, mode, searchDefaultLimit, maxSearchLimit, include, exclude } = config;
+  const copySelectors = (selectors: NonNullable<ToolSearchConfig["include"]>) =>
+    selectors.map(({ source, name }) => ({
+      ...(source === undefined ? {} : { source }),
+      ...(name === undefined ? {} : { name }),
+    }));
   return {
-    enabled: resolveBoolean(raw.enabled, configured),
+    enabled,
     mode,
-    codeTimeoutMs: Math.max(
-      resolveMinCodeTimeoutMs(),
-      Math.min(60_000, readInteger(raw.codeTimeoutMs, DEFAULT_CODE_TIMEOUT_MS)),
-    ),
-    searchDefaultLimit: Math.max(
-      1,
-      Math.min(maxSearchLimit, readInteger(raw.searchDefaultLimit, DEFAULT_SEARCH_LIMIT)),
-    ),
+    searchDefaultLimit,
     maxSearchLimit,
+    ...(include === undefined ? {} : { include: copySelectors(include) }),
+    ...(exclude === undefined ? {} : { exclude: copySelectors(exclude) }),
   };
 }
 
-export function setToolSearchCodeModeSupportedForTest(value: boolean | undefined): void {
-  toolSearchCodeModeSupportedForTest = value;
+function freezeToolSearchConfig(
+  snapshot: AgentToolSurfacePresentation["toolSearch"],
+): ToolSearchConfig {
+  for (const selectors of [snapshot.include, snapshot.exclude]) {
+    if (selectors !== undefined) {
+      selectors.forEach(Object.freeze);
+      Object.freeze(selectors);
+    }
+  }
+  return Object.freeze(snapshot);
 }
 
-export function setToolSearchMinCodeTimeoutMsForTest(value: number | undefined): void {
-  toolSearchMinCodeTimeoutMsForTest =
-    typeof value === "number" && Number.isFinite(value) && value > 0
-      ? Math.floor(value)
-      : undefined;
+/** Apply the same limit cap when prepared settings enter through the SDK or worker transport. */
+export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSearchConfig {
+  const snapshot = copyToolSearchConfig(config);
+  const { maxSearchLimit, searchDefaultLimit } = snapshot;
+  if (
+    !Number.isInteger(maxSearchLimit) ||
+    !Number.isInteger(searchDefaultLimit) ||
+    maxSearchLimit < 1 ||
+    searchDefaultLimit < 1
+  ) {
+    throw new RangeError("Prepared Tool Search limits must be positive integers.");
+  }
+  // SDK and worker payloads remain caller-owned after construction.
+  Object.assign(snapshot, clampToolSearchLimits(maxSearchLimit, searchDefaultLimit));
+  return freezeToolSearchConfig(snapshot);
+}
+
+export function resolveToolSearchConfig(
+  config?: OpenClawConfig,
+  profileDefaults: Readonly<Partial<ModelProfileToolSearchDefaults>> = BASE_TOOL_SEARCH_DEFAULTS,
+  recordLimitAdjustment?: (adjustment: ToolSearchLimitAdjustment) => void,
+): ToolSearchConfig {
+  const setting = config?.tools?.toolSearch;
+  const raw: Exclude<AuthoredToolSearchConfig, boolean> =
+    setting === undefined || typeof setting === "boolean"
+      ? { enabled: setting ?? profileDefaults.enabled ?? BASE_TOOL_SEARCH_DEFAULTS.enabled }
+      : setting;
+  const configured = Object.keys(raw).some((key) => key !== "enabled");
+  const requestedMaxSearchLimit =
+    raw.maxSearchLimit ??
+    profileDefaults.maxSearchLimit ??
+    BASE_TOOL_SEARCH_DEFAULTS.maxSearchLimit;
+  const requestedSearchDefaultLimit =
+    raw.searchDefaultLimit ??
+    profileDefaults.searchDefaultLimit ??
+    BASE_TOOL_SEARCH_DEFAULTS.searchDefaultLimit;
+  return freezeToolSearchConfig(
+    copyToolSearchConfig({
+      enabled: raw.enabled ?? configured,
+      mode: raw.mode ?? profileDefaults.mode ?? BASE_TOOL_SEARCH_DEFAULTS.mode,
+      ...clampToolSearchLimits(
+        requestedMaxSearchLimit,
+        requestedSearchDefaultLimit,
+        recordLimitAdjustment,
+      ),
+      ...(raw.include !== undefined ? { include: raw.include } : {}),
+      ...(raw.exclude !== undefined ? { exclude: raw.exclude } : {}),
+    }),
+  );
 }

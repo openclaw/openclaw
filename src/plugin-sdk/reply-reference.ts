@@ -1,6 +1,8 @@
-/**
- * Public SDK subpath for reply reference planning and reply threading policy.
- */
+export {
+  hasExplicitReplyTarget,
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "../auto-reply/reply-payload.js";
 export {
   createReplyReferencePlanner,
   isSingleUseReplyToMode,

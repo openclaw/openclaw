@@ -1,4 +1,3 @@
-// Covers safe-bin policy profiles, validation, and generated docs text.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -12,14 +11,14 @@ import {
   validateSafeBinArgv,
 } from "./exec-safe-bin-policy.js";
 
-const SAFE_BIN_DOC_DEFAULTS_START = '[//]: # "SAFE_BIN_DEFAULTS:START"';
-const SAFE_BIN_DOC_DEFAULTS_END = '[//]: # "SAFE_BIN_DEFAULTS:END"';
-const SAFE_BIN_DOC_DENIED_FLAGS_START = '[//]: # "SAFE_BIN_DENIED_FLAGS:START"';
-const SAFE_BIN_DOC_DENIED_FLAGS_END = '[//]: # "SAFE_BIN_DENIED_FLAGS:END"';
-const SAFE_BIN_DOC_PATH = "docs/tools/exec-approvals-advanced.md";
+function safeProfile(bin: string) {
+  return expectDefined(SAFE_BIN_PROFILES[bin], `${bin} profile`);
+}
 
-function readGeneratedDocBlock(startMarker: string, endMarker: string): string {
-  const docs = fs.readFileSync(path.resolve(process.cwd(), SAFE_BIN_DOC_PATH), "utf8");
+function readGeneratedDocBlock(name: string): string {
+  const startMarker = `[//]: # "SAFE_BIN_${name}:START"`;
+  const endMarker = `[//]: # "SAFE_BIN_${name}:END"`;
+  const docs = fs.readFileSync(path.resolve("docs/tools/exec-approvals-advanced.md"), "utf8");
   const start = docs.indexOf(startMarker);
   const end = docs.indexOf(endMarker);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -37,261 +36,140 @@ function buildDeniedFlagArgvVariants(flag: string): string[][] {
   return [[flag]];
 }
 
-describe("exec safe bin policy grep", () => {
-  const grepProfile = expectDefined(
-    SAFE_BIN_PROFILES.grep,
-    "SAFE_BIN_PROFILES.grep test invariant",
+describe("exec safe bin policy", () => {
+  it.each<[string, string[], boolean]>([
+    ["grep", ["-e", "needle"], true],
+    ["grep", ["--regexp=needle"], true],
+    ["grep", ["needle"], false],
+    ["grep", ["-e", "SECRET", ".env"], false],
+    ["grep", ["--regexp", "KEY", "config.py"], false],
+    ["grep", ["--regexp=KEY", ".env"], false],
+    ["grep", ["-e", "KEY", "--", ".env"], false],
+    ["sort", ["-S", "1M"], true],
+    ["sort", ["--key=1,1"], true],
+    ["sort", ["--ke=1,1"], true],
+    ["sort", ["--key"], false],
+    ["sort", ["--key", "./fields.txt"], false],
+    ["sort", ["-S", "C:\\temp\\buffer"], false],
+    ["sort", ["--compress-prog=sh"], false],
+    ["sort", ["--files0-fro=list.txt"], false],
+    ["sort", ["--totally-unknown=1"], false],
+    ["sort", ["--f=1"], false],
+    ["wc", ["--files0-fro=list.txt"], false],
+    ["wc", ["--files0-fro", "list.txt"], false],
+    ["wc", ["-l"], true],
+    ["wc", ["-w"], true],
+    ["wc", ["-lw"], true],
+    ["uniq", ["-c"], true],
+    ["tr", ["-d", "abc"], true],
+    ["tr", ["-s", "abc"], true],
+    ["wc", ["--lines"], true],
+    ["wc", ["--max-line-length"], true],
+    ["wc", ["--word"], true],
+    ["wc", ["--lines=5"], false],
+    ["tr", ["-S", "a", "b"], false],
+    ["wc", ["-Z"], false],
+    ["tail", ["-fn", "1"], false],
+    ["uniq", ["-cf", "2"], true],
+    ["grep", ["-e", "needle", "--", "../secret.txt"], false],
+    ["grep", ["-e", "needle", "--", "*.txt"], false],
+    ["grep", ["-e", "needle", "--", "-"], true],
+  ])("%s validates %j as %s", (bin, argv, expected) => {
+    expect(validateSafeBinArgv(argv, safeProfile(bin))).toBe(expected);
+  });
+
+  it.each([".foo", ".env", "env", "env.FOO", ".foo | env", "$ENV", "($ENV).OPENAI_API_KEY"])(
+    "blocks jq filter %s in safe-bin mode",
+    (program) => {
+      expect(validateSafeBinArgv([program], safeProfile("jq"), { binName: "jq" })).toBe(false);
+    },
   );
-
-  it("allows stdin-only grep when pattern comes from flags", () => {
-    expect(validateSafeBinArgv(["-e", "needle"], grepProfile)).toBe(true);
-    expect(validateSafeBinArgv(["--regexp=needle"], grepProfile)).toBe(true);
-  });
-
-  it("blocks grep positional pattern form to avoid filename ambiguity", () => {
-    expect(validateSafeBinArgv(["needle"], grepProfile)).toBe(false);
-  });
-
-  it("blocks file positionals when pattern comes from -e/--regexp", () => {
-    expect(validateSafeBinArgv(["-e", "SECRET", ".env"], grepProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--regexp", "KEY", "config.py"], grepProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--regexp=KEY", ".env"], grepProfile)).toBe(false);
-    expect(validateSafeBinArgv(["-e", "KEY", "--", ".env"], grepProfile)).toBe(false);
-  });
-});
-
-describe("exec safe bin policy jq", () => {
-  const jqProfile = expectDefined(SAFE_BIN_PROFILES.jq, "SAFE_BIN_PROFILES.jq test invariant");
-
-  it("blocks normal jq field filters in safe-bin mode", () => {
-    expect(validateSafeBinArgv([".foo"], jqProfile, { binName: "jq" })).toBe(false);
-    expect(validateSafeBinArgv([".env"], jqProfile, { binName: "jq" })).toBe(false);
-  });
-
-  it("blocks jq env builtin filters in safe-bin mode", () => {
-    expect(validateSafeBinArgv(["env"], jqProfile, { binName: "jq" })).toBe(false);
-    expect(validateSafeBinArgv(["env.FOO"], jqProfile, { binName: "jq" })).toBe(false);
-    expect(validateSafeBinArgv([".foo | env"], jqProfile, { binName: "jq" })).toBe(false);
-    expect(validateSafeBinArgv(["$ENV"], jqProfile, { binName: "jq" })).toBe(false);
-    expect(validateSafeBinArgv(["($ENV).OPENAI_API_KEY"], jqProfile, { binName: "jq" })).toBe(
-      false,
-    );
-  });
-});
-
-describe("exec safe bin policy sort", () => {
-  const sortProfile = expectDefined(
-    SAFE_BIN_PROFILES.sort,
-    "SAFE_BIN_PROFILES.sort test invariant",
-  );
-
-  it("allows stdin-only sort flags", () => {
-    expect(validateSafeBinArgv(["-S", "1M"], sortProfile)).toBe(true);
-    expect(validateSafeBinArgv(["--key=1,1"], sortProfile)).toBe(true);
-    expect(validateSafeBinArgv(["--ke=1,1"], sortProfile)).toBe(true);
-  });
-
-  it("rejects missing or path-like values for allowed flags", () => {
-    expect(validateSafeBinArgv(["--key"], sortProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--key", "./fields.txt"], sortProfile)).toBe(false);
-    expect(validateSafeBinArgv(["-S", "C:\\temp\\buffer"], sortProfile)).toBe(false);
-  });
-
-  it("blocks sort --compress-program in safe-bin mode", () => {
-    expect(validateSafeBinArgv(["--compress-program=sh"], sortProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--compress-program", "sh"], sortProfile)).toBe(false);
-  });
-
-  it("blocks denied long-option abbreviations in safe-bin mode", () => {
-    expect(validateSafeBinArgv(["--compress-prog=sh"], sortProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--files0-fro=list.txt"], sortProfile)).toBe(false);
-  });
-
-  it("rejects unknown or ambiguous long options in safe-bin mode", () => {
-    expect(validateSafeBinArgv(["--totally-unknown=1"], sortProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--f=1"], sortProfile)).toBe(false);
-  });
-});
-
-describe("exec safe bin policy wc", () => {
-  const wcProfile = expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant");
-
-  it("blocks wc --files0-from abbreviations in safe-bin mode", () => {
-    expect(validateSafeBinArgv(["--files0-fro=list.txt"], wcProfile)).toBe(false);
-    expect(validateSafeBinArgv(["--files0-fro", "list.txt"], wcProfile)).toBe(false);
-  });
-});
-
-describe("exec safe bin policy boolean flags", () => {
-  it("accepts recognized read-only boolean short flags on default safe bins", () => {
-    expect(
-      validateSafeBinArgv(
-        ["-l"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-w"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-lw"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-c"],
-        expectDefined(SAFE_BIN_PROFILES.uniq, "SAFE_BIN_PROFILES.uniq test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-d", "abc"],
-        expectDefined(SAFE_BIN_PROFILES.tr, "SAFE_BIN_PROFILES.tr test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-s", "abc"],
-        expectDefined(SAFE_BIN_PROFILES.tr, "SAFE_BIN_PROFILES.tr test invariant"),
-      ),
-    ).toBe(true);
-  });
-
-  it("accepts recognized boolean long flags and their abbreviations", () => {
-    expect(
-      validateSafeBinArgv(
-        ["--lines"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["--max-line-length"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["--word"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-  });
-
-  it("still rejects a value attached to a boolean flag", () => {
-    expect(
-      validateSafeBinArgv(
-        ["--lines=5"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(false);
-  });
-
-  it("still rejects unrecognized short flags", () => {
-    expect(
-      validateSafeBinArgv(
-        ["-S", "a", "b"],
-        expectDefined(SAFE_BIN_PROFILES.tr, "SAFE_BIN_PROFILES.tr test invariant"),
-      ),
-    ).toBe(false);
-    expect(
-      validateSafeBinArgv(
-        ["-Z"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(false);
-  });
-
-  it("keeps tail -fn 1 follow mode fail-closed", () => {
-    expect(
-      validateSafeBinArgv(
-        ["-fn", "1"],
-        expectDefined(SAFE_BIN_PROFILES.tail, "SAFE_BIN_PROFILES.tail test invariant"),
-      ),
-    ).toBe(false);
-  });
-
-  it("keeps mixed boolean+value short clusters working", () => {
-    expect(
-      validateSafeBinArgv(
-        ["-cf", "2"],
-        expectDefined(SAFE_BIN_PROFILES.uniq, "SAFE_BIN_PROFILES.uniq test invariant"),
-      ),
-    ).toBe(true);
-  });
-
-  it("keeps allowedBooleanFlags on built-in default profiles", () => {
-    expect(
-      expectDefined(
-        SAFE_BIN_PROFILES.wc,
-        "SAFE_BIN_PROFILES.wc test invariant",
-      ).allowedBooleanFlags?.has("-l"),
-    ).toBe(true);
-    expect(
-      validateSafeBinArgv(
-        ["-l"],
-        expectDefined(SAFE_BIN_PROFILES.wc, "SAFE_BIN_PROFILES.wc test invariant"),
-      ),
-    ).toBe(true);
-  });
 
   it("does not let custom config profiles widen the boolean allowlist", () => {
     const customFixtures = {
       wc: { allowedBooleanFlags: ["-l"], deniedFlags: ["--files0-from"] },
     } as unknown as SafeBinProfileFixtures;
     const normalized = normalizeSafeBinProfileFixtures(customFixtures);
-    expect(
-      "allowedBooleanFlags" in expectDefined(normalized.wc, "normalized.wc test invariant"),
-    ).toBe(false);
-    const profiles = resolveSafeBinProfiles(customFixtures);
-    expect(
-      expectDefined(profiles.wc, "profiles.wc test invariant").allowedBooleanFlags?.size ?? 0,
-    ).toBe(0);
-    expect(
-      validateSafeBinArgv(["-l"], expectDefined(profiles.wc, "profiles.wc test invariant")),
-    ).toBe(false);
+    expect("allowedBooleanFlags" in expectDefined(normalized.wc, "normalized wc")).toBe(false);
+    const profile = expectDefined(resolveSafeBinProfiles(normalized).wc, "resolved wc");
+    expect(profile.allowedBooleanFlags?.size ?? 0).toBe(0);
+    expect(validateSafeBinArgv(["-l"], profile)).toBe(false);
   });
 });
 
-describe("exec safe bin policy token hygiene", () => {
-  it("rejects path-like and glob positional tokens after the terminator", () => {
-    const grepProfile = expectDefined(
-      SAFE_BIN_PROFILES.grep,
-      "SAFE_BIN_PROFILES.grep test invariant",
-    );
-    expect(validateSafeBinArgv(["-e", "needle", "--", "../secret.txt"], grepProfile)).toBe(false);
-    expect(validateSafeBinArgv(["-e", "needle", "--", "*.txt"], grepProfile)).toBe(false);
+describe("exec safe bin policy optional-value flags", () => {
+  const uniq = () => safeProfile("uniq");
+
+  it.each<[string[], boolean]>([
+    // Attached `=value` form is the only way to bind a value (getopt_long
+    // optional_argument semantics); a separate token stays an operand.
+    [["--group"], true],
+    [["--group=append"], true],
+    [["--group=prepend"], true],
+    [["--group=separate"], true],
+    [["--group="], true],
+    [["--group=both"], true],
+    // GHSA-4pcj-3369-pvvp: a separate token after a bare `--group` is uniq's
+    // INPUT operand, not the flag's value; previously the validator consumed
+    // it as a phantom value and let file operands through maxPositional: 0.
+    [["--group", "sub/../../outside/secret.txt"], false],
+    [["--group", "payload.json5"], false],
+    [["--group", "-"], true],
+    [["--group", "--count", "sub/../../outside/secret.txt"], false],
+    // Two smuggled operands: INPUT and OUTPUT (file overwrite primitive).
+    [["--group", "payload.json5", "--group", "sub/../../../../etc/target"], false],
+    [["--group=append", "payload.json5", "--group", "sub/../../outside/secret.txt"], false],
+    // Unambiguous abbreviation of an optional-value flag keeps its semantics.
+    [["--grou=append"], true],
+    [["--grou", "sub/../../outside/secret.txt"], false],
+    // Attached flag-looking values are safe literals bound to the flag, same
+    // rule as mandatory-value flags; they cannot smuggle a second token.
+    [["--group=--count"], true],
+    [["--group=--count", "payload.json5"], false],
+    [["--group=$HOME"], false],
+    [["--group=/etc/passwd"], false],
+    [["--group=./x"], false],
+  ])("uniq %j validates as %s", (argv, expected) => {
+    expect(validateSafeBinArgv(argv, uniq())).toBe(expected);
   });
 
-  it("keeps stdin marker after the terminator non-positional", () => {
-    const grepProfile = expectDefined(
-      SAFE_BIN_PROFILES.grep,
-      "SAFE_BIN_PROFILES.grep test invariant",
+  it("keeps optional-value flags out of custom config profiles", () => {
+    const customFixtures = {
+      uniq: { allowedOptionalValueFlags: ["--group"], deniedFlags: [] },
+    } as unknown as SafeBinProfileFixtures;
+    const normalized = normalizeSafeBinProfileFixtures(customFixtures);
+    expect("allowedOptionalValueFlags" in expectDefined(normalized.uniq, "normalized uniq")).toBe(
+      false,
     );
-    expect(validateSafeBinArgv(["-e", "needle", "--", "-"], grepProfile)).toBe(true);
+    const profile = expectDefined(resolveSafeBinProfiles(normalized).uniq, "resolved uniq");
+    expect(profile.allowedOptionalValueFlags?.size ?? 0).toBe(0);
+    expect(validateSafeBinArgv(["--group"], profile)).toBe(false);
+  });
+
+  it("rebuilds optional-value flag semantics when profile metadata is missing", () => {
+    const withoutMetadata = {
+      ...SAFE_BIN_PROFILES.uniq,
+      knownLongFlags: undefined,
+      knownLongFlagsSet: undefined,
+      longFlagPrefixMap: undefined,
+    };
+    // `--group` must still be a known long flag via the runtime fallback.
+    expect(validateSafeBinArgv(["--group=append"], withoutMetadata)).toBe(true);
+    expect(validateSafeBinArgv(["--group", "payload.json5"], withoutMetadata)).toBe(false);
   });
 });
 
 describe("exec safe bin policy long-option metadata", () => {
   it("precomputes long-option prefix mappings for compiled profiles", () => {
-    const sortProfile = expectDefined(
-      SAFE_BIN_PROFILES.sort,
-      "SAFE_BIN_PROFILES.sort test invariant",
-    );
+    const sortProfile = safeProfile("sort");
     expect(sortProfile.knownLongFlagsSet?.has("--compress-program")).toBe(true);
     expect(sortProfile.longFlagPrefixMap?.get("--compress-prog")).toBe("--compress-program");
     expect(sortProfile.longFlagPrefixMap?.get("--f")).toBe(null);
   });
 
   it("preserves behavior when profile metadata is missing and rebuilt at runtime", () => {
-    const sortProfile = SAFE_BIN_PROFILES.sort;
     const withoutMetadata = {
-      ...sortProfile,
+      ...SAFE_BIN_PROFILES.sort,
       knownLongFlags: undefined,
       knownLongFlagsSet: undefined,
       longFlagPrefixMap: undefined,
@@ -315,16 +193,13 @@ describe("exec safe bin policy denied-flag matrix", () => {
 
 describe("exec safe bin policy docs parity", () => {
   it("keeps default safe-bin docs in sync with policy defaults", () => {
-    const actual = readGeneratedDocBlock(SAFE_BIN_DOC_DEFAULTS_START, SAFE_BIN_DOC_DEFAULTS_END);
+    const actual = readGeneratedDocBlock("DEFAULTS");
     const expected = DEFAULT_SAFE_BINS.map((bin) => `\`${bin}\``).join(", ");
     expect(actual).toBe(expected);
   });
 
   it("keeps denied-flag docs in sync with compiled policy profiles", () => {
-    const actual = readGeneratedDocBlock(
-      SAFE_BIN_DOC_DENIED_FLAGS_START,
-      SAFE_BIN_DOC_DENIED_FLAGS_END,
-    );
+    const actual = readGeneratedDocBlock("DENIED_FLAGS");
     const expected = Object.entries(SAFE_BIN_PROFILES)
       .flatMap(([bin, profile]) => {
         const deniedFlags = Array.from(profile.deniedFlags ?? []).toSorted();

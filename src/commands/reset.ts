@@ -1,22 +1,20 @@
-/**
- * Reset command implementation.
- *
- * It removes selected config/state/workspace surfaces after confirmation and
- * stops managed gateway services before deleting broader state.
- */
+// Stop managed Gateway services before deleting broader state.
 import { cancel, confirm, isCancel } from "@clack/prompts";
 import { selectStyled } from "../../packages/terminal-core/src/prompt-select-styled.js";
 import {
   stylePromptMessage,
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { isNixMode, resolveConfigPath } from "../config/config.js";
-import { resolveGatewayService } from "../daemon/service.js";
+import { readSourceConfigBestEffort, resolveConfigPath } from "../config/config.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
+import { stopGatewayForCleanup } from "./cleanup-service.js";
 import {
-  listAgentSessionDirs,
+  removeConfigCredentialsAndSessions,
   removePath,
   removeStateAndLinkedPaths,
   removeWorkspaceDirs,
@@ -24,45 +22,14 @@ import {
 
 type ResetScope = "config" | "config+creds+sessions" | "full";
 
-/** CLI options accepted by `openclaw reset`. */
 type ResetOptions = {
   scope?: ResetScope;
   yes?: boolean;
+  allowPartial?: boolean;
   nonInteractive?: boolean;
   dryRun?: boolean;
 };
 
-async function stopGatewayIfRunning(runtime: RuntimeEnv): Promise<boolean> {
-  if (isNixMode) {
-    // Nix mode owns service lifecycle outside OpenClaw-managed launchd/systemd
-    // installs, so reset should not try to stop a service it did not create.
-    return true;
-  }
-  const service = resolveGatewayService();
-  let loaded;
-  try {
-    loaded = await service.isLoaded({ env: process.env });
-  } catch (err) {
-    runtime.error(`Gateway service check failed: ${String(err)}`);
-    return false;
-  }
-  if (!loaded) {
-    return true;
-  }
-  try {
-    await service.stop({ env: process.env, stdout: process.stdout });
-    return true;
-  } catch (err) {
-    runtime.error(`Gateway stop failed: ${String(err)}`);
-    return false;
-  }
-}
-
-function logBackupRecommendation(runtime: RuntimeEnv) {
-  runtime.log(`Recommended first: ${formatCliCommand("openclaw backup create")}`);
-}
-
-/** Runs the reset command for config, credential/session, or full state scopes. */
 export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const interactive = !opts.nonInteractive;
   if (!interactive && !opts.yes) {
@@ -99,7 +66,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       ],
       initialValue: "config+creds+sessions",
     });
-    if (isCancel(selection)) {
+    if (typeof selection === "symbol") {
       cancel(stylePromptTitle("Reset cancelled.") ?? "Reset cancelled.");
       runtime.exit(0);
       return;
@@ -113,10 +80,47 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
-  if (interactive && !opts.yes) {
-    const ok = await confirm({
-      message: stylePromptMessage(`Proceed with ${scope} reset?`),
-    });
+  const dryRun = Boolean(opts.dryRun);
+  const previewPlan =
+    dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun() : undefined;
+  let skipped: IncompatibleOpenClawDatabase[] = [];
+  if (scope === "config+creds+sessions") {
+    const { preflightOpenClawDatabaseSchemas } =
+      await import("../state/openclaw-database-preflight.js");
+    const env = process.env;
+    const schemas = await preflightOpenClawDatabaseSchemas(
+      {
+        env,
+        preserveSourceArtifacts: true,
+        configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
+          previewPlan?.cfg ?? (await readSourceConfigBestEffort()),
+          { env },
+        ),
+      },
+      "runtime",
+    );
+    skipped = schemas.incompatible;
+  }
+  const confirmPartial = skipped.length > 0 && !dryRun && !opts.allowPartial;
+  if (confirmPartial && (!interactive || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    runtime.error("Nothing was reset. To accept the partial reset, pass --allow-partial.");
+    runtime.exit(1);
+    return;
+  }
+
+  if (confirmPartial || (interactive && !opts.yes)) {
+    const ok = await confirm(
+      confirmPartial
+        ? {
+            message: stylePromptMessage(
+              "You're on an older version, so this may lead to a partial reset. Do you want to continue?",
+            ),
+            active: "Continue",
+            inactive: "Cancel",
+            initialValue: false,
+          }
+        : { message: stylePromptMessage(`Proceed with ${scope} reset?`) },
+    );
     if (isCancel(ok) || !ok) {
       cancel(stylePromptTitle("Reset cancelled.") ?? "Reset cancelled.");
       runtime.exit(0);
@@ -124,57 +128,67 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     }
   }
 
-  const dryRun = Boolean(opts.dryRun);
   if (scope === "config") {
     const configPath = resolveConfigPath();
-    await removePath(configPath, runtime, { dryRun, label: configPath });
+    if (!(await removePath(configPath, runtime, { dryRun, label: configPath })).ok) {
+      runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
+      runtime.exit(1);
+    }
     return;
   }
 
-  logBackupRecommendation(runtime);
+  for (const db of skipped) {
+    runtime.log(
+      terminalText`Skipping ${db.path} (schema ${db.foundVersion}; this build supports ${db.supportedVersion}).`,
+    );
+  }
+  runtime.log(`Recommended first: ${formatCliCommand("openclaw backup create")}`);
   if (dryRun) {
     runtime.log("[dry-run] stop gateway service");
-  } else if (!(await stopGatewayIfRunning(runtime))) {
+  } else if (!(await stopGatewayForCleanup(runtime, "reset"))) {
     runtime.exit(1);
     return;
   }
 
-  const cleanupPlan = dryRun
-    ? await resolveCleanupPlanForDryRun()
-    : await resolveCleanupPlanForRemoval(runtime);
+  const cleanupPlan = previewPlan ?? (await resolveCleanupPlanForRemoval(runtime));
   if (!cleanupPlan) {
     runtime.exit(1);
     return;
   }
-  const { stateDir, configPath, oauthDir, configInsideState, oauthInsideState, workspaceDirs } =
-    cleanupPlan;
-
+  let failed = false;
   if (scope === "config+creds+sessions") {
-    await removePath(configPath, runtime, { dryRun, label: configPath });
-    await removePath(oauthDir, runtime, { dryRun, label: oauthDir });
-    const sessionDirs = await listAgentSessionDirs(stateDir).catch((error: unknown) => {
-      runtime.error(`Failed to inspect session directories: ${String(error)}`);
-      return [];
-    });
-    // Session stores are per-agent directories under state; enumerate them from
-    // disk so reset handles agents that are no longer present in config.
-    for (const dir of sessionDirs) {
-      await removePath(dir, runtime, { dryRun, label: dir });
+    try {
+      failed = !(await removeConfigCredentialsAndSessions(cleanupPlan, runtime, {
+        dryRun,
+        skipped,
+      }));
+    } catch (error) {
+      runtime.error(error instanceof Error ? error.message : String(error));
+      runtime.exit(1);
+      return;
     }
-    runtime.log(`Next: ${formatCliCommand("openclaw onboard --install-daemon")}`);
-    return;
   }
 
   if (scope === "full") {
-    const stateRemoved = await removeStateAndLinkedPaths(
-      { stateDir, configPath, oauthDir, configInsideState, oauthInsideState },
-      runtime,
-      { dryRun },
-    );
-    await removeWorkspaceDirs(workspaceDirs, runtime, {
+    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, { dryRun });
+    const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,
     });
-    runtime.log(`Next: ${formatCliCommand("openclaw onboard --install-daemon")}`);
+    failed = !stateRemoved || workspaceFailures.length > 0;
   }
+  if (failed) {
+    runtime.error("Reset incomplete. Resolve the cleanup errors above, then retry reset.");
+    runtime.exit(1);
+    return;
+  }
+  if (skipped.length) {
+    runtime.log(
+      dryRun
+        ? "[dry-run] Partial reset only; nothing was removed."
+        : "Partial reset complete. The skipped session history was kept.",
+    );
+    return;
+  }
+  runtime.log(`Next: ${formatCliCommand("openclaw onboard --install-daemon")}`);
 }

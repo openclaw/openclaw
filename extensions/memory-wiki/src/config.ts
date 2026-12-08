@@ -16,9 +16,6 @@ const WIKI_RENDER_MODES = ["native", "obsidian"] as const;
 export const WIKI_SEARCH_BACKENDS = ["shared", "local"] as const;
 export const WIKI_SEARCH_CORPORA = ["wiki", "memory", "all"] as const;
 
-type WikiVaultMode = (typeof WIKI_VAULT_MODES)[number];
-type WikiVaultScope = (typeof WIKI_VAULT_SCOPES)[number];
-type WikiRenderMode = (typeof WIKI_RENDER_MODES)[number];
 export type WikiSearchBackend = (typeof WIKI_SEARCH_BACKENDS)[number];
 export type WikiSearchCorpus = (typeof WIKI_SEARCH_CORPORA)[number];
 
@@ -32,12 +29,6 @@ export type MemoryWikiConfigResolver = (
   agentId?: string,
   appConfig?: OpenClawConfig,
 ) => ResolvedMemoryWikiConfig;
-
-const DEFAULT_WIKI_VAULT_MODE: WikiVaultMode = "isolated";
-const DEFAULT_WIKI_VAULT_SCOPE: WikiVaultScope = "global";
-const DEFAULT_WIKI_RENDER_MODE: WikiRenderMode = "native";
-const DEFAULT_WIKI_SEARCH_BACKEND: WikiSearchBackend = "shared";
-const DEFAULT_WIKI_SEARCH_CORPUS: WikiSearchCorpus = "wiki";
 
 export const MemoryWikiConfigSource = z
   .strictObject({
@@ -54,11 +45,11 @@ export const MemoryWikiConfigSource = z
         enabled: z.boolean().optional(),
         useOfficialCli: z.boolean().optional(),
         vaultName: z.string().optional(),
-        openAfterWrites: z.boolean().optional(),
       })
       .optional(),
     bridge: z
       .strictObject({
+        ownership: z.enum(["sandboxed-only", "owner"]).optional(),
         enabled: z.boolean().optional(),
         readMemoryArtifacts: z.boolean().optional(),
         indexDreamReports: z.boolean().optional(),
@@ -76,8 +67,6 @@ export const MemoryWikiConfigSource = z
     ingest: z
       .strictObject({
         autoCompile: z.boolean().optional(),
-        maxConcurrentJobs: z.number().int().min(1).optional(),
-        allowUrlIngest: z.boolean().optional(),
       })
       .optional(),
     search: z
@@ -93,7 +82,6 @@ export const MemoryWikiConfigSource = z
       .optional(),
     render: z
       .strictObject({
-        preserveHumanBlocks: z.boolean().optional(),
         createBacklinks: z.boolean().optional(),
         createDashboards: z.boolean().optional(),
       })
@@ -131,9 +119,8 @@ export function resolveMemoryWikiConfig(
   options?: { homedir?: string; env?: NodeJS.ProcessEnv },
 ) {
   const homedir = options?.homedir ?? os.homedir();
-  const parsed = config ? MemoryWikiConfigSource.safeParse(config) : null;
-  const safeConfig = parsed?.success ? parsed.data : (config ?? {});
-  const vaultScope = safeConfig.vault?.scope ?? DEFAULT_WIKI_VAULT_SCOPE;
+  const safeConfig = config ?? {};
+  const vaultScope = safeConfig.vault?.scope ?? "global";
   const vaultPath =
     safeConfig.vault?.path ??
     path.join(
@@ -143,19 +130,19 @@ export function resolveMemoryWikiConfig(
     );
 
   return {
-    vaultMode: safeConfig.vaultMode ?? DEFAULT_WIKI_VAULT_MODE,
+    vaultMode: safeConfig.vaultMode ?? "isolated",
     vault: {
       scope: vaultScope,
       path: expandHomePath(vaultPath, homedir),
-      renderMode: safeConfig.vault?.renderMode ?? DEFAULT_WIKI_RENDER_MODE,
+      renderMode: safeConfig.vault?.renderMode ?? "native",
     },
     obsidian: {
       enabled: safeConfig.obsidian?.enabled ?? false,
       useOfficialCli: safeConfig.obsidian?.useOfficialCli ?? false,
       ...(safeConfig.obsidian?.vaultName ? { vaultName: safeConfig.obsidian.vaultName } : {}),
-      openAfterWrites: safeConfig.obsidian?.openAfterWrites ?? false,
     },
     bridge: {
+      ownership: safeConfig.bridge?.ownership ?? "sandboxed-only",
       enabled: safeConfig.bridge?.enabled ?? false,
       readMemoryArtifacts: safeConfig.bridge?.readMemoryArtifacts ?? true,
       indexDreamReports: safeConfig.bridge?.indexDreamReports ?? true,
@@ -169,18 +156,15 @@ export function resolveMemoryWikiConfig(
     },
     ingest: {
       autoCompile: safeConfig.ingest?.autoCompile ?? true,
-      maxConcurrentJobs: safeConfig.ingest?.maxConcurrentJobs ?? 1,
-      allowUrlIngest: safeConfig.ingest?.allowUrlIngest ?? true,
     },
     search: {
-      backend: safeConfig.search?.backend ?? DEFAULT_WIKI_SEARCH_BACKEND,
-      corpus: safeConfig.search?.corpus ?? DEFAULT_WIKI_SEARCH_CORPUS,
+      backend: safeConfig.search?.backend ?? "shared",
+      corpus: safeConfig.search?.corpus ?? "wiki",
     },
     context: {
       includeCompiledDigestPrompt: safeConfig.context?.includeCompiledDigestPrompt ?? false,
     },
     render: {
-      preserveHumanBlocks: safeConfig.render?.preserveHumanBlocks ?? true,
       createBacklinks: safeConfig.render?.createBacklinks ?? true,
       createDashboards: safeConfig.render?.createDashboards ?? true,
     },
@@ -190,9 +174,7 @@ export function resolveMemoryWikiConfig(
 export function resolveMemoryWikiConfiguredAgentIds(
   appConfig: OpenClawConfig | undefined,
 ): string[] {
-  const configuredIds = appConfig?.agents?.entries
-    ? Object.keys(appConfig.agents.entries)
-    : (appConfig?.agents?.list ?? []).map((entry) => entry.id);
+  const configuredIds = Object.keys(appConfig?.agents?.entries ?? {});
   const ids = configuredIds.flatMap((entryId) => {
     const rawId = entryId.trim();
     if (!rawId) {

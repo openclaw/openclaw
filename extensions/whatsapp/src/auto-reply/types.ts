@@ -1,4 +1,3 @@
-// Whatsapp type declarations define plugin contracts.
 import type {
   ChannelAccountSnapshot,
   ChannelRuntimeSurface,
@@ -22,6 +21,7 @@ export type WebInboundMsg = WebInboundMessage;
 export type WebChannelStatus = {
   running: boolean;
   connected: boolean;
+  authAgeMs?: number | null;
   reconnectAttempts: number;
   lastConnectedAt?: number | null;
   lastDisconnect?: {
@@ -31,6 +31,8 @@ export type WebChannelStatus = {
     loggedOut?: boolean;
   } | null;
   lastInboundAt?: number | null;
+  /** A direct message the agent finished handling; filtered or failed messages never set it. */
+  lastDirectDispatchAt?: number | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
   lastTransportActivityAt?: number | null;

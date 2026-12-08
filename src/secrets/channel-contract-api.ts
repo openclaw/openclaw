@@ -5,8 +5,13 @@ import { fileURLToPath } from "node:url";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
-import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import {
+  isActivatedManifestOwner,
+  isManifestOwnerTrustedForInspection,
+} from "../plugins/manifest-owner-policy.js";
+import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { pluginCacheExistsSync } from "../plugins/plugin-cache-files.js";
 import { getPluginCacheRoot } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
@@ -16,7 +21,7 @@ import { loadOfficialExternalChannelSecretContractApi } from "./official-externa
 import type { ResolverContext, SecretDefaults } from "./runtime-shared.js";
 import type { SecretTargetRegistryEntry } from "./target-registry-types.js";
 
-type BundledChannelContractApi = {
+type BundledChannelSecretContractApi = {
   collectRuntimeConfigAssignments?: (params: {
     config: OpenClawConfig;
     defaults: SecretDefaults | undefined;
@@ -31,12 +36,6 @@ const RUNNING_FROM_BUILT_ARTIFACT =
   CURRENT_MODULE_PATH.includes(`${path.sep}dist${path.sep}`) ||
   CURRENT_MODULE_PATH.includes(`${path.sep}dist-runtime${path.sep}`);
 
-type BundledChannelSecretContractApi = Pick<
-  BundledChannelContractApi,
-  "collectRuntimeConfigAssignments" | "secretTargetRegistryEntries"
->;
-
-/** Loads a bundled channel secret contract from its public artifact bundle. */
 function loadBundledChannelSecretContractApi(
   channelId: string,
 ): BundledChannelSecretContractApi | undefined {
@@ -54,9 +53,11 @@ function orderedContractApiExtensions(): readonly string[] {
     : ([...CONTRACT_API_EXTENSIONS.slice(3), ...CONTRACT_API_EXTENSIONS.slice(0, 3)] as const);
 }
 
-function resolvePluginContractApiPath(rootDir: string): string | null {
+function resolvePluginContractApiPath(record: PluginManifestRecord): string | null {
+  const { rootDir } = record;
   const artifacts = getPluginCacheRoot(rootDir).artifacts;
-  const key = "channel-secret-contract";
+  const bundled = record.origin === "bundled";
+  const key = bundled ? "bundled-channel-secret-contract" : "channel-secret-contract";
   const cached = artifacts.get(key);
   if (cached !== undefined) {
     return cached?.modulePath ?? null;
@@ -68,7 +69,9 @@ function resolvePluginContractApiPath(rootDir: string): string | null {
   const searchDirs = RUNNING_FROM_BUILT_ARTIFACT
     ? [path.join(rootDir, "dist"), rootDir]
     : [rootDir, path.join(rootDir, "dist")];
-  for (const basename of ["secret-contract-api", "contract-api"]) {
+  for (const basename of bundled
+    ? ["secret-contract-api"]
+    : ["secret-contract-api", "contract-api"]) {
     for (const dir of searchDirs) {
       for (const extension of orderedContractApiExtensions()) {
         const candidate = path.join(dir, `${basename}${extension}`);
@@ -83,20 +86,19 @@ function resolvePluginContractApiPath(rootDir: string): string | null {
   return null;
 }
 
-function loadPluginContractModule(modulePath: string, rootDir: string): BundledChannelContractApi {
-  return getCachedPluginModuleLoader({
-    modulePath,
-    rootDir,
-    importerUrl: import.meta.url,
-  })(modulePath) as BundledChannelContractApi;
-}
+type InspectChannelContract = {
+  load: (record: PluginManifestRecord, modulePath: string) => unknown;
+  needsPreparation: (error: unknown) => boolean;
+};
 
-function loadExternalChannelSecretContractFromRecord(
+function loadChannelSecretContractFromRecord(
   record: PluginManifestRecord,
   env: NodeJS.ProcessEnv = process.env,
-  throwOnLoadError = false,
+  options?: { throwOnLoadError?: boolean; inspect?: InspectChannelContract },
 ): BundledChannelSecretContractApi | undefined {
-  const contractPath = resolvePluginContractApiPath(record.rootDir);
+  const inspect = options?.inspect;
+  const throwOnLoadError = options?.throwOnLoadError;
+  const contractPath = resolvePluginContractApiPath(record);
   if (!contractPath) {
     return undefined;
   }
@@ -106,7 +108,7 @@ function loadExternalChannelSecretContractFromRecord(
     rootDir: record.rootDir,
     env,
   });
-  const boundary = `channel-secret-contract:validated:${rejectHardlinks}`;
+  const boundary = `channel-secret-contract:validated:${rejectHardlinks}:${contractPath}`;
   let validated = artifacts.get(boundary);
   if (validated === undefined) {
     const opened = openRootFileSync({
@@ -131,19 +133,20 @@ function loadExternalChannelSecretContractFromRecord(
     return undefined;
   }
   try {
-    const mod = loadPluginContractModule(validated.modulePath, record.rootDir);
+    const mod = (
+      inspect
+        ? inspect.load(record, validated.modulePath)
+        : getCachedPluginModuleLoader({
+            modulePath: validated.modulePath,
+            importerUrl: import.meta.url,
+          })(validated.modulePath)
+    ) as BundledChannelSecretContractApi;
     if (mod.collectRuntimeConfigAssignments || mod.secretTargetRegistryEntries) {
       return mod;
     }
   } catch (error) {
-    if (throwOnLoadError) {
+    if (throwOnLoadError || inspect?.needsPreparation(error)) {
       throw error;
-    }
-    if (process.env.OPENCLAW_DEBUG_CHANNEL_CONTRACT_API === "1") {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.warn(
-        `[channel-contract-api] failed to load ${record.id} contract ${validated.modulePath}: ${detail}`,
-      );
     }
   }
   return undefined;
@@ -158,67 +161,83 @@ function recordOwnsChannel(record: PluginManifestRecord, channelId: string): boo
   );
 }
 
-function listChannelSecretContractRecords(params: {
-  channelId: string;
-  config: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
-}): PluginManifestRecord[] {
-  const manifestRegistry = resolveConfigWidePluginManifestRegistry({
-    config: params.config,
-    env: params.env,
-  });
-  return manifestRegistry.plugins
-    .filter((record) => record.origin !== "bundled")
-    .filter((record) => recordOwnsChannel(record, params.channelId))
-    .filter(
-      (record) => !params.loadablePluginOrigins || params.loadablePluginOrigins.has(record.id),
-    )
-    .toSorted((left, right) => {
-      if (left.id === params.channelId && right.id !== params.channelId) {
-        return -1;
-      }
-      if (right.id === params.channelId && left.id !== params.channelId) {
-        return 1;
-      }
-      return left.id.localeCompare(right.id);
-    });
-}
-
-/** Loads the first channel secret contract for a channel, preferring bundled metadata. */
-/** Loads a channel secret contract API for a channel id and current plugin origin policy. */
-export function loadChannelSecretContractApi(params: {
+type ChannelSecretContractParams = {
   channelId: string;
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
   bundledOnly?: boolean;
-}): BundledChannelSecretContractApi | undefined {
+  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+};
+
+export function loadChannelSecretContractApi(
+  params: ChannelSecretContractParams,
+): BundledChannelSecretContractApi | undefined {
   const bundled = loadBundledChannelSecretContractApi(params.channelId);
-  if (bundled || params.bundledOnly) {
-    return bundled;
-  }
-  // External contracts are considered only after bundled artifacts so core channels keep their
-  // shipped metadata stable even when similarly named plugins are installed.
+  // Runtime selection takes precedence over manifest fallback, including local overrides.
+  return bundled || params.bundledOnly ? bundled : loadChannelSecretContractFromManifest(params);
+}
+
+/** Inspect the candidate inventory independently of the Gateway's live channel instances. */
+export async function inspectChannelSecretContractApi(
+  params: Omit<ChannelSecretContractParams, "bundledOnly">,
+) {
+  const {
+    getPluginSetupModuleLoader,
+    PluginSetupPreparationRequiredError,
+    withPreparedPluginSetupRead,
+  } = await import("../plugins/plugin-setup-module.js");
+  return withPreparedPluginSetupRead(() =>
+    loadChannelSecretContractFromManifest(params, {
+      load(record, source) {
+        const load = getPluginSetupModuleLoader(record, source, record.rootDir, {
+          stateOperations: false,
+        });
+        return load.initialize(() => load(source));
+      },
+      needsPreparation: (error) => error instanceof PluginSetupPreparationRequiredError,
+    }),
+  );
+}
+
+function loadChannelSecretContractFromManifest(
+  params: ChannelSecretContractParams,
+  inspect?: InspectChannelContract,
+): BundledChannelSecretContractApi | undefined {
   const env = params.env ?? process.env;
   const officialFallback = loadOfficialExternalChannelSecretContractApi(params.channelId);
   let records: PluginManifestRecord[];
   try {
-    records = listChannelSecretContractRecords({
-      channelId: params.channelId,
-      config: params.config,
-      env,
-      loadablePluginOrigins: params.loadablePluginOrigins,
-    });
+    const channelId = params.channelId;
+    const config = params.config;
+    const normalizedConfig = normalizePluginsConfig(config.plugins);
+    const loadablePluginOrigins = params.loadablePluginOrigins;
+    const manifestRegistry =
+      params.manifestRegistry ?? resolveConfigWidePluginManifestRegistry({ config, env });
+    const eligible = inspect ? isActivatedManifestOwner : isManifestOwnerTrustedForInspection;
+    records = manifestRegistry.plugins
+      .filter((record) => inspect !== undefined || record.origin !== "bundled")
+      .filter((record) => recordOwnsChannel(record, channelId))
+      .filter((plugin) => eligible({ plugin, normalizedConfig, rootConfig: config }))
+      .filter((record) => !loadablePluginOrigins || loadablePluginOrigins.has(record.id))
+      .toSorted((left, right) => {
+        if (left.id === channelId && right.id !== channelId) {
+          return -1;
+        }
+        if (right.id === channelId && left.id !== channelId) {
+          return 1;
+        }
+        return left.id.localeCompare(right.id);
+      });
   } catch (error) {
     // Catalog contracts are process-stable fallbacks when plugin metadata is unavailable.
-    if (officialFallback) {
+    if (!inspect && officialFallback) {
       return officialFallback;
     }
     throw error;
   }
   for (const record of records) {
-    const contract = loadExternalChannelSecretContractFromRecord(record, env);
+    const contract = loadChannelSecretContractFromRecord(record, env, { inspect });
     if (contract) {
       return contract;
     }
@@ -226,7 +245,6 @@ export function loadChannelSecretContractApi(params: {
   return officialFallback;
 }
 
-/** Loads a channel secret contract directly from a manifest record. */
 export function loadChannelSecretContractApiForRecord(
   record: PluginManifestRecord,
   options?: { throwOnLoadError?: boolean },
@@ -234,9 +252,5 @@ export function loadChannelSecretContractApiForRecord(
   if (record.origin === "bundled") {
     return loadBundledChannelSecretContractApi(record.id);
   }
-  return loadExternalChannelSecretContractFromRecord(
-    record,
-    process.env,
-    options?.throwOnLoadError,
-  );
+  return loadChannelSecretContractFromRecord(record, process.env, options);
 }

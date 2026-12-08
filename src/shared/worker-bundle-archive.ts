@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as tar from "tar";
+import { finished } from "node:stream/promises";
+import * as tar from "tar/raw";
+import { sha256File } from "../infra/directory-durability.js";
+import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import {
   compareWorkerBundlePaths,
   hashWorkerBundleManifest,
@@ -24,6 +28,7 @@ function requireArchivePath(value: string): string {
   if (
     !value ||
     value.length > MAX_ENTRY_PATH_LENGTH ||
+    value.split("/").length > MAX_ARCHIVE_DEPTH ||
     value.includes("\\") ||
     value.includes("\0") ||
     value.startsWith("/") ||
@@ -34,19 +39,6 @@ function requireArchivePath(value: string): string {
     throw new Error(`Invalid worker bundle archive path: ${value}`);
   }
   return value;
-}
-
-async function hashFile(filePath: string): Promise<string> {
-  const hash = createHash("sha256");
-  const handle = await fs.open(filePath, "r");
-  try {
-    for await (const chunk of handle.createReadStream()) {
-      hash.update(chunk);
-    }
-  } finally {
-    await handle.close();
-  }
-  return hash.digest("hex");
 }
 
 export async function readWorkerBundleArchiveManifest(
@@ -60,16 +52,34 @@ export async function readWorkerBundleArchiveManifest(
     actualSize: number;
     type: string;
     sha256?: string;
-    error?: Error;
   }> = [];
   const paths = new Set<string>();
   let expandedBytes = 0;
+  let decompressedBytes = 0;
+  let compressedBytes = 0;
+  // Read the compressed stream here so the admission bound counts the bytes
+  // this reader feeds to the decompressor. The totals do not depend on how
+  // tar groups chunks, so a future tar change cannot weaken the bound.
+  const input = fsSync.createReadStream(tarballPath, { highWaterMark: 16 * 1024 * 1024 });
+  async function* compressedInput(): AsyncGenerator<Uint8Array> {
+    try {
+      for await (const chunk of input) {
+        compressedBytes += chunk.byteLength;
+        yield chunk;
+      }
+    } finally {
+      // TarReader.return() cancels this iterable; close the file before settling.
+      if (!input.closed) {
+        input.destroy();
+        await finished(input).catch(() => undefined);
+      }
+    }
+  }
   await tar.list({
-    file: tarballPath,
+    input: compressedInput(),
     strict: true,
-    maxDepth: MAX_ARCHIVE_DEPTH,
     maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       const entryPath = requireArchivePath(entry.path);
       if (paths.has(entryPath)) {
         throw new Error(`Duplicate worker bundle archive path: ${entryPath}`);
@@ -94,23 +104,19 @@ export async function readWorkerBundleArchiveManifest(
         type: entry.type,
       } as (typeof pending)[number];
       pending.push(item);
-      entry.on("data", (chunk: Buffer) => {
+      for await (const chunk of entry.body) {
+        decompressedBytes += chunk.byteLength;
+        if (decompressedBytes > MAX_DECOMPRESSION_RATIO * compressedBytes) {
+          throw new Error("Worker bundle archive exceeds its decompression ratio limit");
+        }
         item.actualSize += chunk.byteLength;
         hash.update(chunk);
-      });
-      entry.on("end", () => {
-        item.sha256 = hash.digest("hex");
-      });
-      entry.on("error", (error) => {
-        item.error = error instanceof Error ? error : new Error(String(error));
-      });
+      }
+      item.sha256 = hash.digest("hex");
     },
   });
   return pending
     .map((entry): WorkerBundleHashEntry => {
-      if (entry.error) {
-        throw entry.error;
-      }
       if (
         entry.type !== "File" ||
         entry.mode === undefined ||
@@ -134,7 +140,7 @@ export async function readWorkerBundleDirectoryManifest(params: {
   limits: WorkerBundleArchiveLimits;
   ignoreTopLevel?: ReadonlySet<string>;
 }): Promise<WorkerBundleHashEntry[]> {
-  const root = await fs.realpath(params.root);
+  const root = await fsSafeRoot(params.root);
   const entries: WorkerBundleHashEntry[] = [];
   let totalBytes = 0;
   const visit = async (directory: string, relativeRoot: string): Promise<void> => {
@@ -158,23 +164,34 @@ export async function readWorkerBundleDirectoryManifest(params: {
       if (!stats.isFile()) {
         throw new Error(`Worker bundle contains an unsupported entry: ${relative}`);
       }
-      totalBytes += stats.size;
-      if (
-        entries.length >= params.limits.maxEntries ||
-        !Number.isSafeInteger(totalBytes) ||
-        totalBytes > params.limits.maxExpandedBytes
-      ) {
-        throw new Error("Worker bundle directory exceeds its limits");
+      // Keep literal inventory names such as "~/worker.mjs" from expanding to the home directory.
+      const opened = await root.open(absolute, { symlinks: "reject", hardlinks: "allow" });
+      try {
+        totalBytes += opened.stat.size;
+        if (
+          entries.length >= params.limits.maxEntries ||
+          !Number.isSafeInteger(totalBytes) ||
+          totalBytes > params.limits.maxExpandedBytes
+        ) {
+          throw new Error("Worker bundle directory exceeds its limits");
+        }
+        const hash = await sha256File(opened.handle, { maxBytes: opened.stat.size });
+        if (hash.bytes !== opened.stat.size) {
+          throw new Error(`Worker bundle file changed while hashing: ${relative}`);
+        }
+        entries.push({
+          path: relative,
+          mode:
+            process.platform === "win32" ? WORKER_BUNDLE_ARTIFACT_MODE : opened.stat.mode & 0o777,
+          size: opened.stat.size,
+          sha256: hash.digest,
+        });
+      } finally {
+        await opened.handle.close();
       }
-      entries.push({
-        path: relative,
-        mode: process.platform === "win32" ? WORKER_BUNDLE_ARTIFACT_MODE : stats.mode & 0o777,
-        size: stats.size,
-        sha256: await hashFile(absolute),
-      });
     }
   };
-  await visit(root, "");
+  await visit(root.rootReal, "");
   return entries.toSorted((left, right) => compareWorkerBundlePaths(left.path, right.path));
 }
 

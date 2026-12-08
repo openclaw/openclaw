@@ -1,43 +1,34 @@
-/**
- * Compaction instruction utilities.
- *
- * Provides default language-preservation instructions and a precedence-based
- * resolver for customInstructions used during context compaction summaries.
- */
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
+
+const MAX_FOCUS_LENGTH = 800;
 
 /**
- * Default instructions injected into every safeguard-mode compaction summary.
- * Preserves conversation language and persona while keeping the SDK's required
- * summary structure intact.
+ * Instructions for the host's core summary. Hooks keep the original input; only this path bounds
+ * raw focus before escaping, and both summaries and any retry share the prepared text.
  */
-const DEFAULT_COMPACTION_INSTRUCTIONS =
-  "Write the summary body in the primary language used in the conversation.\n" +
-  "Focus on factual content: what was discussed, decisions made, and current state.\n" +
-  "Keep the required summary structure and section headers unchanged.\n" +
-  "Do not translate or alter code, file paths, identifiers, or error messages.";
-
-/**
- * Upper bound on custom instruction length to prevent prompt bloat.
- * ~800 chars ≈ ~200 tokens — keeps summarization quality stable.
- */
-const MAX_INSTRUCTION_LENGTH = 800;
-
-/**
- * Resolve compaction instructions with precedence:
- *   event (SDK) → runtime (config) → DEFAULT constant.
- *
- * Each input is normalized first (trim + empty→undefined) so that blank
- * strings don't short-circuit the fallback chain.
- */
-export function resolveCompactionInstructions(
-  eventInstructions: string | undefined,
-  runtimeInstructions: string | undefined,
-): string {
-  const resolved =
-    normalizeOptionalString(eventInstructions) ??
-    normalizeOptionalString(runtimeInstructions) ??
-    DEFAULT_COMPACTION_INSTRUCTIONS;
-  return truncateCodePoints(resolved, MAX_INSTRUCTION_LENGTH);
+export function buildCoreCompactionInstructions(
+  customInstructions: string | undefined,
+  latestUnresolvedUserRequest: string | undefined,
+): string | undefined {
+  const focus = normalizeOptionalString(customInstructions);
+  const focusInstructions = focus
+    ? wrapPromptDataBlock({
+        label: "Compaction focus",
+        text: truncateCodePoints(focus, MAX_FOCUS_LENGTH),
+      })
+    : "";
+  const unresolvedRequestInstructions = latestUnresolvedUserRequest
+    ? [
+        "The run owner will resume this request after compaction. Preserve it as current work.",
+        wrapPromptDataBlock({
+          label: "Latest unresolved user request",
+          text: latestUnresolvedUserRequest,
+        }),
+      ].join("\n")
+    : "";
+  return (
+    [focusInstructions, unresolvedRequestInstructions].filter(Boolean).join("\n\n") || undefined
+  );
 }

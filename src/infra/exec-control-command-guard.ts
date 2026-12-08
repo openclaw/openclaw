@@ -3,34 +3,39 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { splitShellArgs } from "../utils/shell-argv.js";
-import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import {
-  buildCommandPayloadArgvCandidates,
-  buildCommandPayloadCandidates,
-} from "./command-analysis/risks.js";
+  normalizeStringEntries,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
+import { splitShellArgs } from "../utils/shell-argv.js";
+import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
+import {
+  CommandExplanationParseTimeoutError,
+  CommandExplanationSourceSizeLimitError,
+  CommandExplanationUnsupportedControlCharacterError,
+} from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
-import { isPathInside } from "./path-guards.js";
-
-type ParsedExecApprovalCommand = {
-  approvalId: string;
-  decision: "allow-once" | "allow-always" | "deny";
-};
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "./fs-safe-filesystem-worker.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
   | "channel-login"
   | "live-state-sqlite"
-  | "incomplete-analysis";
+  | "incomplete-analysis"
+  | "parser-failure"
+  | "unsupported-control-character";
 
 type ExecControlShellCommandContext = {
   stateDir?: string;
   workdir?: string;
+  platform?: string | null;
 };
 
 const SQLITE_OPTIONS_WITH_VALUES = new Map<string, number>([
@@ -56,21 +61,10 @@ const SQLITE_OPEN_OPTIONS_WITH_VALUES = new Map<string, number>([
   ["textkey", 1],
 ]);
 
-function parseExecApprovalShellCommand(raw: string): ParsedExecApprovalCommand | null {
-  const normalized = raw.trimStart();
-  const match = normalized.match(
-    /^\/approve(?:@[^\s]+)?\s+([A-Za-z0-9][A-Za-z0-9._:-]*)\s+(allow-once|allow-always|always|deny)\b/i,
+function isExecApprovalShellCommand(raw: string): boolean {
+  return /^\/approve(?:@[^\s]+)?\s+([A-Za-z0-9][A-Za-z0-9._:-]*)\s+(allow-once|allow-always|always|deny)\b/i.test(
+    raw.trimStart(),
   );
-  if (!match) {
-    return null;
-  }
-  return {
-    approvalId: expectDefined(match[1], "exec control command guard regex capture 1"),
-    decision:
-      normalizeLowercaseStringOrEmpty(match[2]) === "always"
-        ? "allow-always"
-        : (normalizeLowercaseStringOrEmpty(match[2]) as ParsedExecApprovalCommand["decision"]),
-  };
 }
 
 function normalizeCommandBaseName(token: string | undefined): string {
@@ -199,10 +193,47 @@ function parseSqliteDatabaseTokens(argv: string[]): string[] {
   return databaseTokens;
 }
 
+// Recognized variable-bearing file: URI bodies whose variables the shell
+// expands even inside double quotes. An optional empty or "localhost"
+// authority ("file://$VAR/…") expands to the valid URI "file:///<path>/…".
+// Other file: URIs (absolute, relative, opaque, tilde) keep fileURLToPath
+// semantics.
+const SQLITE_URI_RECOGNIZED_VARIABLE_BODY =
+  /^(?:\/\/(?:localhost)?)?\$(?:\{?OPENCLAW_STATE_DIR\}?|\{?HOME\}?)(?=$|[\\/])/iu;
+const SQLITE_URI_EMPTY_AUTHORITY = /^\/\/(?:localhost)?(?=\$)/iu;
+
 function expandSqliteDatabaseToken(token: string, stateDir: string): string | null {
   let expanded = token.trim();
   if (!expanded || expanded === ":memory:") {
     return null;
+  }
+  const fileUriBody = expanded.toLowerCase().startsWith("file:")
+    ? expanded.slice("file:".length)
+    : null;
+  if (fileUriBody !== null) {
+    let filename: string | undefined;
+    if (SQLITE_URI_RECOGNIZED_VARIABLE_BODY.test(fileUriBody)) {
+      // Strip recognized variable-bearing URI decoration before the expansions below;
+      // fileURLToPath would otherwise prefix the literal variable with "/".
+      filename = fileUriBody.replace(SQLITE_URI_EMPTY_AUTHORITY, "").split(/[?#]/u, 1)[0] ?? "";
+    } else {
+      // Other file: URIs retain fileURLToPath host, percent, and resolution semantics.
+      try {
+        expanded = fileURLToPath(expanded);
+      } catch {
+        filename = fileUriBody.split(/[?#]/u, 1)[0] ?? "";
+      }
+    }
+    if (filename !== undefined) {
+      if (!filename) {
+        return null;
+      }
+      try {
+        expanded = decodeURIComponent(filename);
+      } catch {
+        expanded = filename;
+      }
+    }
   }
   const stateVariable = expanded.match(
     /^\$(?:OPENCLAW_STATE_DIR|\{OPENCLAW_STATE_DIR\})(?=$|[\\/])/u,
@@ -217,99 +248,98 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     expanded = path.join(os.homedir(), expanded.slice(2));
   }
-  if (expanded.toLowerCase().startsWith("file:")) {
-    try {
-      expanded = fileURLToPath(expanded);
-    } catch {
-      const filename = expanded.slice("file:".length).split(/[?#]/u, 1)[0];
-      if (!filename) {
-        return null;
-      }
-      try {
-        expanded = decodeURIComponent(filename);
-      } catch {
-        expanded = filename;
-      }
-    }
-  }
   return expanded;
 }
 
-function targetsLiveStateSqliteDatabase(
-  argv: string[],
+async function targetsLiveStateSqliteDatabase(
+  argvCandidates: string[][],
   context: ExecControlShellCommandContext,
-): boolean {
+): Promise<boolean> {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
   }
   // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
-  // Resolve existing ancestors so an alias outside the state root cannot hide that ownership.
-  const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  return parseSqliteDatabaseTokens(argv).some((databaseToken) => {
+  const targets = argvCandidates.flatMap(parseSqliteDatabaseTokens).flatMap((databaseToken) => {
     const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
     if (!expandedTarget) {
-      return false;
+      return [];
     }
-    const targetPath = path.isAbsolute(expandedTarget)
-      ? expandedTarget
-      : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
-    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-    return (
-      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
-    );
+    return [
+      path.isAbsolute(expandedTarget)
+        ? expandedTarget
+        : path.resolve(context.workdir ?? process.cwd(), expandedTarget),
+    ];
   });
+  if (targets.length === 0) {
+    return false;
+  }
+  const reply = await runFsSafeFilesystemTask({ type: "exec-state-paths", stateDir, targets });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.inside;
+}
+
+function isShellBoundaryWhitespace(charCode: number): boolean {
+  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
+}
+
+function trimShellBoundaryWhitespace(command: string): string {
+  let start = 0;
+  let end = command.length;
+  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return command.slice(start, end);
 }
 
 export async function detectUnsafeExecControlShellCommand(
   command: string,
   context: ExecControlShellCommandContext = {},
 ): Promise<UnsafeExecControlShellCommandKind | null> {
-  const rawCommand = command.trim();
-  let explanation: CommandExplanation | null = null;
+  const windows = normalizeLowercaseStringOrEmpty(context.platform).startsWith("win");
+  const inspectionCommand = windows ? command.replaceAll("\r\n", "\n") : command;
+  const rawCommand = trimShellBoundaryWhitespace(inspectionCommand);
+  let explanation: CommandExplanation;
   try {
-    explanation = await explainShellCommand(rawCommand);
+    explanation = await explainShellCommand(rawCommand, { allowLiteralControlArguments: !windows });
   } catch (error) {
-    if (error instanceof CommandExplanationWorkLimitError) {
+    if (
+      error instanceof CommandExplanationWorkLimitError ||
+      error instanceof CommandExplanationParseTimeoutError ||
+      error instanceof CommandExplanationSourceSizeLimitError
+    ) {
       return "incomplete-analysis";
     }
-    // Fall back to line-local shell splitting below.
-  }
-  const { controlCandidates, argvCandidates } = (() => {
-    if (explanation?.ok) {
-      const commands = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-      return {
-        controlCandidates: commands.flatMap((step) => buildCommandPayloadCandidates(step.argv)),
-        argvCandidates: commands.flatMap((step) => buildCommandPayloadArgvCandidates(step.argv)),
-      };
+    if (error instanceof CommandExplanationUnsupportedControlCharacterError) {
+      return "unsupported-control-character";
     }
-    const fallbackArgv = normalizeStringEntries(rawCommand.split(/\r?\n/)).map((line) => {
-      const argv = splitShellArgs(line);
-      return { argv, line };
-    });
-    return {
-      controlCandidates: fallbackArgv.flatMap(({ argv, line }) =>
-        argv ? buildCommandPayloadCandidates(argv) : [line],
-      ),
-      argvCandidates: fallbackArgv.flatMap(({ argv, line }) =>
-        argv ? buildCommandPayloadArgvCandidates(argv) : [[line]],
-      ),
-    };
-  })();
+    return "parser-failure";
+  }
+  const commands = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+  const argvCandidates = commands.flatMap((step) => buildCommandPayloadArgvCandidates(step.argv));
+  if (!explanation.ok) {
+    argvCandidates.push(
+      ...normalizeStringEntries(rawCommand.split(/\r?\n/)).flatMap((line) => {
+        const argv = splitShellArgs(line);
+        return argv ? buildCommandPayloadArgvCandidates(argv) : [[line]];
+      }),
+    );
+  }
+  const controlCandidates = uniqueStrings(argvCandidates.map((argv) => argv.join(" ")));
   for (const candidate of controlCandidates) {
-    if (parseExecApprovalShellCommand(candidate)) {
+    if (isExecApprovalShellCommand(candidate)) {
       return "approve";
     }
     if (parseOpenClawChannelsLoginShellCommand(candidate)) {
       return "channel-login";
     }
   }
-  for (const candidateArgv of argvCandidates) {
-    if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
-      return "live-state-sqlite";
-    }
-  }
-  return null;
+  return (await targetsLiveStateSqliteDatabase(argvCandidates, context))
+    ? "live-state-sqlite"
+    : null;
 }
 
 function rejectIncompleteCommandAnalysis(
@@ -317,13 +347,33 @@ function rejectIncompleteCommandAnalysis(
 ): void {
   if (unsafeKind === "incomplete-analysis") {
     throw new Error(
-      "exec cannot run a shell command that exceeds the command explanation work limit. Simplify the command so its complete syntax can be inspected before execution.",
+      "exec cannot run a shell command that exceeds the command explanation work limit: it is longer than 131,072 characters, nests more than two shell wrappers such as bash -c, or is too complex to inspect. Split or simplify the command, or write large content with a file tool or script file.",
+    );
+  }
+  if (unsafeKind === "unsupported-control-character") {
+    throw new Error(
+      "exec cannot run a shell command containing unsupported control characters: a raw carriage return, vertical tab, or form feed that the command inspector cannot verify as literal argument data. Remove them, convert CRLF line endings to LF (Windows hosts accept CRLF), or write the bytes as escape sequences such as printf '\\r'.",
+    );
+  }
+  if (unsafeKind === "parser-failure") {
+    throw new Error(
+      "exec cannot inspect this shell command because the Bash command parser failed to load or to parse it, and exec does not run commands it cannot inspect. The next exec call retries loading the parser. If only this command fails, simplify it. If every command fails, restart OpenClaw, then reinstall or update it if that does not help.",
     );
   }
 }
 
-export async function rejectUnsafeExecControlShellCommand(command: string): Promise<void> {
-  const unsafeKind = await detectUnsafeExecControlShellCommand(command);
+export async function rejectUnsafeExecControlShellCommand(
+  command: string,
+  host: "gateway" | "node" | "sandbox" | ExecControlShellCommandContext = "sandbox",
+): Promise<void> {
+  if (host === "node") {
+    return;
+  }
+  const unsafeKind = await detectUnsafeExecControlShellCommand(command, {
+    ...(typeof host === "object"
+      ? host
+      : { platform: host === "gateway" ? process.platform : null }),
+  });
   rejectIncompleteCommandAnalysis(unsafeKind);
   if (unsafeKind === "approve") {
     throw new Error(
@@ -345,9 +395,12 @@ export async function rejectUnsafeExecControlShellCommand(command: string): Prom
 
 export async function rejectUnsafeExecLiveStateSqliteShellCommand(
   command: string,
-  context: Required<ExecControlShellCommandContext>,
+  context: ExecControlShellCommandContext & { stateDir: string; workdir: string },
 ): Promise<void> {
-  const unsafeKind = await detectUnsafeExecControlShellCommand(command, context);
+  const unsafeKind = await detectUnsafeExecControlShellCommand(command, {
+    ...context,
+    platform: process.platform,
+  });
   rejectIncompleteCommandAnalysis(unsafeKind);
   if (unsafeKind !== "live-state-sqlite") {
     return;

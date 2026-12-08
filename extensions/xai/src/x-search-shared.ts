@@ -1,27 +1,16 @@
-// Xai plugin module implements x search shared behavior.
+import {
+  buildResponsesSearchPayload,
+  requireResponsesSearchTextCitationsAndInline,
+  type ResponsesSearchResponse,
+} from "openclaw/plugin-sdk/provider-web-search";
 import { XAI_DEFAULT_MODEL_ID } from "../model-definitions.js";
 import {
   requestXaiResponsesTool,
-  requireXaiResponseTextCitationsAndInline,
-  resolveXaiResponsesEndpoint,
+  resolveXaiToolDefaultReasoningEffort,
 } from "./responses-tool-shared.js";
-import {
-  coerceXaiToolConfig,
-  resolveNormalizedXaiToolModel,
-  resolvePositiveIntegerToolConfig,
-} from "./tool-config-shared.js";
-import { buildXaiWebSearchPayload, type XaiWebSearchResponse } from "./web-search-shared.js";
 
 export const XAI_DEFAULT_X_SEARCH_MODEL = XAI_DEFAULT_MODEL_ID;
 const XAI_X_SEARCH_MAX_CONTENT_CHARS = 20_000;
-
-type XaiXSearchConfig = {
-  apiKey?: unknown;
-  baseUrl?: unknown;
-  model?: unknown;
-  inlineCitations?: unknown;
-  maxTurns?: unknown;
-};
 
 export type XaiXSearchOptions = {
   query: string;
@@ -33,34 +22,12 @@ export type XaiXSearchOptions = {
   enableVideoUnderstanding?: boolean;
 };
 
-type XaiXSearchResult = {
-  content: string;
-  citations: string[];
-  inlineCitations?: XaiWebSearchResponse["inline_citations"];
-  truncated?: true;
-};
-
-function resolveXaiXSearchConfig(config?: Record<string, unknown>): XaiXSearchConfig {
-  return coerceXaiToolConfig(config) as XaiXSearchConfig;
-}
-
-export function resolveXaiXSearchModel(config?: Record<string, unknown>): string {
-  return resolveNormalizedXaiToolModel({
-    config,
-    defaultModel: XAI_DEFAULT_X_SEARCH_MODEL,
-  });
-}
-
-export function resolveXaiXSearchEndpoint(config?: Record<string, unknown>): string {
-  return resolveXaiResponsesEndpoint(resolveXaiXSearchConfig(config).baseUrl);
-}
-
-export function resolveXaiXSearchInlineCitations(config?: Record<string, unknown>): boolean {
-  return resolveXaiXSearchConfig(config).inlineCitations === true;
-}
-
-export function resolveXaiXSearchMaxTurns(config?: Record<string, unknown>): number | undefined {
-  return resolvePositiveIntegerToolConfig(config, "maxTurns");
+// OpenClaw's to_date names the last included day; xAI applies to_date as an exclusive bound
+// (https://docs.x.ai/developers/tools/x-search), so send the following UTC day.
+function toXaiExclusiveToDate(toDate: string): string {
+  const next = new Date(`${toDate}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
 }
 
 function buildXSearchTool(options: XaiXSearchOptions): Record<string, unknown> {
@@ -69,7 +36,7 @@ function buildXSearchTool(options: XaiXSearchOptions): Record<string, unknown> {
     ...(options.allowedXHandles?.length ? { allowed_x_handles: options.allowedXHandles } : {}),
     ...(options.excludedXHandles?.length ? { excluded_x_handles: options.excludedXHandles } : {}),
     ...(options.fromDate ? { from_date: options.fromDate } : {}),
-    ...(options.toDate ? { to_date: options.toDate } : {}),
+    ...(options.toDate ? { to_date: toXaiExclusiveToDate(options.toDate) } : {}),
     ...(options.enableImageUnderstanding ? { enable_image_understanding: true } : {}),
     ...(options.enableVideoUnderstanding ? { enable_video_understanding: true } : {}),
   };
@@ -81,12 +48,12 @@ export function buildXaiXSearchPayload(params: {
   tookMs: number;
   content: string;
   citations: string[];
-  inlineCitations?: XaiWebSearchResponse["inline_citations"];
+  inlineCitations?: ResponsesSearchResponse["inline_citations"];
   truncated?: boolean;
   options?: XaiXSearchOptions;
 }): Record<string, unknown> {
   return {
-    ...buildXaiWebSearchPayload({ ...params, provider: "xai", source: "x_search" }),
+    ...buildResponsesSearchPayload({ ...params, provider: "xai", source: "x_search" }),
     ...(params.options?.allowedXHandles?.length
       ? { allowedXHandles: params.options.allowedXHandles }
       : {}),
@@ -104,23 +71,23 @@ export async function requestXaiXSearch(params: {
   apiKey: string;
   endpoint: string;
   model: string;
-  timeoutSeconds: number;
+  timeoutSeconds?: unknown;
   inlineCitations: boolean;
   maxTurns?: number;
   options: XaiXSearchOptions;
   signal?: AbortSignal;
-}): Promise<XaiXSearchResult> {
+}) {
   params.signal?.throwIfAborted();
   return await requestXaiResponsesTool(
     {
       ...params,
       inputText: params.options.query,
       tools: [buildXSearchTool(params.options)],
-      reasoningEffort: params.model === XAI_DEFAULT_X_SEARCH_MODEL ? "none" : undefined,
-      errorLabel: "xAI X search failed",
+      reasoningEffort: resolveXaiToolDefaultReasoningEffort(params.model, "none"),
+      label: "xAI X search",
     },
     (data) =>
-      requireXaiResponseTextCitationsAndInline(
+      requireResponsesSearchTextCitationsAndInline(
         data,
         "xAI X search failed",
         params.inlineCitations,

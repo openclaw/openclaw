@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OpenClawChatUI
 
@@ -9,7 +10,7 @@ struct ChatTranscriptRowTests {
     }
 
     private enum Expected: Sendable {
-        case notice(label: String, body: String)
+        case notice(label: String, body: String, collapsed: Bool = false)
         case divider(label: String, metric: String?, description: String?)
         case hidden
     }
@@ -19,6 +20,15 @@ struct ChatTranscriptRowTests {
         let input: Input
         let expected: Expected
     }
+
+    #if os(iOS)
+    private static let harnessContext: Expected = .hidden
+    #else
+    private static let harnessContext: Expected = .notice(
+        label: "System · injected context",
+        body: "This session is being continued from a previous conversation.",
+        collapsed: true)
+    #endif
 
     @Test(arguments: [
         Case(
@@ -37,6 +47,21 @@ struct ChatTranscriptRowTests {
             expected: .notice(
                 label: "System · gateway restarted",
                 body: "Gateway restarted after an update.")),
+        Case(
+            name: "harness context respects native transcript visibility",
+            input: .notice(
+                sourceTool: "cli_harness_context",
+                text: "This session is being continued from a previous conversation."),
+            expected: harnessContext),
+        Case(
+            name: "background task notification folds its payload behind the label",
+            input: .notice(
+                sourceTool: "claude_cli_task_notification",
+                text: "<task-notification>done</task-notification>"),
+            expected: .notice(
+                label: "System · background task",
+                body: "<task-notification>done</task-notification>",
+                collapsed: true)),
         Case(
             name: "other source tool is generic without fuzzy matching",
             input: .notice(
@@ -95,9 +120,10 @@ struct ChatTranscriptRowTests {
         switch (testCase.expected, row) {
         case (.hidden, nil):
             break
-        case let (.notice(expectedLabel, expectedBody), .systemNotice(notice)):
+        case let (.notice(expectedLabel, expectedBody, expectedCollapsed), .systemNotice(notice)):
             #expect(notice.label == expectedLabel)
             #expect(notice.body == expectedBody)
+            #expect(notice.collapsesBody == expectedCollapsed)
         case let (.divider(expectedLabel, expectedMetric, expectedDescription), .historyDivider(divider)):
             #expect(divider.label == expectedLabel)
             #expect(divider.metric == expectedMetric)
@@ -129,6 +155,21 @@ struct ChatTranscriptRowTests {
             return
         }
         #expect(divider.metric == nil)
+    }
+
+    @Test
+    func `project move note draws as a divider after a cache round trip`() throws {
+        let wire = Data("""
+        {"role":"custom","customType":"openclaw.project-move","display":true,
+         "content":"Moved to the Billing project","details":{"projectName":"Billing"},"timestamp":1}
+        """.utf8)
+        let decoded = try JSONDecoder().decode(OpenClawChatMessage.self, from: wire)
+        let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(decoded))
+        guard case let .historyDivider(divider) = try #require(ChatTranscriptRow(cached)) else {
+            Issue.record("Expected the project move to draw as a divider")
+            return
+        }
+        #expect(divider.label == "Moved to the Billing project")
     }
 
     @Test(arguments: [

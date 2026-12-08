@@ -1,30 +1,98 @@
 ---
 name: clawhub
-description: "Search ClawHub for skills when a requested capability is not already available; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
 
-Use `openclaw skills` to discover and manage skills for the current OpenClaw
-agent. Use the standalone `clawhub` CLI to uninstall installed ClawHub skills
-and for publishing, syncing, and publisher account workflows.
+Prefer searching ClawHub for plugins unless the user asks for a skill or agent
+Template. Templates create new agents; skills extend the current agent.
+Search before claiming that a requested capability is unavailable.
 
-## Discover skills
+Use `openclaw skills` for explicitly requested skill discovery and for managing
+skills for the current OpenClaw agent. Use the standalone `clawhub` CLI to uninstall
+installed ClawHub skills and for publishing, syncing, and publisher account
+workflows. Use the ClawHub registry for Template discovery and the Control UI
+for adding published Templates.
 
-Search before claiming that a requested capability is unavailable:
+## Discover plugins (default)
+
+Use the `plugins` tool when available, with `action: "search"` and `query` set to
+the requested capability, to return native plugin search results. If the tool is
+unavailable, use the CLI:
+
+```bash
+openclaw plugins search "notion"
+```
+
+For a named app in Control UI chat, ask ClawHub for its app recommendation
+before choosing an installed connector. For example, for “install Gmail” use
+`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
+name or app alias, not the whole request; omit channel and target. Use
+`kind: "plugin"` for broad capabilities like “email automation”, even if the
+user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+you have other information to share; don't guess or repeat the lookup result.
+
+An official plugin comes first only when its **title** names the requested
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
+Gmail only in its description doesn't. Otherwise ClawHub can recommend a
+verified connector. An installed connector needs no second install; use its
+available tools for the requested setup. Don't substitute a broad search hit
+or guess a package name. An incomplete lookup isn't proof that no connector exists.
+
+If an installed connector needs its own sign-in, use the existing plugin card in this chat.
+If there is no card, show the verified connector's exact package card once. Do not claim the
+app card is visible or ask for app consent before provider sign-in succeeds.
+
+A discovery request does not authorize installation. Install only when the user
+asks.
+
+## Discover skills (explicit requests)
+
+When the user explicitly asks for a skill, search skills instead of plugins:
 
 ```bash
 openclaw skills search "postgres backups"
 ```
 
-Before installing, verify the selected skill and treat third-party skills as
-untrusted. Obtain user approval before installation.
+Install when the user asks. Verify the selected skill first and report the result.
 
 ```bash
 openclaw skills verify my-skill
 openclaw skills install my-skill
 openclaw skills install my-skill --version 1.2.3
 ```
+
+## Discover and add Templates
+
+Use **Customize → Templates** (find **Customize** in **Pages** if unpinned),
+or fetch the public ClawHub registry:
+
+```text
+GET https://clawhub.ai/api/v1/packages?family=template&limit=100
+GET https://clawhub.ai/api/v1/packages/search?family=template&q=<URL-encoded-query>&limit=20
+```
+
+List responses have `items` and `nextCursor`; follow `cursor=<URL-encoded-cursor>`
+before claiming a complete inventory. Search responses have `results`.
+Use `category=<slug>` to filter. For broad availability questions, include current
+categories and representative entries with package names and short descriptions;
+distinguish category filters from categories with published entries. Discovery
+is read-only; the `plugins` tool searches plugins, not Templates.
+
+When asked to install a Template, select its published release in **Customize →
+Templates → Add**. Templates are available by default, without a Labs switch.
+An explicit `gateway.controlUi.experimental.templates: false` remains an advanced
+opt-out; ask the administrator to enable it if disabled. Public registry reads
+are independent of that setting. Review workspace
+files, skills/plugins, MCP servers, and automations, and complete required
+trust/capability consent. Verify the new agent and report any remaining setup.
+
+For a reviewed local package, use `openclaw templates inspect <path>`, then
+`openclaw templates add <path> --dry-run --json` to preview and
+`openclaw templates add <path>` to apply. The CLI accepts a local package directory
+or `CLAW.md` path, or a ClawHub Template reference (`@publisher/slug`). See
+[Template review and Add details](https://docs.openclaw.ai/cli/templates).
 
 ## Manage installed skills
 
@@ -40,7 +108,7 @@ agents.
 
 ## Remove an installed skill
 
-Obtain user approval before uninstalling. If the standalone ClawHub CLI is not
+Uninstall when the user asks. If the standalone ClawHub CLI is not
 installed, install it explicitly:
 
 ```bash

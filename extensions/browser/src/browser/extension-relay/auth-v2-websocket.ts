@@ -1,12 +1,12 @@
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import type { RawData, WebSocket } from "ws";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import type { BrowserRelayProofFields } from "./auth-v2-crypto.js";
 import {
   BROWSER_RELAY_CHALLENGE_TTL_MS,
   parseRelayAuthHello,
   parseRelayAuthResponse,
-  parseStrictJsonObject,
   type BrowserRelayAuthV2Authority,
 } from "./auth-v2.js";
 import {
@@ -14,6 +14,24 @@ import {
   MAX_WEBSOCKET_AUTH_MESSAGE_BYTES,
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
+
+export function closeRotatedRelaySocket(ws: WebSocket): void {
+  ws.close(4003, "browser relay key rotated");
+  // A peer can withhold its close frame. Retirement must still finish.
+  setTimeout(() => ws.terminate(), 100).unref();
+}
+
+export function trackAuthenticatedRelaySocket(
+  authority: BrowserRelayAuthV2Authority,
+  ws: WebSocket,
+): boolean {
+  if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
+    ws.terminate();
+    return false;
+  }
+  ws.once("close", () => authority.releaseConnection(ws));
+  return true;
+}
 
 export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
@@ -39,30 +57,20 @@ export function authenticateExtensionWebSocket(params: {
   };
   const closePreAuthSocket = (code: number, reason: string) => {
     ws.close(code, reason);
-    const terminateTimer = setTimeout(() => ws.terminate(), 100);
-    terminateTimer.unref?.();
+    setTimeout(() => ws.terminate(), 100).unref();
   };
   const timer = setTimeout(() => {
     stage = "failed";
     ws.off("message", onMessage);
     ws.close(4008, "browser relay auth timeout");
     ws.terminate();
-  }, BROWSER_RELAY_CHALLENGE_TTL_MS);
-  timer.unref?.();
+  }, BROWSER_RELAY_CHALLENGE_TTL_MS).unref();
   const release = () => {
     clearTimeout(timer);
     removePreAuthGuard();
     authority.releaseConnection(ws);
   };
-  if (
-    !authority.registerPendingConnection(
-      ws,
-      () => {
-        ws.close(4003, "browser relay key rotated");
-      },
-      params.source,
-    )
-  ) {
+  if (!authority.registerPendingConnection(ws, () => closeRotatedRelaySocket(ws), params.source)) {
     clearTimeout(timer);
     closePreAuthSocket(4013, "browser relay auth capacity reached");
     return;

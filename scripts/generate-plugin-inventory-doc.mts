@@ -1,21 +1,24 @@
 #!/usr/bin/env node
-// Generates the plugin inventory documentation page.
+// Generates plugin inventory, reference pages, and capability provider tables.
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import type { PluginManifest as RuntimePluginManifest } from "../src/plugins/manifest-types.js";
-import type { PackageManifest as RuntimePackageManifest } from "../src/plugins/package-manifest.js";
 import { collectExcludedPackagedExtensionDirs } from "./lib/packaged-extension-dirs.mts";
+import { resolvePluginSurface } from "./lib/plugin-inventory-doc.mts";
 import {
-  assertPluginInventoryCoverage,
-  resolvePluginSurface,
-} from "./lib/plugin-inventory-doc.mts";
+  collectPluginSourceEntries,
+  exportPluginInventory,
+  resolvePluginStatus,
+  type PluginManifest,
+  type PluginPackageJson,
+  type PluginSourceEntry,
+  type PluginStatus,
+} from "./lib/plugin-inventory.mts";
 
 const DOC_PATH = "docs/plugins/plugin-inventory.md";
 const REFERENCE_INDEX_PATH = "docs/plugins/reference.md";
 const REFERENCE_DIR = "docs/plugins/reference";
 const ROOT = process.cwd();
-const EXTENSIONS_DIR = path.join(ROOT, "extensions");
 
 const PROVIDER_DOC_ALIASES = new Map([
   ["amazon-bedrock", "/providers/bedrock"],
@@ -25,9 +28,11 @@ const PROVIDER_DOC_ALIASES = new Map([
 ]);
 const PLUGIN_DOC_ALIASES = new Map([
   ["acpx", "/tools/acp-agents-setup"],
+  ["agent-guidance", "/plugins/agent-guidance"],
   ["brave", "/tools/brave-search"],
   ["browser", "/tools/browser"],
   ["codex", "/plugins/codex-harness"],
+  ["deep-research", "/tools/deep-research"],
   ["document-extract", "/tools/pdf"],
   ["geolocation", "/plugins/geolocation"],
   ["duckduckgo", "/tools/duckduckgo-search"],
@@ -72,28 +77,15 @@ const RELATED_DOC_PRODUCT_IDS = new Set([
   "whatsapp",
 ]);
 
-type PluginManifest = Partial<RuntimePluginManifest>;
-type PluginPackageJson = Partial<RuntimePackageManifest> & {
-  openclaw?: RuntimePackageManifest["openclaw"] & {
-    release?: Partial<Record<"publishToClawHub" | "publishToNpm", boolean>>;
-  };
-};
 type DocLink = { label: string; href: string };
-type PluginStatus = "core" | "external" | "source";
-type PluginSourceEntry = {
-  dirName: string;
-  id: string;
-  manifest: PluginManifest;
-  packageJson: PluginPackageJson;
-};
 
-function createPluginRecord(entry: PluginSourceEntry, excludedDirs: Set<string>) {
+function createPluginRecord(entry: PluginSourceEntry, status: PluginStatus) {
   const { id, manifest, packageJson } = entry;
-  const status = resolveStatus(entry, excludedDirs);
   return {
     description: resolveDescription(entry),
     docs: resolveDocs(entry),
     id,
+    manifest,
     installRoute: resolveInstallRoute(packageJson, status),
     name: humanizeId(id),
     packageName: packageJson.name ?? (status === "core" ? "openclaw" : "-"),
@@ -155,6 +147,9 @@ function pluginReferenceLabel(record: PluginRecord) {
 }
 
 function humanizeId(value: string) {
+  if (value === "slack-huddles") {
+    return "Slack huddles";
+  }
   if (value === "teams-meetings") {
     return "Microsoft Teams meetings";
   }
@@ -191,6 +186,7 @@ function humanizeId(value: string) {
     ["line", "LINE"],
     ["litellm", "LiteLLM"],
     ["llm", "LLM"],
+    ["llmman", "llmman"],
     ["lmstudio", "LM Studio"],
     ["longcat", "LongCat"],
     ["mdns", "mDNS"],
@@ -274,6 +270,7 @@ function resolveDescription({ manifest, packageJson }: PluginSourceEntry) {
     realtimeTranscriptionProviders: "Adds realtime transcription provider support.",
     realtimeVoiceProviders: "Adds realtime voice provider support.",
     speechProviders: "Adds text-to-speech provider support.",
+    storageProviders: "Adds storage location transport support.",
     tools: "Adds agent-callable tools.",
     videoGenerationProviders: "Adds video generation provider support.",
     webContentExtractors: "Adds readable web content extraction.",
@@ -350,23 +347,13 @@ function resolveDocs({ dirName, manifest, packageJson }: PluginSourceEntry) {
     if (typeof candidate !== "string") {
       continue;
     }
-    if (fileExists(`docs/channels/${candidate}.md`)) {
-      pushUniqueDocLink(links, {
-        href: `/channels/${candidate}`,
-        label: relatedDocLabel(candidate),
-      });
-    }
-    if (fileExists(`docs/providers/${candidate}.md`)) {
-      pushUniqueDocLink(links, {
-        href: `/providers/${candidate}`,
-        label: relatedDocLabel(candidate),
-      });
-    }
-    if (fileExists(`docs/plugins/${candidate}.md`)) {
-      pushUniqueDocLink(links, {
-        href: `/plugins/${candidate}`,
-        label: relatedDocLabel(candidate),
-      });
+    for (const section of ["channels", "providers", "plugins"]) {
+      if (fileExists(`docs/${section}/${candidate}.md`)) {
+        pushUniqueDocLink(links, {
+          href: `/${section}/${candidate}`,
+          label: relatedDocLabel(candidate),
+        });
+      }
     }
   }
 
@@ -391,10 +378,12 @@ function resolveInstallRoute(packageJson: PluginPackageJson, status: PluginStatu
   const install = packageJson.openclaw?.install;
   const release = packageJson.openclaw?.release;
   const clawhubSpec =
-    typeof install?.clawhubSpec === "string" ? `: \`${install.clawhubSpec}\`` : "";
+    typeof install?.clawhubSpec === "string"
+      ? `: \`${install.clawhubSpec.replace(/^clawhub:/, "")}\``
+      : "";
   const npmSpec =
     typeof install?.npmSpec === "string" && install.npmSpec !== packageJson.name
-      ? `: \`${install.npmSpec}\``
+      ? `: \`npm:${install.npmSpec}\``
       : "";
   if (release?.publishToClawHub === true && release?.publishToNpm === true) {
     if (install?.defaultChoice === "clawhub") {
@@ -409,23 +398,6 @@ function resolveInstallRoute(packageJson: PluginPackageJson, status: PluginStatu
     return `npm${npmSpec}`;
   }
   return "installable plugin";
-}
-
-function resolveStatus(
-  { dirName, packageJson }: PluginSourceEntry,
-  excludedDirs: Set<string>,
-): PluginStatus {
-  const release = packageJson.openclaw?.release;
-  const hasInstallSpec =
-    typeof packageJson.openclaw?.install?.clawhubSpec === "string" ||
-    typeof packageJson.openclaw?.install?.npmSpec === "string";
-  if (!excludedDirs.has(dirName)) {
-    return "core";
-  }
-  if (release?.publishToClawHub === true || release?.publishToNpm === true || hasInstallSpec) {
-    return "external";
-  }
-  return "source";
 }
 
 function escapeInventoryText(value: unknown) {
@@ -542,7 +514,7 @@ ${renderSurface(record.surface)}${manualBlock ? `\n\n${manualBlock}` : ""}${rela
 function renderReferenceIndex(records: PluginRecord[]) {
   const referenceCount = records.filter(hasGeneratedReferencePage).length;
   return `---
-summary: "Generated index of OpenClaw plugin reference pages"
+summary: "Pointer to the generated OpenClaw plugin reference pages"
 read_when:
   - You need a reference page for a specific OpenClaw plugin
   - You are auditing plugin docs coverage
@@ -554,8 +526,10 @@ ${GENERATED_NOTICE}
 This section holds one reference page for each OpenClaw plugin. Each page states
 the package, the install route, and the surface the plugin adds.
 
-Use [Plugin inventory](/plugins/plugin-inventory) to browse all ${referenceCount}
-generated plugin reference pages by distribution, package, and description.
+This page is a pointer, not the index. The browsable list of all
+${referenceCount} generated plugin reference pages lives in
+[Plugin inventory](/plugins/plugin-inventory), sorted by distribution, package,
+and description.
 
 ## How this page is built
 
@@ -567,41 +541,6 @@ entries when \`package.json\` is present. Regenerate the page with:
 pnpm plugins:inventory:gen
 \`\`\`
 `;
-}
-
-function collectPluginSourceEntries(): PluginSourceEntry[] {
-  const entries: PluginSourceEntry[] = [];
-  for (const dirName of fs
-    .readdirSync(EXTENSIONS_DIR)
-    .toSorted((left, right) => left.localeCompare(right))) {
-    const packagePath = path.join(EXTENSIONS_DIR, dirName, "package.json");
-    const manifestPath = path.join(EXTENSIONS_DIR, dirName, "openclaw.plugin.json");
-    if (!fs.existsSync(manifestPath)) {
-      continue;
-    }
-    const packageJson = fs.existsSync(packagePath)
-      ? (readJsonPath(packagePath) as PluginPackageJson)
-      : {};
-    const manifest = readJsonPath(manifestPath) as PluginManifest;
-    const id = typeof manifest.id === "string" && manifest.id ? manifest.id : dirName;
-    entries.push({ dirName, id, manifest, packageJson });
-  }
-  return entries;
-}
-
-function enumerateTopLevelPluginManifests() {
-  return fs
-    .readdirSync(EXTENSIONS_DIR)
-    .toSorted((left, right) => left.localeCompare(right))
-    .flatMap((dirName) => {
-      const manifestPath = path.join(EXTENSIONS_DIR, dirName, "openclaw.plugin.json");
-      if (!fs.existsSync(manifestPath)) {
-        return [];
-      }
-      const manifest = readJsonPath(manifestPath) as PluginManifest;
-      const id = typeof manifest.id === "string" && manifest.id ? manifest.id : dirName;
-      return [{ dirName, id }];
-    });
 }
 
 type ExternalPluginDocsInventorySeedEntry = {
@@ -654,63 +593,31 @@ function collectExternalPluginDocsInventoryEntries(): PluginSourceEntry[] {
 function collectPluginRecords() {
   const rootPackageJson = readJsonPath(path.join(ROOT, "package.json")) as { files?: unknown[] };
   const excludedDirs = collectExcludedPackagedExtensionDirs(rootPackageJson);
-  const sourceEntries = collectPluginSourceEntries();
-  assertPluginInventoryCoverage(sourceEntries, enumerateTopLevelPluginManifests());
-  const records = sourceEntries.map((entry) => createPluginRecord(entry, excludedDirs));
+  const sourceEntries = collectPluginSourceEntries(ROOT);
+  const records = sourceEntries.map((entry) =>
+    createPluginRecord(entry, resolvePluginStatus(entry, excludedDirs)),
+  );
 
   const sourceIds = new Set(sourceEntries.map((entry) => entry.id));
-  for (const {
-    dirName,
-    id,
-    manifest,
-    packageJson,
-  } of collectExternalPluginDocsInventoryEntries()) {
-    if (sourceIds.has(id)) {
-      continue;
+  for (const entry of collectExternalPluginDocsInventoryEntries()) {
+    if (!sourceIds.has(entry.id)) {
+      records.push(createPluginRecord(entry, "external"));
     }
-    records.push({
-      description: resolveDescription({ dirName, id, manifest, packageJson }),
-      docs: resolveDocs({ dirName, id, manifest, packageJson }),
-      id,
-      installRoute: resolveInstallRoute(packageJson, "external"),
-      name: humanizeId(id),
-      packageName: packageJson.name ?? "-",
-      status: "external",
-      surface: resolvePluginSurface(manifest),
-    });
   }
   return records.toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
-function writeGeneratedDocs(records: PluginRecord[]) {
-  fs.mkdirSync(path.join(ROOT, REFERENCE_DIR), { recursive: true });
+function* referencePages(records: PluginRecord[]) {
   for (const record of records.filter(hasGeneratedReferencePage)) {
     const relativePath = path.join(REFERENCE_DIR, `${record.id}.md`);
-    const manualSections = readManualReferenceSections(relativePath);
-    fs.writeFileSync(
-      path.join(ROOT, relativePath),
-      renderReferencePage(record, manualSections),
-      "utf8",
-    );
+    yield [
+      relativePath,
+      renderReferencePage(record, readManualReferenceSections(relativePath)),
+    ] as const;
   }
-  fs.writeFileSync(path.join(ROOT, REFERENCE_INDEX_PATH), renderReferenceIndex(records), "utf8");
 }
 
-function readGeneratedDocs(records: PluginRecord[]) {
-  return [
-    [REFERENCE_INDEX_PATH, renderReferenceIndex(records)] satisfies [string, string],
-    ...records.filter(hasGeneratedReferencePage).map((record) => {
-      const relativePath = path.join(REFERENCE_DIR, `${record.id}.md`);
-      return [
-        relativePath,
-        renderReferencePage(record, readManualReferenceSections(relativePath)),
-      ] satisfies [string, string];
-    }),
-  ];
-}
-
-function renderDocument() {
-  const records = collectPluginRecords();
+function renderDocument(records: PluginRecord[]) {
   const groups = {
     core: records.filter((record) => record.status === "core"),
     external: records.filter((record) => record.status === "external"),
@@ -722,7 +629,7 @@ summary: "Generated inventory of OpenClaw plugins shipped in core, published ext
 read_when:
   - You are deciding whether a plugin ships in the core npm package or installs separately
   - You are updating bundled plugin package metadata or release automation
-  - You need the canonical internal vs external plugin list
+  - You need the current internal vs external plugin list
 title: "Plugin inventory"
 ---
 
@@ -747,20 +654,22 @@ dependencies are available.
 
 Use the install route in each entry to decide whether install is needed. Plugins
 that say \`included in OpenClaw\` are already present in the core package.
-Official external packages need one install, then a Gateway restart.
+Official external packages need one install. Installation applies to the running
+local Gateway without restarting it; start the Gateway if it was stopped.
 
 For example, Discord is an official external package:
 
 \`\`\`bash
 openclaw plugins install @openclaw/discord
-openclaw gateway restart
 openclaw plugins inspect discord --runtime --json
 \`\`\`
 
-During the launch cutover, ordinary bare package specs still install from npm.
-Use \`clawhub:@openclaw/discord\` or \`npm:@openclaw/discord\` when you need an
-explicit source. After install, follow the plugin's setup doc, such as
-[Discord](/channels/discord), to add credentials and channel config. See
+Package specs, including \`@openclaw/*\`, install from ClawHub by default. Only
+bare plugin ids without a version or tag retain bundled and official catalog
+shortcuts. Use \`clawhub:@openclaw/discord\`
+or \`npm:@openclaw/discord\` when you need an explicit source. After install,
+follow the plugin's setup doc, such as [Discord](/channels/discord), to add
+credentials and channel config. See
 [Manage plugins](/plugins/manage-plugins) for update, uninstall, and publishing
 commands.
 
@@ -797,38 +706,214 @@ pnpm plugins:inventory:gen
 `;
 }
 
-function main(argv = process.argv.slice(2)) {
-  const write = argv.includes("--write");
-  const check = argv.includes("--check");
-  if (write === check) {
-    console.error(
-      "usage: node --import tsx scripts/generate-plugin-inventory-doc.mts --write|--check",
+type CapabilityTable = {
+  contract: keyof NonNullable<PluginManifest["contracts"]>;
+  label: string;
+  command?: string;
+  understanding?: "audio" | "image" | "video" | "unspecified";
+};
+
+const CAPABILITY_TABLES = {
+  image: { contract: "imageGenerationProviders", label: "image generation", command: "image" },
+  video: { contract: "videoGenerationProviders", label: "video generation", command: "video" },
+  music: { contract: "musicGenerationProviders", label: "music generation", command: "music" },
+  speech: { contract: "speechProviders", label: "text-to-speech", command: "tts" },
+  audio: {
+    contract: "mediaUnderstandingProviders",
+    label: "audio transcription",
+    command: "audio",
+    understanding: "audio",
+  },
+  "image-understanding": {
+    contract: "mediaUnderstandingProviders",
+    label: "image understanding",
+    understanding: "image",
+  },
+  "video-understanding": {
+    contract: "mediaUnderstandingProviders",
+    label: "video understanding",
+    command: "video",
+    understanding: "video",
+  },
+  "unspecified-understanding": {
+    contract: "mediaUnderstandingProviders",
+    label: "media understanding without manifest-declared media types",
+    understanding: "unspecified",
+  },
+  "realtime-transcription": {
+    contract: "realtimeTranscriptionProviders",
+    label: "realtime transcription",
+  },
+  "realtime-voice": { contract: "realtimeVoiceProviders", label: "realtime voice" },
+  embedding: { contract: "embeddingProviders", label: "memory embeddings", command: "embedding" },
+  web: { contract: "webSearchProviders", label: "web search", command: "web" },
+} satisfies Record<string, CapabilityTable>;
+
+type CapabilityTableId = keyof typeof CAPABILITY_TABLES;
+
+const CAPABILITY_DOC_BLOCKS: [string, CapabilityTableId[]][] = [
+  ["docs/nodes/audio.md", ["audio"]],
+  [
+    "docs/nodes/media-understanding.md",
+    ["audio", "image-understanding", "video-understanding", "unspecified-understanding"],
+  ],
+  ["docs/tools/image-generation.md", ["image"]],
+  ["docs/tools/video-generation.md", ["video"]],
+  ["docs/tools/music-generation.md", ["music"]],
+  ["docs/tools/media-overview.md", ["realtime-transcription", "realtime-voice"]],
+  ["docs/tools/tts/quickstart.md", ["speech"]],
+  ["docs/concepts/memory-builtin.md", ["embedding"]],
+  ["docs/tools/web.md", ["web"]],
+];
+
+function renderCapabilityTable(records: PluginRecord[], id: CapabilityTableId) {
+  const spec: CapabilityTable = CAPABILITY_TABLES[id];
+  const rows = records
+    .filter((record) => record.status !== "source")
+    .flatMap((record) =>
+      (record.manifest.contracts?.[spec.contract] ?? []).flatMap((provider) => {
+        const metadata = record.manifest.mediaUnderstandingProviderMetadata?.[provider];
+        if (
+          spec.understanding &&
+          (spec.understanding === "unspecified"
+            ? Boolean(metadata?.capabilities?.length)
+            : !metadata?.capabilities?.includes(spec.understanding))
+        ) {
+          return [];
+        }
+        const model =
+          spec.understanding && spec.understanding !== "unspecified"
+            ? metadata?.defaultModels?.[spec.understanding]
+            : undefined;
+        return [{ record, provider, model }];
+      }),
+    )
+    .toSorted(
+      (left, right) =>
+        left.provider.localeCompare(right.provider) ||
+        left.record.id.localeCompare(right.record.id),
     );
-    process.exit(2);
+  const hasModels = rows.some((row) => row.model);
+  const headers = ["Provider id", "Plugin", "Availability"];
+  if (hasModels) {
+    headers.push("Manifest default model");
   }
+  const cells = rows.map(({ record, provider, model }) => {
+    const href = pluginInventoryHref(record);
+    const installHref = href && hasGeneratedReferencePage(record) ? `${href}#distribution` : href;
+    const availability =
+      record.status === "core"
+        ? "Included in OpenClaw"
+        : installHref
+          ? `[Install separately](${installHref})`
+          : "Install separately";
+    const cell = [`\`${provider}\``, pluginReferenceLabel(record), availability];
+    if (hasModels) {
+      cell.push(model ? `\`${model}\`` : "Not declared");
+    }
+    return cell;
+  });
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...cells.map((row) => row[index]?.length ?? 0)),
+  );
+  const table = [headers, widths.map((width) => "-".repeat(width)), ...cells].map(
+    (row) => `| ${row.map((cell, index) => cell.padEnd(widths[index] ?? 0)).join(" | ")} |`,
+  );
+  return [
+    "<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->",
+    "",
+    `These repository plugins serve ${spec.label}, and availability on your host depends on installation, configuration, and credentials.`,
+    ...(spec.command
+      ? [`Run \`openclaw infer ${spec.command} providers\` to see providers on this host.`]
+      : []),
+    "",
+    ...table,
+  ].join("\n");
+}
+
+function* capabilityPages(records: PluginRecord[]) {
+  for (const [relativePath, ids] of CAPABILITY_DOC_BLOCKS) {
+    let content = fs.readFileSync(path.join(ROOT, relativePath), "utf8");
+    for (const id of ids) {
+      const start = `<!-- openclaw-plugin-inventory:${id}-start -->`;
+      const end = `<!-- openclaw-plugin-inventory:${id}-end -->`;
+      const startIndex = content.indexOf(start);
+      const endIndex = content.indexOf(end, startIndex + start.length);
+      if (
+        startIndex === -1 ||
+        endIndex === -1 ||
+        content.includes(start, startIndex + start.length) ||
+        content.includes(end, endIndex + end.length)
+      ) {
+        throw new Error(`${relativePath}: expected one ${id} generated region.`);
+      }
+      content =
+        content.slice(0, startIndex + start.length) +
+        `\n\n${renderCapabilityTable(records, id)}\n\n` +
+        content.slice(endIndex);
+    }
+    yield [relativePath, content] as const;
+  }
+}
+
+function main(argv = process.argv.slice(2)) {
+  const [mode = "", ...args] = argv;
+  if (
+    !["--write", "--check", "--json"].includes(mode) ||
+    (mode === "--json"
+      ? args.length !== 0 && (args.length !== 2 || args[0] !== "--commit")
+      : args.length !== 0)
+  ) {
+    console.error(
+      "usage: node scripts/generate-plugin-inventory-doc.mts --write|--check|--json [--commit <SHA>]",
+    );
+    console.error("[plugin-inventory] FAILED (exit 2)");
+    process.exitCode = 2;
+    return;
+  }
+  if (mode === "--json") {
+    console.log(JSON.stringify(exportPluginInventory(ROOT, args[1]), null, 2));
+    return;
+  }
+  const write = mode === "--write";
 
   const records = collectPluginRecords();
-  const next = renderDocument();
+  const next = renderDocument(records);
   const docPath = path.join(ROOT, DOC_PATH);
   if (write) {
     fs.writeFileSync(docPath, next, "utf8");
-    writeGeneratedDocs(records);
+    fs.mkdirSync(path.join(ROOT, REFERENCE_DIR), { recursive: true });
+    for (const [relativePath, content] of referencePages(records)) {
+      fs.writeFileSync(path.join(ROOT, relativePath), content, "utf8");
+    }
+    fs.writeFileSync(path.join(ROOT, REFERENCE_INDEX_PATH), renderReferenceIndex(records), "utf8");
+    for (const [relativePath, content] of capabilityPages(records)) {
+      fs.writeFileSync(path.join(ROOT, relativePath), content, "utf8");
+    }
     return;
   }
 
   const current = fs.existsSync(docPath) ? fs.readFileSync(docPath, "utf8") : "";
   if (current !== next) {
-    console.error(`${DOC_PATH} is stale. Run \`pnpm plugins:inventory:gen\`.`);
-    process.exit(1);
+    throw new Error(`${DOC_PATH} is stale. Run \`pnpm plugins:inventory:gen\`.`);
   }
-  for (const [relativePath, expected] of readGeneratedDocs(records)) {
+  for (const [relativePath, expected] of [
+    [REFERENCE_INDEX_PATH, renderReferenceIndex(records)] as const,
+    ...referencePages(records),
+    ...capabilityPages(records),
+  ]) {
     const fullPath = path.join(ROOT, relativePath);
     const actual = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
     if (actual !== expected) {
-      console.error(`${relativePath} is stale. Run \`pnpm plugins:inventory:gen\`.`);
-      process.exit(1);
+      throw new Error(`${relativePath} is stale. Run \`pnpm plugins:inventory:gen\`.`);
     }
   }
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  console.error("[plugin-inventory] FAILED (exit 1)");
+  process.exitCode = 1;
+}

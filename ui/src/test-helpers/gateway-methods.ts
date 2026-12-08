@@ -15,13 +15,12 @@ export const SESSION_MUTATION_TEST_METHODS = [
   "sessions.branches.switch",
   "sessions.catalog.startTerminal",
   "sessions.compact",
-  "sessions.compaction.branch",
-  "sessions.compaction.restore",
   "sessions.create",
   "sessions.delete",
   "sessions.dispatch",
   "sessions.fork",
   "sessions.groups.delete",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",
@@ -29,7 +28,6 @@ export const SESSION_MUTATION_TEST_METHODS = [
   "sessions.patch",
   "sessions.patchMany",
   "sessions.reclaim",
-  "sessions.recover",
   "sessions.reset",
   "sessions.rewind",
   "worktrees.create",
@@ -52,4 +50,12 @@ export function sessionMutationGatewayHello(
   scopes: readonly string[] = ["operator.admin"],
 ): GatewayHelloOk {
   return gatewayHelloForMethods(SESSION_MUTATION_TEST_METHODS, scopes);
+}
+
+export function sidebarGatewayHello(): GatewayHelloOk {
+  return gatewayHelloForMethods([
+    ...SESSION_MUTATION_TEST_METHODS,
+    "agents.create",
+    "openclaw.chat",
+  ]);
 }

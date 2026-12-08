@@ -1,33 +1,91 @@
-// Media Understanding Common tests cover format behavior.
 import { describe, expect, it } from "vitest";
-import { formatMediaUnderstandingBody } from "./format.js";
+import {
+  formatAudioTranscripts,
+  formatDecisionSummary,
+  formatMediaUnderstandingBody,
+} from "./format.js";
+import type { MediaUnderstandingDecision, MediaUnderstandingOutput } from "./types.js";
+
+function output(
+  kind: MediaUnderstandingOutput["kind"],
+  text: string,
+  attachmentIndex = 0,
+  provider = "groq",
+): MediaUnderstandingOutput {
+  return { kind, text, attachmentIndex, provider };
+}
+
+it("pairs the first reported failure with only that attachment's provider code", () => {
+  const decision: MediaUnderstandingDecision = {
+    capability: "audio",
+    outcome: "failed",
+    attachments: [
+      {
+        attachmentIndex: 2,
+        attempts: [
+          { type: "provider", outcome: "skipped", reason: "empty output" },
+          { type: "provider", outcome: "failed", reason: " \t " },
+        ],
+      },
+      {
+        attachmentIndex: 9,
+        attempts: [
+          {
+            type: "provider",
+            outcome: "failed",
+            reason: "  ProviderHttpError: upload rejected [request_id=synthetic]  ",
+          },
+          { type: "provider", outcome: "failed", reason: "another attempt failed" },
+        ],
+      },
+      {
+        attachmentIndex: 5,
+        attempts: [{ type: "provider", outcome: "failed", reason: "later upload failed" }],
+      },
+    ],
+  };
+  const otherDispositions = {
+    2: { kind: "failed", code: "earlier_code" },
+    5: { kind: "failed", code: "later_code" },
+  } satisfies NonNullable<MediaUnderstandingDecision["attachmentDispositions"]>;
+  const summary = "audio: failed (0/3) reason=upload rejected";
+  expect(
+    formatDecisionSummary({
+      ...decision,
+      attachmentDispositions: {
+        ...otherDispositions,
+        9: { kind: "failed", code: "upload_rejected" },
+      },
+    }),
+  ).toBe(`${summary} code=upload_rejected`);
+  expect(formatDecisionSummary({ ...decision, attachmentDispositions: otherDispositions })).toBe(
+    summary,
+  );
+  expect(
+    formatDecisionSummary({
+      ...decision,
+      attachmentDispositions: { ...otherDispositions, 9: { kind: "no-model" } },
+    }),
+  ).toBe(summary);
+});
+
+describe("formatAudioTranscripts", () => {
+  it.each([
+    { texts: [], expected: "" },
+    { texts: [" raw transcript\n"], expected: " raw transcript\n" },
+    { texts: ["first", "second"], expected: "Audio 1:\nfirst\n\nAudio 2:\nsecond" },
+  ])("formats $texts without changing transcript whitespace", ({ texts, expected }) => {
+    expect(formatAudioTranscripts(texts.map((text) => output("audio.transcription", text)))).toBe(
+      expected,
+    );
+  });
+});
 
 describe("formatMediaUnderstandingBody", () => {
-  it("formats a transcript without user text", () => {
-    const body = formatMediaUnderstandingBody({
-      outputs: [
-        {
-          kind: "audio.transcription",
-          attachmentIndex: 0,
-          text: "hello world",
-          provider: "groq",
-        },
-      ],
-    });
-    expect(body).toBe("[Audio]\nTranscript:\nhello world");
-  });
-
   it("includes user text when body is meaningful", () => {
     const body = formatMediaUnderstandingBody({
       body: "caption here",
-      outputs: [
-        {
-          kind: "audio.transcription",
-          attachmentIndex: 0,
-          text: "transcribed",
-          provider: "groq",
-        },
-      ],
+      outputs: [output("audio.transcription", "transcribed")],
     });
     expect(body).toBe("[Audio]\nUser text:\ncaption here\nTranscript:\ntranscribed");
   });
@@ -36,18 +94,8 @@ describe("formatMediaUnderstandingBody", () => {
     const body = formatMediaUnderstandingBody({
       body: "caption here",
       outputs: [
-        {
-          kind: "audio.transcription",
-          attachmentIndex: 0,
-          text: "audio text",
-          provider: "groq",
-        },
-        {
-          kind: "video.description",
-          attachmentIndex: 1,
-          text: "video text",
-          provider: "google",
-        },
+        output("audio.transcription", "audio text"),
+        output("video.description", "video text", 1, "google"),
       ],
     });
     expect(body).toBe(
@@ -61,14 +109,7 @@ describe("formatMediaUnderstandingBody", () => {
 
   it("formats image outputs", () => {
     const body = formatMediaUnderstandingBody({
-      outputs: [
-        {
-          kind: "image.description",
-          attachmentIndex: 0,
-          text: "a cat",
-          provider: "openai",
-        },
-      ],
+      outputs: [output("image.description", "a cat", 0, "openai")],
     });
     expect(body).toBe("[Image]\nDescription:\na cat");
   });
@@ -76,18 +117,8 @@ describe("formatMediaUnderstandingBody", () => {
   it("labels audio transcripts by their attachment order", () => {
     const body = formatMediaUnderstandingBody({
       outputs: [
-        {
-          kind: "audio.transcription",
-          attachmentIndex: 0,
-          text: "first clip was silent",
-          provider: "openclaw",
-        },
-        {
-          kind: "audio.transcription",
-          attachmentIndex: 1,
-          text: "second clip has speech",
-          provider: "groq",
-        },
+        output("audio.transcription", "first clip was silent", 0, "openclaw"),
+        output("audio.transcription", "second clip has speech", 1),
       ],
     });
     expect(body).toBe(

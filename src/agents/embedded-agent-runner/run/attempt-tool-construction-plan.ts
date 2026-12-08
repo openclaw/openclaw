@@ -1,14 +1,12 @@
-/**
- * Plans which core, bundle MCP, and bundle LSP tools an attempt should build.
- */
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
+import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
   type CoreToolFactoryFamily,
   type OpenClawCodingToolConstructionPlan,
   listCoreToolFactoryDescriptors,
   resolveCoreToolFactoryFamily,
-} from "../../core-tool-factory-descriptors.js";
-import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
+} from "../../tool-catalog.js";
+import { filterToolEntries } from "../../tool-operation-policy.js";
 import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
@@ -21,26 +19,16 @@ import {
   readToolAllowlistIntersection,
 } from "../../tool-policy.js";
 
-const ALL_CODING_TOOL_CONSTRUCTION_PLAN: OpenClawCodingToolConstructionPlan = {
-  includeBaseCodingTools: true,
-  includeShellTools: true,
-  includeChannelTools: true,
-  includeOpenClawTools: true,
-  includePluginTools: true,
-};
-
-const NO_CODING_TOOL_CONSTRUCTION_PLAN: OpenClawCodingToolConstructionPlan = {
-  includeBaseCodingTools: false,
-  includeShellTools: false,
-  includeChannelTools: false,
-  includeOpenClawTools: false,
-  includePluginTools: false,
-};
-
-function cloneCodingToolConstructionPlan(
-  plan: OpenClawCodingToolConstructionPlan,
+function createUniformCodingToolConstructionPlan(
+  include: boolean,
 ): OpenClawCodingToolConstructionPlan {
-  return { ...plan };
+  return {
+    includeBaseCodingTools: include,
+    includeShellTools: include,
+    includeChannelTools: include,
+    includeOpenClawTools: include,
+    includePluginTools: include,
+  };
 }
 
 function isBundleMcpAllowlistName(normalized: string): boolean {
@@ -48,7 +36,7 @@ function isBundleMcpAllowlistName(normalized: string): boolean {
   return normalized === "bundle-mcp" || normalized.includes(TOOL_NAME_SEPARATOR);
 }
 
-function hasWildcardToolAllowlist(toolsAllow: string[]): boolean {
+function hasWildcardToolAllowlist(toolsAllow: readonly string[]): boolean {
   return toolsAllow.some((entry) => normalizeToolPolicyName(entry) === "*");
 }
 
@@ -62,31 +50,64 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
   toolsAllow?: string[],
   options?: {
     toolMeta?: (tool: T) => { pluginId: string } | undefined;
+    toolAliases?: (tool: T) => readonly string[];
+    /** Stable listings may retain a refused definition instead of removing it. */
+    onDenied?: (tool: T) => T | undefined;
   },
 ): T[] {
+  if (toolsAllow && options?.onDenied) {
+    const allowed = new Map(
+      applyEmbeddedToolEntryCap(
+        tools.map((tool) => [tool, tool] as const),
+        toolsAllow,
+        ([, tool]) => tool,
+        ([source], tool) => [source, tool] as const,
+        options,
+      ),
+    );
+    const { onDenied } = options;
+    return tools.flatMap((source) => allowed.get(source) ?? onDenied(source) ?? []);
+  }
+  return applyEmbeddedToolEntryCap(
+    tools,
+    toolsAllow,
+    (tool) => tool,
+    (_entry, tool) => tool,
+    options,
+  );
+}
+
+/** Keep the narrowed executable paired with its catalog identity (names can collide). */
+export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
+  entries: E[],
+  toolsAllow: string[] | undefined,
+  toolOf: (entry: E) => T,
+  withTool: (entry: E, tool: T) => E,
+  options?: {
+    toolMeta?: (tool: T) => { pluginId: string } | undefined;
+    toolAliases?: (tool: T) => readonly string[];
+  },
+): E[] {
   if (!toolsAllow) {
-    return tools;
+    return entries;
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];
-  return restrictions.reduce<T[]>((currentTools, restriction) => {
-    if (restriction.length === 0) {
+  return restrictions.reduce<E[]>((current, restriction) => {
+    if (!restriction.length || !current.length) {
       return [];
     }
     if (hasWildcardToolAllowlist(restriction)) {
-      return currentTools;
-    }
-    if (currentTools.length === 0) {
-      return [];
+      return current;
     }
     const pluginGroups = options?.toolMeta
-      ? buildPluginToolGroups({ tools: currentTools, toolMeta: options.toolMeta })
+      ? buildPluginToolGroups({ tools: current.map(toolOf), toolMeta: options.toolMeta })
       : undefined;
     const policy = pluginGroups
       ? expandPolicyWithPluginGroups({ allow: restriction }, pluginGroups)
       : { allow: expandShippedCoreToolPolicyNames(restriction) };
     const matches = createRuntimeToolMatcher(policy?.allow);
-    return currentTools.filter((tool) => matches(tool.name));
-  }, tools);
+    return filterToolEntries(current, toolOf, withTool, matches, options?.toolAliases);
+  }, entries);
 }
 
 /**
@@ -94,46 +115,47 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
  * undefined allowlists already cover every required tool.
  */
 export function mergeForcedEmbeddedAttemptToolsAllow(
-  toolsAllow: string[] | undefined,
+  toolsAllow: readonly string[] | undefined,
   params: { forceMessageTool?: boolean; forceToolNames?: readonly string[] },
 ): string[] | undefined {
-  if (toolsAllow === undefined || hasWildcardToolAllowlist(toolsAllow)) {
-    return toolsAllow;
+  if (toolsAllow === undefined) {
+    return undefined;
   }
   const required = [
     ...(params.forceMessageTool ? ["message"] : []),
     ...(params.forceToolNames ?? []),
   ];
-  if (required.length === 0) {
-    return toolsAllow;
-  }
-  const normalized = new Set(toolsAllow.map((entry) => normalizeToolPolicyName(entry)));
-  const missing = required.filter((name) => !normalized.has(normalizeToolPolicyName(name)));
-  if (missing.length === 0) {
-    return toolsAllow;
-  }
+  const merge = (allow: readonly string[]) => {
+    const normalized = new Set(allow.map(normalizeToolPolicyName));
+    return [
+      ...allow,
+      ...required.filter((name) => {
+        const key = normalizeToolPolicyName(name);
+        if (normalized.has("*") || normalized.has(key)) {
+          return false;
+        }
+        normalized.add(key);
+        return true;
+      }),
+    ];
+  };
   const restrictions = readToolAllowlistIntersection(toolsAllow);
-  const merged = [...toolsAllow, ...missing];
-  return restrictions
-    ? attachToolAllowlistIntersection(
-        merged,
-        restrictions.map((restriction) => restriction.concat(missing)),
-      )
-    : merged;
+  const merged = merge(toolsAllow);
+  return restrictions ? attachToolAllowlistIntersection(merged, restrictions.map(merge)) : merged;
 }
 
 function resolveCodingToolConstructionPlanForAllowlist(
   toolsAllow?: string[],
 ): OpenClawCodingToolConstructionPlan {
   if (!toolsAllow) {
-    return cloneCodingToolConstructionPlan(ALL_CODING_TOOL_CONSTRUCTION_PLAN);
+    return createUniformCodingToolConstructionPlan(true);
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow);
   if (!restrictions && toolsAllow.length === 0) {
-    return cloneCodingToolConstructionPlan(NO_CODING_TOOL_CONSTRUCTION_PLAN);
+    return createUniformCodingToolConstructionPlan(false);
   }
   if (!restrictions && hasWildcardToolAllowlist(toolsAllow)) {
-    return cloneCodingToolConstructionPlan(ALL_CODING_TOOL_CONSTRUCTION_PLAN);
+    return createUniformCodingToolConstructionPlan(true);
   }
   const constructionEntries = restrictions?.flat() ?? toolsAllow;
   const expanded = expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries));
@@ -149,28 +171,17 @@ function resolveCodingToolConstructionPlanForAllowlist(
       .filter(({ name }) => constructionMatchers.every((matches) => matches(name)))
       .map(({ family }) => family),
   );
-  let includePluginTools = false;
-  for (const name of normalized) {
-    const family = resolveCoreToolFactoryFamily(name);
-    if (family) {
-      continue;
-    }
-    // Only bundle-mcp is unambiguous; namespaced entries can belong to plugins.
-    if (name !== "bundle-mcp") {
-      includePluginTools = true;
-    }
-  }
-  const includeBaseCodingTools = coreFamilies.has("base-coding");
-  const includeShellTools = coreFamilies.has("shell");
-  const includeOpenClawTools = coreFamilies.has("openclaw");
-  // Channel delivery tools are constructed through plugin-capable runtime setup.
-  const includeChannelTools = includePluginTools;
+  // Only bundle-mcp is unambiguous; namespaced entries can belong to plugins.
+  const includePluginTools = normalized.some(
+    (name) => !resolveCoreToolFactoryFamily(name) && name !== "bundle-mcp",
+  );
 
   return {
-    includeBaseCodingTools,
-    includeShellTools,
-    includeChannelTools,
-    includeOpenClawTools,
+    includeBaseCodingTools: coreFamilies.has("base-coding"),
+    includeShellTools: coreFamilies.has("shell"),
+    // Channel delivery tools are constructed through plugin-capable runtime setup.
+    includeChannelTools: includePluginTools,
+    includeOpenClawTools: coreFamilies.has("openclaw"),
     includePluginTools,
   };
 }
@@ -202,7 +213,7 @@ export function resolveEmbeddedAttemptToolConstructionPlan(params: {
     return {
       constructTools: false,
       includeCoreTools: false,
-      codingToolConstructionPlan: cloneCodingToolConstructionPlan(NO_CODING_TOOL_CONSTRUCTION_PLAN),
+      codingToolConstructionPlan: createUniformCodingToolConstructionPlan(false),
     };
   }
   const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
@@ -226,12 +237,14 @@ export function resolveEmbeddedAttemptToolConstructionPlan(params: {
   };
 }
 
+type BundleRuntimeParams = {
+  toolsEnabled: boolean;
+  disableTools?: boolean;
+  toolsAllow?: string[];
+};
+
 function shouldCreateBundleRuntimeForAttempt(
-  params: {
-    toolsEnabled: boolean;
-    disableTools?: boolean;
-    toolsAllow?: string[];
-  },
+  params: BundleRuntimeParams,
   matchesAllowlist: (normalizedToolNames: string[]) => boolean,
 ): boolean {
   if (!params.toolsEnabled || params.disableTools === true) {
@@ -240,13 +253,12 @@ function shouldCreateBundleRuntimeForAttempt(
   if (!params.toolsAllow) {
     return true;
   }
-  if (params.toolsAllow.length === 0) {
-    return false;
-  }
-  if (hasWildcardToolAllowlist(params.toolsAllow)) {
-    return true;
-  }
-  return matchesAllowlist(params.toolsAllow.map(normalizeToolPolicyName));
+  const restrictions = readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow];
+  return restrictions.every(
+    (allow) =>
+      allow.length > 0 &&
+      (hasWildcardToolAllowlist(allow) || matchesAllowlist(allow.map(normalizeToolPolicyName))),
+  );
 }
 
 /**
@@ -254,12 +266,9 @@ function shouldCreateBundleRuntimeForAttempt(
  * runtime creation follows explicit bundle/plugin names or globs that can reach
  * a configured server namespace. Final tool policy remains authoritative.
  */
-export function shouldCreateBundleMcpRuntimeForAttempt(params: {
-  toolsEnabled: boolean;
-  disableTools?: boolean;
-  toolsAllow?: string[];
-  resolveConfiguredMcpNamespaces?: () => string[];
-}): boolean {
+export function shouldCreateBundleMcpRuntimeForAttempt(
+  params: BundleRuntimeParams & { resolveConfiguredMcpNamespaces?: () => string[] },
+): boolean {
   return shouldCreateBundleRuntimeForAttempt(params, (names) => {
     if (names.some((name) => isBundleMcpAllowlistName(name) || name === "group:plugins")) {
       return true;
@@ -276,17 +285,14 @@ export function shouldCreateBundleMcpRuntimeForAttempt(params: {
   });
 }
 
-/**
- * Decides whether the bundled LSP runtime is needed for this attempt. LSP tools
- * are enabled by default/wildcard and by allowlist entries with the `lsp_`
- * prefix.
- */
-export function shouldCreateBundleLspRuntimeForAttempt(params: {
-  toolsEnabled: boolean;
-  disableTools?: boolean;
-  toolsAllow?: string[];
-}): boolean {
+export function shouldCreateBundleLspRuntimeForAttempt(params: BundleRuntimeParams): boolean {
   return shouldCreateBundleRuntimeForAttempt(params, (names) =>
-    names.some((name) => name.startsWith("lsp_")),
+    names.some(
+      (name) =>
+        name === "bundle-lsp" ||
+        name === "group:plugins" ||
+        name.startsWith("lsp_") ||
+        mayMatchGlobWithPrefix(name, "lsp_"),
+    ),
   );
 }

@@ -10,38 +10,111 @@ on:
 
 permissions:
   actions: read
-  contents: write
-
-concurrency:
-  group: docs-agent-main
-  cancel-in-progress: false
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  update-docs:
-    if: >
+  verify-ci:
+    # Cheap admission keeps default security-only push completions out of cadence
+    # history. Job evidence below, not the mutable opt-in variable, grants writes.
+    if: >-
       github.repository == 'openclaw/openclaw' &&
-      github.actor != 'github-actions[bot]' &&
-      (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.actor.login != 'github-actions[bot]'))
+      ((github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        ((github.event.workflow_run.event == 'push' && vars.OPENCLAW_CI_ON_PUSH == 'true' &&
+          github.event.workflow_run.actor.login != 'github-actions[bot]') ||
+         github.event.workflow_run.event == 'schedule')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      allowed: ${{ steps.verify.outputs.allowed }}
+      base_sha: ${{ steps.verify.outputs.base_sha }}
+    steps:
+      - name: Verify successful full CI for current main
+        id: verify
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            core.setOutput("allowed", "false");
+            if (context.eventName === "workflow_dispatch") {
+              const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
+              core.setOutput("base_sha", main.commit.sha);
+              core.setOutput("allowed", "true");
+              return;
+            }
+            const expected = context.payload.workflow_run;
+            const { data: run } = await github.rest.actions.getWorkflowRun({
+              ...context.repo, run_id: expected.id,
+            });
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            const push = run.event === "push" && run.actor?.login !== "github-actions[bot]";
+            const hourly = run.event === "schedule";
+            if (run.id !== expected.id || !run.actor?.login ||
+                run.repository.full_name !== repository || run.head_repository.full_name !== repository ||
+                run.path !== ".github/workflows/ci.yml" || run.head_branch !== "main" ||
+                run.head_sha !== expected.head_sha || run.run_attempt !== expected.run_attempt ||
+                run.status !== "completed" || run.conclusion !== "success" || (!push && !hourly)) {
+              core.info("CI completion does not identify a successful canonical main run.");
+              return;
+            }
+            const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
+            if (main.commit.sha !== run.head_sha) {
+              core.info("CI was superseded by newer main.");
+              return;
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+            });
+            const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
+            if (gates.length !== 1 || gates[0].head_sha !== run.head_sha ||
+                gates[0].conclusion !== "success" ||
+                !gates[0].steps.some((step) => step.name === "Confirm validated workflow revision" &&
+                  step.conclusion === "success")) {
+              core.info("CI lacks the successful full-validation revision confirmation.");
+              return;
+            }
+            const { data: latest } = await github.rest.actions.getWorkflowRun({
+              ...context.repo, run_id: run.id,
+            });
+            if (latest.run_attempt !== run.run_attempt || latest.head_sha !== run.head_sha ||
+                latest.status !== "completed" || latest.conclusion !== "success") {
+              core.info("CI changed while full-validation evidence was being verified.");
+              return;
+            }
+            core.setOutput("base_sha", run.head_sha);
+            core.setOutput("allowed", "true");
+
+  update-docs:
+    needs: verify-ci
+    if: needs.verify-ci.outputs.allowed == 'true'
+    permissions:
+      actions: read
+      contents: read
+    # Only admitted review jobs occupy this slot; skipped push events cannot
+    # replace pending hourly/manual documentation work.
+    concurrency:
+      group: docs-agent-main
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      has_patch: ${{ steps.patch.outputs.has_patch }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.verify-ci.outputs.base_sha }}
           fetch-depth: 0
           persist-credentials: false
           submodules: false
 
       - name: Prepare Git owner
-        uses: openclaw/openclaw/.github/actions/git-owner@dd4528b6393e7d00063067a080ca7241b48ce475
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
 
       - name: Gate trusted main activity and hourly cadence
         id: gate
@@ -53,7 +126,7 @@ jobs:
           set -euo pipefail
 
           remote_main_file="$(mktemp "$RUNNER_TEMP/docs-agent-main.XXXXXX")"
-          trap 'rm -f -- "$remote_main_file" "$RUNNER_TEMP/docs-agent-runs.json"' EXIT
+          trap 'rm -f -- "$remote_main_file" "$RUNNER_TEMP/docs-agent-runs.json" "$RUNNER_TEMP/docs-agent-history.json"' EXIT
           python3 -I -S "$CI_GIT_OWNER" --policy - "$remote_main_file" <<'PYTHON'
           import os
           import subprocess
@@ -108,6 +181,35 @@ jobs:
             -f event=workflow_run \
             -f per_page=100 > "$runs_json"
 
+          # Workflow success includes denied verification and skipped review gates.
+          # Read the exact attempt's review/writer evidence before using its history.
+          history_json="$RUNNER_TEMP/docs-agent-history.json"
+          jq -c --argjson current_run_id "$GITHUB_RUN_ID" \
+            '.workflow_runs[]
+              | select(.id != $current_run_id)
+              | select(.conclusion != "cancelled" and .conclusion != "skipped")' "$runs_json" |
+            while IFS= read -r run; do
+              run_id="$(jq -r '.id' <<< "$run")"
+              run_attempt="$(jq -r '.run_attempt' <<< "$run")"
+              jobs="$(gh api --paginate --slurp \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs?per_page=100")"
+              jq -n --argjson run "$run" --argjson pages "$jobs" '
+                [$pages[].jobs[] | select(.name == "update-docs")] as $reviewers
+                | [$pages[].jobs[] | select(.name == "commit-docs")] as $writers
+                | select(($reviewers | length == 1) and ($writers | length <= 1))
+                | $reviewers[0] as $reviewer
+                | [$reviewer.steps[]? | select(.name == "Run Codex docs agent")] as $reviews
+                | $run + {
+                    admitted: ($reviewer.status == "queued" or $reviewer.status == "in_progress" or
+                      any($reviews[]; .status == "completed" and .conclusion != "skipped")),
+                    reviewed: ($run.status == "completed" and $run.conclusion == "success" and
+                      $reviewer.conclusion == "success" and ($reviews | length == 1) and
+                      $reviews[0].status == "completed" and $reviews[0].conclusion == "success" and
+                      all($writers[]; .conclusion == "success" or .conclusion == "skipped"))
+                  }'
+            done | jq -s '{workflow_runs: .}' > "$history_json"
+          runs_json="$history_json"
+
           one_hour_ago="$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)"
           recent_runs="$(
             jq -r \
@@ -116,7 +218,7 @@ jobs:
               '.workflow_runs[]
                 | select(.id != $current_run_id)
                 | select(.created_at >= $one_hour_ago)
-                | select(.conclusion != "cancelled" and .conclusion != "skipped")
+                | select(.admitted)
                 | [.id, .status, (.conclusion // ""), .created_at, .head_sha]
                 | @tsv' "$runs_json"
           )"
@@ -134,7 +236,7 @@ jobs:
               --arg remote_main "$remote_main" \
               '.workflow_runs[]
                 | select(.id != $current_run_id)
-                | select(.conclusion != "cancelled" and .conclusion != "skipped")
+                | select(.reviewed)
                 | .head_sha
                 | select(. != null and . != "")
                 | select(. != $remote_main)
@@ -186,7 +288,7 @@ jobs:
 
       - name: Run Codex docs agent
         if: steps.gate.outputs.run_agent == 'true'
-        uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56
+        uses: openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675 # v1.13
         env:
           DOCS_AGENT_BASE_SHA: ${{ steps.gate.outputs.review_base_sha }}
           DOCS_AGENT_HEAD_SHA: ${{ steps.gate.outputs.review_head_sha }}
@@ -197,9 +299,11 @@ jobs:
           effort: medium
           sandbox: workspace-write
           safety-strategy: drop-sudo
-          codex-args: '["--full-auto"]'
 
-      - name: Enforce existing-docs-only patch
+      # Only the patch crosses into the write job. The write token is issued on a
+      # fresh runner and checkout, never beside Codex or its child processes.
+      - name: Capture docs patch
+        id: patch
         if: steps.gate.outputs.run_agent == 'true'
         run: |
           set -euo pipefail
@@ -211,48 +315,108 @@ jobs:
             exit 1
           fi
 
-          added_or_deleted="$(python3 -I -S "$CI_GIT_OWNER" --checkout-git 0 diff --name-status --diff-filter=AD)"
-          if [ -n "$added_or_deleted" ]; then
-            echo "Docs agent added or deleted tracked files; forbidden:"
-            printf '%s\n' "$added_or_deleted"
-            exit 1
+          python3 -I -S "$CI_GIT_OWNER" --checkout-git 0 diff HEAD --binary > "$RUNNER_TEMP/docs-agent.patch"
+          if [ ! -s "$RUNNER_TEMP/docs-agent.patch" ]; then
+            echo "No docs changes."
+            exit 0
           fi
+          echo "has_patch=true" >> "$GITHUB_OUTPUT"
 
-          filter_bad_paths() {
-            while IFS= read -r path; do
-              case "$path" in
-                docs/*|README.md|CHANGELOG.md) ;;
-                *) printf '%s\n' "$path" ;;
-              esac
-            done
-          }
-          bad_paths="$(
-            python3 -I -S "$CI_GIT_OWNER" --checkout-git 0 diff --name-only | filter_bad_paths
-          )"
-          if [ -n "$bad_paths" ]; then
-            echo "Docs agent touched non-doc paths; forbidden:"
-            printf '%s\n' "$bad_paths"
-            exit 1
-          fi
+      - name: Upload docs patch
+        if: steps.patch.outputs.has_patch == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-agent-patch
+          path: ${{ runner.temp }}/docs-agent.patch
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
-      - name: Restore Node 24 path
-        if: steps.gate.outputs.run_agent == 'true'
-        run: | # zizmor: ignore[github-env] NODE_BIN is set by the trusted local setup-node-env action in this same job
+  commit-docs:
+    needs: [verify-ci, update-docs]
+    if: needs.verify-ci.outputs.allowed == 'true' && needs.update-docs.outputs.has_patch == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-ci.outputs.base_sha }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Prepare Git owner
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: off
+          install-bun: "false"
+
+      - name: Download docs patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-agent-patch
+          path: ${{ runner.temp }}/docs-agent-patch
+
+      - name: Enforce existing-docs-only patch
+        run: |
           set -euo pipefail
-          export PATH="${NODE_BIN}:${PATH}"
-          echo "${NODE_BIN}" >> "$GITHUB_PATH"
-          node -v
-          corepack enable
-          pnpm -v
+
+          # Admit the untrusted artifact in the index before writing any path.
+          python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+          from ci_git_owner import run_git, git_output
+
+          workspace = os.getcwd()
+          patch = os.path.join(os.environ["RUNNER_TEMP"], "docs-agent-patch", "docs-agent.patch")
+          run_git(workspace, "apply", "--cached", "--whitespace=nowarn", patch, reclaim_locks=True)
+          records = git_output(workspace, "diff", "--cached", "HEAD", "--raw", "-z", "--no-renames").split("\0")
+          if records.pop() != "" or len(records) % 2:
+              raise RuntimeError("Invalid staged diff")
+          mirrors = []
+          for header, path in zip(records[::2], records[1::2]):
+              old_mode, new_mode, _old, _new, status = header.split()
+              regular_edit = old_mode in (":100644", ":100755") and new_mode == old_mode[1:] and status == "M"
+              docs_path = path.startswith("docs/") or path == "README.md"
+              mirror_path = path.startswith("CHANGELOG/") and path.endswith(".md")
+              if not regular_edit or not (docs_path or mirror_path):
+                  print(f"Docs agent may only edit existing regular documentation files: {path!r}", flush=True)
+                  raise SystemExit(1)
+              if mirror_path:
+                  mirrors.append({"path": path, "base": git_output(workspace, "show", f"HEAD:{path}")})
+
+          # Every staged path is now an existing regular docs file. The mirror
+          # validator and later checks load only the fresh checkout's trusted code.
+          run_git(workspace, "restore", "--worktree", "--", "docs", "README.md", "CHANGELOG", reclaim_locks=True)
+          if mirrors:
+              result = subprocess.run(["node", "--input-type=module", "-e", '''
+                import { readFileSync } from "node:fs";
+                import { changelogEntryPath } from "./scripts/lib/release-changelog.mjs";
+                import { parseReleaseDocsMirror, renderReleaseDocsMirror } from "./scripts/lib/release-docs-mirror.mjs";
+                for (const { path, base } of JSON.parse(readFileSync(0, "utf8"))) {
+                  const metadata = parseReleaseDocsMirror(base);
+                  if (!metadata || path !== changelogEntryPath(metadata.version) ||
+                      readFileSync(path, "utf8") !== renderReleaseDocsMirror({ rootDir: process.cwd(), ...metadata })) {
+                    throw new Error("Docs agent may only regenerate an existing docs mirror: " + path);
+                  }
+                }
+              '''], input=json.dumps(mirrors), text=True)
+              if result.returncode:
+                  raise SystemExit(1)
+          PYTHON
 
       - name: Check docs
-        if: steps.gate.outputs.run_agent == 'true'
         run: pnpm check:docs
 
       - name: Commit docs updates
-        if: steps.gate.outputs.run_agent == 'true'
         env:
-          BASE_SHA: ${{ steps.gate.outputs.base_sha }}
+          BASE_SHA: ${{ needs.verify-ci.outputs.base_sha }}
           GITHUB_TOKEN: ${{ github.token }}
           TARGET_BRANCH: main
         run: |
@@ -267,7 +431,7 @@ jobs:
           target = os.environ["TARGET_BRANCH"]
           base_sha = os.environ["BASE_SHA"]
           try:
-              run_git(workspace, "diff", "--quiet")
+              run_git(workspace, "diff", "HEAD", "--quiet")
           except GitFailure:
               pass
           else:
@@ -276,7 +440,7 @@ jobs:
 
           run_git(workspace, "config", "user.name", "openclaw-docs-agent[bot]", reclaim_locks=True)
           run_git(workspace, "config", "user.email", "openclaw-docs-agent[bot]@users.noreply.github.com", reclaim_locks=True)
-          run_git(workspace, "add", "docs", "README.md", "CHANGELOG.md", reclaim_locks=True)
+          run_git(workspace, "add", "docs", "README.md", "CHANGELOG", reclaim_locks=True)
           run_git(workspace, "commit", "--no-verify", "-m", "docs: refresh documentation", reclaim_locks=True)
           for attempt in range(1, 6):
               try:

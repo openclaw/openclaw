@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct ExtractedShareProviderContent {
     var payload: SharedContentPayload
+    var documents: [ShareDocument]
+    var documentTooLarge: Bool
     var imageProviders: [NSItemProvider]
     var attachmentSummary: ShareAttachmentSummary
 }
@@ -15,14 +17,17 @@ enum ShareContentExtractor {
         var attributedContentText: String?
         var providers: [NSItemProvider] = []
         for item in items {
-            if title == nil { title = item.attributedTitle?.string }
+            if title == nil, let candidate = item.attributedTitle?.string, candidate.trimmedNonEmpty != nil {
+                title = candidate
+            }
             if attributedContentText == nil { attributedContentText = item.attributedContentText?.string }
             providers.append(contentsOf: item.attachments ?? [])
         }
 
         var providersWithLoadedContent = Set<ObjectIdentifier>()
         var sharedURL: URL?
-        for provider in providers {
+        let prose = providers.filter { ShareDocument.representation(in: $0) == nil }
+        for provider in prose {
             guard let providerURL = await self.loadURL(from: provider) else { continue }
             sharedURL = providerURL
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
@@ -30,7 +35,7 @@ enum ShareContentExtractor {
         }
 
         var sharedText: String?
-        for provider in providers {
+        for provider in prose {
             guard let providerText = await self.loadText(from: provider) else { continue }
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
             guard let distinctText = SharePayloadNormalizer.distinctProviderText(
@@ -41,6 +46,8 @@ enum ShareContentExtractor {
             break
         }
 
+        var documents: [ShareDocument] = []
+        var documentTooLarge = false
         var imageProviders: [NSItemProvider] = []
         var attachmentSummary = ShareAttachmentSummary()
         for provider in providers {
@@ -49,8 +56,15 @@ enum ShareContentExtractor {
                 imageProviders.append(provider)
             } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                 attachmentSummary.videoCount += 1
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                attachmentSummary.fileCount += 1
+            } else if let id = ShareDocument.representation(in: provider) {
+                do {
+                    guard documents.isEmpty else { throw ShareDocument.Failure.unreadable }
+                    try await documents.append(ShareDocument.load(from: provider, identifier: id))
+                } catch ShareDocument.Failure.tooLarge {
+                    documentTooLarge = true
+                } catch {
+                    attachmentSummary.fileCount += 1
+                }
             } else {
                 // UTI conformance only promises a representation exists; count it as handled
                 // only after the provider successfully delivers content we can send.
@@ -65,13 +79,15 @@ enum ShareContentExtractor {
             sharedURL: sharedURL)
         return ExtractedShareProviderContent(
             payload: SharedContentPayload(title: title ?? supplementalTitle, url: sharedURL, text: sharedText),
+            documents: documents,
+            documentTooLarge: documentTooLarge,
             imageProviders: imageProviders,
             attachmentSummary: attachmentSummary)
     }
 
     private static func loadURL(from provider: NSItemProvider) async -> URL? {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider, typeIdentifier: UTType.url.identifier)
+           let url = await self.loadURLValue(from: provider), !url.isFileURL
         {
             return url
         }
@@ -87,20 +103,16 @@ enum ShareContentExtractor {
     }
 
     private static func loadText(from provider: NSItemProvider) async -> String? {
-        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-           let text = await self.loadTextValue(from: provider, typeIdentifier: UTType.plainText.identifier)
-        {
-            return text
-        }
-
-        if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
-           let text = await self.loadTextValue(from: provider, typeIdentifier: UTType.text.identifier)
-        {
-            return text
+        for type in [UTType.plainText, .text] {
+            if provider.hasItemConformingToTypeIdentifier(type.identifier),
+               let text = await self.loadTextValue(from: provider, typeIdentifier: type.identifier)
+            {
+                return text
+            }
         }
 
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider, typeIdentifier: UTType.url.identifier)
+           let url = await self.loadURLValue(from: provider), !url.isFileURL
         {
             return url.absoluteString
         }
@@ -108,18 +120,10 @@ enum ShareContentExtractor {
         return nil
     }
 
-    private static func loadURLValue(from provider: NSItemProvider, typeIdentifier: String) async -> URL? {
+    private static func loadURLValue(from provider: NSItemProvider) async -> URL? {
         await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, _ in
-                if let url = item as? URL {
-                    continuation.resume(returning: url)
-                } else if let value = item as? String, let url = URL(string: value) {
-                    continuation.resume(returning: url)
-                } else if let value = item as? NSString, let url = URL(string: value as String) {
-                    continuation.resume(returning: url)
-                } else {
-                    continuation.resume(returning: nil)
-                }
+            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+                continuation.resume(returning: (item as? URL) ?? (item as? String).flatMap(URL.init(string:)))
             }
         }
     }
@@ -127,15 +131,7 @@ enum ShareContentExtractor {
     private static func loadTextValue(from provider: NSItemProvider, typeIdentifier: String) async -> String? {
         await withCheckedContinuation { continuation in
             provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, _ in
-                if let text = item as? String {
-                    continuation.resume(returning: text)
-                } else if let text = item as? NSString {
-                    continuation.resume(returning: text as String)
-                } else if let text = item as? NSAttributedString {
-                    continuation.resume(returning: text.string)
-                } else {
-                    continuation.resume(returning: nil)
-                }
+                continuation.resume(returning: (item as? String) ?? (item as? NSAttributedString)?.string)
             }
         }
     }

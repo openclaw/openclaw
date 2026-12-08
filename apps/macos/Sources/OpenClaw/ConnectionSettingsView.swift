@@ -5,15 +5,15 @@ import OpenClawKit
 import SwiftUI
 
 struct ConnectionSettingsView: View {
-    static let fieldWidth: CGFloat = 250
-
     @Bindable var state: AppState
     let isActive: Bool
     private let healthStore = HealthStore.shared
     private let gatewayManager = GatewayProcessManager.shared
-    @State private var gatewayDiscovery = GatewayDiscoveryModel(
-        localDisplayName: InstanceIdentity.displayName)
+    @State private var gatewayDiscovery: GatewayDiscoveryModel
+    @State private var localHostingError: String?
     @State private var remoteStatus: RemoteStatus = .idle
+    @State private var showConnectionEditor = false
+    @State private var openClawID: OpenClawIDSettingsModel
     private let isPreview = ProcessInfo.processInfo.isPreview
     private var isNixMode: Bool {
         ProcessInfo.processInfo.isNixMode
@@ -23,14 +23,24 @@ struct ConnectionSettingsView: View {
         self.gatewayManager.environmentStatus
     }
 
-    init(state: AppState, isActive: Bool = true) {
+    init(
+        state: AppState,
+        isActive: Bool = true,
+        openClawID: OpenClawIDSettingsModel = OpenClawIDSettingsModel(),
+        gatewayDiscovery: GatewayDiscoveryModel = GatewayDiscoveryModel(localDisplayName: InstanceIdentity.displayName))
+    {
         self.state = state
         self.isActive = isActive
+        _openClawID = State(initialValue: openClawID)
+        _gatewayDiscovery = State(initialValue: gatewayDiscovery)
     }
 
     var body: some View {
         Form {
             self.statusSection
+            if MacOpenClawIDFeature.isEnabled, let presentation = self.openClawID.presentation(state: self.state) {
+                OpenClawIDSettingsSection(presentation: presentation, model: self.openClawID)
+            }
             self.gatewayModeSection
 
             // The Remote section owns this banner in remote mode; Local and Not configured
@@ -54,23 +64,38 @@ struct ConnectionSettingsView: View {
                     isActive: self.isActive)
             case .remote:
                 self.remoteAccessSection
+                self.localHostingSection
                 self.nearbyGatewaysSection
             }
 
-            self.dashboardSettingsSection
+            if self.protectedTokenFailure == nil { self.dashboardSettingsSection }
         }
         .formStyle(.grouped)
         .onAppear { self.updateActiveWork(active: self.isActive) }
         .onChange(of: self.isActive) { _, active in
             self.updateActiveWork(active: active)
         }
+        .onChange(of: self.state.connectionMode) { _, _ in
+            guard !self.isPreview else { return }
+            self.updateNearbyDiscovery(active: self.isActive)
+        }
         .onDisappear { self.gatewayDiscovery.stop() }
+        .sheet(isPresented: self.$showConnectionEditor) {
+            PrimaryGatewayConnectionEditor(state: self.state) {
+                self.remoteStatus = .idle
+            }
+        }
     }
 
     private func updateActiveWork(active: Bool) {
         guard !self.isPreview else { return }
-        if active {
-            self.refreshGatewayStatus()
+        if active { self.refreshGatewayStatus() }
+        self.updateNearbyDiscovery(active: active)
+    }
+
+    private func updateNearbyDiscovery(active: Bool) {
+        // Only Remote shows Nearby Gateways; browsing makes macOS ask for Local Network access.
+        if active, self.state.connectionMode == .remote {
             self.gatewayDiscovery.start()
         } else {
             self.gatewayDiscovery.stop()
@@ -90,9 +115,8 @@ struct ConnectionSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.connectionStatusTitle)
                         .font(.headline)
-                    Text(self.connectionStatusSubtitle)
+                    self.statusSubtitle
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -110,7 +134,7 @@ struct ConnectionSettingsView: View {
 
     private var latencyText: String? {
         guard ControlChannel.shared.state == .connected,
-              self.localGatewayFailure == nil,
+              !self.hasLocalGatewayFailure,
               let ping = ControlChannel.shared.lastPingMs
         else { return nil }
         return String(format: String(localized: "%lld ms"), Int(ping))
@@ -125,7 +149,7 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusTint: Color {
-        if self.localGatewayFailure != nil { return .red }
+        if self.hasLocalGatewayFailure { return .red }
         switch ControlChannel.shared.state {
         case .connected: return .green
         case .connecting, .disconnected, .degraded: return .orange
@@ -141,9 +165,9 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusSubtitle: String {
-        if let failure = self.localGatewayFailure { return failure }
         switch self.state.connectionMode {
         case .local:
+            if let failure = self.gatewayManager.lastFailureReason { return failure }
             return self.gatewayManager.installation == .external
                 ? "OpenClaw connects to an independently managed Gateway on this Mac."
                 : "OpenClaw starts and monitors the Gateway on this Mac."
@@ -166,8 +190,34 @@ struct ConnectionSettingsView: View {
         }
     }
 
-    private var localGatewayFailure: String? {
-        self.state.connectionMode == .local ? self.gatewayManager.lastFailureReason : nil
+    private var protectedTokenFailure: String? {
+        ControlChannel.protectedTokenFailure(
+            ControlChannel.shared.state, in: self.state.connectionMode, healthSummary: self.healthStore.degradedSummary)
+    }
+
+    private var additionalReadinessFailure: String? {
+        GatewayProcessManager.additionalFailure(
+            self.gatewayManager.lastFailureReason, alongside: self.protectedTokenFailure)
+    }
+
+    private var hasLocalGatewayFailure: Bool {
+        self.state.connectionMode == .local &&
+            (self.protectedTokenFailure != nil || self.gatewayManager.lastFailureReason != nil)
+    }
+
+    @ViewBuilder
+    private var statusSubtitle: some View {
+        if self.protectedTokenFailure != nil {
+            if let readiness = self.additionalReadinessFailure { Text(readiness).foregroundStyle(.secondary) }
+            HStack(alignment: .lastTextBaseline, spacing: 3) {
+                Text(String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details."))
+                    .foregroundStyle(.secondary)
+                StatusHelpLink(title: Text(ControlChannel.tokenHelpTitle), destination: ControlChannel.tokenHelpURL)
+                    .fixedSize()
+            }
+        } else {
+            Text(self.connectionStatusSubtitle).foregroundStyle(.secondary)
+        }
     }
 
     private var controlStatusLine: String {
@@ -179,13 +229,21 @@ struct ConnectionSettingsView: View {
     private var gatewayModeSection: some View {
         Section {
             LabeledContent {
-                Picker("Gateway location", selection: self.$state.connectionMode) {
-                    Text("Not configured").tag(AppState.ConnectionMode.unconfigured)
-                    Text("Local (this Mac)").tag(AppState.ConnectionMode.local)
-                    Text("Remote (another host)").tag(AppState.ConnectionMode.remote)
-                }
-                .labelsHidden()
-                .fixedSize()
+                Picker("Gateway location", selection: Binding(
+                    get: { self.state.connectionMode },
+                    set: { mode in
+                        if mode == .remote, self.state.connectionMode != .remote {
+                            self.showConnectionEditor = true
+                        } else {
+                            self.state.connectionMode = mode
+                        }
+                    })) {
+                        Text("Not configured").tag(AppState.ConnectionMode.unconfigured)
+                        Text("Local (this Mac)").tag(AppState.ConnectionMode.local)
+                        Text("Remote (another host)").tag(AppState.ConnectionMode.remote)
+                    }
+                    .labelsHidden()
+                        .fixedSize()
             } label: {
                 Text("OpenClaw runs")
                 Text("Own a Gateway on this Mac, or attach to one on another host.")
@@ -211,8 +269,7 @@ struct ConnectionSettingsView: View {
                     self.gatewayInstallerRow
                 case .external:
                     LabeledContent {
-                        Text(self.gatewayManager.status.label)
-                            .foregroundStyle(.secondary)
+                        if let label = self.externalGatewayStatusLabel { Text(label).foregroundStyle(.secondary) }
                     } label: {
                         Text("Independently managed Gateway")
                         Text("This app connects without installing or updating its CLI runtime.")
@@ -234,44 +291,29 @@ struct ConnectionSettingsView: View {
         }
     }
 
-    private var gatewayInstallerRow: some View {
-        LabeledContent {
-            Button("Recheck") { self.refreshGatewayStatus() }
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(self.gatewayStatusColor)
-                    .frame(width: 8, height: 8)
-                Text(self.gatewayStatus.message)
-            }
-            if let detail = self.gatewayInstallerDetail {
-                Text(detail)
-            }
-            if let failure = self.gatewayManager.lastFailureReason {
-                Text(String(format: String(localized: "Last failure: %@"), failure))
-                    .foregroundStyle(.red)
-            }
-        }
+    private var externalGatewayStatusLabel: String? {
+        let status = self.gatewayManager.status
+        if case let .failed(reason) = status,
+           GatewayProcessManager.additionalFailure(reason, alongside: self.protectedTokenFailure) == nil { return nil }
+        return status.label
     }
 
-    private var gatewayInstallerDetail: String? {
-        var parts: [String] = []
-        if let gatewayVersion = self.gatewayStatus.gatewayVersion,
-           let required = self.gatewayStatus.requiredGateway,
-           gatewayVersion != required
-        {
-            parts.append(String(
-                format: String(localized: "Installed: %@ · Required: %@"), gatewayVersion, required))
-        } else if let gatewayVersion = self.gatewayStatus.gatewayVersion {
-            parts.append(String(format: String(localized: "Gateway %@ detected"), gatewayVersion))
-        }
-        if let node = self.gatewayStatus.nodeVersion {
-            parts.append("Node \(node)")
-        }
-        if case let .attachedExisting(details) = self.gatewayManager.status {
-            parts.append(details ?? String(localized: "Using existing gateway instance"))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    private var gatewayInstallerRow: some View {
+        GatewayInstallerView(
+            status: self.gatewayStatus,
+            failure: self.additionalReadinessFailure,
+            existingGatewayDetails: {
+                if case let .attachedExisting(details) = self.gatewayManager.status {
+                    return details ?? String(localized: "Using existing gateway instance")
+                }
+                return nil
+            }(),
+            isInstalling: CLIInstallPrompter.shared.isPrompting,
+            installStatus: CLIInstallPrompter.shared.installStatus,
+            onInstall: {
+                CLIInstallPrompter.shared.checkAndPromptIfNeeded(userInitiated: true)
+            },
+            onRecheck: self.refreshGatewayStatus)
     }
 
     private func refreshGatewayStatus() {
@@ -279,102 +321,53 @@ struct ConnectionSettingsView: View {
         self.gatewayManager.refreshEnvironmentStatus(force: true)
     }
 
-    private var gatewayStatusColor: Color {
-        if self.localGatewayFailure != nil { return .red }
-        switch self.gatewayStatus.kind {
-        case .ok: return .green
-        case .checking: return .secondary
-        case .missingNode, .missingGateway, .incompatible, .error: return .orange
+    // MARK: - Remote
+
+    private var localHostingSection: some View {
+        Section {
+            Toggle("Also run a Gateway on this Mac", isOn: Binding(
+                get: { self.state.hostsLocalGatewayWithRemotePrimary },
+                set: { enabled in
+                    do {
+                        try self.state.setHostsLocalGatewayWithRemotePrimary(enabled)
+                        self.localHostingError = nil
+                    } catch {
+                        self.localHostingError = error.localizedDescription
+                    }
+                }))
+            Text(String(
+                format: String(
+                    localized: "Local port %lld. This Mac’s node capabilities and Talk Mode stay with the primary."),
+                GatewayEnvironment.gatewayPort()))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let notice = self.state.localGatewayHostingNotice {
+                Text(notice).font(.caption)
+            }
+            if let error = self.localHostingError ?? (self.state.hostsLocalGatewayWithRemotePrimary
+                ? self.gatewayManager.lastFailureReason : nil)
+            {
+                Text(error).foregroundStyle(.red)
+            }
         }
     }
 
-    // MARK: - Remote
-
     private var remoteAccessSection: some View {
         Section {
-            LabeledContent("Transport") {
-                Picker("Transport", selection: self.$state.remoteTransport) {
-                    Text("SSH tunnel").tag(AppState.RemoteTransport.ssh)
-                    Text("Direct (ws/wss)").tag(AppState.RemoteTransport.direct)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+            LabeledContent(
+                self.state.remoteTransport == .ssh ? "SSH target" : "Gateway URL",
+                value: self.state.remoteTransport == .ssh ? self.state.remoteTarget : self.state.remoteUrl)
+            HStack {
+                Button("Change connection…") { self.showConnectionEditor = true }
+                Spacer()
+                self.remoteTestButton(disabled: self.state.remoteTransport == .ssh
+                    ? self.state.remoteTarget.isEmpty : self.state.remoteUrl.isEmpty)
             }
-
-            if self.state.remoteTransport == .ssh {
-                self.remoteSshRow
-            } else {
-                self.remoteDirectRow
-            }
-
-            LabeledContent {
-                SecureField("Gateway token", text: self.$state.remoteToken, prompt: Text("gateway.remote.token"))
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: Self.fieldWidth)
-            } label: {
-                Text("Gateway token")
-                Text("Used when the remote Gateway requires token auth.")
-            }
-
-            if self.state.remoteTokenUnsupported {
-                Text(
-                    "The current gateway.remote.token value is not plain text. "
-                        + "OpenClaw for macOS cannot use it directly; "
-                        + "enter a plaintext token here to replace it.")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-            }
-
             GatewayConfigConflictRecoveryView(state: self.state)
-
-            if self.state.remoteTransport == .ssh {
-                self.sshCommandDetails
-            }
         } header: {
             Text("Remote Access")
         } footer: {
             self.remoteAccessFooter
-        }
-    }
-
-    private var sshValidationMessage: String? {
-        let trimmed = self.state.remoteTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        return CommandResolver.sshTargetValidationMessage(trimmed)
-    }
-
-    private var remoteSshRow: some View {
-        let trimmedTarget = self.state.remoteTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canTest = !trimmedTarget.isEmpty && self.sshValidationMessage == nil
-
-        return LabeledContent("SSH target") {
-            HStack(spacing: 8) {
-                TextField("SSH target", text: self.$state.remoteTarget, prompt: Text("user@host[:22]"))
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: Self.fieldWidth)
-                self.remoteTestButton(disabled: !canTest)
-            }
-        }
-    }
-
-    private var remoteDirectRow: some View {
-        LabeledContent("Gateway URL") {
-            HStack(spacing: 8) {
-                TextField(
-                    "Gateway URL",
-                    text: self.$state.remoteUrl,
-                    prompt: Text(verbatim: "wss://gateway.example.ts.net"))
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: Self.fieldWidth)
-                self.remoteTestButton(
-                    disabled: self.state.remoteUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
         }
     }
 
@@ -394,33 +387,28 @@ struct ConnectionSettingsView: View {
 
     @ViewBuilder
     private var remoteAccessFooter: some View {
-        if self.state.remoteTransport == .ssh, let validationMessage = self.sshValidationMessage {
-            Text(validationMessage)
-                .foregroundStyle(.red)
-        } else {
-            switch self.remoteStatus {
-            case .idle:
-                Text(self.state.remoteTransport == .ssh
-                    ? "SSH keeps the Gateway private. Tailscale plus an SSH tunnel gives stable private access."
-                    : "Use wss:// for public hosts; ws:// is allowed for localhost, LAN, .local, and Tailnet hosts. "
-                    + "Tailscale Serve provides a valid HTTPS certificate.")
-            case .checking:
-                Text("Testing the remote Gateway…")
-            case let .ok(success):
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(success.title)
-                        if let detail = success.detail {
-                            Text(detail)
-                        }
+        switch self.remoteStatus {
+        case .idle:
+            Text(self.state.remoteTransport == .ssh
+                ? "SSH keeps the Gateway private. Tailscale plus an SSH tunnel gives stable private access."
+                : "Use wss:// for public hosts; ws:// is allowed for localhost, LAN, .local, and Tailnet hosts. "
+                + "Tailscale Serve provides a valid HTTPS certificate.")
+        case .checking:
+            Text("Testing the remote Gateway…")
+        case let .ok(success):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(success.title)
+                    if let detail = success.detail {
+                        Text(detail)
                     }
                 }
-            case let .failed(message):
-                Text(message)
-                    .foregroundStyle(.red)
             }
+        case let .failed(message):
+            Text(message)
+                .foregroundStyle(.red)
         }
     }
 
@@ -431,8 +419,9 @@ struct ConnectionSettingsView: View {
                 currentTarget: self.state.remoteTarget,
                 currentUrl: self.state.remoteUrl,
                 transport: self.state.remoteTransport)
-            { gateway in
-                self.applyDiscoveredGateway(gateway)
+            { _ in
+                // Discovery is only a setup hint. The editor requires independent trusted input.
+                self.showConnectionEditor = true
             }
         } header: {
             Text("Nearby Gateways")
@@ -441,35 +430,16 @@ struct ConnectionSettingsView: View {
         }
     }
 
-    private var sshCommandDetails: some View {
-        DisclosureGroup("SSH command details") {
-            TextField(
-                "Identity file",
-                text: self.$state.remoteIdentity,
-                prompt: Text(verbatim: "/Users/you/.ssh/id_ed25519"))
-            TextField(
-                "Project root",
-                text: self.$state.remoteProjectRoot,
-                prompt: Text(verbatim: "/home/you/Projects/openclaw"))
-            TextField(
-                "CLI path",
-                text: self.$state.remoteCliPath,
-                prompt: Text(verbatim: "/Applications/OpenClaw.app/.../openclaw"))
-        }
-        .multilineTextAlignment(.leading)
-        .textFieldStyle(.roundedBorder)
-    }
-
     // MARK: - Dashboard handoff
 
     private var dashboardSettingsSection: some View {
         Section {
             LabeledContent {
-                Button("Open Dashboard Settings…") { AppNavigationActions.openSettings() }
+                Button("Open OpenClaw Settings…") { AppNavigationActions.openSettings() }
             } label: {
                 Text("App settings")
                 Text("""
-                Permissions, Quick Chat, voice, and updates live in Dashboard → Settings → This Mac \
+                Permissions, Quick Chat, voice, and updates live in Settings → This Mac in the main window \
                 and need a Gateway release that includes those pages.
                 """)
             }
@@ -499,9 +469,15 @@ extension ConnectionSettingsView {
                 Circle()
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
-                Text(self.healthStore.summaryLine)
+                if self.healthStore.degradedSummary == ControlChannel.storedGatewayTokenMessage,
+                   !self.healthStore.isRefreshing
+                {
+                    Text("Gateway connection failed.")
+                } else {
+                    Text(self.healthStore.summaryLine)
+                }
             }
-            if let detail = self.healthStore.detailLine {
+            if let detail = self.healthStore.detailLine, detail != self.protectedTokenFailure {
                 Text(detail)
             }
         }
@@ -510,7 +486,9 @@ extension ConnectionSettingsView {
     @MainActor
     func testRemote() async {
         self.remoteStatus = .checking
-        switch await RemoteGatewayProbe.run() {
+        let result = await RemoteGatewayProbe.run()
+        guard !Task.isCancelled else { return }
+        switch result {
         case let .ready(success):
             self.remoteStatus = .ok(success)
         case let .authIssue(issue):
@@ -538,12 +516,7 @@ extension ConnectionSettingsView {
         """
         alert.alertStyle = .informational
         alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func applyDiscoveredGateway(_ gateway: GatewayDiscoveryModel.DiscoveredGateway) {
-        GatewayDiscoverySelectionSupport.applyRemoteSelection(gateway: gateway, state: self.state)
-        MacNodeModeCoordinator.shared.setPreferredGatewayStableID(gateway.stableID, state: self.state)
+        AppActivation.shared.presentAlert(alert)
     }
 }
 

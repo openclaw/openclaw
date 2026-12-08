@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -104,16 +104,7 @@ export type AuthorizedBetaFocusedEvidence = {
   };
   inventory: {
     eligibilityPlanDigest: string;
-    npmCount: number;
-    npmNamesSha256: string;
-    clawHubCount: number;
-    clawHubNamesSha256: string;
-    trustedPublisherCount: number;
-    trustedPublisherNamesSha256: string;
-    bootstrapCount: number;
-    bootstrapNamesSha256: string;
-    missingTrustedPublisherCount: number;
-  };
+  } & AuthorizedBetaFocusedPolicy["inventory"];
 };
 
 const SCRIPT_ROOT = dirname(fileURLToPath(import.meta.url));
@@ -191,8 +182,25 @@ function git(repoRoot: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd: repoRoot,
     encoding: "utf8",
+    env: args[0] === "cat-file" ? { ...process.env, GIT_NO_LAZY_FETCH: "1" } : process.env,
     maxBuffer: 16 * 1024 * 1024,
+    timeout: args[0] === "fetch" ? 120_000 : undefined,
   }).trimEnd();
+}
+
+export function ensurePinnedCommit(repoRoot: string, sha: string) {
+  const hasCommit = () =>
+    spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`], {
+      cwd: repoRoot,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      stdio: "ignore",
+    }).status === 0;
+  if (!hasCommit()) {
+    git(repoRoot, ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", sha]);
+    if (!hasCommit()) {
+      fail("trusted focused evidence commit is unavailable: " + sha);
+    }
+  }
 }
 
 function gh(args: string[]): string {
@@ -424,19 +432,19 @@ export function assertAuthorizedBetaFocusedCandidate(
   if (actualHead !== policy.candidateSha) {
     fail(`candidate checkout must be ${policy.candidateSha}, got ${actualHead}`);
   }
-  const parents = git(candidateRoot, ["rev-list", "--parents", "-n1", policy.candidateSha]).split(
-    " ",
+  // A shallow boundary hides parents from revision walks, but not from the commit object.
+  const [headers] = git(candidateRoot, ["cat-file", "commit", policy.candidateSha]).split(
+    "\n\n",
+    1,
   );
-  if (parents.length !== 2 || parents[1] !== policy.baseCandidateSha) {
+  const parents = headers?.split("\n").filter((line) => line.startsWith("parent "));
+  if (parents?.length !== 1 || parents[0] !== "parent " + policy.baseCandidateSha) {
     fail("candidate must be the direct child of the frozen base candidate");
   }
+  ensurePinnedCommit(candidateRoot, policy.baseCandidateSha);
+  ensurePinnedCommit(candidateRoot, policy.reviewedHeadSha);
   const candidateTree = git(candidateRoot, ["rev-parse", `${policy.candidateSha}^{tree}`]);
   const baseTree = git(candidateRoot, ["rev-parse", `${policy.baseCandidateSha}^{tree}`]);
-  try {
-    git(candidateRoot, ["cat-file", "-e", `${policy.reviewedHeadSha}^{commit}`]);
-  } catch {
-    git(candidateRoot, ["fetch", "--no-tags", "origin", policy.reviewedHeadSha]);
-  }
   const reviewedTree = git(candidateRoot, ["rev-parse", `${policy.reviewedHeadSha}^{tree}`]);
   if (
     candidateTree !== policy.candidateTreeSha ||
@@ -507,133 +515,100 @@ function assertHistoricalAndFocusedEvidence(policy: AuthorizedBetaFocusedPolicy)
     headSha: policy.historicalToolingSha,
     conclusion: "failure",
   });
-  requireRun({
-    runId: historical.ciRunId,
-    attempt: 1,
-    name: `CI full-release-validation-${historical.runId}-${historical.runAttempt}-ci`,
-    path: ".github/workflows/ci.yml",
-    headBranch: historical.workflowRef,
-    headSha: policy.historicalToolingSha,
-    conclusion: "failure",
-  });
-  requireJob({
-    jobId: historical.ciFailedJobId,
-    runId: historical.ciRunId,
-    name: "check-lint",
-    conclusion: "failure",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJob({
-    jobId: historical.ciAggregateJobId,
-    runId: historical.ciRunId,
-    name: "openclaw/ci-gate",
-    conclusion: "failure",
-    headSha: policy.historicalToolingSha,
-  });
-  requireRun({
-    runId: historical.pluginRunId,
-    attempt: 1,
-    name: `Plugin Prerelease full-release-validation-${historical.runId}-${historical.runAttempt}-plugin-prerelease`,
-    path: ".github/workflows/plugin-prerelease.yml",
-    headBranch: historical.workflowRef,
-    headSha: policy.historicalToolingSha,
-    conclusion: "failure",
-  });
-  requireJob({
-    jobId: historical.pluginFailedJobId,
-    runId: historical.pluginRunId,
-    name: "checks-node-extensions-shard-7",
-    conclusion: "failure",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJob({
-    jobId: historical.pluginAggregateJobId,
-    runId: historical.pluginRunId,
-    name: "plugin-prerelease-suite",
-    conclusion: "failure",
-    headSha: policy.historicalToolingSha,
-  });
-  requireRun({
-    runId: historical.releaseChecksRunId,
-    attempt: 1,
-    name: `OpenClaw Release Checks full-release-validation-${historical.runId}-${historical.runAttempt}-release-checks`,
-    path: ".github/workflows/openclaw-release-checks.yml",
-    headBranch: historical.workflowRef,
-    headSha: policy.historicalToolingSha,
-  });
-  requireJob({
-    jobId: historical.releaseChecksVerifierJobId,
-    runId: historical.releaseChecksRunId,
-    name: "Verify release checks",
-    conclusion: "success",
-    headSha: policy.historicalToolingSha,
-  });
-  requireRun({
-    runId: historical.performanceRunId,
-    attempt: 1,
-    name: `OpenClaw Performance full-release-validation-${historical.runId}-${historical.runAttempt}`,
-    path: ".github/workflows/openclaw-performance.yml",
-    headBranch: historical.workflowRef,
-    headSha: policy.historicalToolingSha,
-    conclusion: "failure",
-  });
-  requireJob({
-    jobId: historical.performanceFailedJobId,
-    runId: historical.performanceRunId,
-    name: "OpenClaw source performance probes",
-    conclusion: "failure",
-    headSha: policy.historicalToolingSha,
-  });
+  const historicalRunName = `full-release-validation-${historical.runId}-${historical.runAttempt}`;
+  for (const { runId, name, path, conclusion, jobs } of [
+    {
+      runId: historical.ciRunId,
+      name: `CI ${historicalRunName}-ci`,
+      path: ".github/workflows/ci.yml",
+      conclusion: "failure",
+      jobs: [
+        [historical.ciFailedJobId, "check-lint"],
+        [historical.ciAggregateJobId, "openclaw/ci-gate"],
+      ],
+    },
+    {
+      runId: historical.pluginRunId,
+      name: `Plugin Prerelease ${historicalRunName}-plugin-prerelease`,
+      path: ".github/workflows/plugin-prerelease.yml",
+      conclusion: "failure",
+      jobs: [
+        [historical.pluginFailedJobId, "checks-node-extensions-shard-7"],
+        [historical.pluginAggregateJobId, "plugin-prerelease-suite"],
+      ],
+    },
+    {
+      runId: historical.releaseChecksRunId,
+      name: `OpenClaw Release Checks ${historicalRunName}-release-checks`,
+      path: ".github/workflows/openclaw-release-checks.yml",
+      conclusion: "success",
+      jobs: [[historical.releaseChecksVerifierJobId, "Verify release checks"]],
+    },
+    {
+      runId: historical.performanceRunId,
+      name: `OpenClaw Performance ${historicalRunName}`,
+      path: ".github/workflows/openclaw-performance.yml",
+      conclusion: "failure",
+      jobs: [[historical.performanceFailedJobId, "OpenClaw source performance probes"]],
+    },
+  ] as const) {
+    requireRun({
+      runId,
+      attempt: 1,
+      name,
+      path,
+      headBranch: historical.workflowRef,
+      headSha: policy.historicalToolingSha,
+      conclusion,
+    });
+    for (const [jobId, jobName] of jobs) {
+      requireJob({ jobId, runId, name: jobName, conclusion, headSha: policy.historicalToolingSha });
+    }
+  }
 
   const focused = policy.focusedProof;
-  requireRun({
-    runId: focused.ciRunId,
-    attempt: 1,
-    name: "CI beta3-slack-proof-e347223a",
-    path: ".github/workflows/ci.yml",
-    headBranch: policy.historicalToolingRef.replace("refs/tags/", ""),
-    headSha: policy.historicalToolingSha,
-    allowInProgress: true,
-  });
-  requireJob({
-    jobId: focused.ciSuccessJobId,
-    runId: focused.ciRunId,
-    name: "check-lint",
-    conclusion: "success",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJob({
-    jobId: focused.ciTargetLogJobId,
-    runId: focused.ciRunId,
-    name: "preflight",
-    conclusion: "success",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJobLogTarget(focused.ciTargetLogJobId, policy.reviewedHeadSha);
-  requireRun({
-    runId: focused.pluginRunId,
-    attempt: 1,
-    name: "Plugin Prerelease beta3-slack-proof-e347223a",
-    path: ".github/workflows/plugin-prerelease.yml",
-    headBranch: policy.historicalToolingRef.replace("refs/tags/", ""),
-    headSha: policy.historicalToolingSha,
-    conclusion: "failure",
-  });
-  requireJob({
-    jobId: focused.pluginSuccessJobId,
-    runId: focused.pluginRunId,
-    name: "checks-node-extensions-shard-7",
-    conclusion: "success",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJob({
-    jobId: focused.pluginTargetLogJobId,
-    runId: focused.pluginRunId,
-    name: "Build plugin prerelease plan",
-    conclusion: "success",
-    headSha: policy.historicalToolingSha,
-  });
-  requireJobLogTarget(focused.pluginTargetLogJobId, policy.reviewedHeadSha);
+  for (const { runId, name, path, outcome, jobs } of [
+    {
+      runId: focused.ciRunId,
+      name: "CI beta3-slack-proof-e347223a",
+      path: ".github/workflows/ci.yml",
+      outcome: { allowInProgress: true },
+      jobs: [
+        [focused.ciSuccessJobId, "check-lint"],
+        [focused.ciTargetLogJobId, "preflight"],
+      ],
+    },
+    {
+      runId: focused.pluginRunId,
+      name: "Plugin Prerelease beta3-slack-proof-e347223a",
+      path: ".github/workflows/plugin-prerelease.yml",
+      outcome: { conclusion: "failure" },
+      jobs: [
+        [focused.pluginSuccessJobId, "checks-node-extensions-shard-7"],
+        [focused.pluginTargetLogJobId, "Build plugin prerelease plan"],
+      ],
+    },
+  ] as const) {
+    requireRun({
+      runId,
+      attempt: 1,
+      name,
+      path,
+      headBranch: policy.historicalToolingRef.replace("refs/tags/", ""),
+      headSha: policy.historicalToolingSha,
+      ...outcome,
+    });
+    for (const [jobId, jobName] of jobs) {
+      requireJob({
+        jobId,
+        runId,
+        name: jobName,
+        conclusion: "success",
+        headSha: policy.historicalToolingSha,
+      });
+    }
+    requireJobLogTarget(jobs[1][0], policy.reviewedHeadSha);
+  }
 }
 
 function producerIdentity(args: ParsedArgs): AuthorizedBetaFocusedProducerIdentity {
@@ -682,20 +657,23 @@ async function produceAuthorizedEligibilityPlan(
   policy: AuthorizedBetaFocusedPolicy,
   candidateRoot: string,
 ) {
+  ensurePinnedCommit(candidateRoot, policy.historicalToolingSha);
   const directory = mkdtempSync(join(tmpdir(), "authorized-beta-focused-tooling-"));
   const toolingRoot = join(directory, "tooling");
+  let worktreeAdded = false;
   try {
     // The producer binds its execution checkout to toolingSha. Run the frozen
-    // producer itself so this evidence cannot substitute the current workflow.
+    // producer in a linked worktree that also sees the frozen candidate objects.
     git(candidateRoot, [
-      "clone",
-      "--quiet",
-      "--shared",
-      "--no-checkout",
-      candidateRoot,
+      "-c",
+      "core.hooksPath=" + join(directory, "disabled-hooks"),
+      "worktree",
+      "add",
+      "--detach",
       toolingRoot,
+      policy.historicalToolingSha,
     ]);
-    git(toolingRoot, ["checkout", "--quiet", "--detach", policy.historicalToolingSha]);
+    worktreeAdded = true;
     symlinkSync(
       resolve(SCRIPT_ROOT, "..", "node_modules"),
       join(toolingRoot, "node_modules"),
@@ -728,15 +706,17 @@ async function produceAuthorizedEligibilityPlan(
     const { parseReleasePlanLockJson } = await import("./release-plan-contract.mjs");
     return parseReleasePlanLockJson(lockJson).plan;
   } finally {
-    rmSync(directory, { force: true, recursive: true });
+    try {
+      if (worktreeAdded) {
+        git(candidateRoot, ["worktree", "remove", "--force", toolingRoot]);
+      }
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
   }
 }
 
-async function collectInventory(
-  policy: AuthorizedBetaFocusedPolicy,
-  candidateRoot: string,
-  includeTrust: boolean,
-) {
+async function collectInventory(policy: AuthorizedBetaFocusedPolicy, candidateRoot: string) {
   const plan = await produceAuthorizedEligibilityPlan(policy, candidateRoot);
   const eligibilityPlanDigest = await assertAuthorizedEligibilityPlanDigest(
     plan,
@@ -748,34 +728,30 @@ async function collectInventory(
   const clawHubNames = plan.inventory.packages
     .filter((entry) => entry.targets.includes("clawhub"))
     .map((entry) => entry.name);
-  const inventory = {
+  const packageInventory = {
     eligibilityPlanDigest,
     npmCount: npmNames.length,
     npmNamesSha256: digestAuthorizedPackageNames(npmNames),
     clawHubCount: clawHubNames.length,
     clawHubNamesSha256: digestAuthorizedPackageNames(clawHubNames),
-    trustedPublisherCount: policy.inventory.trustedPublisherCount,
-    trustedPublisherNamesSha256: policy.inventory.trustedPublisherNamesSha256,
-    bootstrapCount: policy.inventory.bootstrapCount,
-    bootstrapNamesSha256: policy.inventory.bootstrapNamesSha256,
-    missingTrustedPublisherCount: policy.inventory.missingTrustedPublisherCount,
   };
-  if (includeTrust) {
-    const { collectPluginClawHubReleasePlan } = await import("./lib/plugin-clawhub-release.ts");
-    const trustPlan = await collectPluginClawHubReleasePlan({
-      rootDir: candidateRoot,
-      selectionMode: "all-publishable",
-    });
-    const trusted = trustPlan.candidates.map((entry) => entry.packageName);
-    const bootstrap = [...trustPlan.bootstrapCandidates, ...trustPlan.missingTrustedPublisher].map(
-      (entry) => entry.packageName,
-    );
-    inventory.trustedPublisherCount = trusted.length;
-    inventory.trustedPublisherNamesSha256 = digestAuthorizedPackageNames(trusted);
-    inventory.bootstrapCount = bootstrap.length;
-    inventory.bootstrapNamesSha256 = digestAuthorizedPackageNames(bootstrap);
-    inventory.missingTrustedPublisherCount = trustPlan.missingTrustedPublisher.length;
-  }
+  const { collectPluginClawHubReleasePlan } = await import("./lib/plugin-clawhub-release.ts");
+  const trustPlan = await collectPluginClawHubReleasePlan({
+    rootDir: candidateRoot,
+    selectionMode: "all-publishable",
+  });
+  const trusted = trustPlan.candidates.map((entry) => entry.packageName);
+  const bootstrap = [...trustPlan.bootstrapCandidates, ...trustPlan.missingTrustedPublisher].map(
+    (entry) => entry.packageName,
+  );
+  const inventory = {
+    ...packageInventory,
+    trustedPublisherCount: trusted.length,
+    trustedPublisherNamesSha256: digestAuthorizedPackageNames(trusted),
+    bootstrapCount: bootstrap.length,
+    bootstrapNamesSha256: digestAuthorizedPackageNames(bootstrap),
+    missingTrustedPublisherCount: trustPlan.missingTrustedPublisher.length,
+  };
   for (const [key, expected] of Object.entries(policy.inventory)) {
     if (inventory[key as keyof typeof inventory] !== expected) {
       fail(
@@ -845,7 +821,7 @@ async function main() {
   assertHistoricalAndFocusedEvidence(policy);
 
   if (command === "create") {
-    const inventory = await collectInventory(policy, candidateRoot, true);
+    const inventory = await collectInventory(policy, candidateRoot);
     const evidence: AuthorizedBetaFocusedEvidence = {
       schema: "openclaw.authorized-beta-focused-evidence.v1",
       mode: "authorized-beta-focused-v1",

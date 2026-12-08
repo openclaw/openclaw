@@ -1,10 +1,15 @@
-import type {
-  ApplicationGateway,
-  ApplicationTheme,
-  ApplicationThemeServerSelection,
-} from "./context.ts";
+import {
+  builtinThemeBrandingOverrides,
+  resolveThemeBranding,
+} from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
+import { formatUiError } from "../lib/format-error.ts";
+import { listen } from "../lib/reactive/listener.ts";
+import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { nativeEmbedHost } from "./native-web-chrome.ts";
+import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
   loadUiPreferences,
@@ -13,37 +18,80 @@ import {
   type UiPreferences,
   type UiSettings,
 } from "./settings.ts";
-import { startThemeTransition } from "./theme-transition.ts";
+import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
+import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
+import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
-import {
-  applyChatFontSmoothing,
-  applyTypefaceOverrides,
-  resolveTypefaces,
-  syncTypefaceStylesheets,
-} from "./typography.ts";
+import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
 
-function applyThemePresentation(settings: UiPreferences): void {
+function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme) {
+  return (
+    catalogTheme?.branding ?? resolveThemeBranding(builtinThemeBrandingOverrides(settings.theme))
+  );
+}
+
+function subscribeMediaQuery(query: string, onChange: () => void): () => void {
+  return listen(globalThis.matchMedia(query), "change", onChange);
+}
+
+function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogTheme): void {
   if (typeof document === "undefined") {
     return;
   }
   const root = document.documentElement;
-  const resolvedTheme = resolveTheme(settings.theme, settings.themeMode);
+  const dynamic = settings.theme.includes("/");
+  const effectiveTheme = dynamic && !catalogTheme ? "claw" : settings.theme;
+  const mode = catalogTheme?.mode ?? settings.themeMode;
+  const resolvedTheme = resolveTheme(effectiveTheme, mode);
+  const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
+  root.dataset.themeId = effectiveTheme;
   root.dataset.theme = resolvedTheme;
-  root.dataset.themeMode = resolvedTheme.endsWith("light") ? "light" : "dark";
-  // Carapace CSS (openclaw/carapace) selects on [data-theme-resolved]; keep it
-  // in lockstep with data-theme-mode so its stylesheets work unmodified here.
+  root.dataset.themeMode = resolvedMode;
+  const branding = themeBranding(settings, catalogTheme);
+  syncThemeBackgroundArtwork(root, branding, resolvedMode, settings.background?.visibility);
+  root.dataset.themeMascot = branding.mascot;
+  if (branding.avatarHat) {
+    root.dataset.themeAvatarHat = branding.avatarHat;
+  } else {
+    delete root.dataset.themeAvatarHat;
+  }
+  // Plugin semantic styles select on [data-theme-resolved]; keep it in lockstep
+  // with data-theme-mode before their lazy stylesheet loads.
   root.dataset.themeResolved = root.dataset.themeMode;
-  root.classList.toggle("wa-light", root.dataset.themeMode === "light");
-  root.classList.toggle("wa-dark", root.dataset.themeMode === "dark");
   root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
-  const typefaces = resolveTypefaces(settings.theme, settings.fontUi, settings.fontChat);
+  const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
-  applyChatFontSmoothing(typefaces.chat);
-  syncCustomThemeStyleTag(settings.customTheme);
+  syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
   applyControlUiAccent(settings.accent);
-  syncControlUiSystemChrome();
+  // Custom palette CSS can change while the theme ID and inline styles stay the same.
+  syncControlUiSystemChrome(true);
+}
+
+function livePreferencesKey(settings: UiPreferences): string {
+  // Persisted navigation bindings are boot/resume state. Live selection is
+  // published by the Gateway and agent-selection owners, not theme subscribers.
+  const {
+    sessionKey: _sessionKey,
+    lastActiveSessionKey: _lastActiveSessionKey,
+    selectedAgentId: _selectedAgentId,
+    ...preferences
+  } = settings;
+  return JSON.stringify(preferences);
+}
+
+function appearanceKey(settings: UiPreferences): string {
+  return JSON.stringify([
+    settings.theme,
+    settings.themeMode,
+    settings.accent,
+    settings.fontUi,
+    settings.fontChat,
+    settings.textScale,
+    settings.customTheme,
+    settings.background?.visibility,
+  ]);
 }
 
 export function createApplicationTheme(
@@ -52,25 +100,116 @@ export function createApplicationTheme(
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
-  let serverSelection: ApplicationThemeServerSelection | null = null;
+  // Embedded iOS pages belong to the native app. Keep the saved web appearance
+  // intact while presenting the device color scheme and a native sans-serif UI.
+  const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
+  const presentationPreferences = (): UiPreferences =>
+    nativeIOS
+      ? {
+          ...settings,
+          theme: "claw",
+          themeMode: "system",
+          accent: "theme",
+          fontUi: "system",
+          fontChat: "system",
+          customTheme: undefined,
+        }
+      : settings;
+  let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
-  let chromeBreakpointCleanup: (() => void) | undefined;
-  const listeners = new Set<() => void>();
+  const listeners = createChangeListeners();
 
   let presentationGeneration = 0;
+  let catalog: ReturnType<typeof createThemeCatalog> | undefined;
+  let catalogLoading = false;
+  let catalogRequested = false;
+  let catalogLoadError: ThemeCatalogSnapshot | undefined;
+  let disposed = false;
   const publish = () => {
     const generation = ++presentationGeneration;
-    syncThemePaletteStylesheet(settings.theme, () => {
+    let preferencesPublished = false;
+    const previousBranding = currentThemeBranding();
+    const presentation = presentationPreferences();
+    const catalogTheme = catalog?.theme(presentation.theme);
+    const branding = themeBranding(presentation, catalogTheme);
+    setCurrentThemeBranding(branding);
+    syncThemePaletteStylesheet(presentation.theme, () => {
       // A slower palette cannot overwrite a newer selection or a disposed app.
       if (generation !== presentationGeneration) {
         return;
       }
-      applyThemePresentation(settings);
+      applyThemePresentation(presentation, catalogTheme);
+      const mode = catalogTheme?.mode ?? presentation.themeMode;
+      appliedPalette = {
+        revision: generation,
+        theme: presentation.theme,
+        resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
+      };
+      // Computed-style consumers need the applied palette, not just the new
+      // preference. Synchronous application shares the publication below.
+      if (preferencesPublished) {
+        listeners.publish();
+      }
+      if (
+        typeof document !== "undefined" &&
+        (previousBranding.brandIcon !== "claw" || branding.brandIcon !== "claw")
+      ) {
+        void import("./control-ui-environment-presentation.runtime.ts").then(
+          ({ invalidateControlUiFaviconPalette, syncControlUiFavicon }) => {
+            // Before the shell connects, the theme still owns palette readiness.
+            // Read the latest presentation when this lazy runtime becomes available.
+            if (!disposed) {
+              invalidateControlUiFaviconPalette();
+              syncControlUiFavicon();
+            }
+          },
+        );
+      }
     });
     // Live preferences cannot wait for a palette download. Presentation keeps
     // its own generation fence; subscribers consume the new snapshot now.
-    for (const listener of listeners) {
-      listener();
+    preferencesPublished = true;
+    listeners.publish();
+  };
+
+  const loadCatalog = async () => {
+    if (
+      disposed ||
+      catalog ||
+      catalogLoading ||
+      gateway.snapshot.phase !== "connected" ||
+      (!catalogRequested && !presentationPreferences().theme.includes("/"))
+    ) {
+      return;
+    }
+    catalogLoading = true;
+    try {
+      const { createThemeCatalog } = await import("./theme-catalog.ts");
+      if (!disposed) {
+        catalog = createThemeCatalog(
+          gateway,
+          () => {
+            // Built-in and locally imported palettes do not depend on the server catalog.
+            if (settings.theme.includes("/")) {
+              publish();
+            } else {
+              listeners.publish();
+            }
+          },
+          listeners.publish,
+        );
+        catalogLoadError = undefined;
+      }
+    } catch (error) {
+      if (!disposed) {
+        catalogLoadError = {
+          themes: [],
+          error: formatUiError(error),
+        };
+        publish();
+      }
+    } finally {
+      catalogLoading = false;
     }
   };
 
@@ -81,66 +220,77 @@ export function createApplicationTheme(
 
   const syncSystemThemeListener = () => {
     detachSystemThemeListener();
-    if (settings.themeMode !== "system" || typeof globalThis.matchMedia !== "function") {
+    if (presentationPreferences().themeMode !== "system") {
       return;
     }
-    const mediaQuery = globalThis.matchMedia("(prefers-color-scheme: light)");
-    const onChange = () => {
-      if (settings.themeMode === "system") {
+    systemThemeCleanup = subscribeMediaQuery("(prefers-color-scheme: light)", () => {
+      if (presentationPreferences().themeMode === "system") {
         publish();
       }
-    };
-    if (typeof mediaQuery.addEventListener === "function") {
-      mediaQuery.addEventListener("change", onChange);
-      systemThemeCleanup = () => mediaQuery.removeEventListener("change", onChange);
-    } else if (typeof mediaQuery.addListener === "function") {
-      mediaQuery.addListener(onChange);
-      systemThemeCleanup = () => mediaQuery.removeListener(onChange);
-    }
+    });
   };
 
-  if (typeof globalThis.matchMedia === "function") {
-    const mediaQuery = globalThis.matchMedia(
-      "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
-    );
-    const onChange = () => syncControlUiSystemChrome();
-    if (typeof mediaQuery.addEventListener === "function") {
-      mediaQuery.addEventListener("change", onChange);
-      chromeBreakpointCleanup = () => mediaQuery.removeEventListener("change", onChange);
-    } else if (typeof mediaQuery.addListener === "function") {
-      mediaQuery.addListener(onChange);
-      chromeBreakpointCleanup = () => mediaQuery.removeListener(onChange);
-    }
-  }
+  const chromeBreakpointCleanup = subscribeMediaQuery(
+    "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
+    () => syncControlUiSystemChrome(),
+  );
 
-  const refresh = () => {
+  const refresh = (options?: { notify?: boolean }) => {
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
-    if (JSON.stringify(next) === JSON.stringify(settings)) {
-      return;
-    }
+    const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
+    const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
     settings = next;
-    publish();
-    syncSystemThemeListener();
+    if (changed) {
+      void loadCatalog();
+    }
+    if (appearanceChanged) {
+      publish();
+      syncSystemThemeListener();
+    } else if (changed || options?.notify) {
+      // Navigation and profile readiness do not reapply or retire the palette.
+      listeners.publish();
+    }
   };
   const stopPreferences = bindUiPreferences({
     gatewayUrl: () => gateway.connection.gatewayUrl,
     refresh,
   });
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === settingsKeyForGateway(gateway.connection.gatewayUrl)) {
+    if (
+      event.key === null ||
+      event.key === settingsKeyForGateway(gateway.connection.gatewayUrl) ||
+      event.key === backgroundPreferenceStorageKey(gateway.connection.gatewayUrl)
+    ) {
       refresh();
     }
   };
-  globalThis.addEventListener?.("storage", onStorage);
+  const stopStorage =
+    typeof globalThis.addEventListener === "function"
+      ? listen(globalThis, "storage", onStorage)
+      : undefined;
+  // Connection changes refresh scoped preferences and the document's theme owner.
   const stopGateway = gateway.subscribe(() => {
+    void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
       refresh();
     }
   });
   syncSystemThemeListener();
   publish();
+  void loadCatalog();
 
   return {
+    get branding() {
+      const presentation = presentationPreferences();
+      return themeBranding(presentation, catalog?.theme(presentation.theme));
+    },
+    get catalog() {
+      if (!catalogRequested) {
+        catalogRequested = true;
+        void loadCatalog();
+      }
+      return catalog?.snapshot(settings.theme) ?? catalogLoadError;
+    },
     get settings() {
       return settings;
     },
@@ -148,41 +298,31 @@ export function createApplicationTheme(
       return settings.themeMode;
     },
     get resolvedMode() {
-      return resolveTheme(settings.theme, settings.themeMode).endsWith("light") ? "light" : "dark";
+      const presentation = presentationPreferences();
+      const mode = catalog?.theme(presentation.theme)?.mode ?? presentation.themeMode;
+      return resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark";
     },
-    get serverSelection() {
-      return serverSelection;
+    get appliedPalette() {
+      return appliedPalette;
     },
-    recordServerSelection(theme, scope) {
-      serverSelection = { revision: (serverSelection?.revision ?? 0) + 1, scope, theme };
-      publish();
-    },
-    setMode(mode: ThemeMode, element) {
-      const currentSettings = settings;
-      const nextSettings = { ...currentSettings, themeMode: mode };
-      const currentTheme = resolveTheme(currentSettings.theme, currentSettings.themeMode);
-      const nextTheme = resolveTheme(nextSettings.theme, nextSettings.themeMode);
-      startThemeTransition({
-        nextTheme,
-        currentTheme,
-        context: { element },
-        applyTheme: () => {
-          patchSettings({ themeMode: mode });
-        },
-      });
+    recordServerSelection: listeners.publish,
+    setMode(mode: ThemeMode) {
+      patchSettings({ themeMode: mode });
     },
     refresh,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+    retryCatalog() {
+      void (catalog?.refresh() ?? loadCatalog());
     },
+    subscribe: listeners.subscribe,
     dispose() {
+      disposed = true;
+      catalog?.dispose();
       stopPreferences();
-      globalThis.removeEventListener?.("storage", onStorage);
+      stopStorage?.();
       stopGateway();
       presentationGeneration += 1;
       detachSystemThemeListener();
-      chromeBreakpointCleanup?.();
+      chromeBreakpointCleanup();
       listeners.clear();
     },
   };

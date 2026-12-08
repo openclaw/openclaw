@@ -1,11 +1,7 @@
-import type { AgentMessage } from "../agents/runtime/index.js";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
-
-type ProviderReplaySanitizeMode = "full" | "images-only";
-
-type ProviderReplayToolCallIdMode = "strict" | "strict9";
 
 export type ProviderReasoningOutputMode = "native" | "tagged";
 
@@ -17,17 +13,24 @@ export type ProviderReasoningOutputMode = "native" | "tagged";
  * with its default policy.
  */
 export type ProviderReplayPolicy = {
-  sanitizeMode?: ProviderReplaySanitizeMode;
+  sanitizeMode?: "full" | "images-only";
   sanitizeToolCallIds?: boolean;
-  toolCallIdMode?: ProviderReplayToolCallIdMode;
+  toolCallIdMode?: "strict" | "strict9";
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
-  /** Keep per-turn runtime context in place to preserve signed thinking prefixes. */
+  /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
+  inHistorySystemUpdates?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    /**
+     * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+     * `reasoning_details` rather than as a Gemini thought signature.
+     */
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;
@@ -53,6 +56,8 @@ export type ProviderReplayPolicyContext = {
   modelId?: string;
   modelApi?: string | null;
   model?: ProviderRuntimeModel;
+  /** @deprecated No longer supplied. Transports choose prompt-update roles. */
+  inHistorySystemUpdates?: boolean;
 };
 
 export type ProviderReplaySessionEntry = {
@@ -60,9 +65,16 @@ export type ProviderReplaySessionEntry = {
   data?: unknown;
 };
 
+/** @deprecated Use ProviderReplaySessionStateV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export type ProviderReplaySessionState = {
   getCustomEntries(): ProviderReplaySessionEntry[];
+  /** @deprecated Use ProviderReplaySessionStateV2.appendCustomEntryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   appendCustomEntry(customType: string, data: unknown): void;
+};
+
+/** Worker-backed host state. The legacy synchronous adapter remains available for its deprecation window. */
+export type ProviderReplaySessionStateV2 = ProviderReplaySessionState & {
+  appendCustomEntryAsync(customType: string, data: unknown): Promise<string>;
 };
 
 /**
@@ -70,6 +82,7 @@ export type ProviderReplaySessionState = {
  *
  * Runs after core applies generic transcript cleanup so plugins can make
  * provider-specific replay rewrites without owning the whole compaction flow.
+ * @deprecated Use ProviderSanitizeReplayHistoryContextV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export type ProviderSanitizeReplayHistoryContext = ProviderReplayPolicyContext & {
   sessionId: string;
@@ -77,6 +90,12 @@ export type ProviderSanitizeReplayHistoryContext = ProviderReplayPolicyContext &
   allowedToolNames?: Iterable<string>;
   sessionState?: ProviderReplaySessionState;
 };
+
+/** Replay input with required worker-backed persistence when session state is present. */
+export type ProviderSanitizeReplayHistoryContextV2 = Omit<
+  ProviderSanitizeReplayHistoryContext,
+  "sessionState"
+> & { sessionState?: ProviderReplaySessionStateV2 };
 
 /**
  * Provider-owned final replay-turn validation input.

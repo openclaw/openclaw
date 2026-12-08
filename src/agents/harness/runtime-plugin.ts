@@ -1,4 +1,5 @@
 /** Resolves the selected native harness from a run-owned plugin registry. */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRouteOverridePresence } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -73,18 +74,16 @@ function describeMissingHarnessRegistration(
     return `(reason=owner-plugin-not-activatable). Enable or reinstall the plugin that provides this runtime, restart the Gateway, then retry.`;
   }
 
-  const failedOwner = ownerPluginIds
-    .map((pluginId) => pluginRegistry?.plugins.find((plugin) => plugin.id === pluginId))
-    .find((plugin) => plugin?.status === "error");
-  if (failedOwner) {
-    const phase = failedOwner.failurePhase ?? "load";
-    return `(reason=owner-plugin-degraded, ownerPluginId=${failedOwner.id}). Run "openclaw plugins inspect ${failedOwner.id} --runtime --json". Owner plugin "${failedOwner.id}" failed during ${phase}. Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
-  }
-  const loadedOwner = ownerPluginIds
-    .map((pluginId) => pluginRegistry?.plugins.find((plugin) => plugin.id === pluginId))
-    .find((plugin) => plugin?.status === "loaded");
-  if (loadedOwner) {
-    return `(reason=owner-plugin-degraded, ownerPluginId=${loadedOwner.id}). Run "openclaw plugins inspect ${loadedOwner.id} --runtime --json". Owner plugin "${loadedOwner.id}" loaded but did not register agent harness "${runtime}". Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
+  const owners = ownerPluginIds.map((pluginId) =>
+    pluginRegistry?.plugins.find((plugin) => plugin.id === pluginId),
+  );
+  const failedOwner = owners.find((plugin) => plugin?.status === "error");
+  const degradedOwner = failedOwner ?? owners.find((plugin) => plugin?.status === "loaded");
+  if (degradedOwner) {
+    const detail = failedOwner
+      ? `failed during ${failedOwner.failurePhase ?? "load"}`
+      : `loaded but did not register agent harness "${runtime}"`;
+    return `(reason=owner-plugin-degraded, ownerPluginId=${degradedOwner.id}). Run "openclaw plugins inspect ${degradedOwner.id} --runtime --json". Owner plugin "${degradedOwner.id}" ${detail}. Repair the reported plugin failure, restart the Gateway, then retry or select a model that does not require this runtime.`;
   }
 
   const blockers: string[] = [];
@@ -221,6 +220,14 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
   }
 
   if (!params.pluginRegistry?.agentHarnesses.some((entry) => entry.harness.id === runtime)) {
+    const cliBackend = params.pluginRegistry?.cliBackends.find(
+      ({ backend }) => normalizeProviderId(backend.id) === runtime,
+    );
+    if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
+      throw new Error(
+        `The “${cliBackend.pluginId}” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.`,
+      );
+    }
     throw new Error(
       `Agent harness runtime "${runtime}" is unavailable. ${describeMissingHarnessRegistration(runtime, params.pluginRegistry, params.config)}`,
     );

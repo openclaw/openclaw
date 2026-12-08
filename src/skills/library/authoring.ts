@@ -6,8 +6,9 @@ import type {
   SkillsLibraryListResult,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
+import { SkillLibraryError } from "../skill-library-error.js";
+import type { SkillLibraryAuthoringPresentation } from "./authoring-presentation.js";
 import { validateSkillLibraryPath } from "./bundle.js";
-import { SkillLibraryError } from "./errors.js";
 
 /** Model edits are named changes; unread binary resources retain their exact bytes and modes. */
 export function mergeSkillLibrarySupportFiles(
@@ -63,11 +64,12 @@ type SkillLibraryAuthoringInput = {
   deleteFiles?: string[];
 };
 /** Host-held namespace capability; never persisted or reconstructed from session attribution. */
-export type SkillLibraryAuthoringCapability = {
+export type SkillLibraryAuthoringCapability = SkillLibraryAuthoringPresentation & {
   target: "personal";
-  defaultTarget: "workspace" | "personal";
-  multipleProfiles: boolean;
-  assertWorkspaceCurrent?: () => void;
+  /** Set on a grant that only keeps the declaration of an earlier human turn. */
+  expired?: true;
+  /** Gate for Workshop calls through the workspace-default wrapper, given the run's sandbox state. */
+  assertWorkspaceCurrent?: (run?: { sandboxed?: boolean }) => void;
   bind: (context: AdmittedRunContext) => void;
   invoke: (
     params: SkillLibraryAuthoringInput,

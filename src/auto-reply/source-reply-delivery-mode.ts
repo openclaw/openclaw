@@ -1,4 +1,5 @@
 /** Visible-reply ownership and presentation guidance shared with agent harnesses. */
+import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 
 /**
@@ -21,26 +22,57 @@ export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boo
     : "`send`: `message`; current source is default target. Set `target` only elsewhere.";
 }
 
+/** States when a message send ends this turn, if the run changes the default. */
+export function buildMessageToolFinalityGuidance(
+  messageToolFinalByDefault: boolean | undefined,
+): string | undefined {
+  return messageToolFinalByDefault === false
+    ? "A send ends this turn only with `final=true`. With `final` omitted, the turn continues after the send, so finish every remaining step."
+    : undefined;
+}
+
 export function buildHarnessVisibleReplyGuidance(params: {
   sourceReplyDeliveryMode?: string;
   messageToolAvailable: boolean;
+  currentConversation: NonNullable<Parameters<typeof hasMessageToolSourceConversation>[0]>;
   requireExplicitMessageTarget?: boolean;
+  messageToolFinalByDefault?: boolean;
   uiPresentation?: Parameters<typeof buildUiPresentationPrompt>[0];
 }): string {
+  if (!hasMessageToolSourceConversation(params.currentConversation)) {
+    return [
+      "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
+      params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
+      "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
+      params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  const omittedFinalCompletes = params.messageToolFinalByDefault !== false;
   const deliveryGuidance = messageToolOwnsVisibleReply(params)
     ? params.messageToolAvailable
-      ? "Visible source replies are not automatically delivered for this run. Use `message(action=send)` for user-visible source-channel output. For progress, set `final=false`. Set `final=true`, or omit it, for the completed reply to the current source conversation; OpenClaw stops after confirming delivery. Do not repeat visible message content in your final answer."
+      ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
       : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
     : params.messageToolAvailable
-      ? "You can participate in the conversation throughout your work. Use `message` when you have something worth saying; you don’t need to wait until you’re finished, and sending a message doesn’t end your task. OpenClaw delivers your final response automatically."
+      ? `Use \`message\` with \`final=false\` for progress. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
       : "For the current source conversation, reply normally in your final assistant message; OpenClaw will deliver it through the active source conversation.";
   const targetGuidance =
     params.messageToolAvailable && params.requireExplicitMessageTarget !== undefined
       ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)
       : undefined;
+  const pendingReplyGuidance = params.messageToolAvailable
+    ? "Commentary is optional progress and may be hidden. Answer user questions or status requests received during ongoing work with `message(action=send, final=false)`, then continue the task. Before finishing, deliver every still-pending answer through this turn's visible-reply route. Do not repeat answers already delivered."
+    : !messageToolOwnsVisibleReply(params)
+      ? "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
+      : undefined;
   return [
     deliveryGuidance,
     targetGuidance,
+    params.messageToolAvailable
+      ? buildMessageToolFinalityGuidance(params.messageToolFinalByDefault)
+      : undefined,
+    pendingReplyGuidance,
     params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
   ]
     .filter(Boolean)

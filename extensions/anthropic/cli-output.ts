@@ -3,10 +3,20 @@ import type {
   CliBackendParseJsonlLifecycleEvent,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { findCodeRegions, type CodeRegion } from "openclaw/plugin-sdk/text-chunking";
+import { findCodeRegions, isInsideCode, type CodeRegion } from "openclaw/plugin-sdk/text-chunking";
 
 const CLAUDE_RAW_TOOL_OUTPUT_ERROR =
   "Claude CLI returned malformed tool output (invalid request format): raw tool protocol appeared as assistant text. OpenClaw refused to persist or deliver it.";
+
+export function classifyClaudeCliErrorCode(message: string): string | undefined {
+  // Claude Code reports refresh-lock contention as server_error, distinct from
+  // authentication_failed for a dead refresh token. Keep that recovery fact.
+  return /Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh\b/i.test(
+    message,
+  )
+    ? "refresh_contention"
+    : undefined;
+}
 
 const RAW_INVOKE_TAG_RE = /<invoke(?=[ \t>])[^<>\r\n]*>/gu;
 const RAW_PARAMETER_TAG_RE = /<parameter(?=[ \t>])[^<>\r\n]*>/gu;
@@ -46,26 +56,6 @@ function isStandaloneOpeningTagLine(text: string, index: number, tagLength: numb
   return /^[ \t]*\r?$/u.test(trailingText);
 }
 
-function isInsideCodeRegion(index: number, regions: CodeRegion[]): boolean {
-  let low = 0;
-  let high = regions.length - 1;
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2);
-    const region = regions[middle];
-    if (!region) {
-      return false;
-    }
-    if (index < region.start) {
-      high = middle - 1;
-    } else if (index >= region.end) {
-      low = middle + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
-}
-
 function hasObservedTruncatedLeakPrefix(text: string, index: number, toolName: string): boolean {
   const previousNonEmptyLine = text
     .slice(0, index)
@@ -90,7 +80,7 @@ function findNextStandaloneTag(
   for (let match = scanner.exec(text); match; match = scanner.exec(text)) {
     if (
       isStandaloneOpeningTagLine(text, match.index, match[0].length) &&
-      !isInsideCodeRegion(match.index, regions)
+      !isInsideCode(match.index, regions)
     ) {
       return match.index;
     }
@@ -98,8 +88,17 @@ function findNextStandaloneTag(
   return null;
 }
 
+/** A result record that reports an error, an error subtype, or raw tool-call text, not an answer. */
+export function isFailedClaudeResult(message: Record<string, unknown>): boolean {
+  return (
+    message.is_error === true ||
+    (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
+    (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result))
+  );
+}
+
 /** Detect Claude's legacy tool protocol only when it occupies standalone assistant lines. */
-export function hasClaudeRawToolInvocation(text: string): boolean {
+function hasClaudeRawToolInvocation(text: string): boolean {
   if (!text.includes("<invoke") || !text.includes("<parameter")) {
     return false;
   }
@@ -112,7 +111,7 @@ export function hasClaudeRawToolInvocation(text: string): boolean {
     if (
       (!/^[A-Z]/u.test(toolName) && !toolName.startsWith("mcp__")) ||
       !isStandaloneOpeningTagLine(text, index, match[0].length) ||
-      isInsideCodeRegion(index, codeRegions)
+      isInsideCode(index, codeRegions)
     ) {
       continue;
     }
@@ -147,7 +146,7 @@ export function hasClaudeRawToolInvocation(text: string): boolean {
       if (
         readTagNameAttribute(parameterMatch[0], "parameter") &&
         isStandaloneLineTag(text, candidateIndex) &&
-        !isInsideCodeRegion(candidateIndex, codeRegions)
+        !isInsideCode(candidateIndex, codeRegions)
       ) {
         parameterIndex = candidateIndex;
         break;
@@ -161,7 +160,7 @@ export function hasClaudeRawToolInvocation(text: string): boolean {
       // misses the latter; requiring a prefix misses the complete leak reproduced in this PR.
       // Complete unfenced examples remain the accepted false positive and surface as format errors.
       completeInvokeCloseIndex !== null ||
-      (completeInvokeCloseIndex === null && hasObservedTruncatedLeakPrefix(text, index, toolName))
+      hasObservedTruncatedLeakPrefix(text, index, toolName)
     ) {
       return true;
     }
@@ -178,26 +177,93 @@ function parseClaudeJsonlRecord(line: string): Record<string, unknown> | null {
   }
 }
 
+export function createClaudeCompactionValidator() {
+  let confirmed = false;
+  let afterBoundary = false;
+  let failed = false;
+  let skipReason: string | undefined;
+  let checkpoint: string | null | undefined;
+  return {
+    observeLine(line: string) {
+      const event = parseClaudeJsonlRecord(line);
+      if (!event || event.parent_tool_use_id) {
+        return;
+      }
+      // The boundary itself resumes before the summary. The following synthetic user row includes it.
+      if (
+        afterBoundary &&
+        event.type === "user" &&
+        event.isSynthetic === true &&
+        event.isReplay === false &&
+        typeof event.uuid === "string" &&
+        event.uuid.trim()
+      ) {
+        checkpoint = event.uuid.trim();
+      }
+      if (
+        failed &&
+        event.type === "result" &&
+        event.subtype === "success" &&
+        event.result === "Not enough messages to compact."
+      ) {
+        skipReason = event.result;
+      }
+      failed ||=
+        event.type === "system" && event.subtype === "status" && event.compact_result === "failed";
+      afterBoundary = event.type === "system" && event.subtype === "compact_boundary";
+      if (afterBoundary) {
+        checkpoint = null;
+      }
+      confirmed ||= afterBoundary || event.compact_result === "success";
+    },
+    finish() {
+      if (skipReason) {
+        return { ok: true as const, compacted: false as const, reason: skipReason };
+      }
+      return confirmed
+        ? {
+            ok: true as const,
+            ...(checkpoint !== undefined ? { resumeCheckpointId: checkpoint } : {}),
+          }
+        : { ok: false as const, reason: "Claude CLI did not confirm that native compaction ran." };
+    },
+  };
+}
+
+function readClaudeTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 /** Project Claude-owned lifecycle records without widening the legacy parser event union. */
 export const parseClaudeCliJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
-  if (!line.includes("compacting") && !line.includes("compact_result")) {
+  if (!/compacting|compact_result|compact_boundary/u.test(line)) {
     return null;
   }
   const parsed = parseClaudeJsonlRecord(line);
-  if (!parsed) {
-    return null;
+  if (parsed?.compact_result === "failed") {
+    return { kind: "compaction", phase: "end", completed: false };
   }
-  if (parsed.compact_result === "success" || parsed.compact_result === "failed") {
+  // Claude Code closes every successful compaction, automatic or manual, with this boundary right
+  // after its `compact_result: "success"` status. Only the boundary carries the sizes, so it alone
+  // ends the compaction and the status is progress only.
+  if (parsed?.type === "system" && parsed.subtype === "compact_boundary") {
+    const metadata = isRecord(parsed.compact_metadata) ? parsed.compact_metadata : {};
+    const tokensBefore = readClaudeTokenCount(metadata.pre_tokens);
+    const tokensAfter = readClaudeTokenCount(metadata.post_tokens);
     return {
       kind: "compaction",
       phase: "end",
-      completed: parsed.compact_result === "success",
+      completed: true,
+      ...(metadata.trigger === "auto" || metadata.trigger === "manual"
+        ? { trigger: metadata.trigger }
+        : {}),
+      ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+      ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     };
   }
-  if (parsed.type === "system" && parsed.subtype === "status") {
-    return parsed.status === "compacting" ? { kind: "compaction", phase: "start" } : null;
-  }
-  return null;
+  return parsed?.type === "system" && parsed.subtype === "status" && parsed.status === "compacting"
+    ? { kind: "compaction", phase: "start" }
+    : null;
 };
 
 /** Reject malformed terminal Claude results before the generic CLI runner accepts them as prose. */
@@ -213,10 +279,8 @@ export const parseClaudeCliJsonlEvent: CliBackendParseJsonlEvent = (line) => {
     return null;
   }
   const parsed = parseClaudeJsonlRecord(line);
-  if (!parsed) {
-    return null;
-  }
   if (
+    !parsed ||
     parsed.type !== "result" ||
     typeof parsed.result !== "string" ||
     !hasClaudeRawToolInvocation(parsed.result)

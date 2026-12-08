@@ -1,57 +1,67 @@
-/**
- * Response-body retrieval for Playwright-backed browser tools.
- */
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Response } from "playwright-core";
-import { toErrorObject } from "../infra/errors.js";
-import { ensurePageState, getPageForTargetId } from "./pw-session.js";
+import { currentBrowserObservationSource } from "./cdp-observation-source.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
+import { getPageForTargetId } from "./pw-session.js";
 import { normalizeTimeoutMs } from "./pw-tools-core.shared.js";
 import { matchBrowserUrlPattern } from "./url-pattern.js";
 
-/** Waits for a response URL pattern and returns a bounded text body. */
-export async function responseBodyViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  url: string;
-  timeoutMs?: number;
-  maxChars?: number;
-  signal?: AbortSignal;
-}): Promise<{
+export async function responseBodyViaPlaywright(
+  opts: CurrentDocumentPolicy & {
+    cdpUrl: string;
+    cdpPolicy: SsrFPolicy;
+    targetId?: string;
+    url: string;
+    timeoutMs?: number;
+    maxChars?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{
   url: string;
   status?: number;
   headers?: Record<string, string>;
   body: string;
   truncated?: boolean;
 }> {
-  const pattern = normalizeOptionalString(opts.url) ?? "";
-  if (!pattern) {
-    throw new Error("url is required");
-  }
-  const maxChars =
-    typeof opts.maxChars === "number" && Number.isFinite(opts.maxChars)
-      ? Math.max(1, Math.min(5_000_000, Math.floor(opts.maxChars)))
-      : 200_000;
+  const pattern = opts.url;
+  const maxChars = Math.max(1, Math.min(5_000_000, Math.floor(opts.maxChars ?? 200_000)));
   const timeout = normalizeTimeoutMs(opts.timeoutMs, 20_000);
   const maxBytes = maxChars * 4;
 
   opts.signal?.throwIfAborted();
   const page = await getPageForTargetId(opts);
   opts.signal?.throwIfAborted();
-  ensurePageState(page);
 
   let cleanup!: () => void;
   const promise = new Promise<{ response: Response; buffer: Buffer }>((resolve, reject) => {
     let matched = false;
+    let active = true;
     const handler = (response: Response) => {
       if (matched || !matchBrowserUrlPattern(pattern, response.url())) {
         return;
       }
       matched = true;
       page.off("response", handler);
+      const source = currentBrowserObservationSource("response");
       // Response headers arrive before the body completes. Keep the same
       // deadline and cancellation owner until those bytes are available.
-      void response.body().then(
+      const read = async () => {
+        const check = opts.assertCurrentUrlAllowed;
+        if (check) {
+          if (!source?.length) {
+            throw new Error("Could not identify the response's producing document; retry.");
+          }
+          await Promise.all(source.map((url) => check(url, opts.signal)));
+          opts.signal?.throwIfAborted();
+        }
+        if (!active) {
+          throw new Error("Response request has ended.");
+        }
+        return await response.body();
+      };
+      void read().then(
         (buffer) => resolve({ response, buffer }),
         (error: unknown) =>
           reject(
@@ -73,6 +83,7 @@ export async function responseBodyViaPlaywright(opts: {
       );
     }, timeout);
     cleanup = () => {
+      active = false;
       clearTimeout(timer);
       page.off("response", handler);
       page.off("close", onClose);

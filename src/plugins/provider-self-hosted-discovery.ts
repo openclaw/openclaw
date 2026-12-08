@@ -1,18 +1,39 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  asPositiveSafeInteger,
+  floorPositiveFiniteNumber as readPositiveInteger,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { parseConfiguredModelVisibilityEntries } from "../agents/model-selection-shared.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
+import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
+import {
+  buildProviderRequestDispatcherPolicy,
+  resolveProviderRequestPolicyConfig,
+  sanitizeConfiguredModelProviderRequest,
+} from "../agents/provider-request-config.js";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
-  SELF_HOSTED_DEFAULT_MAX_TOKENS,
 } from "../agents/self-hosted-provider-defaults.js";
-import type { ModelDefinitionConfig } from "../config/types.models.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
-import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
-import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
+import {
+  fetchWithSsrFGuard,
+  withTrustedEnvProxyGuardedFetchMode,
+} from "../infra/net/fetch-guard.js";
+import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { readParsedField } from "../utils/string-readers.js";
+import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
+import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 
@@ -21,6 +42,10 @@ const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
+
+export function isSelfHostedReasoningModelId(modelId: string): boolean {
+  return /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(modelId);
+}
 
 type OpenAICompatibleModelDiscoveryRow = {
   model: Record<string, unknown>;
@@ -33,6 +58,7 @@ type OpenAICompatibleModelDiscoveryResult =
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
       fetchedAt: number;
+      matchedLocalListener?: true;
     }
   | { kind: "unreachable"; error: unknown }
   | { kind: "http-error"; path: string; status: number }
@@ -43,13 +69,6 @@ type DiscoveryResponse =
   | { kind: "unreachable"; error: unknown }
   | { kind: "invalid-response"; error: unknown };
 
-function readPositiveInteger(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return undefined;
-  }
-  return Math.trunc(value);
-}
-
 const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "context_length",
   "context_window",
@@ -57,25 +76,15 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-function readOpenAICompatibleContextWindow(
-  model: Record<string, unknown> | undefined,
-): number | undefined {
-  for (const field of OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS) {
-    const contextWindow = readPositiveInteger(model?.[field]);
-    if (contextWindow !== undefined) {
-      return contextWindow;
-    }
-  }
-  return undefined;
+function readOpenAICompatibleContextWindow(model: Record<string, unknown>): number | undefined {
+  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, readPositiveInteger);
 }
 
 function buildSelfHostedDiscoveryHeaders(params: {
   apiKey?: string;
   headers?: Record<string, string>;
-  acceptJson?: boolean;
 }): Record<string, string> | undefined {
   const headers: Record<string, string> = {
-    ...(params.acceptJson ? { Accept: "application/json" } : {}),
     ...params.headers,
   };
   const hasAuthorization = Object.keys(headers).some(
@@ -90,25 +99,40 @@ function buildSelfHostedDiscoveryHeaders(params: {
 
 async function fetchSelfHostedDiscoveryJson(params: {
   url: string;
-  origin: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
+  requestPolicy: Awaited<ReturnType<typeof resolveDiscoveryRequestPolicy>>;
   acceptJson?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
+  beforeRequest?: () => void;
   readBody: boolean;
   label: string;
 }): Promise<DiscoveryResponse> {
   let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
   try {
-    guarded = await fetchWithSsrFGuard({
+    const dispatcherPolicy = buildProviderRequestDispatcherPolicy(params.requestPolicy);
+    const request = {
       url: params.url,
-      init: { headers: buildSelfHostedDiscoveryHeaders(params) },
-      policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.origin),
+      init: {
+        ...(params.requestPolicy.sameOriginOnly ? { mode: "same-origin" as const } : {}),
+        headers: omitNullRequestHeaders(
+          params.acceptJson
+            ? { Accept: "application/json", ...params.requestPolicy.headers }
+            : params.requestPolicy.headers,
+        ),
+      },
+      capture: params.requestPolicy.capture,
+      policy: resolveProviderTransportSsrFPolicy({ ...params.requestPolicy, url: params.url }),
+      dispatcherPolicy,
       timeoutMs: params.timeoutMs,
       signal: params.signal,
+      beforeRequest: params.beforeRequest,
       auditContext: "self-hosted-provider-discovery",
-    });
+    };
+    guarded = await fetchWithSsrFGuard(
+      !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(params.url)
+        ? withTrustedEnvProxyGuardedFetchMode(request)
+        : request,
+    );
   } catch (error) {
     return { kind: "unreachable", error };
   }
@@ -154,9 +178,8 @@ function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
 
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
   const url = new URL(`${params.serverBaseUrl.replace(/\/+$/, "")}/props`);
-  const modelId = normalizeOptionalString(params.modelId);
-  if (modelId) {
-    url.searchParams.set("model", modelId);
+  if (params.modelId) {
+    url.searchParams.set("model", params.modelId);
     url.searchParams.set("autoload", "false");
   }
   return url.toString();
@@ -170,9 +193,25 @@ async function discoverOpenAICompatibleModelRows(
   const inferredServerBaseUrl = inferenceBaseUrl.replace(/\/v1$/u, "");
   const serverBaseUrl = (params.serverBaseUrl ?? inferredServerBaseUrl).replace(/\/+$/, "");
   const timeoutMs = params.timeoutMs ?? 5_000;
+  if (params.localListenerArgument) {
+    const { localListenerHasArgument } = await import("../infra/ports-inspect.js");
+    if (
+      !(await localListenerHasArgument(
+        new URL(inferenceBaseUrl),
+        params.localListenerArgument,
+        params.signal,
+      ))
+    ) {
+      return {
+        kind: "unreachable",
+        error: new Error("Local provider listener does not match the requested app"),
+      };
+    }
+  }
+  const requestPolicy = await resolveDiscoveryRequestPolicy(params, inferenceBaseUrl);
   const request = {
     ...params,
-    origin: new URL(serverBaseUrl).origin,
+    requestPolicy,
     timeoutMs,
     acceptJson: params.modelsPathOrder === "server-first",
     readBody: true,
@@ -283,11 +322,26 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
-  return { kind: "success", health, rows, fetchedAt: Date.now() };
+  return {
+    kind: "success",
+    health,
+    rows,
+    fetchedAt: Date.now(),
+    ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
+  };
 }
 
 type OpenAICompatibleLocalModelsParams = {
   baseUrl: string;
+  /** Resolve only this configured provider's headers and transport settings for setup discovery. */
+  configuredProvider?: {
+    config: OpenClawConfig;
+    id: string;
+    catalogDeclaration?: ModelProviderConfig;
+  };
+  /** Revalidate the caller's live authority immediately before each request. */
+  beforeRequest?: () => void;
+  allowPrivateNetwork?: boolean;
   serverBaseUrl?: string;
   apiKey?: string;
   headers?: Record<string, string>;
@@ -295,6 +349,8 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
+  /** Only discover a loopback server whose listening process has this exact flag and value. */
+  localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
   maxTokens?: number;
@@ -303,7 +359,81 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
+  /**
+   * Receives the listing result before projection. A catalog hook needs it to tell a failed
+   * probe from a successful empty listing; both project to the same empty model array.
+   */
+  onDiscoveryResult?: (result: OpenAICompatibleModelDiscoveryResult) => void;
+  /** Opt raw catalog results into recording the same serving evidence as normalized results. */
+  captureServingLimits?: boolean;
 };
+
+async function resolveDiscoveryRequestPolicy(
+  params: OpenAICompatibleLocalModelsParams,
+  baseUrl: string,
+) {
+  const configured = params.configuredProvider;
+  const source =
+    configured?.catalogDeclaration ?? configured?.config.models?.providers?.[configured.id];
+  let provider: ModelProviderConfig | undefined;
+  if (configured && source && (source.headers || source.request)) {
+    // Resolve a private transport projection so persisted SecretRefs remain intact.
+    provider = structuredClone({
+      baseUrl,
+      models: [],
+      headers: source.headers,
+      request: source.request,
+    });
+    const projection: OpenClawConfig = { models: { providers: { [configured.id]: provider } } };
+    const [
+      { collectCoreConfigAssignments },
+      { createResolverContext },
+      { resolveAndApplySecretAssignments },
+    ] = await Promise.all([
+      import("../secrets/runtime-config-collectors-core.js"),
+      import("../secrets/runtime-shared.js"),
+      import("../secrets/runtime-owner-assignments.js"),
+    ]);
+    const context = createResolverContext({
+      sourceConfig: configured.config,
+      env: params.env ?? process.env,
+    });
+    collectCoreConfigAssignments({
+      config: projection,
+      defaults: configured.config.secrets?.defaults,
+      context,
+    });
+    await resolveAndApplySecretAssignments({
+      assignments: context.assignments,
+      context,
+      options: { config: configured.config, env: context.env, cache: context.cache },
+    });
+  }
+  const request = sanitizeConfiguredModelProviderRequest(
+    provider
+      ? {
+          ...provider.request,
+          headers: { ...provider.headers, ...provider.request?.headers },
+        }
+      : undefined,
+  );
+  const resolved = resolveProviderRequestPolicyConfig({
+    provider: configured?.id,
+    baseUrl,
+    allowPrivateNetwork: params.allowPrivateNetwork,
+    providerHeaders: buildSelfHostedDiscoveryHeaders(params),
+    request,
+  });
+  return {
+    ...resolved,
+    // A catalog declaration selects one endpoint. Its headers, TLS and network policy stay there.
+    sameOriginOnly: Boolean(configured?.catalogDeclaration && request),
+    capture:
+      request && resolved.headers
+        ? { sensitiveRequestHeaderNames: Object.keys(resolved.headers) }
+        : undefined,
+  };
+}
 
 /** Discovers normalized model configs from a conventional OpenAI-compatible endpoint. */
 export function discoverOpenAICompatibleLocalModels(
@@ -326,6 +456,23 @@ export async function discoverOpenAICompatibleLocalModels(
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
     propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
   });
+  params.onDiscoveryResult?.(result);
+  if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
+    for (const { model } of result.rows) {
+      const id = normalizeOptionalString(model.id);
+      const tokens = asPositiveSafeInteger(model.max_model_len);
+      // Only the instance's reported ceiling is evidence, never defaults or training metadata.
+      if (id && tokens !== undefined) {
+        recordLiveServingContextLimit({
+          id,
+          api: "openai-completions",
+          baseUrl: params.baseUrl,
+          tokens,
+          observedAt: result.fetchedAt,
+        });
+      }
+    }
+  }
   if (params.rawResult) {
     return result;
   }
@@ -357,6 +504,7 @@ export async function discoverOpenAICompatibleLocalModels(
     if (!modelId) {
       return [];
     }
+    const servingTokens = asPositiveSafeInteger(model.max_model_len);
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -364,21 +512,94 @@ export async function discoverOpenAICompatibleLocalModels(
     const generationSettings = asOptionalRecord(props?.default_generation_settings);
     const runtimeContextTokens =
       readPositiveInteger(generationSettings?.n_ctx) ?? readPositiveInteger(props?.n_ctx);
+    const parameterCount = asPositiveSafeInteger(model.parameterCount);
+    const contextWindow =
+      params.contextWindow ??
+      readPositiveInteger(meta?.n_ctx_train) ??
+      readOpenAICompatibleContextWindow(model) ??
+      parentContextWindow ??
+      SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
     const modelConfig: ModelDefinitionConfig = {
       id: modelId,
-      name: modelId,
-      reasoning: /r1|reasoning|think|reason/i.test(modelId),
+      name:
+        normalizeOptionalString(model.display_name) ??
+        normalizeOptionalString(model.displayName) ??
+        normalizeOptionalString(model.name) ??
+        modelId,
+      ...(parameterCount !== undefined ? { parameterCount } : {}),
+      reasoning: isSelfHostedReasoningModelId(modelId),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
-      contextWindow:
-        params.contextWindow ??
-        readPositiveInteger(meta?.n_ctx_train) ??
-        readOpenAICompatibleContextWindow(model) ??
-        parentContextWindow ??
-        SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-      maxTokens: params.maxTokens ?? SELF_HOSTED_DEFAULT_MAX_TOKENS,
+      contextWindow,
+      // The serving window (n_ctx, max_model_len) bounds prompt plus output on these servers.
+      maxTokens:
+        params.maxTokens ??
+        resolveDefaultModelMaxTokens(
+          Math.min(
+            contextWindow,
+            runtimeContextTokens ?? contextWindow,
+            servingTokens ?? contextWindow,
+          ),
+        ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
     };
     return [modelConfig];
   });
+}
+
+/**
+ * Listing outcome for one self-hosted endpoint. A probe that answered publishes as `ready`,
+ * including an empty list; one that did not must stay distinguishable so the publisher can
+ * keep the provider's last good rows.
+ */
+export type SelfHostedModelListingStatus = "ready" | "failed";
+
+export async function discoverOpenAICompatibleSelfHostedProvider<
+  T extends Record<string, unknown>,
+>(params: {
+  ctx: ProviderCatalogContext;
+  providerId: string;
+  buildProvider: (params: {
+    apiKey?: string;
+    baseUrl?: string;
+    configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
+  }) => Promise<T>;
+  /**
+   * Listing outcome observed while `buildProvider` ran. Omitted leaves the provider unrated,
+   * which keeps the test-env short circuit from publishing an unprobed endpoint as failed.
+   */
+  listing?: () => SelfHostedModelListingStatus | undefined;
+}): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
+  const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
+  const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
+  if (configuredEntry) {
+    const visibility = parseConfiguredModelVisibilityEntries({ cfg: params.ctx.config });
+    if (!visibility.providerWildcards.has(normalizeProviderId(params.providerId))) {
+      return null;
+    }
+  }
+  const { apiKey, discoveryApiKey } = params.ctx.resolveProviderApiKey(params.providerId);
+  if (!apiKey) {
+    return null;
+  }
+  const built = await params.buildProvider({
+    apiKey: discoveryApiKey,
+    ...(configuredEntry ? { configuredEntry } : {}),
+    ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+  });
+  const listing = params.listing?.();
+  return {
+    provider: { ...built, apiKey },
+    ...(listing
+      ? {
+          outcomes: [
+            {
+              provider: params.providerId,
+              // Self-hosted endpoints serve one credential per provider, so no profile scope.
+              status: listing === "ready" ? "ready" : "unavailable",
+            } satisfies ProviderCatalogOutcome,
+          ],
+        }
+      : {}),
+  };
 }

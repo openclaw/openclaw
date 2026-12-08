@@ -1,4 +1,7 @@
+import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
+import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
 import type { CronStoredJob } from "./types.js";
@@ -15,6 +18,8 @@ type ScriptFixture = Omit<
   toolBudget?: number;
   abortSignal?: AbortSignal;
   executionIdentity?: CronExecutionIdentityAdmission;
+  deliveryAttemptFence?: CronCompletionDeliveryFence | null;
+  occurrence?: ScheduledOccurrence;
 };
 
 /** Builds scheduler-owned jobs while keeping individual runtime cases focused on their inputs. */
@@ -42,6 +47,8 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
   return {
     evaluateTrigger: (params: ScriptFixture) =>
       runtime.evaluateTrigger({
+        occurrence: params.occurrence ?? TEST_SCHEDULED_OCCURRENCE,
+        deliveryAttemptFence: params.deliveryAttemptFence ?? null,
         job: job(params, { kind: "agentTurn", message: "condition payload" }),
         script: params.script,
         state: params.state,
@@ -51,6 +58,8 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
       }),
     executePayload: (params: ScriptFixture) =>
       runtime.executePayload({
+        occurrence: params.occurrence ?? TEST_SCHEDULED_OCCURRENCE,
+        deliveryAttemptFence: params.deliveryAttemptFence ?? null,
         job: job(params, {
           kind: "script",
           script: params.script,

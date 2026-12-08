@@ -1,41 +1,27 @@
-// Evaluates plugin config policy without activating plugin runtime code.
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolvePluginActivationDecisionShared,
-  toPluginActivationState,
-  type PluginActivationStateLike as PluginActivationState,
-} from "./config-activation-shared.js";
-import {
-  resolveChannelConfigEnablement,
-  type NormalizedPluginsConfig,
-} from "./config-normalization-shared.js";
-import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { NormalizedPluginsConfig } from "./config-normalization-shared.js";
+import type { PackEntryIdHints } from "./package-entry-resolution.js";
 
 export { normalizePluginsConfigWithResolverCore as normalizePluginsConfigWithResolver } from "./config-normalization-shared.js";
 
-type PolicyEffectiveActivationParams = {
-  id: string;
-  origin: PluginOrigin;
-  config: NormalizedPluginsConfig;
-  rootConfig?: OpenClawConfig;
-  enabledByDefault?: boolean;
-  sourceConfig?: NormalizedPluginsConfig;
-  sourceRootConfig?: OpenClawConfig;
-  autoEnabledReason?: string;
-  channelIds?: readonly string[];
-};
-
-export function resolvePolicyPluginActivationState(
-  params: PolicyEffectiveActivationParams,
-): PluginActivationState {
-  return toPluginActivationState(
-    resolvePluginActivationDecisionShared({
-      ...params,
-      activationSource: {
-        plugins: params.sourceConfig ?? params.config,
-        rootConfig: params.sourceRootConfig ?? params.rootConfig,
-      },
-      resolveChannelConfigEnablement,
-    }),
-  );
+/** Keep a configured released spelling only for the entry that declared its runtime file. */
+export function configuredPackEntryId(
+  candidate: PackEntryIdHints & { effectivePluginId?: string },
+  config: NormalizedPluginsConfig,
+) {
+  if (!candidate.runtimeIdHint) {
+    return candidate.effectivePluginId;
+  }
+  const named = (id: string) => {
+    const key = id.toLowerCase();
+    return (
+      Object.hasOwn(config.entries, key) ||
+      config.allow.includes(key) ||
+      config.deny.includes(key) ||
+      config.slots.memory === id ||
+      config.slots.contextEngine === id
+    );
+  };
+  return named(candidate.runtimeIdHint) && !named(candidate.idHint)
+    ? candidate.runtimeIdHint
+    : candidate.effectivePluginId;
 }

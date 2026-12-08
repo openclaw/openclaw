@@ -1,10 +1,14 @@
 {
   "id": "copilot-proxy",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["copilot-proxy"],
+  "providerNames": {
+    "copilot-proxy": "Copilot Proxy"
+  },
   "autoEnableWhenConfiguredProviders": ["copilot-proxy"],
   "providerAuthChoices": [
     {

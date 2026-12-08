@@ -1,52 +1,61 @@
-// Slack plugin module implements prepare behavior.
 import {
   resolveAckReaction,
   shouldAckReaction as shouldAckReactionGate,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
+  projectChannelCommandText,
   buildMentionRegexes,
   classifyChannelInboundEvent,
   formatInboundEnvelope,
-  implicitMentionKindWhen,
   matchesMentionWithExplicit,
-  recordDroppedChannelInboundHistory,
   resolveInboundMentionDecision,
+  resolveGroupThreadMentionFacts,
+  resolveGroupThreadConfig,
+  isGroupThreadRouteExclusive,
   resolveEnvelopeFormatOptions,
   resolveUnmentionedGroupInboundPolicy,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
-import { shouldHandleTextCommands } from "openclaw/plugin-sdk/command-surface";
-import { ensureConfiguredBindingRouteReady } from "openclaw/plugin-sdk/conversation-runtime";
+import {
+  normalizeCommandBody,
+  shouldHandleTextCommands,
+} from "openclaw/plugin-sdk/command-surface";
+import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
+import {
+  ensureConfiguredBindingRouteReady,
+  resolveConversationLabel,
+} from "openclaw/plugin-sdk/conversation-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import {
+  buildHistoryContextFromEntries,
+  buildInboundHistoryFromEntries,
+  type HistoryEntry,
+} from "openclaw/plugin-sdk/reply-history";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   asOptionalRecord as asRecord,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeStringEntriesLower } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveSlackReplyToMode } from "../../account-reply-mode.js";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { reactSlackMessage } from "../../actions.js";
 import { normalizeSlackAppContextEntities, isSlackAppContext } from "../../agent-context.js";
+import { createSlackLookupClient } from "../../client.js";
 import { formatSlackError } from "../../errors.js";
-import { formatSlackFileReference } from "../../file-reference.js";
-import type { SlackSendIdentity } from "../../send.js";
-import { hasSlackThreadParticipationWithPersistence } from "../../sent-thread-cache.js";
+import { sendMessageSlack } from "../../send.js";
 import { formatSlackTarget } from "../../target-parsing.js";
-import type { SlackAttachment, SlackFile, SlackMessageEvent } from "../../types.js";
-import { normalizeAllowListLower, normalizeSlackAllowOwnerEntry } from "../allow-list.js";
+import type { SlackFile, SlackMessageEvent } from "../../types.js";
+import { normalizeSlackAllowOwnerEntry } from "../allow-list.js";
 import { readSlackAssistantThreadContext } from "../assistant-thread-context.js";
 import {
   authorizeSlackBotRoomMessage,
@@ -56,106 +65,50 @@ import {
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import { stripSlackMentionsForCommandDetection } from "../commands.js";
 import {
-  getSessionEntry,
-  resolveChannelContextVisibilityMode,
-  resolveStorePath,
-} from "../config.runtime.js";
-import {
   buildSlackAssistantThreadMetadata,
   normalizeSlackChannelType,
   resolveSlackChatType,
   type SlackAssistantThreadContext,
   type SlackMonitorContext,
 } from "../context.js";
-import { resolveConversationLabel } from "../conversation.runtime.js";
 import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
+import { slackInboundLog } from "../inbound-log.js";
+import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
 import type { SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import { resolveSlackRoomContextHints } from "../room-context.js";
-import { sendMessageSlack } from "../send.runtime.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
 import { qualifySlackRoutePeerId } from "../workspace-routing.js";
 import {
   discardSlackPreflightMedia,
-  findCaptionlessSlackAudioFile,
+  findSlackPreflightAudioFile,
   formatSlackAudioTranscriptForAgent,
   resolveSlackPreflightAudioTranscript,
   sendSlackPreflightAudioTranscriptEcho,
 } from "./preflight-audio.js";
 import { resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackDmHistoryContext, resolveSlackDmHistoryLimit } from "./prepare-dm-history.js";
+import { resolveSlackRoomHistory } from "./prepare-room-history.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
+import { resolveSlackGroupSessionSubject } from "./prepare-session-presentation.js";
 import { resolveSlackThreadContextData } from "./prepare-thread-context.js";
-import { isSlackSubteamMentionForBot, normalizeSlackId } from "./subteam-mentions.js";
+import { resolveSlackThreadMentionPolicy } from "./prepare-thread-mentions.js";
+import {
+  collectSlackMentionIds,
+  isSlackSubteamMentionForBot,
+  normalizeSlackId,
+} from "./subteam-mentions.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
-import type { PreparedSlackMessage } from "./types.js";
+import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./types.js";
 
 const mentionRegexCache = new WeakMap<SlackMonitorContext, Map<string, RegExp[]>>();
 const SLACK_ANY_MENTION_RE = /<@[^>]+>|<!subteam\^[^>]+>/;
 const SLACK_USER_MENTION_RE = /<@([^>|]+)(?:\|[^>]+)?>/g;
 const SLACK_SUBTEAM_MENTION_RE = /<!subteam\^([^>|]+)(?:\|[^>]+)?>/g;
 const SLACK_SUBTEAM_MENTION_MARKER = "<!subteam^";
-const SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
-const SLACK_HISTORY_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
-const SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS = 1_000;
-const SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS = 3_000;
 const SLACK_CHANNEL_ACCESS_DOCS_URL =
   "https://docs.openclaw.ai/channels/slack#access-control-and-routing";
-
-function resolveSlackGroupSessionSubject(params: {
-  channelId: string;
-  channelName?: string;
-  workspaceId: string;
-  workspaceName?: string;
-}): string {
-  const channelName = normalizeOptionalString(params.channelName);
-  const workspaceName = normalizeOptionalString(params.workspaceName);
-  if (channelName && workspaceName) {
-    return `${workspaceName} #${channelName}`;
-  }
-  return `Slack Channel (Workspace ID: ${params.workspaceId}, Channel ID: ${params.channelId})`;
-}
-
-function recordString(
-  record: Record<string, unknown> | undefined,
-  key: string,
-): string | undefined {
-  return normalizeOptionalString(record?.[key]);
-}
-
-function recordNullableString(
-  record: Record<string, unknown> | undefined,
-  key: string,
-): string | null | undefined {
-  if (!record || !(key in record)) {
-    return undefined;
-  }
-  if (record[key] === null) {
-    return null;
-  }
-  return normalizeOptionalString(record[key]);
-}
-
-function mergeSlackAssistantThreadContext(
-  primary: Omit<SlackAssistantThreadContext, "updatedAt"> | undefined,
-  fallback: Omit<SlackAssistantThreadContext, "updatedAt"> | undefined,
-): Omit<SlackAssistantThreadContext, "updatedAt"> | undefined {
-  if (!primary) {
-    return fallback;
-  }
-  if (!fallback) {
-    return primary;
-  }
-  return {
-    assistantChannelId: primary.assistantChannelId || fallback.assistantChannelId,
-    threadTs: primary.threadTs || fallback.threadTs,
-    userId: primary.userId ?? fallback.userId,
-    channelId: primary.channelId ?? fallback.channelId,
-    teamId: primary.teamId ?? fallback.teamId,
-    enterpriseId: primary.enterpriseId !== undefined ? primary.enterpriseId : fallback.enterpriseId,
-  };
-}
 
 function hasSlackAssistantThreadMetadata(
   context: Omit<SlackAssistantThreadContext, "updatedAt"> | undefined,
@@ -171,18 +124,18 @@ function resolveSlackMessageAssistantThreadContext(
     return undefined;
   }
   const context = asRecord(thread.context);
-  const assistantChannelId = recordString(thread, "channel_id") ?? message.channel;
-  const threadTs = recordString(thread, "thread_ts") ?? message.thread_ts ?? message.ts;
+  const assistantChannelId = normalizeOptionalString(thread.channel_id) ?? message.channel;
+  const threadTs = normalizeOptionalString(thread.thread_ts) ?? message.thread_ts ?? message.ts;
   if (!assistantChannelId || !threadTs) {
     return undefined;
   }
   return {
     assistantChannelId,
     threadTs,
-    userId: recordString(thread, "user_id") ?? message.user,
-    channelId: recordString(context, "channel_id"),
-    teamId: recordString(context, "team_id"),
-    enterpriseId: recordNullableString(context, "enterprise_id"),
+    channelId: normalizeOptionalString(context?.channel_id),
+    teamId: normalizeOptionalString(context?.team_id),
+    enterpriseId:
+      context?.enterprise_id === null ? null : normalizeOptionalString(context?.enterprise_id),
   };
 }
 
@@ -206,7 +159,6 @@ async function restoreSlackAssistantThreadContextFromMetadata(params: {
       client: params.eventScope?.client ?? params.ctx.app.client,
       channelId: params.message.channel,
       threadTs,
-      userId: params.message.user,
     });
   } catch (err) {
     logVerbose(
@@ -227,11 +179,7 @@ function resolveCachedMentionRegexes(
     normalizeOptionalString(options?.conversationId ?? undefined),
     options?.providerPolicy ? JSON.stringify(options.providerPolicy) : "",
   ].join("\u001f");
-  let byAgent = mentionRegexCache.get(ctx);
-  if (!byAgent) {
-    byAgent = new Map<string, RegExp[]>();
-    mentionRegexCache.set(ctx, byAgent);
-  }
+  const byAgent = getOrCreateWeakOwnerMap(mentionRegexCache, ctx);
   const cached = byAgent.get(key);
   if (cached) {
     return cached;
@@ -240,121 +188,6 @@ function resolveCachedMentionRegexes(
   byAgent.set(key, built);
   return built;
 }
-
-function isSlackImageFileCandidate(file: SlackFile): boolean {
-  const mime = file.mimetype?.split(";")[0]?.trim().toLowerCase();
-  if (mime?.startsWith("image/")) {
-    return true;
-  }
-  return Boolean(mimeTypeFromFilePath(file.name)?.startsWith("image/"));
-}
-
-function sliceSlackImageFileCandidates(files: SlackFile[] | undefined, limit: number): SlackFile[] {
-  if (limit <= 0 || !files?.length) {
-    return [];
-  }
-  return files.filter(isSlackImageFileCandidate).slice(0, limit);
-}
-
-function sliceSlackHistoryAttachmentCandidates(
-  attachments: SlackAttachment[] | undefined,
-  limit: number,
-): SlackAttachment[] {
-  if (limit <= 0 || !attachments?.length) {
-    return [];
-  }
-  const out: SlackAttachment[] = [];
-  let remaining = limit;
-  for (const attachment of attachments) {
-    if (attachment.is_share !== true) {
-      continue;
-    }
-    const hasImageUrl = Boolean(normalizeOptionalString(attachment.image_url));
-    const files = sliceSlackImageFileCandidates(
-      attachment.files,
-      remaining - (hasImageUrl ? 1 : 0),
-    );
-    if (!hasImageUrl && files.length === 0) {
-      continue;
-    }
-    out.push({ ...attachment, files });
-    remaining -= (hasImageUrl ? 1 : 0) + files.length;
-    if (remaining <= 0) {
-      break;
-    }
-  }
-  return out;
-}
-
-function buildSlackHistoryMediaCandidateMessage(
-  message: SlackMessageEvent,
-): SlackMessageEvent | null {
-  const files = sliceSlackImageFileCandidates(message.files, SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS);
-  const attachments = sliceSlackHistoryAttachmentCandidates(
-    message.attachments,
-    Math.max(0, SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS - files.length),
-  );
-  if (files.length === 0 && attachments.length === 0) {
-    return null;
-  }
-  return {
-    ...message,
-    files,
-    attachments,
-  };
-}
-
-async function resolveSlackHistoryMediaForPendingRecord(params: {
-  ctx: SlackMonitorContext;
-  message: SlackMessageEvent;
-  isThreadReply: boolean;
-  threadStarter: SlackThreadStarter | null;
-  isBotMessage: boolean;
-  eventScope?: SlackEventScope;
-}) {
-  const mediaMessage = buildSlackHistoryMediaCandidateMessage(params.message);
-  if (!mediaMessage) {
-    return [];
-  }
-  const content = await resolveSlackMessageContent({
-    message: mediaMessage,
-    isThreadReply: params.isThreadReply,
-    threadStarter: params.threadStarter,
-    isBotMessage: params.isBotMessage,
-    client: params.eventScope?.client ?? params.ctx.app.client,
-    botToken: params.ctx.botToken,
-    mediaMaxBytes: Math.min(params.ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
-    mediaReadIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
-    mediaTotalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
-  });
-  return await toInboundMediaFactsWithMetadata(content?.effectiveDirectMedia, {
-    kind: "image",
-    messageId: params.message.ts,
-  });
-}
-
-type SlackConversationContext = {
-  channelInfo: {
-    name?: string;
-    type?: SlackMessageEvent["channel_type"];
-    topic?: string;
-    purpose?: string;
-  };
-  channelName?: string;
-  resolvedChannelType: ReturnType<typeof normalizeSlackChannelType>;
-  isDirectMessage: boolean;
-  isGroupDm: boolean;
-  isRoom: boolean;
-  isRoomish: boolean;
-  channelConfig: ReturnType<typeof resolveSlackChannelConfig> | null;
-  allowBotsMode: "off" | "all" | "mentions";
-  isBotMessage: boolean;
-};
-
-type SlackAuthorizationContext = {
-  senderId: string;
-  allowFromLower: string[];
-};
 
 type SlackInboundDropReason =
   | "bot-disabled"
@@ -375,131 +208,64 @@ type SlackInboundDropReason =
   | "empty-content"
   | "final-route-denied";
 
-type SlackMentionMetadata = {
-  mentionedUserIds: string[];
-  mentionedSubteamIds: string[];
-  hasAnyMention: boolean;
-  hasSubteamMention: boolean;
-};
-
-type SlackExplicitMentionState = {
-  explicitlyMentionedBotUser: boolean;
-  explicitlyMentionedBotSubteam: boolean;
-  explicitlyMentioned: boolean;
-};
-
-function collectUniqueSlackMentionIds(text: string, regex: RegExp): string[] {
-  const ids: string[] = [];
-  regex.lastIndex = 0;
-  for (const match of text.matchAll(regex)) {
-    const id = normalizeSlackId(match[1]);
-    if (id && !ids.includes(id)) {
-      ids.push(id);
-    }
-  }
-  return ids;
-}
-
-function collectSlackMentionMetadata(text: string): SlackMentionMetadata {
-  return {
-    mentionedUserIds: collectUniqueSlackMentionIds(text, SLACK_USER_MENTION_RE),
-    mentionedSubteamIds: collectUniqueSlackMentionIds(text, SLACK_SUBTEAM_MENTION_RE),
-    hasAnyMention: SLACK_ANY_MENTION_RE.test(text),
-    hasSubteamMention: text.includes(SLACK_SUBTEAM_MENTION_MARKER),
-  };
-}
-
-async function resolveSlackExplicitMentionState(params: {
-  ctx: SlackMonitorContext;
-  messageText: string;
-  mentionedUserIds: readonly string[];
-  hasSubteamMention: boolean;
-  source: "message" | "app_mention";
-  eventScope?: SlackEventScope;
-}): Promise<SlackExplicitMentionState> {
-  const normalizedBotUserId = normalizeSlackId(params.ctx.botUserId);
-  const explicitlyMentionedBotUser = Boolean(
-    normalizedBotUserId && params.mentionedUserIds.includes(normalizedBotUserId),
-  );
-  const explicitlyMentionedBotSubteam =
-    Boolean(params.ctx.botUserId && params.hasSubteamMention) &&
-    (await isSlackSubteamMentionForBot({
-      client: params.eventScope?.client ?? params.ctx.app.client,
-      text: params.messageText,
-      botUserId: params.ctx.botUserId,
-      teamId: params.eventScope?.teamId ?? params.ctx.teamId,
-      log: logVerbose,
-    }));
-  return {
-    explicitlyMentionedBotUser,
-    explicitlyMentionedBotSubteam,
-    explicitlyMentioned:
-      explicitlyMentionedBotUser ||
-      explicitlyMentionedBotSubteam ||
-      params.source === "app_mention",
-  };
-}
-
-function resolveSlackMentionSource(params: {
-  explicitBotMention: boolean;
-  explicitSubteamMention: boolean;
-  matchedImplicitMentionKinds: readonly string[];
-  shouldBypassMention: boolean;
-  wasMentioned: boolean;
-}): NonNullable<FinalizedMsgContext["MentionSource"]> {
-  if (params.explicitBotMention) {
-    return "explicit_bot";
-  }
-  if (params.explicitSubteamMention) {
-    return "subteam";
-  }
-  if (params.shouldBypassMention) {
-    return "command_bypass";
-  }
-  if (params.wasMentioned) {
-    return "mention_pattern";
-  }
-  if (params.matchedImplicitMentionKinds.length > 0) {
-    return "implicit_thread";
-  }
-  return "none";
-}
-
-async function resolveSlackConversationContext(params: {
+export async function prepareSlackMessage(params: {
   ctx: SlackMonitorContext;
   account: ResolvedSlackAccount;
   message: SlackMessageEvent;
-  eventScope?: SlackEventScope;
-}): Promise<SlackConversationContext> {
-  const { ctx, account, message } = params;
+  opts: SlackMessageSourceOptions & {
+    /** Handler-owned signal that a gate produced a user-visible terminal outcome. */
+    onVisibleDrop?: () => void;
+    sourceMessageIds?: readonly string[];
+    abortSignal?: AbortSignal;
+    isRuntimePolicyCurrent?: () => boolean;
+  };
+}): Promise<PreparedSlackMessage | null> {
+  const { ctx, account, message, opts } = params;
+  const drop = (reason: SlackInboundDropReason, parentUserId?: string): null => {
+    // Record this preparation attempt; a later message/app_mention twin can still dispatch.
+    // Logical-message deduplication remains owned by the handler's dispatch claim.
+    slackInboundLog.info(
+      `Slack inbound dropped: reason=${reason} source=${opts.source} channel=${message.channel} ts=${message.ts}`,
+      {
+        accountId: account.accountId,
+        teamId: opts.eventScope?.teamId ?? ctx.teamId,
+        channelId: message.channel,
+        messageTs: message.ts,
+        source: opts.source,
+        reason,
+        ...(parentUserId ? { parentUserId } : {}),
+      },
+    );
+    return null;
+  };
+  const slackClient = opts.eventScope?.client ?? ctx.app.client;
+  const threadStarterWorkspaceScope = {
+    accountId: account.accountId,
+    teamId: opts.eventScope?.teamId ?? ctx.teamId,
+  };
   const cfg = ctx.cfg;
-
-  let channelInfo: {
-    name?: string;
-    type?: SlackMessageEvent["channel_type"];
-    topic?: string;
-    purpose?: string;
-  } = {};
+  const conversationEventScope = opts.eventScope;
+  let channelInfo: Awaited<ReturnType<SlackMonitorContext["resolveChannelName"]>> = {};
   let resolvedChannelType = normalizeSlackChannelType(message.channel_type, message.channel);
   // D-prefixed channels are always direct messages. Skip channel lookups in
   // that common path to avoid an unnecessary API round-trip.
-  if (resolvedChannelType !== "im" && (!message.channel_type || message.channel_type !== "im")) {
-    channelInfo = await ctx.resolveChannelName(message.channel, params.eventScope);
+  if (resolvedChannelType !== "im" && message.channel_type !== "im") {
+    channelInfo = await ctx.resolveChannelName(message.channel, conversationEventScope);
     resolvedChannelType = normalizeSlackChannelType(
       message.channel_type ??
         channelInfo.type ??
-        ctx.recallSlackChannelType(message.channel, params.eventScope),
+        ctx.recallSlackChannelType(message.channel, conversationEventScope),
       message.channel,
     );
   }
-  const channelName = channelInfo?.name;
+  const channelName = channelInfo.name;
   const isDirectMessage = resolvedChannelType === "im";
   const isGroupDm = resolvedChannelType === "mpim";
   const isRoom = resolvedChannelType === "channel" || resolvedChannelType === "group";
   const isRoomish = isRoom || isGroupDm;
   const channelConfig = isRoom
     ? resolveSlackChannelConfig({
-        teamId: params.eventScope?.teamId ?? ctx.teamId,
+        teamId: conversationEventScope?.teamId ?? ctx.teamId,
         allowUnscoped: ctx.installationIdentity?.kind !== "enterprise",
         channelId: message.channel,
         channelName,
@@ -510,43 +276,29 @@ async function resolveSlackConversationContext(params: {
       })
     : null;
   const allowBotsSetting =
-    channelConfig?.allowBots ??
-    account.config?.allowBots ??
-    cfg.channels?.slack?.allowBots ??
-    false;
+    channelConfig?.allowBots ?? account.config?.allowBots ?? cfg.channels?.slack?.allowBots ?? true;
   const allowBotsMode: "off" | "all" | "mentions" =
     allowBotsSetting === "mentions" ? "mentions" : allowBotsSetting ? "all" : "off";
 
-  return {
-    channelInfo,
-    channelName,
-    resolvedChannelType,
-    isDirectMessage,
-    isGroupDm,
-    isRoom,
-    isRoomish,
-    channelConfig,
-    allowBotsMode,
-    isBotMessage: Boolean(message.bot_id),
+  const isBotMessage = Boolean(message.bot_id);
+  const messageText = message.text ?? "";
+  const mentionMetadata = {
+    mentionedUserIds: collectSlackMentionIds(messageText, SLACK_USER_MENTION_RE),
+    mentionedSubteamIds: collectSlackMentionIds(messageText, SLACK_SUBTEAM_MENTION_RE),
+    hasAnyMention: SLACK_ANY_MENTION_RE.test(messageText),
+    hasSubteamMention: messageText.includes(SLACK_SUBTEAM_MENTION_MARKER),
   };
-}
-
-async function authorizeSlackInboundMessage(params: {
-  ctx: SlackMonitorContext;
-  account: ResolvedSlackAccount;
-  message: SlackMessageEvent;
-  conversation: SlackConversationContext;
-  explicitBotMention: boolean;
-  eventScope?: SlackEventScope;
-  onVisibleDrop?: () => void;
-  drop: (reason: SlackInboundDropReason) => null;
-}): Promise<SlackAuthorizationContext | null> {
-  const { ctx, account, message, conversation, drop } = params;
-  const { isDirectMessage, channelName, resolvedChannelType, isBotMessage, allowBotsMode } =
-    conversation;
-
+  const normalizedBotUserId = normalizeSlackId(ctx.botUserId);
+  const explicitBotMention =
+    opts.source === "app_mention" ||
+    Boolean(normalizedBotUserId && mentionMetadata.mentionedUserIds.includes(normalizedBotUserId));
+  const authorizationEventScope = opts.eventScope;
+  const onVisibleDrop = opts.onVisibleDrop;
   if (isBotMessage) {
-    if (message.user && ctx.botUserId && message.user === ctx.botUserId) {
+    if (
+      (ctx.botUserId && message.user === ctx.botUserId) ||
+      (ctx.botId && message.bot_id === ctx.botId)
+    ) {
       return null;
     }
     if (allowBotsMode === "off") {
@@ -565,23 +317,23 @@ async function authorizeSlackInboundMessage(params: {
 
   if (
     !ctx.isChannelAllowed({
-      teamId: params.eventScope?.teamId ?? ctx.teamId,
+      teamId: authorizationEventScope?.teamId ?? ctx.teamId,
       channelId: message.channel,
       channelName,
       channelType: resolvedChannelType,
     })
   ) {
     if (
-      conversation.isRoom &&
+      isRoom &&
       ctx.groupPolicy === "allowlist" &&
-      params.explicitBotMention &&
+      explicitBotMention &&
       !isBotMessage &&
       message.user
     ) {
       let subject = "This OpenClaw bot";
       if (ctx.botUserId) {
         try {
-          const botIdentity = await ctx.resolveUserName(ctx.botUserId, params.eventScope);
+          const botIdentity = await ctx.resolveUserName(ctx.botUserId, authorizationEventScope);
           const botName = normalizeOptionalString(botIdentity?.name);
           if (botName) {
             subject = escapeSlackMrkdwn(botName);
@@ -591,13 +343,13 @@ async function authorizeSlackInboundMessage(params: {
         }
       }
       try {
-        await (params.eventScope?.client ?? ctx.app.client).chat.postEphemeral({
+        await (authorizationEventScope?.client ?? ctx.app.client).chat.postEphemeral({
           token: ctx.botToken,
           channel: message.channel,
           user: message.user,
           text: `${subject} can’t reply here because this channel isn’t in its OpenClaw channel allowlist. Ask the OpenClaw owner to allow this channel. <${SLACK_CHANNEL_ACCESS_DOCS_URL}|Learn how to configure Slack channel access.>`,
         });
-        params.onVisibleDrop?.();
+        onVisibleDrop?.();
       } catch (error) {
         ctx.runtime.error?.(
           `slack allowlist denial notice failed for channel ${message.channel}: ${formatSlackError(error)}`,
@@ -609,7 +361,7 @@ async function authorizeSlackInboundMessage(params: {
 
   const allowFromLower = await resolveSlackEffectiveAllowFrom(ctx, {
     includePairingStore: isDirectMessage,
-    eventScope: params.eventScope,
+    eventScope: authorizationEventScope,
   });
 
   if (isDirectMessage) {
@@ -622,16 +374,16 @@ async function authorizeSlackInboundMessage(params: {
       ctx,
       accountId: account.accountId,
       senderId: directUserId,
-      eventScope: params.eventScope,
+      eventScope: authorizationEventScope,
       allowFromLower,
-      resolveSenderName: (userId) => ctx.resolveUserName(userId, params.eventScope),
+      resolveSenderName: (userId) => ctx.resolveUserName(userId, authorizationEventScope),
       sendPairingReply: async (text) => {
         await sendMessageSlack(message.channel, text, {
           cfg: ctx.cfg,
           token: ctx.botToken,
-          client: params.eventScope?.client ?? ctx.app.client,
+          client: authorizationEventScope?.client ?? ctx.app.client,
           accountId: account.accountId,
-          eventScope: params.eventScope,
+          eventScope: authorizationEventScope,
         });
       },
       onDisabled: () => {
@@ -649,89 +401,6 @@ async function authorizeSlackInboundMessage(params: {
     }
   }
 
-  return {
-    senderId,
-    allowFromLower,
-  };
-}
-
-export async function prepareSlackMessage(params: {
-  ctx: SlackMonitorContext;
-  account: ResolvedSlackAccount;
-  message: SlackMessageEvent;
-  opts: {
-    source: "message" | "app_mention";
-    wasMentioned?: boolean;
-    relayIdentity?: SlackSendIdentity;
-    eventScope?: SlackEventScope;
-    /** Handler-owned race check for suppressing a duplicate dropped-history record. */
-    shouldRecordDroppedHistory?: () => boolean;
-    /** Handler-owned signal that a gate produced a user-visible terminal outcome. */
-    onVisibleDrop?: () => void;
-  };
-}): Promise<PreparedSlackMessage | null> {
-  const { ctx, account, message, opts } = params;
-  const drop = (reason: SlackInboundDropReason, parentUserId?: string): null => {
-    // Record this preparation attempt; a later message/app_mention twin can still dispatch.
-    // Logical-message deduplication remains owned by the handler's dispatch claim.
-    ctx.logger.info(
-      {
-        provider: "slack",
-        accountId: account.accountId,
-        teamId: opts.eventScope?.teamId ?? ctx.teamId,
-        channelId: message.channel,
-        messageTs: message.ts,
-        source: opts.source,
-        reason,
-        ...(parentUserId ? { parentUserId } : {}),
-      },
-      "Slack inbound event rejected during preparation",
-    );
-    return null;
-  };
-  const slackClient = opts.eventScope?.client ?? ctx.app.client;
-  const threadStarterWorkspaceScope = {
-    accountId: account.accountId,
-    teamId: opts.eventScope?.teamId ?? ctx.teamId,
-  };
-  const cfg = ctx.cfg;
-  const conversation = await resolveSlackConversationContext({
-    ctx,
-    account,
-    message,
-    eventScope: opts.eventScope,
-  });
-  const {
-    channelInfo,
-    channelName,
-    isDirectMessage,
-    isGroupDm,
-    isRoom,
-    isRoomish,
-    channelConfig,
-    allowBotsMode,
-    isBotMessage,
-  } = conversation;
-  const messageText = message.text ?? "";
-  const mentionMetadata = collectSlackMentionMetadata(messageText);
-  const normalizedBotUserId = normalizeSlackId(ctx.botUserId);
-  const explicitBotMention =
-    opts.source === "app_mention" ||
-    Boolean(normalizedBotUserId && mentionMetadata.mentionedUserIds.includes(normalizedBotUserId));
-  const authorization = await authorizeSlackInboundMessage({
-    ctx,
-    account,
-    message,
-    conversation,
-    explicitBotMention,
-    eventScope: opts.eventScope,
-    onVisibleDrop: opts.onVisibleDrop,
-    drop,
-  });
-  if (!authorization) {
-    return null;
-  }
-  const { senderId, allowFromLower } = authorization;
   let resolvedSenderName = normalizeOptionalString(message.username);
   const resolveSenderName = async (): Promise<string> => {
     if (resolvedSenderName) {
@@ -748,6 +417,58 @@ export async function prepareSlackMessage(params: {
     resolvedSenderName = message.user ?? message.bot_id ?? "unknown";
     return resolvedSenderName;
   };
+  const senderNameForAuth = ctx.allowNameMatching ? await resolveSenderName() : undefined;
+  const allowTextCommands = shouldHandleTextCommands({
+    cfg,
+    surface: "slack",
+  });
+  // Strip Slack mentions (<@U123>) before command detection so "@Labrador /new" is recognized
+  const textForCommandDetection = stripSlackMentionsForCommandDetection(message.text ?? "");
+  const hasControlCommandInMessage = hasControlCommand(textForCommandDetection, cfg);
+  const hasAbortRequest = isAbortRequestText(textForCommandDetection);
+  const channelUsersAllowlistConfigured = isRoom && (channelConfig?.users?.length ?? 0) > 0;
+  const commandIngressParams = {
+    ctx,
+    teamId: opts.eventScope?.teamId ?? ctx.teamId,
+    senderId,
+    senderAuthentication: message.user ? opts.senderAuthentication : undefined,
+    senderName: senderNameForAuth,
+    channelType: resolvedChannelType ?? "channel",
+    channelId: message.channel,
+    ownerAllowFromLower: allowFromLower,
+    channelUsers: isRoom ? channelConfig?.users : undefined,
+    allowTextCommands,
+    hasControlCommand: hasControlCommandInMessage,
+  };
+  // Admit the sender before message content can trigger Slack API lookups.
+  let messageIngress = await resolveSlackCommandIngress(commandIngressParams);
+  const senderGate = messageIngress.senderAccess.gate;
+  if (isRoomish && senderGate?.allowed === false) {
+    return drop("unauthorized-sender");
+  }
+  if (
+    isRoom &&
+    isBotMessage &&
+    allowBotsMode !== "off" &&
+    !(await authorizeSlackBotRoomMessage({
+      ctx,
+      channelId: message.channel,
+      senderId,
+      senderName: senderNameForAuth,
+      channelUsers: channelConfig?.users,
+      allowFromLower,
+      eventScope: opts.eventScope,
+    }))
+  ) {
+    return drop("unauthorized-bot");
+  }
+
+  const commandAuthorized = messageIngress.commandAccess.authorized;
+
+  if (isRoomish && messageIngress.commandAccess.shouldBlockControlCommand) {
+    return drop("control-command-unauthorized");
+  }
+
   const { mentionedUserIds, mentionedSubteamIds, hasAnyMention } = mentionMetadata;
   const messageAssistantThreadContext = resolveSlackMessageAssistantThreadContext(message);
   const assistantContextLookupChannelId =
@@ -771,15 +492,36 @@ export async function prepareSlackMessage(params: {
           eventScope: opts.eventScope,
         })
       : Promise.resolve(undefined);
-  const { explicitlyMentionedBotUser, explicitlyMentionedBotSubteam, explicitlyMentioned } =
-    await resolveSlackExplicitMentionState({
-      ctx,
-      messageText,
-      mentionedUserIds,
-      hasSubteamMention: mentionMetadata.hasSubteamMention,
-      source: opts.source,
-      eventScope: opts.eventScope,
-    });
+  const currentBotUserId = normalizeSlackId(ctx.botUserId);
+  const explicitlyMentionedBotUser = Boolean(
+    currentBotUserId && mentionedUserIds.includes(currentBotUserId),
+  );
+  const subteamToken = slackClient.token?.trim();
+  const subteamLookupClient =
+    ctx.botUserId &&
+    mentionMetadata.hasSubteamMention &&
+    !explicitlyMentionedBotUser &&
+    opts.source !== "app_mention" &&
+    subteamToken
+      ? createSlackLookupClient(subteamToken, {
+          fetch: ctx.app.webClientOptions?.fetch,
+          slackApiUrl: slackClient.slackApiUrl,
+          teamId: opts.eventScope?.teamId ?? ctx.teamId,
+        })
+      : undefined;
+  const explicitlyMentionedBotSubteam =
+    subteamLookupClient !== undefined &&
+    (await isSlackSubteamMentionForBot({
+      client: subteamLookupClient,
+      cacheOwner: slackClient,
+      text: messageText,
+      botUserId: ctx.botUserId,
+      teamId: opts.eventScope?.teamId ?? ctx.teamId,
+      signal: opts.abortSignal,
+      log: logVerbose,
+    }));
+  const explicitlyMentioned =
+    explicitlyMentionedBotUser || explicitlyMentionedBotSubteam || opts.source === "app_mention";
   // Channels with `requireMention: false` and a non-`off` reply mode produce
   // a Slack-side thread on every top-level bot reply (because `replyToMode`
   // creates one). Seed thread routing for the root turn too, so the inbound
@@ -788,16 +530,22 @@ export async function prepareSlackMessage(params: {
   // the root lands on the channel session while later thread replies land on
   // a fresh `:thread:<root_ts>` session, breaking continuity.
   const channelRequireMention = channelConfig?.requireMention ?? ctx.defaultRequireMention ?? true;
-  const channelChatType: "direct" | "group" | "channel" = isDirectMessage
-    ? "direct"
-    : isGroupDm
-      ? "group"
-      : "channel";
+  const chatType = resolveSlackChatType(resolvedChannelType);
   const restoredAssistantThreadContext = await restoredAssistantThreadContextPromise;
-  const assistantThreadContext = mergeSlackAssistantThreadContext(
-    messageAssistantThreadContext,
-    cachedAssistantThreadContext ?? restoredAssistantThreadContext,
-  );
+  const primary = messageAssistantThreadContext;
+  const fallback = cachedAssistantThreadContext ?? restoredAssistantThreadContext;
+  const assistantThreadContext = !primary
+    ? fallback
+    : !fallback
+      ? primary
+      : {
+          assistantChannelId: primary.assistantChannelId || fallback.assistantChannelId,
+          threadTs: primary.threadTs || fallback.threadTs,
+          channelId: primary.channelId ?? fallback.channelId,
+          teamId: primary.teamId ?? fallback.teamId,
+          enterpriseId:
+            primary.enterpriseId !== undefined ? primary.enterpriseId : fallback.enterpriseId,
+        };
   const assistantThreadContextToCache =
     messageAssistantThreadContext || restoredAssistantThreadContext
       ? assistantThreadContext
@@ -809,19 +557,14 @@ export async function prepareSlackMessage(params: {
   // Assistant View can emit the same shape, so its resolved context wins.
   // Enterprise Grid remains on its documented V1 message path; org-wide
   // manifests do not enable Agent View, so scoped events stay out of this mode.
-  const hasAgentViewMessageSignal =
-    isDirectMessage &&
-    !opts.eventScope &&
-    !assistantThreadContext &&
-    isSlackAppContext(message.app_context);
+  const canUseManagedView = isDirectMessage && !opts.eventScope && !assistantThreadContext;
+  const hasAgentViewMessageSignal = canUseManagedView && isSlackAppContext(message.app_context);
   if (hasAgentViewMessageSignal) {
     await ctx.recordSlackAgentView();
   }
   const managedViewThreadTs = message.thread_ts;
   const isManagedViewRoot =
-    isDirectMessage &&
-    !opts.eventScope &&
-    !assistantThreadContext &&
+    canUseManagedView &&
     !message.parent_user_id &&
     Boolean(managedViewThreadTs && message.ts && managedViewThreadTs === message.ts);
   if (isManagedViewRoot && managedViewThreadTs) {
@@ -830,17 +573,13 @@ export async function prepareSlackMessage(params: {
     await ctx.recordSlackManagedViewThread(message.channel, managedViewThreadTs);
   }
   const hasManagedViewThread =
-    isDirectMessage &&
-    !opts.eventScope &&
-    !assistantThreadContext &&
+    canUseManagedView &&
     Boolean(
       managedViewThreadTs &&
       (await ctx.isSlackManagedViewThread(message.channel, managedViewThreadTs)),
     );
   const isAgentViewMessage =
-    isDirectMessage &&
-    !opts.eventScope &&
-    !assistantThreadContext &&
+    canUseManagedView &&
     // Slack selects Agent View for the whole app, not individual messages.
     // The durable marker is keyed by apiAppId so an app replacement cannot
     // make ordinary DMs on the replacement inherit the old app's experience.
@@ -850,7 +589,7 @@ export async function prepareSlackMessage(params: {
       (await ctx.isSlackAgentView()));
   const agentViewThreadTs = isAgentViewMessage ? (message.thread_ts ?? message.ts) : undefined;
   const channelReplyToMode =
-    channelConfig?.replyToMode ?? resolveSlackReplyToMode(account, channelChatType);
+    channelConfig?.replyToMode ?? resolveSlackReplyToMode(account, chatType);
   const willImplicitlyThreadReply =
     isRoom && !channelRequireMention && channelReplyToMode !== "off";
   const seedTopLevelRoomThreadBySource =
@@ -863,32 +602,45 @@ export async function prepareSlackMessage(params: {
       ctx,
       account,
       message,
-      isDirectMessage,
-      isGroupDm,
-      isRoom,
-      isRoomish,
+      chatType,
       channelConfig,
       seedTopLevelRoomThread,
       assistantThreadTs: assistantThreadContext?.threadTs,
       agentViewThreadTs,
       eventScope: opts.eventScope,
     });
-  let routing = resolveMessageRouting(seedTopLevelRoomThreadBySource);
+  let routing = await resolveMessageRouting(seedTopLevelRoomThreadBySource);
 
+  const groupThreadPeerId = isDirectMessage
+    ? qualifySlackRoutePeerId({
+        id: message.user ?? "unknown",
+        kind: "user",
+        eventScope: opts.eventScope,
+      })
+    : message.channel;
+  const groupThreadConfigured =
+    !isGroupThreadRouteExclusive({
+      sessionKey: routing.sessionKey,
+      acpBinding: Boolean(routing.configuredBinding),
+    }) &&
+    resolveGroupThreadConfig({ cfg, channel: "slack", peerId: groupThreadPeerId })?.qualified ===
+      true;
+  let groupThread: ReturnType<typeof resolveGroupThreadMentionFacts>;
   let mentionCheckTranscript: string | undefined;
   const resolveWasMentioned = (mentionRegexes: RegExp[]) =>
-    opts.wasMentioned ??
-    (!isDirectMessage &&
-      matchesMentionWithExplicit({
-        text: messageText,
-        mentionRegexes,
-        explicit: {
-          hasAnyMention,
-          isExplicitlyMentioned: explicitlyMentioned,
-          canResolveExplicit: Boolean(ctx.botUserId),
-        },
-        transcript: mentionCheckTranscript,
-      }));
+    Boolean(groupThread?.mentionedAgentIds.length) ||
+    (opts.wasMentioned ??
+      (!isDirectMessage &&
+        matchesMentionWithExplicit({
+          text: messageText,
+          mentionRegexes,
+          explicit: {
+            hasAnyMention,
+            isExplicitlyMentioned: explicitlyMentioned,
+            canResolveExplicit: Boolean(ctx.botUserId),
+          },
+          transcript: mentionCheckTranscript,
+        })));
   const buildPolicyMentionRegexes = (agentId: string | undefined) =>
     resolveCachedMentionRegexes(ctx, agentId, {
       provider: "slack",
@@ -904,149 +656,26 @@ export async function prepareSlackMessage(params: {
   const hasBoundSession = Boolean(
     routing.runtimeBoundSessionKey || routing.configuredBindingSessionKey,
   );
-  let {
-    route,
-    runtimeBinding,
-    replyToMode,
-    threadContext,
-    threadTs,
-    isThreadReply,
-    threadKeys,
-    sessionKey,
-    historyKey,
-  } = routing;
-  const { configuredBinding, configuredBindingSessionKey } = routing;
   const isAssistantThreadMessage = Boolean(isDirectMessage && messageAssistantThreadContext);
   const shouldForceAssistantReplyThread = Boolean(
     assistantThreadContext?.threadTs &&
-    (isThreadReply || isAssistantThreadMessage || replyToMode !== "off"),
+    (routing.isThreadReply || isAssistantThreadMessage || routing.replyToMode !== "off"),
   );
   const forcedAssistantReplyThreadTs = shouldForceAssistantReplyThread
     ? assistantThreadContext?.threadTs
     : undefined;
   const forcedReplyThreadTs = agentViewThreadTs ?? forcedAssistantReplyThreadTs;
-  if (runtimeBinding && shouldLogVerbose()) {
-    logVerbose(
-      `slack: routed via bound conversation ${runtimeBinding.conversation.conversationId} -> ${runtimeBinding.targetSessionKey}`,
-    );
-  }
-  if (configuredBinding) {
-    const ensured = await ensureConfiguredBindingRouteReady({
-      cfg,
-      bindingResolution: configuredBinding,
-    });
-    if (ensured.ok) {
-      if (shouldLogVerbose()) {
-        logVerbose(
-          `slack: using configured ACP binding for ${configuredBinding.record.conversation.conversationId} -> ${configuredBindingSessionKey}`,
-        );
-      }
-    } else {
-      if (shouldLogVerbose()) {
-        logVerbose(
-          `slack: configured ACP binding unavailable for ${configuredBinding.record.conversation.conversationId}: ${ensured.error}`,
-        );
-      }
-      return drop("configured-binding-unavailable");
-    }
-  }
-  const senderNameForAuthPromise: Promise<
-    { ok: true; name: string | undefined } | { ok: false; error: unknown }
-  > = ctx.allowNameMatching
-    ? resolveSenderName().then(
-        (name) => ({ ok: true, name }),
-        (error: unknown) => ({ ok: false, error }),
-      )
-    : Promise.resolve({ ok: true, name: undefined });
-  let implicitMentionKinds: ReturnType<typeof implicitMentionKindWhen> = [];
-  if (!isDirectMessage && message.thread_ts && !wasMentioned) {
-    const replyToBotKinds = implicitMentionKindWhen(
-      "reply_to_bot",
-      Boolean(ctx.botUserId && message.parent_user_id === ctx.botUserId),
-    );
-    implicitMentionKinds =
-      replyToBotKinds.length > 0
-        ? replyToBotKinds
-        : implicitMentionKindWhen(
-            "bot_thread_participant",
-            await hasSlackThreadParticipationWithPersistence({
-              accountId: account.accountId,
-              channelId: message.channel,
-              threadTs: message.thread_ts,
-              teamId: opts.eventScope?.teamId,
-            }),
-          );
-  }
-
-  const recordDroppedHistory = async (
-    reason: "slack-mention-detection-unavailable" | "slack-no-mention" | "slack-other-mention",
-  ): Promise<void> => {
-    const pendingText = (message.text ?? "").trim();
-    const historyMediaCandidate = buildSlackHistoryMediaCandidateMessage(message);
-    const fallbackFile = message.files?.length
-      ? `[Slack file: ${formatSlackFileReference(message.files[0])}]`
-      : "";
-    const fallbackSharedMedia =
-      !fallbackFile && historyMediaCandidate ? "[Slack media attachment]" : "";
-    const pendingBody = pendingText || fallbackFile || fallbackSharedMedia;
-    const skippedThreadStarter =
-      historyMediaCandidate && isThreadReply && threadTs
-        ? await resolveSlackThreadStarter({
-            channelId: message.channel,
-            threadTs,
-            client: slackClient,
-            workspaceScope: threadStarterWorkspaceScope,
-          })
-        : null;
-    const senderName = pendingBody ? await resolveSenderName() : undefined;
-    await recordDroppedChannelInboundHistory({
-      input: {
-        id: message.ts ?? `${message.channel}:${Date.now()}`,
-        timestamp: resolveSlackTimestampMs(message.ts),
-        rawText: pendingBody,
-        textForAgent: pendingBody,
-        raw: message,
-      },
-      admission: { kind: "drop", reason, recordHistory: true },
-      preflight: {
-        message: pendingBody
-          ? {
-              rawBody: pendingBody,
-              body: pendingBody,
-              bodyForAgent: pendingBody,
-              senderLabel: senderName,
-              envelopeFrom: senderName,
-            }
-          : undefined,
-        history: {
-          key: historyKey,
-          historyMap: ctx.channelHistories,
-          limit: ctx.historyLimit,
-          recordOnDrop: true,
-          mediaLimit: SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS,
-          shouldRecord: opts.shouldRecordDroppedHistory,
-        },
-        media: () =>
-          resolveSlackHistoryMediaForPendingRecord({
-            ctx,
-            message,
-            isThreadReply,
-            threadStarter: skippedThreadStarter,
-            isBotMessage,
-            eventScope: opts.eventScope,
-          }),
-      },
-    });
-  };
   let threadStarterPromise: Promise<SlackThreadStarter | null> | undefined;
   const getThreadStarter = () => {
     threadStarterPromise ??=
-      isThreadReply && threadTs
+      routing.isThreadReply && routing.threadTs
         ? resolveSlackThreadStarter({
             channelId: message.channel,
-            threadTs,
+            threadTs: routing.threadTs,
             client: slackClient,
             workspaceScope: threadStarterWorkspaceScope,
+            refresh: isRoomish && ctx.historyLimit > 0,
+            signal: opts.abortSignal,
           })
         : Promise.resolve(null);
     return threadStarterPromise;
@@ -1058,7 +687,7 @@ export async function prepareSlackMessage(params: {
     getThreadStarter().then((threadStarter) =>
       resolveSlackMessageContent({
         message: contentMessage,
-        isThreadReply,
+        isThreadReply: routing.isThreadReply,
         threadStarter,
         isBotMessage,
         botToken: ctx.botToken,
@@ -1069,55 +698,37 @@ export async function prepareSlackMessage(params: {
       }),
     );
   let preloadedDirectMedia: ReadonlyMap<SlackFile, SlackMediaResult> | undefined;
-  let messageContentPromise: ReturnType<typeof resolveSlackMessageContent> | undefined;
-  const getMessageContent = () => {
-    messageContentPromise ??= resolveMessageContent(message, preloadedDirectMedia);
-    return messageContentPromise;
-  };
-  const senderNameForAuthResult = await senderNameForAuthPromise;
-  if (!senderNameForAuthResult.ok) {
-    throw senderNameForAuthResult.error;
-  }
-  const senderNameForAuth = senderNameForAuthResult.name;
 
-  const allowTextCommands = shouldHandleTextCommands({
-    cfg,
-    surface: "slack",
+  const {
+    requireMention: shouldRequireMention,
+    implicitMentionKinds,
+    implicitMentions,
+  } = await resolveSlackThreadMentionPolicy({
+    ctx,
+    account,
+    message,
+    conversation: { isRoom, isDirectMessage, channelConfig },
+    thread: routing,
+    wasMentioned,
+    teamId: opts.eventScope?.teamId,
+    getThreadStarter,
   });
-  const shouldRequireMention = isRoom
-    ? (channelConfig?.requireMention ?? ctx.defaultRequireMention)
-    : false;
-  const implicitMentions = resolveChannelImplicitMentions({
-    cfg,
-    channel: "slack",
-    accountId: account.accountId,
-  });
+  opts.abortSignal?.throwIfAborted();
+  if (opts.isRuntimePolicyCurrent?.() === false) {
+    return drop("final-route-denied");
+  }
   if (message["_ambiguousThreadReply"]) {
     return drop("ambiguous-thread", message.parent_user_id);
   }
-  let canDetectMention = Boolean(ctx.botUserId) || mentionRegexes.length > 0;
-  // Strip Slack mentions (<@U123>) before command detection so "@Labrador /new" is recognized
-  const textForCommandDetection = stripSlackMentionsForCommandDetection(message.text ?? "");
-  const hasControlCommandInMessage = hasControlCommand(textForCommandDetection, cfg);
-  const hasAbortRequest = isAbortRequestText(textForCommandDetection);
-  const channelUsersAllowlistConfigured =
-    isRoom && Array.isArray(channelConfig?.users) && channelConfig.users.length > 0;
+  let canDetectMention =
+    groupThreadConfigured || Boolean(ctx.botUserId) || mentionRegexes.length > 0;
   const resolveMessageIngress = async (
     contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
     threadId?: string,
   ) =>
     await resolveSlackCommandIngress({
-      ctx,
-      teamId: opts.eventScope?.teamId ?? ctx.teamId,
-      senderId,
-      senderName: senderNameForAuth,
-      channelType: conversation.resolvedChannelType ?? "channel",
-      channelId: message.channel,
+      ...commandIngressParams,
       threadId,
-      ownerAllowFromLower: allowFromLower,
-      channelUsers: isRoom ? channelConfig?.users : undefined,
-      allowTextCommands,
-      hasControlCommand: hasControlCommandInMessage,
       mentionFacts: {
         canDetectMention,
         wasMentioned,
@@ -1131,31 +742,10 @@ export async function prepareSlackMessage(params: {
       },
       contextBinding,
     });
-  let messageIngress = await resolveMessageIngress();
-  const senderGate = messageIngress.senderAccess.gate;
-  if (isRoomish && senderGate?.allowed === false) {
-    return drop("unauthorized-sender");
-  }
-  if (
-    isRoom &&
-    isBotMessage &&
-    allowBotsMode !== "off" &&
-    !(await authorizeSlackBotRoomMessage({
-      ctx,
-      channelId: message.channel,
-      senderId,
-      senderName: senderNameForAuth,
-      channelUsers: channelConfig?.users,
-      allowFromLower,
-      eventScope: opts.eventScope,
-    }))
-  ) {
-    return drop("unauthorized-bot");
-  }
 
   const threadContextAllowFromLower = isRoom
     ? channelUsersAllowlistConfigured
-      ? normalizeAllowListLower(channelConfig?.users)
+      ? normalizeStringEntriesLower(channelConfig?.users)
       : []
     : isDirectMessage
       ? allowFromLower
@@ -1165,47 +755,60 @@ export async function prepareSlackMessage(params: {
     channel: "slack",
     accountId: account.accountId,
   });
-  const preflightChannelTarget = formatSlackTarget({
-    teamId: opts.eventScope?.teamId,
+  const replyTargetScope = { teamId: opts.eventScope?.teamId, explicitKind: true };
+  const sourceChannelTarget = formatSlackTarget({
+    ...replyTargetScope,
     kind: "channel",
     id: message.channel,
-    explicitKind: true,
   });
-  const replyRouteTarget = formatSlackTarget({
-    teamId: opts.eventScope?.teamId,
-    kind: isDirectMessage ? "user" : "channel",
-    id: isDirectMessage ? senderId : message.channel,
-    explicitKind: true,
-  });
-  const commandAuthorized = messageIngress.commandAccess.authorized;
-
-  if (isRoomish && messageIngress.commandAccess.shouldBlockControlCommand) {
-    return drop("control-command-unauthorized");
-  }
+  const replyRouteTarget = isDirectMessage
+    ? formatSlackTarget({ ...replyTargetScope, kind: "user", id: senderId })
+    : sourceChannelTarget;
 
   const canSeedMentionedRoomThread =
     !seedTopLevelRoomThreadBySource && isRoom && !routing.isThreadReply && !hasBoundSession;
   let seededMentionRouting: typeof routing | undefined;
-  const getSeededMentionRouting = () => {
-    seededMentionRouting ??= resolveMessageRouting(true);
+  const getSeededMentionRouting = async () => {
+    seededMentionRouting ??= await resolveMessageRouting(true);
     return seededMentionRouting;
   };
 
+  const resolveMentionDecision = () =>
+    resolveInboundMentionDecision({
+      facts: {
+        canDetectMention,
+        wasMentioned,
+        hasAnyMention,
+        implicitMentionKinds,
+      },
+      policy: {
+        isGroup: isRoom,
+        requireMention: shouldRequireMention,
+        allowTextCommands,
+        hasControlCommand: hasControlCommandInMessage,
+        commandAuthorized,
+        implicitMentions,
+      },
+    });
+
   let preflightAudioTranscript: string | undefined;
   let preflightAudioMedia: SlackMediaResult | undefined;
-  const preflightAudioFile = findCaptionlessSlackAudioFile(message);
+  const preflightAudioFile = findSlackPreflightAudioFile(message, {
+    allowCaptioned: groupThreadConfigured,
+  });
   const shouldPreflightAudioMention =
-    isRoom &&
     !isBotMessage &&
-    shouldRequireMention &&
     cfg.tools?.media?.audio?.enabled !== false &&
-    messageIngress.activationAccess.shouldSkip &&
-    mentionRegexes.length > 0 &&
+    (groupThreadConfigured ||
+      (isRoom &&
+        shouldRequireMention &&
+        resolveMentionDecision().shouldSkip &&
+        mentionRegexes.length > 0)) &&
     Boolean(preflightAudioFile);
   if (shouldPreflightAudioMention && preflightAudioFile) {
     // Scope the provider call to the session that will own an admitted root,
     // not the provisional channel session used before its spoken mention exists.
-    const preflightRouting = canSeedMentionedRoomThread ? getSeededMentionRouting() : routing;
+    const preflightRouting = canSeedMentionedRoomThread ? await getSeededMentionRouting() : routing;
     const preflightContent = await resolveMessageContent({
       ...message,
       files: [preflightAudioFile],
@@ -1222,18 +825,15 @@ export async function prepareSlackMessage(params: {
           media: preflightMedia,
           cfg,
           accountId: account.accountId,
-          originatingTo: preflightChannelTarget,
+          originatingTo: sourceChannelTarget,
           sessionKey: preflightRouting.sessionKey,
           messageThreadId: preflightRouting.threadContext.messageThreadId,
         })
       : null;
     if (preflightResult) {
       mentionCheckTranscript = preflightResult.transcript;
-      wasMentioned = resolveWasMentioned(mentionRegexes);
-      if (wasMentioned) {
-        preflightAudioTranscript = preflightResult.transcript;
-        preflightAudioMedia = preflightMedia?.[preflightResult.mediaIndex];
-      }
+      preflightAudioTranscript = preflightResult.transcript;
+      preflightAudioMedia = preflightMedia?.[preflightResult.mediaIndex];
     }
     if (!preflightAudioTranscript) {
       await discardSlackPreflightMedia(preflightMedia);
@@ -1241,25 +841,32 @@ export async function prepareSlackMessage(params: {
     }
   }
 
+  groupThread = resolveGroupThreadMentionFacts({
+    cfg,
+    channel: "slack",
+    peerId: groupThreadPeerId,
+    text: [messageText, mentionCheckTranscript].filter(Boolean).join("\n"),
+    sessionKey: routing.sessionKey,
+    acpBinding: Boolean(routing.configuredBinding),
+  });
+  wasMentioned = resolveWasMentioned(mentionRegexes);
+
   // Runtime bindings already pin the root and later thread replies to the same
   // target session. A spoken regex mention needs the same seeded root routing
   // as a typed mention, or its later thread replies would use another session.
   if (canSeedMentionedRoomThread && wasMentioned) {
-    routing = getSeededMentionRouting();
+    routing = await getSeededMentionRouting();
+    if (
+      isGroupThreadRouteExclusive({
+        sessionKey: routing.sessionKey,
+        acpBinding: Boolean(routing.configuredBinding),
+      })
+    ) {
+      groupThread = undefined;
+    }
     mentionRegexes = buildPolicyMentionRegexes(routing.route.agentId);
     wasMentioned = resolveWasMentioned(mentionRegexes);
-    ({
-      route,
-      runtimeBinding,
-      replyToMode,
-      threadContext,
-      threadTs,
-      isThreadReply,
-      threadKeys,
-      sessionKey,
-      historyKey,
-    } = routing);
-    canDetectMention = Boolean(ctx.botUserId) || mentionRegexes.length > 0;
+    canDetectMention = Boolean(groupThread) || Boolean(ctx.botUserId) || mentionRegexes.length > 0;
   }
   if (preflightAudioTranscript && !wasMentioned) {
     await discardSlackPreflightMedia(
@@ -1269,6 +876,17 @@ export async function prepareSlackMessage(params: {
     preflightAudioTranscript = undefined;
     preflightAudioMedia = undefined;
   }
+  const {
+    route,
+    runtimeBinding,
+    configuredBinding,
+    threadContext,
+    threadTs,
+    isThreadReply,
+    threadKeys,
+    sessionKey,
+  } = routing;
+  const replyToMode = forcedReplyThreadTs ? "off" : routing.replyToMode;
   const directThreadRoutedToDmSession =
     !assistantThreadContext &&
     !agentViewThreadTs &&
@@ -1277,32 +895,22 @@ export async function prepareSlackMessage(params: {
     threadTs &&
     runtimeBinding?.conversation.conversationId !== threadTs;
 
-  const mentionDecision = resolveInboundMentionDecision({
-    facts: {
-      canDetectMention,
-      wasMentioned,
-      hasAnyMention,
-      implicitMentionKinds,
-    },
-    policy: {
-      isGroup: isRoom,
-      requireMention: shouldRequireMention,
-      allowTextCommands,
-      hasControlCommand: hasControlCommandInMessage,
-      commandAuthorized,
-      implicitMentions,
-    },
-  });
+  const mentionDecision = resolveMentionDecision();
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   const shouldBypassMention = mentionDecision.shouldBypassMention;
   const matchedImplicitMentionKinds = mentionDecision.matchedImplicitMentionKinds;
-  const mentionSource = resolveSlackMentionSource({
-    explicitBotMention: explicitlyMentionedBotUser || opts.source === "app_mention",
-    explicitSubteamMention: explicitlyMentionedBotSubteam,
-    matchedImplicitMentionKinds,
-    shouldBypassMention,
-    wasMentioned,
-  });
+  const mentionSource: NonNullable<FinalizedMsgContext["MentionSource"]> =
+    explicitlyMentionedBotUser || opts.source === "app_mention"
+      ? "explicit_bot"
+      : explicitlyMentionedBotSubteam
+        ? "subteam"
+        : shouldBypassMention
+          ? "command_bypass"
+          : wasMentioned
+            ? "mention_pattern"
+            : matchedImplicitMentionKinds.length > 0
+              ? "implicit_thread"
+              : "none";
 
   if (isBotMessage && allowBotsMode === "mentions") {
     const botMentioned = isDirectMessage || effectiveWasMentioned || shouldBypassMention;
@@ -1312,7 +920,6 @@ export async function prepareSlackMessage(params: {
   }
 
   if (isRoom && shouldRequireMention && !canDetectMention && !effectiveWasMentioned) {
-    await recordDroppedHistory("slack-mention-detection-unavailable");
     return drop("mention-detection-unavailable");
   }
 
@@ -1320,16 +927,29 @@ export async function prepareSlackMessage(params: {
   // Native bot identity distinguishes bot pings from other Slack mentions.
   const ignoreOtherMentions = channelConfig?.ignoreOtherMentions ?? false;
   if (isRoom && ignoreOtherMentions && Boolean(ctx.botUserId) && hasAnyMention && !wasMentioned) {
-    await recordDroppedHistory("slack-other-mention");
     return drop("other-mention");
   }
 
   if (isRoom && shouldRequireMention && mentionDecision.shouldSkip) {
-    await recordDroppedHistory("slack-no-mention");
     return drop("missing-mention");
   }
 
-  const chatType = resolveSlackChatType(conversation.resolvedChannelType);
+  // Only admitted messages may start or re-create the bound ACP session on the Gateway host.
+  if (configuredBinding) {
+    const ensured = await ensureConfiguredBindingRouteReady({
+      cfg,
+      bindingResolution: configuredBinding,
+    });
+    if (!ensured.ok) {
+      if (shouldLogVerbose()) {
+        logVerbose(
+          `slack: configured ACP binding unavailable for ${configuredBinding.record.conversation.conversationId}: ${ensured.error}`,
+        );
+      }
+      return drop("configured-binding-unavailable");
+    }
+  }
+
   const inboundEventKind = classifyChannelInboundEvent({
     conversation: { kind: chatType },
     unmentionedGroupPolicy: resolveUnmentionedGroupInboundPolicy({
@@ -1341,11 +961,15 @@ export async function prepareSlackMessage(params: {
     hasAbortRequest,
   });
   const threadStarter = await getThreadStarter();
-  const resolvedMessageContent = await getMessageContent();
+  const resolvedMessageContent = await resolveMessageContent(message, preloadedDirectMedia);
+  opts.abortSignal?.throwIfAborted();
+  if (opts.isRuntimePolicyCurrent?.() === false) {
+    return drop("final-route-denied");
+  }
   if (!resolvedMessageContent) {
     return drop("empty-content");
   }
-  const { rawBody, effectiveDirectMedia, commandSourceText, mentionStripPatterns } =
+  const { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns } =
     resolvedMessageContent;
   const bodyForAgent = preflightAudioTranscript
     ? formatSlackAudioTranscriptForAgent({
@@ -1365,28 +989,24 @@ export async function prepareSlackMessage(params: {
     }) === "message_tool_only";
   const statusReactionsExplicitlyEnabled = cfg.messages?.statusReactions?.enabled === true;
   const isRoomEvent = inboundEventKind === "room_event";
-  const shouldAckReaction = () =>
-    Boolean(
-      ackReaction &&
-      shouldAckReactionGate({
-        scope: cfg.messages?.ackReactionScope,
-        inboundEventKind,
-        isDirect: isDirectMessage,
-        isGroup: isRoomish,
-        isMentionableGroup: isRoom,
-        canDetectMention,
-        effectiveWasMentioned,
-        shouldBypassMention,
-      }),
-    );
+  const shouldAckReaction = Boolean(
+    ackReaction &&
+    shouldAckReactionGate({
+      scope: cfg.messages?.ackReactionScope,
+      inboundEventKind,
+      isDirect: isDirectMessage,
+      isGroup: isRoomish,
+      isMentionableGroup: isRoom,
+      canDetectMention,
+      effectiveWasMentioned,
+      shouldBypassMention,
+    }),
+  );
 
   const ackReactionMessageTs = message.ts;
-  const allowToolOnlyStatusReaction =
-    statusReactionsExplicitlyEnabled && (effectiveWasMentioned || shouldBypassMention);
-  const shouldSendConfiguredAck = shouldAckReaction();
   const shouldSendAckReaction =
-    shouldSendConfiguredAck &&
-    (!sourceRepliesAreToolOnly || allowToolOnlyStatusReaction || isRoomEvent);
+    shouldAckReaction &&
+    (!sourceRepliesAreToolOnly || effectiveWasMentioned || shouldBypassMention || isRoomEvent);
   const statusReactionsWillHandle =
     Boolean(ackReactionMessageTs) &&
     !isRoomEvent &&
@@ -1412,11 +1032,6 @@ export async function prepareSlackMessage(params: {
 
   const roomLabel = channelName ? `#${channelName}` : `#${message.channel}`;
   const workspaceId = opts.eventScope?.teamId || ctx.teamId;
-  const workspaceName =
-    ctx.installationIdentity?.kind === "workspace" &&
-    ctx.installationIdentity.teamId === workspaceId
-      ? ctx.installationIdentity.teamName
-      : undefined;
   // Stable Slack ids already own routing. Session presentation uses both human names or an
   // explicit id-labelled fallback so shared metadata never has to infer Slack identifiers.
   const groupSessionSubject = isRoomish
@@ -1424,7 +1039,7 @@ export async function prepareSlackMessage(params: {
         channelId: message.channel,
         channelName,
         workspaceId,
-        workspaceName,
+        installationIdentity: ctx.installationIdentity,
       })
     : undefined;
   const senderName = await resolveSenderName();
@@ -1432,7 +1047,6 @@ export async function prepareSlackMessage(params: {
     isDirectMessage && message.user
       ? ctx.resolveUserAvatar(message.user, opts.eventScope)
       : undefined;
-  const preview = truncateUtf16Safe(bodyForAgent.replace(/\s+/g, " "), 160);
   const inboundLabel = isDirectMessage
     ? `Slack DM from ${senderName}`
     : `Slack message in ${roomLabel} from ${senderName}`;
@@ -1466,23 +1080,37 @@ export async function prepareSlackMessage(params: {
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(ctx.cfg);
-  const sessionEntry = getSessionEntry({
+  const effectiveMessageThreadId =
+    assistantThreadContext?.threadTs ?? agentViewThreadTs ?? threadContext.messageThreadId;
+  const boundMessageThreadId = directThreadRoutedToDmSession ? undefined : effectiveMessageThreadId;
+  messageIngress = await resolveMessageIngress(
+    {
+      agentId: route.agentId,
+      sessionKey,
+      nativeChannelId: message.channel,
+      messageId: threadContext.messageTs,
+      inboundEventKind,
+    },
+    boundMessageThreadId,
+  );
+  if (messageIngress.ingress.admission !== "dispatch") {
+    return drop("final-route-denied");
+  }
+  const sessionEntry = await getSessionEntryAsync({
     storePath,
     sessionKey,
   });
   const previousTimestamp = sessionEntry?.updatedAt;
-  if (opts.source === "app_mention" && !ctx.botUserId && message.ts) {
-    // The Slack message event can arrive first and queue the same timestamp as dropped history.
-    // Remove only this route's copy before the trusted app_mention builds prompt context.
-    const pendingHistory = ctx.channelHistories.get(historyKey);
-    if (pendingHistory) {
-      ctx.channelHistories.set(
-        historyKey,
-        pendingHistory.filter((entry) => entry.messageId !== message.ts),
-      );
-    }
+  const excludedMessageIds = new Set(opts.sourceMessageIds);
+  if (message.ts) {
+    excludedMessageIds.add(message.ts);
   }
-  const channelHistory = createChannelHistoryWindow({ historyMap: ctx.channelHistories });
+  const assertHistoryCurrent = () => {
+    opts.abortSignal?.throwIfAborted();
+    if (opts.isRuntimePolicyCurrent?.() === false) {
+      throw new Error("Slack history policy changed during recovery");
+    }
+  };
   const dmHistoryLimit = isDirectMessage
     ? resolveSlackDmHistoryLimit({
         account,
@@ -1512,7 +1140,8 @@ export async function prepareSlackMessage(params: {
       ? await resolveSlackDmHistoryContext({
           ctx,
           channelId: message.channel,
-          currentMessageTs: message.ts,
+          // History precedes the whole batch, not its newest reply target.
+          currentMessageTs: [...excludedMessageIds].toSorted((a, b) => Number(a) - Number(b))[0],
           limit: dmHistoryLimit,
           envelopeOptions,
           eventScope: opts.eventScope,
@@ -1521,25 +1150,6 @@ export async function prepareSlackMessage(params: {
   if (dmHistoryContext.body) {
     combinedBody = `${dmHistoryContext.body}\n\n${combinedBody}`;
   }
-  if (isRoomish && ctx.historyLimit > 0) {
-    combinedBody = channelHistory.buildPendingContext({
-      historyKey,
-      limit: ctx.historyLimit,
-      currentMessage: combinedBody,
-      formatEntry: (entry) =>
-        formatInboundEnvelope({
-          channel: "Slack",
-          from: roomLabel,
-          timestamp: entry.timestamp,
-          body: `${entry.body}${
-            entry.messageId ? ` [id:${entry.messageId} channel:${message.channel}]` : ""
-          }`,
-          chatType: "channel",
-          senderLabel: entry.sender,
-          envelope: envelopeOptions,
-        }),
-    });
-  }
 
   const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
     isRoomish,
@@ -1547,13 +1157,7 @@ export async function prepareSlackMessage(params: {
     channelConfig,
   });
 
-  const {
-    threadStarterBody,
-    threadHistoryBody,
-    shouldSeedInitialThreadContext,
-    threadLabel,
-    threadStarterMedia,
-  } = await resolveSlackThreadContextData({
+  const threadContextData = await resolveSlackThreadContextData({
     ctx,
     agentId: route.agentId,
     account,
@@ -1572,44 +1176,85 @@ export async function prepareSlackMessage(params: {
     envelopeOptions,
     effectiveDirectMedia,
     eventScope: opts.eventScope,
+    historyLimit: isRoomish ? ctx.historyLimit : undefined,
+    excludedMessageIds,
+    assertHistoryCurrent,
+    abortSignal: opts.abortSignal,
   });
+  const { threadLabel, threadStarterMedia } = threadContextData;
+  const { threadStarterBody, threadHistoryBody, shouldSeedInitialThreadContext } =
+    threadContextData;
+  const threadScopedHistory = isThreadReply && ctx.threadHistoryScope === "thread";
+  let roomHistory: HistoryEntry[] = [];
+  if (
+    isRoomish &&
+    ctx.historyLimit > 0 &&
+    (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
+    // A reset tombstone has no active generation to recover into.
+    sessionEntry?.updatedAt !== 0
+  ) {
+    roomHistory = await resolveSlackRoomHistory({
+      ctx,
+      message,
+      threadTs: threadScopedHistory ? threadTs : undefined,
+      oldest: sessionEntry?.sessionStartedAt
+        ? (sessionEntry.sessionStartedAt / 1_000).toFixed(6)
+        : undefined,
+      excludedMessageIds,
+      allowFromLower: threadContextAllowFromLower,
+      contextVisibilityMode,
+      eventScope: opts.eventScope,
+      assertCurrent: assertHistoryCurrent,
+      abortSignal: opts.abortSignal,
+    });
+  }
 
-  // Use direct media (including forwarded attachment media) if available, else thread starter media
-  const effectiveMedia = effectiveDirectMedia ?? threadStarterMedia;
+  const effectiveMedia =
+    effectiveDirectMedia ?? threadStarterMedia ?? threadContextData.threadHistoryMedia;
   const inboundMedia = await toInboundMediaFactsWithMetadata(effectiveMedia, {
     transcribed: (entry) =>
       effectiveMedia === effectiveDirectMedia && entry === preflightAudioMedia,
   });
+  opts.abortSignal?.throwIfAborted();
+  if (opts.isRuntimePolicyCurrent?.() === false) {
+    return drop("final-route-denied");
+  }
+  combinedBody = buildHistoryContextFromEntries({
+    entries: roomHistory,
+    currentMessage: combinedBody,
+    historyKind: "recent",
+    excludeLast: false,
+    formatEntry: (entry) =>
+      formatInboundEnvelope({
+        channel: "Slack",
+        from: roomLabel,
+        timestamp: entry.timestamp,
+        body: `${entry.body} [id:${entry.messageId} channel:${message.channel}]`,
+        chatType: "channel",
+        senderLabel: entry.sender,
+        envelope: envelopeOptions,
+      }),
+  });
   const inboundHistory =
     isRoomish && ctx.historyLimit > 0
-      ? channelHistory.buildInboundHistory({
-          historyKey,
+      ? buildInboundHistoryFromEntries({
+          entries: roomHistory,
           limit: ctx.historyLimit,
         })
       : dmHistoryContext.inboundHistory;
-  const commandBody = textForCommandDetection.trim();
+  const executableText = stripSlackMentionsForCommandDetection(
+    projectChannelCommandText(commandSource),
+  );
+  const commandBody = executableText.startsWith("/")
+    ? normalizeCommandBody(executableText, { preserveArguments: true })
+    : executableText;
   const supplementalThreadHistoryBody =
     directThreadRoutedToDmSession && !threadHistoryBody ? threadStarterBody : threadHistoryBody;
-  const effectiveMessageThreadId =
-    assistantThreadContext?.threadTs ?? agentViewThreadTs ?? threadContext.messageThreadId;
-  const boundMessageThreadId = directThreadRoutedToDmSession ? undefined : effectiveMessageThreadId;
-  messageIngress = await resolveMessageIngress(
-    {
-      agentId: route.agentId,
-      sessionKey,
-      messageId: threadContext.messageTs,
-      inboundEventKind,
-    },
-    boundMessageThreadId,
-  );
-  if (messageIngress.ingress.admission !== "dispatch") {
-    return drop("final-route-denied");
-  }
   const agentContextEntities = isAgentViewMessage
     ? normalizeSlackAppContextEntities(message.app_context)
     : [];
 
-  const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = ctx.buildContext({
     channelIngress: messageIngress,
     channel: "slack",
     accountId: route.accountId,
@@ -1640,15 +1285,14 @@ export async function prepareSlackMessage(params: {
       avatar: conversationAvatar,
     },
     route: {
-      agentId: route.agentId,
-      dmScope: route.dmScope,
-      accountId: route.accountId,
+      ...route,
       routeSessionKey: route.sessionKey,
       dispatchSessionKey: sessionKey,
       parentSessionKey: threadKeys.parentSessionKey,
     },
     reply: {
       to: replyRouteTarget,
+      deliveryTarget: isDirectMessage ? sourceChannelTarget : undefined,
       replyToId: threadContext.replyToId,
       messageThreadId: boundMessageThreadId,
       nativeChannelId: message.channel,
@@ -1663,15 +1307,14 @@ export async function prepareSlackMessage(params: {
     },
     sessionTranscript: {
       historyLimit: isRoomish ? ctx.historyLimit : dmHistoryLimit,
+      historyKind: isRoomish ? "recent" : "pending",
     },
     access: {
       mentions: {
         canDetectMention: isRoomish,
         wasMentioned: effectiveWasMentioned,
         hasAnyMention: explicitlyMentioned || mentionedSubteamIds.length > 0,
-        implicitMentionKinds: matchedImplicitMentionKinds as Array<
-          "reply_to_bot" | "quoted_bot" | "bot_thread_participant" | "native"
-        >,
+        implicitMentionKinds: matchedImplicitMentionKinds,
         requireMention: shouldRequireMention,
         effectiveWasMentioned,
       },
@@ -1682,9 +1325,9 @@ export async function prepareSlackMessage(params: {
     media: inboundMedia,
     supplemental: {
       thread: {
-        // Only include thread starter body for NEW sessions (existing sessions already have it in their transcript)
+        // Room follow-ups still need the subject after transcript eviction or compaction.
         starterBody:
-          !directThreadRoutedToDmSession && shouldSeedInitialThreadContext
+          !directThreadRoutedToDmSession && (isRoomish || shouldSeedInitialThreadContext)
             ? threadStarterBody
             : undefined,
         historyBody: supplementalThreadHistoryBody,
@@ -1695,10 +1338,13 @@ export async function prepareSlackMessage(params: {
     channelContext: {
       chat: {
         commandSourceText,
+        commandSource,
+        commandInvocationText: textForCommandDetection.trim(),
         mentionStripPatterns,
       },
     },
     extra: {
+      GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
       ChannelStructuredContext:
@@ -1744,19 +1390,6 @@ export async function prepareSlackMessage(params: {
   }) satisfies FinalizedMsgContext;
   ctxPayload.ReplyToMode = replyToMode;
 
-  if (isRoomish && !shouldRequireMention) {
-    channelHistory.record({
-      historyKey,
-      limit: ctx.historyLimit,
-      entry: {
-        sender: senderName,
-        body: rawBody,
-        timestamp: resolveSlackTimestampMs(message.ts),
-        messageId: message.ts,
-      },
-    });
-  }
-
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
@@ -1776,18 +1409,15 @@ export async function prepareSlackMessage(params: {
       transcript: preflightAudioTranscript,
       cfg,
       accountId: account.accountId,
-      originatingTo: preflightChannelTarget,
+      originatingTo: sourceChannelTarget,
       messageThreadId: threadContext.messageThreadId,
     });
   }
 
-  if (shouldLogVerbose()) {
-    logVerbose(
-      `slack inbound: account=${route.accountId} agent=${route.agentId} channel=${message.channel} message_ts=${message.ts ?? "unknown"} thread_ts=${effectiveMessageThreadId ?? "none"} from=${slackFrom} chat=${chatType} chars=${rawBody.length}`,
-    );
-  }
-
   const updateLastRouteSessionKey = resolveInboundLastRouteSessionKey({ route, sessionKey });
+  slackInboundLog.info(
+    `Slack inbound admitted: source=${opts.source} channel=${message.channel} ts=${message.ts} chat=${chatType} mention=${mentionSource}`,
+  );
 
   return {
     ctx,
@@ -1801,7 +1431,6 @@ export async function prepareSlackMessage(params: {
     ctxPayload,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
-      storePath,
       record: {
         updateLastRoute:
           isDirectMessage || opts.eventScope
@@ -1819,13 +1448,7 @@ export async function prepareSlackMessage(params: {
                     ? {
                         ownerRecipient: pinnedMainDmOwner,
                         senderRecipient: normalizeLowercaseStringOrEmpty(message.user),
-                        onSkip: ({
-                          ownerRecipient,
-                          senderRecipient,
-                        }: {
-                          ownerRecipient: string;
-                          senderRecipient: string;
-                        }) => {
+                        onSkip: ({ ownerRecipient, senderRecipient }) => {
                           logVerbose(
                             `slack: skip main-session last route for ${senderRecipient} (pinned owner ${ownerRecipient})`,
                           );
@@ -1845,29 +1468,16 @@ export async function prepareSlackMessage(params: {
           );
         },
       },
-      history:
-        isRoomish && shouldRequireMention
-          ? {
-              isGroup: true,
-              historyKey,
-              historyMap: ctx.channelHistories,
-              limit: ctx.historyLimit,
-            }
-          : undefined,
     },
     replyToMode,
     ...(forcedReplyThreadTs ? { forcedReplyThreadTs } : {}),
     ...(assistantThreadContext
       ? { slackMessageMetadata: buildSlackAssistantThreadMetadata(assistantThreadContext) }
       : {}),
-    requireMention: shouldRequireMention,
     isDirectMessage,
     isRoomish,
-    historyKey,
-    preview,
     ackReactionMessageTs,
     ackReactionValue,
     ackReactionPromise,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

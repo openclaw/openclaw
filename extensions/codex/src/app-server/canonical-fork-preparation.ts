@@ -1,30 +1,32 @@
 import { randomUUID } from "node:crypto";
-import {
-  loadCodexBundleMcpThreadConfig,
-  type AgentHarnessSessionForkParams,
-  type AgentHarnessSessionDeletionParams,
+import type {
+  AgentHarnessSessionForkParams,
+  AgentHarnessSessionDeletionParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
-import {
-  buildCodexUserMcpServersThreadConfigPatchForRuntime,
-  resolveCodexMcpToolOverridesForAgent,
-} from "openclaw/plugin-sdk/codex-mcp-projection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { loadExecApprovals } from "openclaw/plugin-sdk/exec-approvals-runtime";
+import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { buildNativeHookRelayCommandPlan } from "openclaw/plugin-sdk/native-hook-relay-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
-import { prepareCodexWorkspaceDeveloperInstructions } from "./attempt-context.js";
+import { prepareCodexWorkspaceDeveloperInstructions } from "./attempt-workspace-context.js";
 import { resolveOpenClawExecPolicyForCodexAppServer } from "./config-exec-approvals.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
-import { readCodexPluginConfig, resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
+import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
+import { renderCodexThreadPolicy } from "./developer-instruction-sections.js";
 import { resolveCodexNativeExecutionPolicy } from "./native-execution-policy.js";
+import { codexNativeHookRemoteCredentialPath } from "./native-hook-relay-remote.js";
 import {
   assertCodexNativeHookRelayAllowed,
   buildCodexNativeHookRelayConfig,
   buildCodexNativeHookRelayId,
   resolveCodexNativeHookRelayEvents,
 } from "./native-hook-relay.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import {
   applyCodexNativeSkillIsolation,
   resolveCodexNativeSkillIsolation,
@@ -39,10 +41,7 @@ import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readCodexAppServerClientDesktopGenerationFingerprint } from "./shared-client.js";
 import { isCodexDynamicToolExcluded } from "./shell-dynamic-tools.js";
-import {
-  fingerprintJsonObject,
-  fingerprintUserMcpServersConfigPatch,
-} from "./thread-fingerprints.js";
+import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { buildDeveloperInstructions } from "./thread-prompt.js";
 import { buildCodexThreadConfiguration } from "./thread-requests.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
@@ -66,7 +65,7 @@ export async function prepareCanonicalCodexFork(params: {
   assertCurrent();
   if (!initialization.prepareNativeToolPolicy) {
     throw new Error(
-      "Canonical Codex forks require host native tool policy preparation. Update the Gateway before retrying.",
+      "Forking an OpenClaw Codex session requires host native tool policy preparation. Update the Gateway before retrying.",
     );
   }
   const workspaceDir = resolveAgentWorkspaceDir(config, created.agentId);
@@ -87,7 +86,7 @@ export async function prepareCanonicalCodexFork(params: {
       "This child requires an execution environment that cannot be prepared during a native fork. Fork an original imported message instead.",
     );
   }
-  const pluginConfig = readCodexPluginConfig(context.pluginConfig);
+  const pluginConfig = context.pluginConfig;
   const runtime = resolveCodexSupervisionAppServerRuntimeOptions({
     pluginConfig,
     config,
@@ -97,7 +96,7 @@ export async function prepareCanonicalCodexFork(params: {
     execPolicy: resolveOpenClawExecPolicyForCodexAppServer({
       config,
       agentId: created.agentId,
-      approvals: loadExecApprovals(),
+      approvals: await loadExecApprovalsReadOnlyAsync(),
     }),
   });
   // Creation cannot provision a role-required environment. For supported local
@@ -125,28 +124,6 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  const toolOverrides = resolveCodexMcpToolOverridesForAgent(config, {
-    agentId: created.agentId,
-    toolOverrides: created.entry.toolOverrides,
-  });
-  const bundleMcp = await loadCodexBundleMcpThreadConfig({
-    workspaceDir,
-    agentId: created.agentId,
-    cfg: config,
-    toolOverrides,
-    preparationOnly: true,
-  });
-  assertCurrent();
-  if (bundleMcp.diagnostics.length) {
-    throw new Error("The child's MCP configuration could not be prepared completely.");
-  }
-  const userMcp = await buildCodexUserMcpServersThreadConfigPatchForRuntime(config, {
-    agentId: created.agentId,
-    agentDir: context.agentDir,
-    toolOverrides,
-    preparationOnly: true,
-  });
-  assertCurrent();
   // Creation has native tools and no scheduled run, so only configured app policy
   // needs preparation, including an explicit deny-all policy.
   const apps = shouldBuildCodexPluginThreadConfig(pluginConfig)
@@ -175,7 +152,12 @@ export async function prepareCanonicalCodexFork(params: {
               "app/installed",
               "config/read",
               "configRequirements/read",
-            ].includes(method)
+            ].includes(method) &&
+            !(
+              method === "mcpServerStatus/list" &&
+              isJsonObject(requestParams) &&
+              requestParams.serverName === "codex_apps"
+            )
           ) {
             throw new Error("Codex plugin setup is required before native fork preparation.");
           }
@@ -194,35 +176,37 @@ export async function prepareCanonicalCodexFork(params: {
   const nativeSkillIsolation = await resolveCodexNativeSkillIsolation({
     client: context.client,
     cwd,
-    codexHome: appServer.start.env?.CODEX_HOME,
+    codexHome: appServer.start.codexHome ?? appServer.start.env?.CODEX_HOME,
     home: appServer.start.env?.HOME,
     userProfile: appServer.start.env?.USERPROFILE,
   });
   assertCurrent();
   const generation = randomUUID();
+  const relayId = buildCodexNativeHookRelayId({
+    agentId: created.agentId,
+    sessionKey: created.key,
+    sessionId: created.sessionId,
+  });
   const relay = buildNativeHookRelayCommandPlan({
     provider: "codex",
     agentId: created.agentId,
     sessionKey: created.key,
     config,
-    relayId: buildCodexNativeHookRelayId({
-      agentId: created.agentId,
-      sessionKey: created.key,
-      sessionId: created.sessionId,
-    }),
+    relayId,
     generation,
-    preToolUseLoopDetection: appServer.loopDetectionPreToolUseRelay,
   });
   const events = resolveCodexNativeHookRelayEvents({ appServer });
   if (events.includes("pre_tool_use") && relay.shouldRelayEvent("pre_tool_use")) {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  await assertCodexModelBackedReviewerEffectiveConfig({
-    client: context.client,
-    approvalsReviewer: appServer.approvalsReviewer,
-    cwd,
-  });
+  // The fork's hook matchers follow its configured V2 tool namespace.
+  const effectiveConfig =
+    (await assertCodexModelBackedReviewerEffectiveConfig({
+      client: context.client,
+      approvalsReviewer: appServer.approvalsReviewer,
+      cwd,
+    })) ?? (await readCodexEffectiveConfig(context.client, cwd, {}));
   assertCurrent();
   const workspaceInstructions = await prepareCodexWorkspaceDeveloperInstructions({
     config,
@@ -240,22 +224,36 @@ export async function prepareCanonicalCodexFork(params: {
     modelId: params.model,
   };
   const developerInstructions = [
-    buildDeveloperInstructions(promptContext, { dynamicTools }),
+    buildDeveloperInstructions(promptContext, {
+      dynamicTools,
+      nativeCodeModeEnabled: true,
+      nativeCodeModeOnlyEnabled: appServer.codeModeOnly,
+    }),
     workspaceInstructions,
   ]
     .filter(Boolean)
     .join("\n\n");
-  const bundleConfig = bundleMcp.configPatch;
-  if (bundleConfig && !isJsonObject(bundleConfig)) {
-    throw new Error("Invalid child MCP thread configuration");
-  }
   const threadConfig = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
-      bundleConfig,
-      userMcp,
       apps?.configPatch,
       appServer.networkProxy?.configPatch,
-      buildCodexNativeHookRelayConfig({ relay, events, clearOmittedEvents: true }),
+      buildCodexNativeHookRelayConfig({
+        relay,
+        nativeToolNames: buildCodexNativeToolNames(
+          resolveCodexNativeModelInputTools(effectiveConfig.config),
+        ),
+        events,
+        clearOmittedEvents: true,
+        ...(appServer.nativeHookRelay
+          ? {
+              remoteCredentialPath: codexNativeHookRemoteCredentialPath(
+                appServer.nativeHookRelay,
+                relayId,
+                generation,
+              ),
+            }
+          : {}),
+      }),
     ),
     nativeSkillIsolation,
   );
@@ -263,6 +261,7 @@ export async function prepareCanonicalCodexFork(params: {
     cwd,
     appServer,
     dynamicTools,
+    preserveNativeCollaboration: true,
     developerInstructions,
     config: threadConfig,
     nativeCodeModeEnabled: true,
@@ -272,7 +271,10 @@ export async function prepareCanonicalCodexFork(params: {
     hostSystemAgentActive: false,
   });
   return {
-    request,
+    request: {
+      ...request,
+      developerInstructions: renderCodexThreadPolicy(request.developerInstructions),
+    },
     provisionalAppIds: apps?.provisionalAppIds ?? [],
     bindingPolicy: {
       nativeHookRelayGeneration: generation,
@@ -285,8 +287,6 @@ export async function prepareCanonicalCodexFork(params: {
             disabledUserSkillPaths: nativeSkillIsolation.disabledUserSkillPaths,
           })
         : undefined,
-      userMcpServersFingerprint: fingerprintUserMcpServersConfigPatch(userMcp),
-      mcpServersFingerprint: bundleMcp.fingerprint,
       webSearchThreadConfigFingerprint: fingerprintJsonObject(webSearch.threadConfig),
       pluginAppsFingerprint: apps?.fingerprint,
       pluginAppsInputFingerprint: apps?.inputFingerprint,

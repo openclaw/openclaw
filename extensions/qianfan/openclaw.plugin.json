@@ -1,10 +1,15 @@
 {
   "id": "qianfan",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["qianfan"],
+  "providerNames": {
+    "qianfan": "Qianfan"
+  },
+  "contracts": { "embeddingProviders": ["qianfan"] },
   "setup": {
     "providers": [
       {

@@ -6,7 +6,7 @@ import type {
 } from "./manifest-types.js";
 import type { OpenClawPackageManifest, PackageManifest } from "./package-manifest.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import type { PluginDependencySpecMap } from "./status-dependencies-core.js";
+import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
 /** One potential plugin root discovered before manifest validation and registry normalization. */
 export type PluginCandidate = {
@@ -44,4 +44,23 @@ export type PluginCandidate = {
 export type PluginDiscoveryResult = {
   candidates: PluginCandidate[];
   diagnostics: PluginDiagnostic[];
+};
+
+export type PluginDirectoryDiscoveryParams = {
+  dir: string;
+  rootRealPath: string | undefined;
+  origin: PluginOrigin;
+  workspaceDir?: string;
+  installOwner?: string;
+  installOwnerAmbiguous?: true;
+  requireBuiltRuntimeEntry?: boolean;
+  managedPluginDirs?: Set<string>;
+};
+
+export type ConfiguredPluginDiscoveryParams = {
+  loadPaths: readonly string[];
+  inspectingPreviousArtifact?: boolean;
+  deduplicate?: boolean;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
 };

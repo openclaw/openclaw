@@ -1,11 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InternalSessionEntry } from "./types.js";
 
-export type SessionPublicShareGrant = {
-  id: string;
-  sessionId: string;
-  createdAt: number;
-};
+export type SessionPublicShareGrant = NonNullable<InternalSessionEntry["publicShare"]>;
+
+/** An own field clear prevents same-transcript writes from restoring a prior grant. */
+export function clearSessionPublicShare(entry: InternalSessionEntry): InternalSessionEntry {
+  return { ...entry, publicShare: undefined };
+}
 
 /** Publication is valid only for its exact current generation, including copied metadata. */
 export function resolveSessionPublicShare(

@@ -8,9 +8,12 @@ struct GatewaySettings: View {
         let id = UUID()
         var name = ""
         var address = ""
+        var isReconnecting = false
     }
 
     @State private var profiles: [MacGatewayProfile]
+    @State private var tailscaleSignInProfileIDs: Set<String> = []
+    @State private var isSavingSignInChoice = false
     @State private var hasLoaded: Bool
     @State private var isLoading = false
     @State private var isRemoving = false
@@ -61,7 +64,8 @@ struct GatewaySettings: View {
         .sheet(item: self.$editorPresentation) { presentation in
             GatewayProfileEditor(
                 name: presentation.name,
-                address: presentation.address)
+                address: presentation.address,
+                isReconnecting: presentation.isReconnecting)
             { profile in
                 self.profiles.removeAll { $0.id == profile.id }
                 self.profiles.append(profile)
@@ -123,7 +127,7 @@ struct GatewaySettings: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("No Gateways saved")
                 Text("""
-                Add a Gateway here, then use File → New Gateway Window… (⌘N) whenever you want another window for it.
+                Add a Gateway here, then use File → New Gateway Window… whenever you want another window for it.
                 """)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -137,13 +141,14 @@ struct GatewaySettings: View {
                     HStack(spacing: 8) {
                         Button("Open Window") {
                             guard !self.isRemoving else { return }
-                            WebChatManager.shared.openGatewayWindow(profile: profile)
+                            AppNavigationActions.openGateway(.profile(profile.id), newWindow: true)
                         }
                         .disabled(self.isRemoving)
                         Button("Reconnect") {
                             self.editorPresentation = EditorPresentation(
                                 name: profile.name,
-                                address: profile.url.absoluteString)
+                                address: profile.url.absoluteString,
+                                isReconnecting: true)
                         }
                         .disabled(self.isRemoving)
                         Button(role: .destructive) {
@@ -160,6 +165,23 @@ struct GatewaySettings: View {
                     Text(verbatim: profile.name)
                     Text(verbatim: profile.url.absoluteString)
                 }
+                if self.tailscaleSignInProfileIDs.contains(profile.id) ||
+                    (profile.url.scheme == "wss" && profile.url.host?.hasSuffix(".ts.net") == true)
+                {
+                    Toggle(isOn: Binding(
+                        get: { self.tailscaleSignInProfileIDs.contains(profile.id) },
+                        set: { enabled in
+                            self.isSavingSignInChoice = true
+                            Task { await self.setTailscaleSignIn(profile, enabled: enabled) }
+                        })) {
+                            Text("Sign in with my Tailscale account")
+                            Text("""
+                            Chat and the Dashboard act as your Tailscale user, not the shared owner. \
+                            No shared token is sent.
+                            """)
+                        }
+                        .disabled(self.isRemoving || self.isSavingSignInChoice)
+                }
             }
         }
     }
@@ -169,6 +191,18 @@ struct GatewaySettings: View {
         defer { self.isLoading = false }
         do {
             self.profiles = try await MacGatewayProfileStore.shared.profiles()
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func setTailscaleSignIn(_ profile: MacGatewayProfile, enabled: Bool) async {
+        defer { self.isSavingSignInChoice = false }
+        do {
+            try await MacGatewayProfileStore.shared.setPersonalTailscaleAuthentication(
+                profileID: profile.id, enabled: enabled)
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -197,6 +231,8 @@ struct GatewayProfileEditor: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
+    @State private var signInProgress = GatewayBrowserSignInProgress()
+    private let isReconnecting: Bool
 
     let onSaved: (MacGatewayProfile) -> Void
     let onCancel: (() -> Void)?
@@ -204,11 +240,13 @@ struct GatewayProfileEditor: View {
     init(
         name: String = "",
         address: String = "",
+        isReconnecting: Bool = false,
         onCancel: (() -> Void)? = nil,
         onSaved: @escaping (MacGatewayProfile) -> Void)
     {
         _name = State(initialValue: name)
         _url = State(initialValue: address)
+        self.isReconnecting = isReconnecting
         self.onCancel = onCancel
         self.onSaved = onSaved
     }
@@ -216,7 +254,7 @@ struct GatewayProfileEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Add Gateway")
+                Text(self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Add Gateway"))
                     .font(.title3.weight(.semibold))
                 Text("Enter your Gateway address. Sign in through your browser when requested.")
                     .font(.callout)
@@ -261,11 +299,7 @@ struct GatewayProfileEditor: View {
                 .foregroundStyle(.secondary)
 
             if self.isSaving {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Connecting… Complete sign-in in your browser if it opens.")
-                        .font(.callout)
-                }
+                GatewayBrowserSignInProgressView(progress: self.signInProgress)
             }
 
             if let errorMessage {
@@ -285,7 +319,7 @@ struct GatewayProfileEditor: View {
                     self.dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Connect") {
+                Button(self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Connect")) {
                     self.connectionTask = Task { await self.save() }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -306,10 +340,11 @@ struct GatewayProfileEditor: View {
                 name: self.name,
                 address: self.url,
                 token: self.token,
-                password: self.password)
+                password: self.password,
+                progress: self.signInProgress)
             WebChatManager.shared.gatewayProfileDidSave(profileID: profile.id)
             self.onSaved(profile)
-            DashboardManager.shared.openOrFocusDashboard(for: .profile(profile.id))
+            AppNavigationActions.openGateway(.profile(profile.id))
             self.dismiss()
         } catch is CancellationError {
             return

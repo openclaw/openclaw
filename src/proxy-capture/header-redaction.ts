@@ -1,20 +1,27 @@
-/**
- * Canonical header redaction for debug proxy captures.
- *
- * Both capture writers — the patched-fetch runtime and the standalone proxy
- * server — must redact identically. A capture that leaks credentials is worse
- * than no capture, and the standalone path previously stored raw headers while
- * the runtime path redacted, so this policy lives in one leaf module that both
- * import rather than being duplicated per writer.
- */
+// Fetch capture and the standalone proxy share the same per-exchange redaction policy.
 import { isHeadersLike, type HeadersLike } from "../infra/fetch-headers.js";
+import {
+  collectRequestHeaderSecretValues,
+  createExactSecretValueRedactor,
+} from "../infra/request-header-secrets.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
 
 export const REDACTED_CAPTURE_HEADER_VALUE = "[REDACTED]";
 
-function isSensitiveCaptureHeaderName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
+type CaptureHeaders = HeadersLike | Record<string, string | string[] | undefined> | undefined;
+export type CaptureHeaderValueRedactor = ReturnType<typeof createExactSecretValueRedactor>;
+
+export function redactCaptureText(
+  value: string,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
+  truncated = false,
+): string {
+  const registered = redactRegisteredSecretValues(value, () => REDACTED_CAPTURE_HEADER_VALUE);
+  return redactHeaderValues ? redactHeaderValues(registered, truncated) : registered;
+}
+
+function isSensitiveCaptureHeaderName(normalized: string): boolean {
   return (
     isLikelySensitiveModelProviderHeaderName(normalized) ||
     normalized === "cookie" ||
@@ -23,29 +30,82 @@ function isSensitiveCaptureHeaderName(name: string): boolean {
   );
 }
 
-export function redactedCaptureHeaders(
-  headers: HeadersLike | Record<string, string | string[] | undefined> | undefined,
-  additionalSensitiveNames?: Iterable<string>,
-): Record<string, string> | undefined {
-  if (!headers) {
-    return undefined;
+function captureHeaderEntries(headers: NonNullable<CaptureHeaders>) {
+  return isHeadersLike(headers) ? Array.from(headers.entries()) : Object.entries(headers);
+}
+
+function redactHeaderEntries(
+  entries: ReturnType<typeof captureHeaderEntries>,
+  isSensitive: (normalizedName: string) => boolean,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
+) {
+  const redacted = new Map<string, string>();
+  let contentType: string | undefined;
+  for (const [name, value] of entries) {
+    const normalized = name.trim().toLowerCase();
+    const capturedName = redactCaptureText(name, redactHeaderValues);
+    const capturedValue = isSensitive(normalized)
+      ? REDACTED_CAPTURE_HEADER_VALUE
+      : redactCaptureText(
+          Array.isArray(value) ? value.join(", ") : (value ?? ""),
+          redactHeaderValues,
+        );
+    const previous = redacted.get(capturedName);
+    redacted.set(
+      capturedName,
+      previous === undefined ? capturedValue : `${previous}, ${capturedValue}`,
+    );
+    if (normalized === "content-type") {
+      contentType = capturedValue;
+    }
   }
-  const additionalSensitive = new Set(
+  return { headers: Object.fromEntries(redacted), contentType };
+}
+
+export function redactedCaptureHeaders(
+  headers: CaptureHeaders,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
+) {
+  return (
+    headers &&
+    redactHeaderEntries(
+      captureHeaderEntries(headers),
+      isSensitiveCaptureHeaderName,
+      redactHeaderValues,
+    ).headers
+  );
+}
+
+export function prepareCaptureRequestHeaders(
+  headers: CaptureHeaders,
+  additionalSensitiveNames?: Iterable<string>,
+) {
+  if (!headers) {
+    return { headers: undefined, contentType: undefined, redactHeaderValues: undefined };
+  }
+  const entries = captureHeaderEntries(headers);
+  const sensitiveNames = new Set(
     [...(additionalSensitiveNames ?? [])].map((name) => name.trim().toLowerCase()),
   );
-  const entries = isHeadersLike(headers) ? Array.from(headers.entries()) : Object.entries(headers);
-  const redacted: Record<string, string> = {};
+  const sensitiveHeaders: [string, string][] = [];
   for (const [name, value] of entries) {
-    // Header names are matched exactly and by sensitive fragments because
-    // providers use many token/key naming variants. Names that pass the check
-    // still run through value redaction so a registered secret pasted into an
-    // innocuous header does not survive.
-    if (additionalSensitive.has(name.trim().toLowerCase()) || isSensitiveCaptureHeaderName(name)) {
-      redacted[name] = REDACTED_CAPTURE_HEADER_VALUE;
+    const normalized = name.trim().toLowerCase();
+    if (!sensitiveNames.has(normalized) && !isSensitiveCaptureHeaderName(normalized)) {
       continue;
     }
-    const flattened = Array.isArray(value) ? value.join(", ") : (value ?? "");
-    redacted[name] = redactRegisteredSecretValues(flattened, () => REDACTED_CAPTURE_HEADER_VALUE);
+    sensitiveNames.add(normalized);
+    if (value !== undefined) {
+      for (const item of Array.isArray(value) ? value : [value]) {
+        sensitiveHeaders.push([name, item]);
+      }
+    }
   }
-  return redacted;
+  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
+    includeCookieComponents: true,
+  });
+  const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
+  return {
+    ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),
+    redactHeaderValues,
+  };
 }

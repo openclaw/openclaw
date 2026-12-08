@@ -1,0 +1,740 @@
+import * as crypto from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, beforeEach, expect, it, vi } from "vitest";
+import { model } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
+import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
+import {
+  anthropicModel,
+  anthropicEvents,
+  createAnthropicResponse,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
+import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
+import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
+import * as engineRegistry from "../../../context-engine/registry.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
+import {
+  freezeJsonSnapshot,
+  isDeeplyFrozenPlainData,
+  isPlainData,
+} from "../../../shared/immutable-data.js";
+import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import type { AgentMessage } from "../../runtime/index.js";
+import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
+import { convertToLlm } from "../../sessions/messages.js";
+import { buildInitialContext } from "../../sessions/session-manager-codec.js";
+import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
+import { SessionManager } from "../../sessions/session-manager.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
+import { transformTransportMessages } from "../../transport-message-transform.js";
+import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
+
+// mock-isolation: Count repeated history hashing while preserving native digests.
+vi.mock("node:crypto", { spy: true });
+
+const mocks = vi.hoisted(() => ({
+  readEntry:
+    vi.fn<
+      typeof import("../../../config/sessions/session-entry-read-runtime.js").readSessionEntryInWorker
+    >(),
+  readSummaries:
+    vi.fn<
+      typeof import("../../../config/sessions/session-entry-read-runtime.js").readSessionEntrySummariesInWorker
+    >(),
+  updateEntry:
+    vi.fn<typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore>(),
+}));
+
+vi.mock("../../../config/sessions/session-entry-read-runtime.js", () => ({
+  readSessionEntryInWorker: mocks.readEntry,
+  readSessionEntrySummariesInWorker: mocks.readSummaries,
+}));
+vi.mock("../../../config/sessions/session-accessor.js", () => ({
+  patchSessionEntryCore: mocks.updateEntry,
+  loadSessionEntry: () => {
+    throw new Error("main-thread entry read");
+  },
+  listSessionEntriesReadOnly: () => {
+    throw new Error("main-thread hierarchy read");
+  },
+}));
+// mock-isolation: Keep normalization real while isolating recovery-history setup.
+vi.mock("../replay-history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../replay-history.js")>()),
+  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) => [...messages],
+  validateReplayTurns: async ({ messages }: { messages: AgentMessage[] }) => messages,
+}));
+
+function createFixture() {
+  const messages: AgentMessage[] = [{ role: "user", content: "Continue", timestamp: 1 }];
+  const agent = { state: { messages } };
+  const entry: SessionEntry = {
+    sessionId: "parent-session",
+    updatedAt: 1,
+    quotaSuspension: {
+      schemaVersion: 1,
+      suspendedAt: Date.now(),
+      state: "resuming",
+      reason: "quota_exhausted",
+      failedProvider: "test-provider",
+      failedModel: "test-model",
+      summary: "Delegate the remaining work",
+    },
+  };
+  const input = {
+    attempt: {
+      model: { api: "test", id: "test-model" },
+      modelId: "test-model",
+      provider: "test-provider",
+      sessionId: entry.sessionId,
+      sessionKey: "agent:main:main",
+      config: { session: { store: "/tmp/s11-hierarchy/sessions.json" } },
+    },
+    prepared: {
+      sessionRuntime: {
+        agentSession: {
+          activeSession: {
+            agent,
+            get messages() {
+              return agent.state.messages;
+            },
+          },
+          settingsManager: SettingsManager.inMemory(),
+        },
+        boundary: {},
+        sessionManager: {},
+        toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+        transcriptPolicy: {},
+        transport: {},
+        state: { systemPromptText: "System prompt" },
+      },
+      toolCatalog: { toolSearchRunPlan: {} },
+    },
+    setup: {
+      sessionAgentId: "main",
+      effectiveWorkspace: "/tmp/s11-hierarchy",
+      prepStages: createStageTimingTracker(() => 0),
+    },
+  } as Parameters<typeof prepareEmbeddedAttemptHistory>[0];
+  const controller = new AbortController();
+  const assertActive = () => controller.signal.throwIfAborted();
+  mocks.readEntry.mockResolvedValue(entry);
+  const summaries = [
+    {
+      sessionKey: "agent:main:subagent:child",
+      entry: {
+        sessionId: "child-session",
+        updatedAt: 1,
+        spawnedBy: entry.sessionId,
+        subagentRole: "orchestrator" as const,
+        status: "done" as const,
+      },
+    },
+    {
+      sessionKey: "agent:main:subagent:other",
+      entry: { sessionId: "unrelated", updatedAt: 1, spawnedBy: "another-parent" },
+    },
+  ];
+  mocks.readSummaries.mockResolvedValue(summaries);
+  mocks.updateEntry.mockResolvedValue(entry);
+  return { input, entry, summaries, agent, messages, controller, assertActive };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+});
+
+it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+  "budgets only a copied prefix in a %s child without rewriting its transcript",
+  async (via) => {
+    const fixture = createFixture();
+    fixture.input.attempt.sessionKey =
+      via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    const reply = createAssistantOutput(model);
+    reply.content = [{ type: "text", text: "Blue was chosen." }];
+    const original = [
+      { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+      { role: "user" as const, content: "Choose blue.", timestamp: 2 },
+      reply,
+      { role: "user" as const, content: "Child-only follow-up", timestamp: 2 },
+    ];
+    const id = fixture.entry.sessionId;
+    const manager = SessionManager.fromEntries([
+      {
+        type: "session",
+        version: 3,
+        id,
+        parentSession: "parent",
+        inheritedThrough: ["r2"],
+        cwd: "/synthetic",
+      },
+      ...original.map((message, index) => ({
+        type: "message",
+        id: "r" + index,
+        parentId: index ? "r" + (index - 1) : null,
+        message,
+      })),
+    ]);
+    if (via === "reset") {
+      await manager.appendResetBoundaryAsync("reset", "r3");
+    }
+    const before = JSON.stringify(manager.getPersistedEntries());
+    fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
+    mocks.readEntry.mockResolvedValue({
+      sessionId: id,
+      updatedAt: 1,
+      forkSource: {
+        sessionId: "p",
+        sessionKey: "parent",
+        ...(via === "rewind" ? { entryId: "cut" } : {}),
+      },
+      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+    });
+    const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const budget = createCompactionRequestBudget({
+      contextWindow: 2_048,
+      reserveTokens: 0,
+      systemPrompt: "Instructions",
+      pendingPrompt: "Continue",
+      tools: [{ name: "read", description: "Read", parameters: {} }],
+    });
+    const history = prepared.explicitChatFork
+      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+      : fixture.agent.state.messages;
+    if (via === "spawn" || via === "rewind") {
+      expect(history).toHaveLength(4);
+    } else if (via === "reset") {
+      expect(prepared.explicitChatFork).toBeUndefined();
+      expect(history).toMatchObject([original[3]]);
+    } else {
+      expect(history).toMatchObject(original.slice(1));
+    }
+    expect(JSON.stringify(manager.getPersistedEntries())).toBe(before);
+  },
+);
+
+it("publishes restored assistant history without rehashing it on later model requests", async () => {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const restored = createAssistantOutput(model);
+  restored.content = [
+    {
+      type: "toolCall",
+      id: "call_restored",
+      name: "lookup",
+      arguments: { nested: { key: "saved" } },
+    },
+  ];
+  fixture.messages.push(restored);
+  const wire = (message: Extract<AgentMessage, { role: "assistant" }>) =>
+    JSON.stringify(convertResponsesMessages(model, { messages: [message] }, new Set()));
+  const before = wire(restored);
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const published = fixture.agent.state.messages.find((message) => message.role === "assistant");
+  assert(published?.role === "assistant");
+  expect(wire(published)).toBe(before);
+  const observer = createPromptCacheRequestObserver(
+    { sessionId: "restored-history", streamStrategy: "test" },
+    () => {},
+  );
+  await observer.onModelRequest(model, { messages: [published] });
+  for (let turn = 0; turn < 3; turn++) {
+    vi.mocked(crypto.hash).mockClear();
+    await observer.onModelRequest(model, { messages: [published] });
+    expect(crypto.hash).not.toHaveBeenCalled();
+  }
+});
+
+it("reuses restored tool history fragments across turns without changing request bytes", async () => {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const target = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  const appendTurn = (turn: number) => {
+    const assistant = createAssistantOutput(target);
+    assistant.content = [{ type: "toolCall", id: `call_${turn}`, name: "lookup", arguments: {} }];
+    assistant.stopReason = "toolUse";
+    return [
+      assistant,
+      {
+        role: "toolResult" as const,
+        toolCallId: `call_${turn}`,
+        toolName: "lookup",
+        content: [{ type: "text" as const, text: `Result ${turn}: ` + "café 🦞\n".repeat(4096) }],
+        isError: false,
+        timestamp: turn,
+      },
+    ];
+  };
+  for (let turn = 0; turn < 99; turn++) {
+    fixture.messages.push(...appendTurn(turn));
+  }
+  const next = appendTurn(99).map(freezeJsonSnapshot);
+  const initialHost = getAiTransportHost();
+  const response = createAnthropicResponse(anthropicEvents);
+  let wire = "";
+  configureAiTransportHost({
+    ...initialHost,
+    transformTransportMessages,
+    immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData, isPlainData },
+    buildModelFetch: () => async (input, init) => {
+      wire = await new Request(input, init).text();
+      return response.clone();
+    },
+  });
+  const send = async (messages: AgentMessage[]) => {
+    const stream = await createAnthropicMessagesTransportStreamFn()(
+      target,
+      {
+        systemPrompt: "Stable instructions",
+        messages: convertToLlm(normalizeMessagesForLlmBoundary(messages)),
+      },
+      {
+        apiKey: "synthetic-request-key",
+        cacheRetention: "long",
+        reasoning: "low",
+        onPayload: () => undefined,
+      },
+    );
+    expect((await stream.result()).stopReason).toBe("stop");
+    return wire;
+  };
+  try {
+    // The writable restored view supplies independent pre-publication wire bytes.
+    const expected = [await send(fixture.messages), await send([...fixture.messages, ...next])];
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const published = fixture.agent.state.messages;
+    expect(await send(published)).toBe(expected[0]);
+    const stringify = JSON.stringify;
+    let messageEncodes = 0;
+    const spy = vi.spyOn(JSON, "stringify").mockImplementation((value, replacer, space) => {
+      if (isRecord(value) && (value.role === "user" || value.role === "assistant")) {
+        messageEncodes++;
+      }
+      return stringify(value, replacer, space);
+    });
+    let second: string;
+    try {
+      second = await send([...published, ...next]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(second).toBe(expected[1]);
+    // Only the two moving checkpoints and two appended messages may be encoded.
+    expect(messageEncodes).toBeLessThanOrEqual(4);
+  } finally {
+    configureAiTransportHost(initialHost);
+  }
+});
+
+it.each(["appended", "hydrated"])(
+  "does not walk %s history while sealing a new shallow-frozen reply",
+  async (source) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const prefix = createAssistantOutput(model);
+    prefix.content = [{ type: "toolCall", id: "old", name: "read", arguments: { path: "old" } }];
+    const manager = SessionManager.inMemory();
+    if (source === "appended") {
+      await manager.appendMessageAsync(prefix);
+    }
+    const retained =
+      source === "hydrated"
+        ? buildInitialContext(
+            freezeTranscriptSnapshot({
+              events: [
+                {
+                  type: "message" as const,
+                  id: "old",
+                  parentId: null,
+                  timestamp: new Date(0).toISOString(),
+                  message: prefix,
+                },
+              ],
+              version: { generation: "hydrated", rawSeq: 1, updatedAt: 1 },
+            }).events,
+          )
+        : await manager[sessionManagerReadInitialContext]();
+    const tail = Object.freeze({ ...prefix, content: [{ type: "text" as const, text: "new" }] });
+    fixture.messages.push(...retained.messages, tail);
+    const wire = () =>
+      JSON.stringify(
+        convertResponsesMessages(
+          model,
+          { messages: convertToLlm(fixture.agent.state.messages) },
+          new Set(),
+        ),
+      );
+    const before = wire();
+    // Other sessions can evict generic proofs; transcript ownership must survive.
+    freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
+    const ownKeys = vi.spyOn(Reflect, "ownKeys");
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const prefixWalks = ownKeys.mock.calls.filter(([value]) => value === prefix).length;
+    ownKeys.mockRestore();
+    expect(prefixWalks).toBe(0);
+    expect(wire()).toBe(before);
+    expect(fixture.agent.state.messages.at(-2)).toBe(prefix);
+    expect(fixture.agent.state.messages.at(-1)).toBe(tail);
+    expect(Reflect.set(prefix.content[0]!, "name", "changed")).toBe(false);
+    expect(() => tail.content.push({ type: "text", text: "changed" })).toThrow(TypeError);
+    expect(Reflect.set(tail.content[0]!, "text", "changed")).toBe(false);
+  },
+);
+
+it.each(["cohort", "detached read"])(
+  "does not re-inspect tool history from a %s",
+  async (source) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: "call_read",
+      toolName: "read",
+      content: [{ type: "text" as const, text: "original" }],
+      details: { path: "private.txt" },
+      isError: false,
+      timestamp: 1,
+    };
+    const events = [
+      {
+        type: "message" as const,
+        id: "tool-result",
+        parentId: null,
+        timestamp: new Date(0).toISOString(),
+        message: result,
+      },
+    ];
+    const { messages } =
+      source === "cohort"
+        ? buildInitialContext(
+            freezeTranscriptSnapshot({
+              events,
+              version: { generation: "hydrated", rawSeq: 1, updatedAt: 1 },
+            }).events,
+          )
+        : buildInitialContext(events, new Map());
+    fixture.agent.state.messages = messages;
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const published = fixture.agent.state.messages[0]!;
+
+    // Unrelated histories can rotate the generic memo between attempts.
+    freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
+    fixture.agent.state.messages = messages;
+    const ownKeys = vi.spyOn(Reflect, "ownKeys");
+    try {
+      await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+      const sealed = new Set<unknown>([
+        result,
+        messages[0],
+        published,
+        result.content,
+        result.content[0],
+      ]);
+      expect(ownKeys.mock.calls.filter(([value]) => sealed.has(value))).toHaveLength(0);
+    } finally {
+      ownKeys.mockRestore();
+    }
+    expect(fixture.agent.state.messages[0]).toBe(published);
+    expect(published).not.toHaveProperty("details");
+    assert(published.role === "toolResult");
+    expect(published.content).toBe(result.content);
+    expect(Reflect.set(published.content[0]!, "text", "changed")).toBe(false);
+    expect(result).toMatchObject({
+      content: [{ text: "original" }],
+      details: { path: "private.txt" },
+    });
+  },
+);
+
+it.each([
+  [
+    false,
+    `[SYSTEM HANDOFF] The previous model is no longer active and a fallback model is now active.
+Review the current state below and continue the conversation from where the previous model left off.
+
+CURRENT STATE SUMMARY:
+Delegate the remaining work`,
+  ],
+  [
+    true,
+    `[SYSTEM HANDOFF] The previous model is no longer active and a fallback model is now active.
+You are the new LEADER (Orchestrator). Do not perform tasks already delegated to subordinates.
+
+ACTIVE SUBORDINATE UNITS:
+- Subagent child-session (orchestrator): done
+- Subagent worker-2 (leaf): running
+
+CURRENT STATE SUMMARY:
+Delegate the remaining work
+
+INSTRUCTIONS:
+1. Review the state and subordinate reports.
+2. Provide strategic guidance and commands to subordinates.
+3. Do not repeat work already performed by subordinates.`,
+  ],
+] as const)("publishes the complete recovery briefing with team=%s", async (team, expected) => {
+  const fixture = createFixture();
+  mocks.readSummaries.mockResolvedValue(
+    team
+      ? [
+          ...fixture.summaries,
+          {
+            sessionKey: "agent:main:subagent:worker-2",
+            entry: { sessionId: "worker-2", updatedAt: 1, spawnedBy: fixture.entry.sessionId },
+          },
+        ]
+      : [],
+  );
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(fixture.agent.state.messages.at(-1)).toMatchObject({
+    role: "user",
+    content: expected,
+  });
+});
+
+it("awaits descriptive worker rows before publishing the recovery briefing", async () => {
+  const fixture = createFixture();
+  const entered = createDeferred();
+  const rows = createDeferred<Awaited<ReturnType<typeof mocks.readSummaries>>>();
+  mocks.readSummaries.mockImplementationOnce(() => {
+    entered.resolve();
+    return rows.promise;
+  });
+  const preparation = prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  await awaitGateBeforeSettlement(entered.promise, preparation, "hierarchy reader was not reached");
+  expect(fixture.agent.state.messages).toBe(fixture.messages);
+  expect(mocks.updateEntry).not.toHaveBeenCalled();
+  rows.resolve(fixture.summaries);
+  await preparation;
+  expect(fixture.agent.state.messages.at(-1)).toMatchObject({
+    role: "user",
+    content: expect.stringContaining("Subagent child-session (orchestrator): done"),
+  });
+  expect(fixture.agent.state.messages.at(-1)).toMatchObject({
+    content: expect.not.stringContaining("unrelated"),
+  });
+  const [, update] = mocks.updateEntry.mock.calls[0]!;
+  expect(await update(fixture.entry, {})).toMatchObject({ quotaSuspension: { state: "active" } });
+  expect(await update({ ...fixture.entry, sessionId: "replacement" }, {})).toBeNull();
+});
+
+it.each([
+  { stage: "entry", rejected: false },
+  { stage: "hierarchy", rejected: false },
+  { stage: "settlement", rejected: false },
+  { stage: "hierarchy", rejected: true },
+])(
+  "refuses publication after $stage revocation or rejection ($rejected)",
+  async ({ stage, rejected }) => {
+    const fixture = createFixture();
+    const entered = createDeferred();
+    const resume = createDeferred();
+    const wait = async () => {
+      entered.resolve();
+      await resume.promise;
+      if (rejected) {
+        throw new Error("reader unavailable");
+      }
+    };
+    if (stage === "entry") {
+      mocks.readEntry.mockImplementationOnce(async () => {
+        await wait();
+        return fixture.entry;
+      });
+    } else if (stage === "hierarchy") {
+      mocks.readSummaries.mockImplementationOnce(async () => {
+        await wait();
+        return [];
+      });
+    } else {
+      mocks.updateEntry.mockImplementationOnce(async () => {
+        await wait();
+        return fixture.entry;
+      });
+    }
+    const preparation = prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    await awaitGateBeforeSettlement(
+      entered.promise,
+      preparation,
+      "read/settlement was not reached",
+    );
+    if (!rejected) {
+      fixture.controller.abort(new Error("attempt retired"));
+    }
+    resume.resolve();
+    await expect(preparation).rejects.toThrow(rejected ? "reader unavailable" : "attempt retired");
+    expect(fixture.agent.state.messages).toBe(fixture.messages);
+    if (stage !== "settlement") {
+      expect(mocks.updateEntry).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each([
+  { budget: undefined, omitted: false },
+  { budget: 128, omitted: true },
+])(
+  "bounds settled finalization context without message timestamps (budget $budget)",
+  async ({ budget, omitted }) => {
+    const fixture = createFixture();
+    const call = createAssistantOutput(model);
+    call.content = [{ type: "toolCall", id: "call_1", name: "exec", arguments: { cmd: "ls" } }];
+    call.stopReason = "toolUse";
+    // Context engines may assemble summary rows without timestamps.
+    const settled = [
+      { role: "user", content: "Summary of earlier turns" } as AgentMessage,
+      { role: "user", content: "Recalled focus", timestamp: Number.NaN },
+      call,
+      {
+        role: "toolResult" as const,
+        toolCallId: "call_1",
+        toolName: "exec",
+        content: [{ type: "text" as const, text: "x".repeat(2048) }],
+        isError: false,
+        timestamp: 3,
+      },
+    ];
+    Object.assign(fixture.input.attempt, {
+      operation: "settled-tool-finalization",
+      sessionPersistence: "detached",
+      settledTurnFinalizationMessages: settled,
+      contextTokenBudget: budget,
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const published = fixture.agent.state.messages;
+    expect(published.slice(0, 3)).toEqual(settled.slice(0, 3));
+    expect(published[3]).toMatchObject(
+      omitted
+        ? {
+            role: "toolResult",
+            content: [{ type: "text", text: expect.stringContaining("Tool result body omitted") }],
+          }
+        : settled[3]!,
+    );
+  },
+);
+
+function completedRead(id: string, output = id) {
+  const call = createAssistantOutput(model);
+  call.content = [{ type: "toolCall", id, name: "read", arguments: {} }];
+  call.stopReason = "toolUse";
+  return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
+}
+
+function retryFixture(requested = true) {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const { input } = fixture;
+  input.resolveActiveContextEnginePluginId = () => "probe-plugin";
+  Object.assign(input.attempt, {
+    resumeAfterEngineCompaction: requested ? true : undefined,
+    replayCurrentTranscript: true,
+    onContextEngineTurnCandidate: vi.fn(),
+    userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+  });
+  return fixture;
+}
+
+async function checkRetryHistory(requested: boolean) {
+  const { input, agent, messages, assertActive } = retryFixture(requested);
+  const [previous] = messages;
+  const user = {
+    role: "user" as const,
+    content: "Read the file. ".repeat(220),
+    idempotencyKey: "turn",
+    timestamp: 1,
+  };
+  const steer = { role: "user" as const, content: "Read the second file too.", timestamp: 3 };
+  const [call, result] = completedRead("read-1");
+  const [secondCall, secondResult] = completedRead("read-2");
+  messages.unshift({ ...steer, content: "Oldest" }, { ...steer, content: "Older" });
+  messages.push(user, call, result, steer, secondCall, secondResult);
+  const summary = { ...steer, content: "Recent history. ".repeat(100) };
+  using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+  byteLimit.mockReturnValue(4096);
+  const imported = [{ ...summary, content: "x".repeat(9 * 1024) }, summary, { ...user }];
+  const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
+    messages: imported,
+    estimatedTokens: 0,
+  }));
+  Object.assign(input, {
+    activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
+    agentDir: "/tmp/s11-hierarchy/agent",
+  });
+  Object.assign(input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  Object.assign(input.attempt, {
+    sandboxSessionKey: "agent:main:telegram:direct:reader",
+    config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: 1 } } },
+    contextTokenBudget: 64_000,
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  const steered = [steer, secondCall, expect.objectContaining(secondResult)];
+  expect(assemble.mock.calls[0]?.[0].messages).toEqual(requested ? [previous] : steered);
+  expect(agent.state.messages).toEqual(
+    requested ? [summary, user, call, expect.objectContaining(result), ...steered] : [user],
+  );
+  const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
+  expect(runtimeContext).toMatchObject({
+    cwd: "/tmp/s11-hierarchy/task",
+    tokenBudget: 64_000,
+    transcriptStorage: { kind: "sqlite" },
+    llm: { complete: expect.any(Function) },
+  });
+  expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
+}
+it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
+
+it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const earlier = {
+    role: "user" as const,
+    content: "Earlier decision. ".repeat(120),
+    timestamp: 0,
+  };
+  const task = { ...earlier, content: "Read the file.", idempotencyKey: "turn", timestamp: 1 };
+  const [call, raw] = completedRead("read", "raw ".repeat(5_500));
+  const digest = makeTextToolResult("read", "read", "folded result", false, 2);
+  messages.splice(0, messages.length, earlier, task, call, raw);
+  const price = (rows: AgentMessage[]) => estimateVariableRequestTokens(rows, "");
+  const available = price([task, call, raw]) + 64;
+  expect(price(messages)).toBeGreaterThan(available);
+  expect(price([earlier, task, call, digest])).toBeLessThan(available);
+
+  const engine = createContextEngine({
+    info: {
+      id: "projector",
+      name: "Projector",
+      ownsCompaction: true,
+      activeTurnProjection: "tool-results",
+    },
+    assemble: async ({ messages: rows, tokenBudget = Infinity }) => {
+      const view = rows.map((row) =>
+        row.role === "toolResult" ? { ...row, content: digest.content } : row,
+      );
+      const kept = price(view) <= tokenBudget ? view : view.slice(1);
+      return { messages: kept, estimatedTokens: price(kept) };
+    },
+  });
+  input.activeContextEngine = engine;
+  input.attempt.contextTokenBudget =
+    input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
+    available;
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  const projected = await engine.assemble({
+    sessionId: input.attempt.sessionId,
+    messages: agent.state.messages,
+    tokenBudget: available,
+  });
+  expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
+});

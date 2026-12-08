@@ -1,10 +1,15 @@
 {
   "id": "lmstudio",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["lmstudio"],
+  "providerNames": {
+    "lmstudio": "LM Studio"
+  },
+  "providerCatalogEntry": "./provider-discovery.ts",
   "modelCatalog": {
     "discovery": {
       "lmstudio": "refreshable"

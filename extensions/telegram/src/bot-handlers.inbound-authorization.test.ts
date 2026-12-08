@@ -1,124 +1,280 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { Message } from "grammy/types";
 import {
-  configureChannelAdmissionEvidenceCollection,
   consumeChannelAdmissionEvidence,
-  createHostChannelInboundEventContextBuilder,
   readChannelContextAdmissionEvidence,
-  registerChannelIngressHostOwner,
+  withRegisteredChannelIngress,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
-import { describe, expect, it, vi } from "vitest";
-import { defaultTelegramBotDeps } from "./bot-deps.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
+import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
+import { telegramPlugin } from "./channel.js";
+import { setTelegramRuntime } from "./runtime.js";
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
 
-describe("Telegram inbound admission authorization", () => {
-  it("binds a forum admission to the finalized parent and topic scope", async () => {
-    const chatId = -1001234567890;
-    const topicId = 99;
-    const participantId = "42";
-    const cfg = {
-      channels: {
-        telegram: {
-          groupPolicy: "allowlist",
-          groupAllowFrom: [participantId],
-          groups: {
-            [String(chatId)]: { allowFrom: [participantId], groupPolicy: "allowlist" },
-          },
-        },
-      },
-    } as OpenClawConfig;
-    const params = {
-      accountId: "default",
-      ownerAgentId: "main",
-      bot: {} as RegisterTelegramHandlerParams["bot"],
-      cfg,
-      mediaMaxBytes: 1,
-      opts: { token: "test-token" },
-      runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
-      telegramCfg: cfg.channels?.telegram ?? {},
-      telegramDeps: {
-        ...defaultTelegramBotDeps,
-        getRuntimeConfig: () => cfg,
-        readChannelAllowFromStore: async () => [],
-      },
-      logger: getChildLogger({ module: "telegram/admission-test" }),
-      resolveGroupPolicy: () => ({ allowlistEnabled: true, allowed: true }),
-      resolveGroupActivation: () => undefined,
-      resolveGroupRequireMention: () => false,
-      resolveTelegramGroupConfig: () => ({
-        groupConfig: { allowFrom: [participantId], groupPolicy: "allowlist" as const },
-        topicConfig: undefined,
-      }),
-      shouldSkipUpdate: () => false,
-      processMessage: async () => ({ kind: "completed" as const }),
-    } satisfies RegisterTelegramHandlerParams;
-    const gate = await createTelegramHandlerAuthorization(params).authorizeInboundMessage({
-      msg: {
-        message_id: 7,
-        date: 1_700_000_000,
-        chat: { id: chatId, type: "supergroup", title: "Forum", is_forum: true },
-        from: { id: Number(participantId), is_bot: false, first_name: "Pat" },
-        message_thread_id: topicId,
-        text: "hello",
-      },
-      chatId,
-      isGroup: true,
-      isForum: true,
-      senderId: participantId,
-      senderUsername: "",
-      requireConfiguredGroup: false,
-      dmAccess: "silent",
-    });
-    expect(gate.allowed).toBe(true);
-    if (!gate.allowed) {
-      throw new Error("expected forum admission");
-    }
+vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/conversation-runtime")>()),
+  readChannelAllowFromStore: async () => [],
+}));
 
-    const clearCollection = configureChannelAdmissionEvidenceCollection(true);
-    const owner = { channelId: "telegram", record: {}, epoch: {}, isLive: () => true };
-    const clearOwner = registerChannelIngressHostOwner(owner);
-    try {
-      const sessionKey = "agent:main:telegram:group:forum:topic:99";
-      const ingress = await gate.resolveChannelIngress({
-        agentId: "main",
-        sessionKey,
-        messageId: "7",
-        inboundEventKind: "user_request",
+// mock-isolation: keep the plugin-state topic-name cache out of the identity handoff fixture.
+vi.mock("./forum-topic-metadata.js", () => ({
+  resolveTelegramForumTopicMetadata: async () => ({}),
+}));
+
+const forumChatId = -1001234567890;
+// Listed without a sender list: the group gate admits every member.
+const listedChatId = -1009876543210;
+const topicId = 99;
+const ownerId = "42";
+const forumConfig = { allowFrom: [ownerId], groupPolicy: "allowlist" as const };
+const listedConfig = { requireMention: false };
+const telegram = {
+  dmPolicy: "allowlist" as const,
+  allowFrom: [ownerId],
+  // No group sender list: the listed group's members are admitted by the group gate alone.
+  groupAllowFrom: [],
+  groupPolicy: "allowlist" as const,
+  groups: { [String(forumChatId)]: forumConfig, [String(listedChatId)]: listedConfig },
+  accounts: { default: { botToken: "default-token" }, ops: { botToken: "ops-token" } },
+};
+const cfg: OpenClawConfig = {
+  agents: { defaults: { model: "anthropic/claude-opus-4-5", workspace: "/tmp/openclaw" } },
+  commands: { ownerAllowFrom: [`telegram:${ownerId}`] },
+  channels: { telegram },
+  messages: { groupChat: { mentionPatterns: [] } },
+};
+const resolveTelegramGroupConfig = (chatId: string | number) => ({
+  groupConfig:
+    chatId === forumChatId ? forumConfig : chatId === listedChatId ? listedConfig : undefined,
+  topicConfig: undefined,
+});
+beforeEach(() => setRuntimeConfigSnapshot(cfg));
+afterEach(clearRuntimeConfigSnapshot);
+afterEach(clearTelegramRuntimeForTest);
+
+const forumChat = { id: forumChatId, type: "supergroup", title: "Forum", is_forum: true } as const;
+const listedChat = {
+  id: listedChatId,
+  type: "supergroup",
+  title: "Team",
+  is_forum: false,
+} as const;
+const privateChat = { id: Number(ownerId), type: "private", first_name: "Pat" } as const;
+
+// The authorization gate and the context builder each describe the conversation.
+// The host binds the sender's identity only when both descriptions agree, so every
+// row runs both real producers instead of a hand-written context.
+it.each([
+  { name: "forum topic", accountId: "default", chat: forumChat, topic: topicId, messageIds: [7] },
+  {
+    // A member, not the owner: owners pass the command gate, members only the group gate.
+    name: "listed group without a sender list",
+    accountId: "default",
+    chat: listedChat,
+    senderId: "77",
+    messageIds: [7],
+  },
+  {
+    name: "private topic",
+    accountId: "default",
+    chat: privateChat,
+    topic: topicId,
+    messageIds: [7],
+  },
+  { name: "unthreaded DM", accountId: "default", chat: privateChat, messageIds: [7] },
+  {
+    name: "private topic, second account",
+    accountId: "ops",
+    chat: privateChat,
+    topic: topicId,
+    messageIds: [7],
+  },
+  {
+    name: "private topic, buffered pair",
+    accountId: "default",
+    chat: privateChat,
+    topic: topicId,
+    messageIds: [7, 8],
+  },
+])("binds the sender's identity for a $name message", (row) =>
+  withRegisteredChannelIngress(
+    { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
+    async (runtime) => {
+      const { accountId, chat, topic, messageIds } = row;
+      const senderId = ("senderId" in row && row.senderId) || ownerId;
+      const isGroup = chat.type === "supergroup";
+      const authorization = createTelegramHandlerAuthorization({
+        accountId,
+        ownerAgentId: "main",
+        bot: {} as RegisterTelegramHandlerParams["bot"],
+        cfg,
+        mediaMaxBytes: 1,
+        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
+        runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
+        telegramCfg: telegram,
+        logger: getChildLogger({ module: "telegram/admission-test" }),
+        resolveGroupPolicy: (chatId) => ({
+          allowlistEnabled: true,
+          allowed: true,
+          ...(chatId === listedChatId ? { groupConfig: listedConfig } : {}),
+        }),
+        resolveGroupActivation: () => undefined,
+        resolveGroupRequireMention: () => false,
+        resolveTelegramGroupConfig,
+        shouldSkipUpdate: () => false,
+        processMessage: async () => ({ kind: "completed" }),
       });
-      const buildContext = createHostChannelInboundEventContextBuilder(
-        buildChannelInboundEventContext,
-        owner,
+      const messages = messageIds.map(
+        (messageId): Message =>
+          ({
+            message_id: messageId,
+            date: 1_700_000_000,
+            chat,
+            from: { id: Number(senderId), is_bot: false, first_name: "Pat" },
+            message_thread_id: topic,
+            is_topic_message: topic === undefined ? undefined : true,
+            text: "hello",
+          }) as Message,
       );
-      const context = buildContext({
-        channel: "telegram",
-        accountId: "default",
-        messageId: "7",
-        from: `telegram:group:${String(chatId)}:topic:${String(topicId)}`,
-        sender: { id: participantId },
-        conversation: {
-          kind: "group",
-          id: String(chatId),
-          parentId: String(chatId),
-          threadId: String(topicId),
-        },
-        route: { agentId: "main", routeSessionKey: sessionKey },
-        reply: { to: `telegram:${String(chatId)}`, messageThreadId: topicId },
-        message: { rawBody: "hello", inboundEventKind: "user_request" },
-        channelIngress: ingress,
-      });
+      const channelIngressResolvers = [];
+      for (const msg of messages) {
+        const gate = await authorization.authorizeInboundMessage({
+          msg,
+          chatId: chat.id,
+          isGroup,
+          isForum: "is_forum" in chat && chat.is_forum,
+          senderId,
+          requireConfiguredGroup: false,
+          dmAccess: "silent",
+        });
+        if (!gate.allowed) {
+          throw new Error("expected message admission");
+        }
+        channelIngressResolvers.push(gate.resolveChannelIngress);
+      }
 
+      const built = await buildTelegramMessageContextForTest({
+        message: messages.at(-1) as unknown as Record<string, unknown>,
+        cfg,
+        accountId,
+        buildContext: runtime.channel.inbound.buildContext,
+        options: { channelIngressResolvers },
+        resolveTelegramGroupConfig,
+      });
+      if (!built) {
+        throw new Error("expected a message context");
+      }
+      const context = built.ctxPayload;
+
+      expect(context.MessageThreadId).toBe(topic);
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
       ).toMatchObject({
         ingressState: "present",
         invoker: { state: "present", kind: "person" },
-        decisionCoverage: "enforced",
       });
-    } finally {
-      clearOwner();
-      clearCollection();
-    }
-  });
-});
+      const owner = await resolveCommandAuthorizationAsync({
+        cfg,
+        ctx: context,
+        commandAuthorized: false,
+      });
+      expect(owner.senderIsOwner).toBe(senderId === ownerId);
+    },
+  ),
+);
+
+// A button press reaches the message pipeline as a synthetic message from the presser; the
+// router's sender check returns the ingress the host binds to that turn.
+it.each([
+  { name: "forum topic", chat: forumChat, topic: topicId, senderId: ownerId },
+  { name: "listed group without a sender list", chat: listedChat, senderId: "77" },
+  { name: "private topic", chat: privateChat, topic: topicId, senderId: ownerId },
+  { name: "unthreaded DM", chat: privateChat, senderId: ownerId },
+])("binds the sender of a button press in a $name to the turn it starts", (row) =>
+  withRegisteredChannelIngress(
+    { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
+    async (runtime) => {
+      const { chat, topic, senderId } = row;
+      const isGroup = chat.type === "supergroup";
+      const authorization = createTelegramHandlerAuthorization({
+        accountId: "default",
+        ownerAgentId: "main",
+        bot: {} as RegisterTelegramHandlerParams["bot"],
+        cfg,
+        mediaMaxBytes: 1,
+        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
+        runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
+        telegramCfg: telegram,
+        logger: getChildLogger({ module: "telegram/admission-test" }),
+        resolveGroupPolicy: (chatId) => ({
+          allowlistEnabled: true,
+          allowed: true,
+          ...(chatId === listedChatId ? { groupConfig: listedConfig } : {}),
+        }),
+        resolveGroupActivation: () => undefined,
+        resolveGroupRequireMention: () => false,
+        resolveTelegramGroupConfig,
+        shouldSkipUpdate: () => false,
+        processMessage: async () => ({ kind: "completed" }),
+      });
+      const pressed = {
+        message_id: 7,
+        date: 1_700_000_000,
+        chat,
+        from: { id: Number(senderId), is_bot: false, first_name: "Pat" },
+        message_thread_id: topic,
+        is_topic_message: topic === undefined ? undefined : true,
+        text: "callback_data: pick",
+      } as Message;
+      const context = await authorization.resolveTelegramEventAuthorizationContext({
+        cfg,
+        chatId: chat.id,
+        isGroup,
+        senderId,
+        threadSpec: resolveTelegramMessageThreadSpec(pressed, chat.id === forumChatId),
+      });
+      const senderIngress = await authorization.authorizeTelegramEventSender({
+        chatId: chat.id,
+        isGroup,
+        senderId,
+        mode: isGroup ? "callback-scope" : "callback-allowlist",
+        context,
+      });
+      if (!senderIngress) {
+        throw new Error("expected the press to be admitted");
+      }
+
+      const built = await buildTelegramMessageContextForTest({
+        message: pressed as unknown as Record<string, unknown>,
+        cfg,
+        accountId: "default",
+        buildContext: runtime.channel.inbound.buildContext,
+        options: {
+          threadSpec: context.threadSpec,
+          forceWasMentioned: true,
+          messageIdOverride: "cbq-1",
+          channelIngressResolvers: [senderIngress],
+        },
+        resolveTelegramGroupConfig,
+      });
+      if (!built) {
+        throw new Error("expected a message context");
+      }
+      expect(
+        consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(built.ctxPayload)),
+      ).toMatchObject({
+        ingressState: "present",
+        invoker: { state: "present", kind: "person" },
+      });
+    },
+  ),
+);

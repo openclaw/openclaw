@@ -1,15 +1,45 @@
 /** Sanitizes and prepares one explicitly reviewed update-failure report. */
-import { createHash } from "node:crypto";
-import path from "node:path";
+import { isIP } from "node:net";
+import { constants } from "node:os";
 import { valid as validSemver } from "semver";
 import { resolveStateDir } from "../config/paths.js";
-import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
-import { classifyUpdateOutcome } from "../shared/update-outcome.js";
+import {
+  publicConfigIssueMessage,
+  redactPublicSupportConfigKey,
+  redactPublicSupportDiagnosticLine,
+  redactPublicSupportVersion,
+  redactSupportString,
+  type SupportRedactionContext,
+} from "../logging/diagnostic-support-redaction.js";
+import { isReportableUpdateRun } from "../shared/update-outcome-classification.js";
+import { UPDATE_FOREIGN_DESTINATION_REASON } from "../shared/update-outcome.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { VERSION } from "../version.js";
+import { sha256Hex } from "./crypto-digest.js";
 import { prepareGithubIssue, type PreparedGithubIssue } from "./github-issue.js";
-import { normalizeUpdateChannel } from "./update-channels.js";
-import type { UpdateRunResult } from "./update-runner.js";
+import { PACKAGE_REFUSAL_CODES } from "./package-update-refusal.js";
+import {
+  formatUpdateFailureFact,
+  selectUpdateFailureReportSteps,
+  UPDATE_DESTINATION_RECOVERY,
+} from "./update-failure-facts-format.js";
+import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
+import { projectPublicUpdateFailureIdentifiers } from "./update-failure-public-identifiers.js";
+import {
+  formatNpmFailureFacts,
+  isPublicReleaseVersion,
+  isPublicUpdateSelector,
+  publicNpmPackageSpec,
+} from "./update-npm-failure.js";
+import { updatePreflightDetailMessage } from "./update-preflight-details.js";
+import { classifyUpdateRunCause } from "./update-run-cause.js";
+import {
+  LEGACY_UPDATE_RUN_ADVISORY,
+  LEGACY_UPDATE_RUN_EXPIRED_REASON,
+} from "./update-run-legacy-expiry.js";
+import type { UpdateRunRecord } from "./update-run-record.js";
+import { resolvePublicUpdateStepId } from "./update-step-identity.js";
+import type { UpdateStepResult } from "./update-step-result.js";
 
 const UPDATE_REPORT_BODY_MAX_BYTES = 16_000;
 const UPDATE_REPORT_FIELD_MAX_BYTES = 512;
@@ -17,21 +47,9 @@ const UPDATE_REPORT_FIELD_MAX_BYTES = 512;
 export type PreparedUpdateFailureReport = PreparedGithubIssue & {
   attemptId: string;
   previewDigest: string;
-  savedReportPath: string;
-  url?: string;
 };
 
-export type UpdateFailureReportInput = {
-  attemptId: string;
-  error?: string;
-  result: UpdateRunResult;
-  target?: string;
-};
-
-type UpdateFailureReportContext = {
-  env: NodeJS.ProcessEnv;
-  stateDir: string;
-};
+type UpdateFailureReportContext = SupportRedactionContext;
 
 function redactDiagnosticLines(value: string): string {
   // An unquoted final path component and trailing prose are grammatically
@@ -67,142 +85,269 @@ function sanitizeReportField(
     typeof value === "bigint"
       ? String(value)
       : "unknown";
-  const redacted = redactSupportString(redactDiagnosticLines(text), {
-    env: context.env,
-    stateDir: context.stateDir,
-  });
+  const redacted = redactSupportString(redactDiagnosticLines(text), context);
   return truncateUtf8Prefix(redacted.trim(), maxBytes);
 }
 
-function resolveFailedSteps(result: UpdateRunResult) {
-  return result.steps.filter(
-    (step) =>
-      !step.advisory &&
-      (step.exitCode !== 0 || step.killed === true || step.termination === "timeout"),
-  );
-}
-
-function resolveFailedPhase(result: UpdateRunResult, context: UpdateFailureReportContext): string {
-  const failed = resolveFailedSteps(result).at(-1);
-  const phase = sanitizeReportField(failed?.name ?? result.reason ?? "unknown", context);
-  // Some updater labels are executable text (for example, the Doctor step).
-  // Keep the structured failure code visible without publishing that command.
-  return phase === "[redacted-command]" || phase === "[redacted-path]"
-    ? sanitizeReportField(result.reason ?? "unknown", context)
-    : phase;
-}
-
-function resolveUpdateTarget(
-  input: UpdateFailureReportInput,
-  context: UpdateFailureReportContext,
-): string {
-  const explicit = input.target?.trim();
-  if (explicit) {
-    // update.run records these two display forms from validated campaign facts.
-    // Revalidate their scalar payloads before adding the fixed display words.
-    const version = explicit.startsWith("version ") ? explicit.slice("version ".length) : null;
-    if (version && !/\s/u.test(version) && validSemver(version)) {
-      return `version ${sanitizeReportField(version, context)}`;
-    }
-    const channel = explicit.endsWith(" channel")
-      ? normalizeUpdateChannel(explicit.slice(0, -" channel".length))
-      : null;
-    if (channel) {
-      return `${channel} channel`;
-    }
-    return sanitizeReportField(explicit, context);
+function sanitizeFactIdentifier(value: string, context: UpdateFailureReportContext): string {
+  const stepId = resolvePublicUpdateStepId(value);
+  if (stepId) {
+    return stepId;
   }
-  return truncateUtf8Prefix(
-    `exact target unavailable; mode: ${sanitizeReportField(input.result.mode, context)}`,
-    UPDATE_REPORT_FIELD_MAX_BYTES,
-  );
+  // DNS names are not check/reason/plugin identifiers. Numeric versions remain public facts.
+  return isIP(value) ||
+    (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) && !validSemver(value))
+    ? "[redacted-host]"
+    : sanitizeReportField(value, context);
 }
 
-function resolveRollbackOutcome(
-  result: UpdateRunResult,
-  context: UpdateFailureReportContext,
-): string {
-  if (result.recovery?.serviceRestartSafe === true) {
-    return "verified safe to restart";
-  }
-  if (result.recovery?.serviceRestartSafe === false) {
-    const outcome =
-      result.recovery.packageRollbackVerified === true
-        ? "package rollback verified; service restart not verified"
-        : "not verified";
-    return truncateUtf8Prefix(
-      `${outcome} (${sanitizeReportField(result.recovery.reason, context)})`,
-      UPDATE_REPORT_FIELD_MAX_BYTES,
-    );
-  }
-  return "not recorded";
+type ReportedFailedStep = Pick<
+  UpdateStepResult,
+  "name" | "exitCode" | "termination" | "failureFacts" | "stderrTail"
+> & { detail?: string; signal?: string | null };
+
+function resolveFailedSteps(input: UpdateRunRecord): ReportedFailedStep[] {
+  return input.steps
+    .filter((step) => step.status === "failed")
+    .map((step) => ({
+      name: step.step,
+      exitCode: step.exitCode ?? null,
+      termination: step.termination,
+      signal: step.signal,
+      failureFacts: step.failureFacts,
+      detail: step.detail,
+      stderrTail: step.stderrTail,
+    }));
 }
 
-function renderBoundedDiagnostics(
-  input: UpdateFailureReportInput,
+// Fork versions, custom tags and build IDs can name private projects or hosts; publish the
+// release shapes OpenClaw writes and a placeholder otherwise.
+function publicCommit(value: string): string {
+  return /^[0-9a-f]{7,64}$/u.test(value) ? value : "[redacted-sha]";
+}
+
+function publicBuildId(value: string): string {
+  const version =
+    /^(.+?)-(?:release-)?[0-9a-f]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d+)?Z$/u.exec(value)?.[1];
+  return version && isPublicReleaseVersion(version) ? value : "[redacted-build]";
+}
+
+function resolveUpdateTarget(input: UpdateRunRecord): string {
+  const { sha, version, tag, channel } = input.target;
+  if (sha) {
+    return publicCommit(sha);
+  }
+  const selector = version || tag || channel;
+  if (!selector) {
+    return "not-recorded";
+  }
+  return isPublicUpdateSelector(selector) ? selector : "[redacted-tag]";
+}
+
+function publicTargetFailure(input: UpdateRunRecord): string | undefined {
+  if (input.reason !== "no-target") {
+    return undefined;
+  }
+  const detail = input.origin.nextAction?.trimEnd();
+  switch (detail) {
+    case undefined:
+      return undefined;
+    case "No update target: No Git release is available for this channel.":
+      return "No Git release was available for the selected update channel.";
+    case "No update target: git rev-parse failed: fatal: Needed a single revision":
+      return "Git could not identify the requested version.";
+    case "No update target: HTTP 404":
+      return "The package registry returned HTTP 404 (not found) for the requested release.";
+  }
+  // Git names the remote in the first line. Recognize the failure without copying its text.
+  if (
+    /^No update target: fatal: '[^\r\n]+' does not appear to be a git repository\r?\nfatal: Could not read from remote repository\.(?:\r?\n|$)/u.test(
+      detail,
+    )
+  ) {
+    return "Git could not read the repository that provides releases.";
+  }
+  return undefined;
+}
+
+async function renderBoundedDiagnostics(
+  input: UpdateRunRecord,
   context: UpdateFailureReportContext,
-): string[] {
+  steps: ReportedFailedStep[],
+): Promise<string[]> {
   const diagnostics = [
-    `Result: ${input.result.status}`,
-    `Update mode: ${sanitizeReportField(input.result.mode, context)}`,
-    `Reason code: ${sanitizeReportField(input.result.reason ?? "unknown", context)}`,
+    `Result: ${input.status}`,
+    `Update mode: ${sanitizeReportField(input.target.kind ?? "unknown", context)}`,
+    `Reason code: ${sanitizeReportField(input.reason ?? "unknown", context)}`,
+    `Cause: ${classifyUpdateRunCause({
+      status: input.status,
+      reason: input.reason,
+      facts: steps.flatMap((step) => step.failureFacts ?? []),
+    })}`,
   ];
+  const targetFailure = publicTargetFailure(input);
+  if (targetFailure) {
+    diagnostics.push(`Release lookup: ${targetFailure}`);
+  }
+  if (input.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON) {
+    diagnostics.push(`Advisory: ${LEGACY_UPDATE_RUN_ADVISORY}`);
+  }
+  if (input.reason === UPDATE_FOREIGN_DESTINATION_REASON) {
+    diagnostics.push(`Next step: ${UPDATE_DESTINATION_RECOVERY}`);
+  }
   // Reviewed identity facts also bind consent when the run ID stays the same.
   for (const [label, identity] of [
-    ["Before", input.result.before],
-    ["After", input.result.after],
+    ["Before", input.before],
+    ["After", input.after],
   ] as const) {
-    for (const field of ["version", "sha"] as const) {
-      if (identity?.[field]) {
-        diagnostics.push(`${label} ${field}: ${sanitizeReportField(identity[field], context)}`);
-      }
+    if (identity?.version) {
+      diagnostics.push(
+        `${label} version: ${isPublicReleaseVersion(identity.version) ? identity.version : "[redacted-version]"}`,
+      );
+    }
+    if (identity?.sha) {
+      diagnostics.push(`${label} sha: ${publicCommit(identity.sha)}`);
     }
   }
-  if (input.result.after?.buildId) {
-    diagnostics.push(`After build: ${sanitizeReportField(input.result.after.buildId, context)}`);
+  if (input.after?.buildId) {
+    diagnostics.push(`After build: ${publicBuildId(input.after.buildId)}`);
   }
-  for (const step of resolveFailedSteps(input.result).slice(-3)) {
-    const phase = sanitizeReportField(step.name, context);
-    const termination = step.termination ? `, termination ${step.termination}` : "";
-    diagnostics.push(`Failed phase ${phase}: exit ${step.exitCode ?? "unknown"}${termination}`);
+  for (const step of selectUpdateFailureReportSteps(steps)) {
+    const phase = sanitizeFactIdentifier(step.name, context);
+    const signal =
+      step.signal && Object.hasOwn(constants.signals, step.signal) ? step.signal : null;
+    const termination = step.termination
+      ? `, termination ${step.termination}${signal ? ` (${signal})` : ""}`
+      : "";
+    const message = [
+      ...(step.failureFacts ?? []).flatMap((fact) => [fact.message, fact.code]),
+      step.detail,
+      step.stderrTail,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const facts = normalizeUpdateFailureFacts(step.failureFacts ?? [], context.env);
+    const refused = PACKAGE_REFUSAL_CODES.some((code) => facts.some((f) => f.code === code));
+    const npm = facts.find(
+      (fact) => (fact.check === "npm" || fact.check === "bun") && fact.npmErrorCode,
+    );
+    const publicFacts = await Promise.all(
+      facts.map(async (fact) => {
+        const identifiers = await projectPublicUpdateFailureIdentifiers(fact);
+        const affectedKey = fact.affectedKey
+          ? redactPublicSupportConfigKey(fact.affectedKey, context.redactConfigPathSegment)
+          : undefined;
+        const issueKind = publicConfigIssueMessage({
+          path: fact.affectedKey ?? "",
+          message: fact.message ?? "",
+        });
+        const publicMessage =
+          affectedKey &&
+          (fact.code === "invalid-config" ||
+            fact.code === "candidate-config-failed" ||
+            issueKind !== "Invalid configuration field")
+            ? issueKind
+            : (updatePreflightDetailMessage(fact.code) ??
+              redactPublicSupportDiagnosticLine(fact.message ?? "", context));
+        return {
+          ...identifiers,
+          affectedKey,
+          ...(fact.location ? { location: fact.location } : {}),
+          ...(fact.destination ? { destination: fact.destination } : {}),
+          ...(fact.leaseLoss ? { leaseLoss: fact.leaseLoss } : {}),
+          ...(!refused ? { message: publicMessage } : {}),
+        };
+      }),
+    );
+    const diagnostic = refused
+      ? "[redacted-diagnostic]"
+      : npm
+        ? [npm.npmErrorCode, publicNpmPackageSpec(npm.packageSpec)].filter(Boolean).join(" ")
+        : truncateUtf8Prefix(
+            [
+              ...new Set(
+                [
+                  redactPublicSupportDiagnosticLine(message, context),
+                  ...publicFacts
+                    .filter((fact) => fact.message && fact.message !== "[redacted-diagnostic]")
+                    .map(
+                      (fact) =>
+                        `${fact.affectedKey ? `${fact.affectedKey}: ` : ""}${fact.message}${fact.pluginId && fact.pluginId !== "[redacted-plugin]" ? `: ${fact.pluginId}` : ""}`,
+                    ),
+                ]
+                  .flatMap((line) => line.split("; "))
+                  .filter((line) => line && line !== "[redacted-diagnostic]"),
+              ),
+            ].join("; "),
+            200,
+          ) || "[redacted-diagnostic]";
+    const exit = `exit ${step.exitCode ?? "unknown"}`;
+    const publicDetail = diagnostic === "[redacted-diagnostic]" ? undefined : diagnostic;
+    const detail = !publicDetail
+      ? exit
+      : step.exitCode == null
+        ? publicDetail
+        : `${exit} (${publicDetail})`;
+    diagnostics.push(`Failed phase ${phase}: ${detail}${termination}`);
+    diagnostics.push(...formatNpmFailureFacts(facts));
+    diagnostics.push(
+      ...publicFacts
+        // Projection can rename the check; npm facts are already summarized above.
+        .filter((_fact, index) => facts[index]?.check !== "npm" && facts[index]?.check !== "bun")
+        .map(formatUpdateFailureFact),
+    );
+    if (
+      !refused &&
+      publicFacts.some(
+        (fact, index) => facts[index]?.message && fact.message !== facts[index]?.message,
+      )
+    ) {
+      diagnostics.push("Details retained locally in `openclaw update status --json`.");
+    }
   }
   return diagnostics;
 }
 
-function resolveReportPaths(
-  attemptId: string,
-  stateDir: string,
-): {
-  reportDir: string;
-  reportPath: string;
-} {
-  const key = createHash("sha256").update(attemptId).digest("hex");
-  const reportDir = path.join(stateDir, "update-reports");
-  return {
-    reportDir,
-    reportPath: path.join(reportDir, `${key}.md`),
-  };
-}
-
 /** Builds the exact sanitized body the user must review before submission. */
 export async function prepareUpdateFailureReport(
-  input: UpdateFailureReportInput,
+  input: UpdateRunRecord,
   options: { env?: NodeJS.ProcessEnv; stateDir?: string } = {},
 ): Promise<PreparedUpdateFailureReport> {
-  if (!input.attemptId.trim()) {
+  if (!input.runId.trim()) {
     throw new Error("Update report attempt identity is required.");
   }
-  if (classifyUpdateOutcome(input.result) !== "failed") {
+  if (!isReportableUpdateRun(input)) {
     throw new Error("Only a final failed update can be reported.");
   }
   const env = options.env ?? process.env;
   const stateDir = options.stateDir ?? resolveStateDir(env);
-  const context = { env, stateDir };
+  const { buildConfigSchemaCore, classifyConfigSchemaPathSegment } =
+    await import("../config/schema.js");
+  const schema = buildConfigSchemaCore();
+  const context: UpdateFailureReportContext = {
+    env,
+    stateDir,
+    redactConfigPathSegment: (parentParts, segment) => {
+      // Runtime admission reports the package's engine field, outside the config schema.
+      if (
+        (parentParts.length === 0 && segment === "engines") ||
+        (parentParts.length === 1 && parentParts[0] === "engines" && segment === "node")
+      ) {
+        return segment;
+      }
+      const kind = classifyConfigSchemaPathSegment(schema, parentParts, segment);
+      if (kind === "property" || kind === "array-index") {
+        return segment;
+      }
+      return kind === "record-key" || kind === "invalid-record-key" ? "<id>" : "<key>";
+    },
+  };
   const version = sanitizeReportField(VERSION, context);
   const platform = sanitizeReportField(`${process.platform}/${process.arch}`, context);
-  const target = resolveUpdateTarget(input, context);
-  const phase = resolveFailedPhase(input.result, context);
-  const rollback = resolveRollbackOutcome(input.result, context);
+  const target = resolveUpdateTarget(input);
+  const steps = resolveFailedSteps(input);
+  const phase = sanitizeFactIdentifier(steps.at(-1)?.name ?? "not-recorded", context);
+  const { rollbackOutcome: rollback, recovery, runningVersion } = input.verification;
   const bodyWithoutMarker = [
     "# OpenClaw update failure report",
     "",
@@ -210,36 +355,59 @@ export async function prepareUpdateFailureReport(
     "",
     `- OpenClaw version: ${version}`,
     `- Platform: ${platform}`,
+    `- Node version: ${sanitizeReportField(process.versions.node ?? "unknown", context)}`,
+    `- Attempt: ${sha256Hex(input.runId)}`,
+    `- Update action: ${sanitizeReportField(input.trigger, context)}`,
+    ...(input.target.installationMethod
+      ? [`- Installation method: ${sanitizeReportField(input.target.installationMethod, context)}`]
+      : []),
     `- Update target: ${target}`,
     `- Failed phase: ${phase}`,
-    `- Rollback outcome: ${rollback}`,
+    ...(rollback
+      ? [
+          // The reason can carry a restore error's text; it stays in the local record.
+          `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]}`,
+        ]
+      : []),
+    ...(recovery
+      ? [
+          `- Recovery outcome: ${recovery.serviceRestartSafe ? "restart safe" : "restart unverified"}; ${sanitizeReportField(recovery.reason ?? "not-recorded", context)}`,
+          ...(recovery.serviceRestartSafe
+            ? [`- Recovery version: ${redactPublicSupportVersion(recovery.version)}`]
+            : []),
+        ]
+      : []),
+    ...(runningVersion
+      ? [`- Recorded running version: ${redactPublicSupportVersion(runningVersion)}`]
+      : []),
+    ...(
+      [
+        "booted",
+        "serviceRunning",
+        "versionMatch",
+        "channelsReady",
+        "readyz",
+        "coreReady",
+        "settled",
+      ] as const
+    )
+      .filter((key) => input.verification[key] !== undefined)
+      .map((key) => `- Recorded ${key}: ${input.verification[key]}`),
     "",
     "## Bounded diagnostics",
     "",
-    ...renderBoundedDiagnostics(input, context).map((line) => `- ${line}`),
+    ...(await renderBoundedDiagnostics(input, context, steps)).map((line) => `- ${line}`),
     "",
   ].join("\n");
-  const reconciliationMarker = `openclaw-update-report:${createHash("sha256")
-    .update(`${input.attemptId}\0${bodyWithoutMarker}`)
-    .digest("hex")}`;
-  const body = truncateUtf8Prefix(
-    bodyWithoutMarker.replace(
-      "This report was explicitly reviewed and confirmed in OpenClaw.\n",
-      `This report was explicitly reviewed and confirmed in OpenClaw.\n\n<!-- ${reconciliationMarker} -->\n`,
-    ),
-    UPDATE_REPORT_BODY_MAX_BYTES,
-  );
+  const body = truncateUtf8Prefix(bodyWithoutMarker, UPDATE_REPORT_BODY_MAX_BYTES);
   const title = truncateUtf8Prefix(`Update failure: ${phase} (${version})`, 200).replace(
     /\s+/gu,
     " ",
   );
   const issue = prepareGithubIssue({ title, body });
-  const { reportPath } = resolveReportPaths(input.attemptId, stateDir);
   return {
     ...issue,
-    attemptId: input.attemptId,
-    previewDigest: createHash("sha256").update(issue.body).digest("hex"),
-    savedReportPath: reportPath,
-    ...(issue.browserFallback.status === "available" ? { url: issue.browserFallback.url } : {}),
+    attemptId: input.runId,
+    previewDigest: sha256Hex(issue.body),
   };
 }

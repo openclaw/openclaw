@@ -24,8 +24,8 @@ scenario:
     kind: flow
     summary: Verify switching models preserves session context and tool use instead of dropping into plain-text only behavior.
     config:
-      initialPrompt: "Read repo/qa/scenarios/index.yaml and summarize the QA scenario pack mission in one clause before any model switch."
-      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: use the read tool to reread repo/qa/scenarios/index.yaml, then mention the model handoff and QA mission in one short sentence."
+      initialPrompt: "Read `QA_MODEL_SWITCH.md` with the read tool, or use a native command if the read tool is unavailable. Summarize the QA mission in one clause and include the exact read code from the file."
+      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: reread `QA_MODEL_SWITCH.md` with the read tool, or use a native command if the read tool is unavailable. In one short sentence, mention the model handoff and QA mission and include the new read code from the file."
       promptSnippet: "Tool continuity check"
 
 flow:
@@ -43,6 +43,10 @@ flow:
             - ref: env
             - 60000
         - call: reset
+        - call: seedModelSwitchMission
+          saveAs: primaryCode
+          args:
+            - ref: env.gateway.workspaceDir
         - call: runAgentPrompt
           saveAs: primaryRun
           args:
@@ -59,11 +63,15 @@ flow:
             primaryDelivery:
               ref: primaryRun.waited.terminalDelivery
         - assert:
-            expr: "(() => { const expected = normalizeModelRef(env.primaryModel); const receipt = primaryRun?.waited?.terminalReceipt; return receipt?.runId === primaryRun?.started?.runId && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expected.provider && receipt.requested?.model === expected.model && receipt.successfulToolNames?.includes('read') && receipt.terminalDisposition === 'visible'; })()"
+            expr: "(() => { const expected = normalizeModelRef(env.primaryModel); const receipt = primaryRun?.waited?.terminalReceipt; return receipt?.runId === primaryRun?.started?.runId && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expected.provider && receipt.requested?.model === expected.model && hasModelSwitchRead(primaryRun.waited, primaryCode) && receipt.terminalDisposition === 'visible'; })()"
             message: default-model run did not return owned successful read evidence
         - assert:
             expr: "primaryRun?.waited?.terminalDelivery?.status === 'sent' && typeof primaryRun.waited.terminalDelivery.resultCount === 'number' && primaryRun.waited.terminalDelivery.resultCount > 0"
             message: default-model run did not return owned sent delivery evidence
+        - call: seedModelSwitchMission
+          saveAs: alternateCode
+          args:
+            - ref: env.gateway.workspaceDir
         - call: runAgentPrompt
           saveAs: alternateRun
           args:
@@ -90,7 +98,7 @@ flow:
             terminalDelivery:
               ref: alternateRun.waited.terminalDelivery
         - assert:
-            expr: "(() => { const receipt = alternateRun?.waited?.terminalReceipt; return receipt?.runId === alternateRun?.started?.runId && Boolean(receipt.sessionId) && Boolean(receipt.turnId) && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expectedAlternate.provider && receipt.requested?.model === expectedAlternate.model && Boolean(receipt.effective?.provider) && Boolean(receipt.effective?.model) && Boolean(receipt.effective?.responseModel) && receipt.rerouted === (receipt.effective.provider !== receipt.requested.provider || receipt.effective.model !== receipt.requested.model || receipt.effective.responseModel !== receipt.requested.model) && receipt.successfulToolNames?.includes('read') && receipt.terminalDisposition === 'visible' && `${receipt.effective.provider}/${receipt.effective.responseModel}` !== `${primaryRun.waited.terminalReceipt.effective.provider}/${primaryRun.waited.terminalReceipt.effective.responseModel}`; })()"
+            expr: "(() => { const receipt = alternateRun?.waited?.terminalReceipt; return receipt?.runId === alternateRun?.started?.runId && Boolean(receipt.sessionId) && Boolean(receipt.turnId) && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expectedAlternate.provider && receipt.requested?.model === expectedAlternate.model && Boolean(receipt.effective?.provider) && Boolean(receipt.effective?.model) && Boolean(receipt.effective?.responseModel) && (receipt.effective.provider !== receipt.requested.provider || receipt.effective.model !== receipt.requested.model ? receipt.rerouted === true : receipt.effective.responseModel === receipt.requested.model ? receipt.rerouted === false : typeof receipt.rerouted === 'boolean') && hasModelSwitchRead(alternateRun.waited, alternateCode) && receipt.terminalDisposition === 'visible' && `${receipt.effective.provider}/${receipt.effective.responseModel}` !== `${primaryRun.waited.terminalReceipt.effective.provider}/${primaryRun.waited.terminalReceipt.effective.responseModel}`; })()"
             message: alternate-model run did not return exact owned successful read evidence
         - assert:
             expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchContinuitySignal(alternateRun.waited.terminalReply.text)"

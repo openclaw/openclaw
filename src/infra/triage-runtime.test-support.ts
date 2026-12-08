@@ -21,6 +21,31 @@ export const triageMaintenanceRuntimeEntrypoints = {
 } as const;
 
 export const triageTestRuntimeEntrypoints = {
+  daemonCli: {
+    currentModuleUrl,
+    sourceWorkerName: "../cli/daemon-cli",
+    distWorkerPath: "cli/daemon-cli.js",
+  },
+  handoffPublication: {
+    currentModuleUrl,
+    sourceWorkerName: "update-managed-service-handoff-publication-runtime.test-support",
+    distWorkerPath: "infra/update-managed-service-handoff-publication-runtime.test-support.js",
+  },
+  sealedRuntime: {
+    currentModuleUrl,
+    sourceWorkerName: "sealed-runtime-registry",
+    distWorkerPath: "infra/sealed-runtime-registry.js",
+  },
+  paths: {
+    currentModuleUrl,
+    sourceWorkerName: "../config/paths",
+    distWorkerPath: "config/paths.js",
+  },
+  workspaceDefault: {
+    currentModuleUrl,
+    sourceWorkerName: "../agents/workspace-default",
+    distWorkerPath: "agents/workspace-default.js",
+  },
   requester: {
     currentModuleUrl,
     sourceWorkerName: "update-requester-authority",

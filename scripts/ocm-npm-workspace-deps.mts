@@ -120,19 +120,6 @@ export function resolveRuntimePackEnvironment(
   });
 }
 
-function runTar(args: string[]) {
-  const result = spawnSync("tar", args, {
-    env: process.env,
-    stdio: "inherit",
-  });
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status !== 0) {
-    throw new Error(`tar failed with status ${result.status ?? 1}`);
-  }
-}
-
 function runChecked(command: string, args: string[], options: SpawnSyncOptions = {}) {
   const result = runNpm(command, args, options);
   if (result.status !== 0) {
@@ -194,14 +181,14 @@ export function restoreRuntimePack(env: NodeJS.ProcessEnv, cwd: string = process
   });
 }
 
-export function runPreparedRuntimePack<T>(
+export async function runPreparedRuntimePack<T>(
   prepare: () => void,
-  pack: () => T,
+  pack: () => Promise<T> | T,
   restore: () => void,
-): T {
+): Promise<T> {
   prepare();
   try {
-    return pack();
+    return await pack();
   } finally {
     restore();
   }
@@ -302,7 +289,7 @@ function patchPackageArchiveWorkspaceDependencies(
 ): string {
   const unpackDir = join(outputDir, `${outputStem}-archive`);
   mkdirSync(unpackDir);
-  runTar(["-xzf", archive, "-C", unpackDir]);
+  runChecked("tar", ["-xzf", archive, "-C", unpackDir], { stdio: "inherit" });
 
   const packageJsonPath = join(unpackDir, "package", "package.json");
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
@@ -313,24 +300,11 @@ function patchPackageArchiveWorkspaceDependencies(
 
   writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
   const patchedArchive = join(outputDir, `${outputStem}-patched.tgz`);
-  runTar(["-czf", patchedArchive, "-C", unpackDir, "package"]);
+  runChecked("tar", ["-czf", patchedArchive, "-C", unpackDir, "package"], { stdio: "inherit" });
   return patchedArchive;
 }
 
-function patchRootArchiveWorkspaceDependencies(
-  rootArchive: string,
-  workspacePackages: WorkspacePackage[],
-  outputDir: string,
-): string {
-  return patchPackageArchiveWorkspaceDependencies(
-    rootArchive,
-    workspacePackages,
-    outputDir,
-    "openclaw-root",
-  );
-}
-
-function main(): number {
+async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const npm = process.env[REAL_NPM_ENV]?.trim() || "npm";
   const workspaceDirs = parseWorkspaceDependencyDirs();
@@ -340,15 +314,19 @@ function main(): number {
   if (runtimePackPlan && runtimePackEnv && supportsPreparedRuntimePack(runtimePackEnv)) {
     // This adapter-only archive is installed into OCM and never published.
     // Standard npm pack still runs the full package build.
+    const { withNpmPackSource } = await import("./lib/package-bundled-links.mts");
+    const cwd = process.cwd();
     return runPreparedRuntimePack(
       () => prepareRuntimePack(runtimePackPlan.profile, runtimePackEnv),
-      () => {
-        const result = runNpm(npm, runtimePackPlan.packArgs, {
-          env: runtimePackEnv,
-          stdio: "inherit",
-        });
-        return result.status ?? 1;
-      },
+      () =>
+        withNpmPackSource(cwd, (source) => {
+          const packArgs = runtimePackPlan.packArgs;
+          const result = runNpm(npm, source === cwd ? packArgs : [...packArgs, source], {
+            env: runtimePackEnv,
+            stdio: "inherit",
+          });
+          return result.status ?? 1;
+        }),
       () => restoreRuntimePack(runtimePackEnv),
     );
   }
@@ -364,10 +342,11 @@ function main(): number {
   const packDir = mkdtempSync(join(tmpdir(), "openclaw-ocm-workspace-deps-"));
   try {
     const workspacePackages = packWorkspaceDependencies(npm, workspaceDirs, packDir);
-    const rootArchive = patchRootArchiveWorkspaceDependencies(
+    const rootArchive = patchPackageArchiveWorkspaceDependencies(
       plan.rootArchive,
       workspacePackages,
       packDir,
+      "openclaw-root",
     );
     mkdirSync(plan.prefixDir, { recursive: true });
     writeFileSync(
@@ -382,5 +361,5 @@ function main(): number {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

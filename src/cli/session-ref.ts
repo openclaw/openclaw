@@ -8,13 +8,18 @@ import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connectio
 import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { consumeRootOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 
 const SESSION_TARGET_HELP =
   "Accepted session targets: https://host[/base]/{chat|dashboard}/<agent>[/<ref>], <host>/<agent>/<ref>, or a bare <slug>-<shortid>, <shortid>, or agent:... key.";
 
-export class SessionTargetParseError extends Error {
+export class SessionTargetParseError extends ExpectedCliError {
   constructor() {
-    super(SESSION_TARGET_HELP);
+    super({
+      message: SESSION_TARGET_HELP,
+      humanOutput: SESSION_TARGET_HELP,
+      machineOutput: SESSION_TARGET_HELP,
+    });
     this.name = "SessionTargetParseError";
   }
 }
@@ -65,10 +70,7 @@ function refFromPathTarget(target: ControlUiSessionPathTarget): SessionTargetRef
   return { kind: "literal", sessionKey: target.sessionKey };
 }
 
-function parseControlPath(pathname: string): {
-  basePath: string;
-  target: ControlUiSessionPathTarget;
-} {
+function parseControlPath(pathname: string) {
   const direct = parseControlUiSessionPath(pathname);
   if (direct) {
     return { basePath: "", target: direct };
@@ -100,10 +102,8 @@ function rejectUrlCredentials(url: URL): void {
 }
 
 function parseSessionUrl(raw: string): SessionTargetInput {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
+  const url = URL.parse(raw);
+  if (!url) {
     throw new SessionTargetParseError();
   }
   rejectUrlCredentials(url);
@@ -130,10 +130,8 @@ function parseHostShorthand(raw: string): SessionTargetInput | null {
   if (parts.length !== 3 || parts.some((part) => !part)) {
     return null;
   }
-  let host: URL;
-  try {
-    host = new URL(`wss://${parts[0]}`);
-  } catch {
+  const host = URL.parse(`wss://${parts[0]}`);
+  if (!host) {
     throw new SessionTargetParseError();
   }
   rejectUrlCredentials(host);
@@ -189,10 +187,7 @@ export function parseSessionTargetInput(raw: string): SessionTargetInput {
   throw new SessionTargetParseError();
 }
 
-export type BareSessionInvocation = {
-  target: string;
-  options: BareSessionTuiOptions;
-};
+export type BareSessionInvocation = NonNullable<ReturnType<typeof parseBareSessionInvocation>>;
 
 function isSessionUrlInputCandidate(raw: string): boolean {
   return /^(?:https?|wss?):\/\//iu.test(raw.trim());
@@ -205,7 +200,7 @@ function bareSessionOptionError(flag: string): Error {
 }
 
 /** Parse the complete bare-root URL invocation before generic command discovery can see secrets. */
-export function parseBareSessionInvocation(argv: readonly string[]): BareSessionInvocation | null {
+export function parseBareSessionInvocation(argv: readonly string[]) {
   if (!argv.slice(2).some(isSessionUrlInputCandidate)) {
     return null;
   }

@@ -1,14 +1,27 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
+import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { FileChooser, Locator, Page } from "playwright-core";
-import { getImageMetadata } from "../media/media-services.js";
-import { ACT_MAX_WAIT_TIME_MS, resolveActWaitTimeoutMs } from "./act-policy.js";
-import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "./constants.js";
-import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
+import { resolveActWaitTimeoutMs } from "./act-policy.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
+import {
+  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+  DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+  EXTENSION_RELAY_MAX_PAYLOAD_BYTES,
+} from "./constants.js";
+import { normalizeBrowserWaitFunctionSource } from "./evaluate-source.js";
+import {
+  evaluateBrowserWaitPredicate,
+  type BrowserWaitPredicateState,
+} from "./page-function-runtime.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
+import { isPanelSelectOpen } from "./pw-panel-select.js";
 import {
   ensurePageState,
   getPageForTargetId,
@@ -16,22 +29,19 @@ import {
   restoreRoleRefsForTarget,
 } from "./pw-session.js";
 import {
+  assertInteractionCurrent,
   awaitActionWithAbort,
-  awaitNavigationGuardedInteraction,
-  createAbortPromiseWithListener,
   type GuardedInteractionOptions,
   type InteractionTargetOptions,
-  interactionNavigationPolicy,
-  type NavigationTargetOptions,
   reconcileRemoteDialogAfterActionSettled,
-  resolveBoundedDelayMs,
   runCancellablePageInteraction,
+  runGuardedPageInteraction,
   throwIfInteractionAborted,
 } from "./pw-tools-core.interactions.navigation.js";
+import { normalizeTimeoutMs } from "./pw-tools-core.shared.js";
 import { runPageEmulationTransition } from "./pw-tools-core.state.js";
 import {
   ANNOTATION_MAX_LABELS_DEFAULT,
-  type AnnotationItem,
   buildOverlayClearScript,
   buildOverlayInjectionScript,
   type CoordinateSpace,
@@ -39,20 +49,30 @@ import {
   type RawAnnotationInput,
   scaleAnnotations,
 } from "./screenshot-annotate.js";
+import type { ScreenshotCapture } from "./screenshot.js";
+import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
+/**
+ * Aggregate upload size below which the byte-payload branch is known to fit a
+ * single extension-relay WebSocket message. Playwright delivers file payloads to
+ * CDP-attached browsers as base64 inside an evaluate command, so the relay-safe
+ * bound is three quarters of the relay's message cap, minus headroom for JSON
+ * framing. Extension uploads at or above this bound take the local path handoff
+ * so a file that the relay could not carry as bytes still uploads for extensions
+ * with local file access.
+ */
+const PLAYWRIGHT_RELAY_SAFE_PAYLOAD_SIZE_BYTES =
+  Math.floor((EXTENSION_RELAY_MAX_PAYLOAD_BYTES * 3) / 4) - 1024 * 1024;
 
-type PlaywrightFilePayload = {
-  name: string;
-  mimeType: string;
-  buffer: Buffer;
-  lastModifiedMs?: number;
-};
-
-async function toPlaywrightFilePayloads(paths: string[]): Promise<PlaywrightFilePayload[]> {
+async function toPlaywrightFilePayloads(paths: string[], fallbackOnPayloadLimit: boolean) {
   const stats = await Promise.all(paths.map(async (filePath) => await fs.stat(filePath)));
   const totalSize = stats.reduce((size, stat) => size + stat.size, 0);
+  // Local extension handoff avoids a base64 payload larger than the relay accepts.
+  if (fallbackOnPayloadLimit && totalSize >= PLAYWRIGHT_RELAY_SAFE_PAYLOAD_SIZE_BYTES) {
+    return paths;
+  }
   if (totalSize >= PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES) {
     throw new Error(
       "Cannot set buffer larger than 50Mb, please write it to a file and pass its path instead.",
@@ -71,70 +91,24 @@ async function toPlaywrightFilePayloads(paths: string[]): Promise<PlaywrightFile
   );
 }
 
-function shouldUsePlaywrightFilePayloads(
-  opts: Pick<NavigationTargetOptions, "browserFilesystemLocal" | "ssrfPolicy">,
-): boolean {
-  return Boolean(opts.ssrfPolicy) && opts.browserFilesystemLocal !== true;
-}
-
 async function resolvePlaywrightUploadFiles(opts: GuardedInteractionOptions & { paths: string[] }) {
-  const { abortPromise, cleanup } = createAbortPromiseWithListener(opts.signal);
-  try {
-    return await awaitActionWithAbort(
-      (async () => {
-        const resolved = await resolveStrictExistingUploadPaths({ requestedPaths: opts.paths });
-        if (!resolved.ok) {
-          throw new Error(resolved.error);
-        }
-        return shouldUsePlaywrightFilePayloads(opts)
-          ? await toPlaywrightFilePayloads(resolved.paths)
-          : resolved.paths;
-      })(),
-      abortPromise,
-    );
-  } finally {
-    cleanup();
-  }
-}
-
-type BrowserWaitPredicateState = {
-  document: unknown;
-  pending?: boolean;
-  predicate?: () => unknown;
-  settled?: { kind: "value"; value: unknown } | { error: unknown; kind: "error" };
-};
-
-function createBrowserWaitPredicate(source: string): (state: BrowserWaitPredicateState) => boolean {
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- compile only; Playwright runs it in-page
-  return new Function(
-    "state",
-    `
-      if (state.document !== this.document) throw "Wait predicate document changed";
-      state.predicate ??= (${source});
-      var settled = state.settled;
-      if (settled) {
-        delete state.settled;
-        if (settled.kind === "error") throw settled.error;
-        if (!!settled.value) return true;
+  return await racePromiseWithAbortSignal(
+    (async () => {
+      const resolved = await resolveStrictExistingUploadPaths({ requestedPaths: opts.paths });
+      if (!resolved.ok) {
+        throw new Error(resolved.error);
       }
-      if (state.pending) return false;
-      var predicate = state.predicate;
-      var value = predicate();
-      if (!value || typeof value.then !== "function") return !!value;
-      state.pending = true;
-      value.then(
-        function(resolved) {
-          state.settled = { kind: "value", value: resolved };
-          delete state.pending;
-        },
-        function(error) {
-          state.settled = { error: error, kind: "error" };
-          delete state.pending;
-        }
+      if (!(opts.ssrfPolicy && opts.browserFilesystemLocal !== true)) {
+        return resolved.paths;
+      }
+      return await toPlaywrightFilePayloads(
+        resolved.paths,
+        opts.uploadPathsFallbackOnPayloadLimit === true,
       );
-      return false;
-    `,
-  ) as (state: BrowserWaitPredicateState) => boolean;
+    })(),
+    opts.signal,
+    ({ reason }) => toErrorObject(reason ?? new Error("aborted"), "Non-Error rejection"),
+  );
 }
 
 export async function waitForViaPlaywright(
@@ -150,15 +124,12 @@ export async function waitForViaPlaywright(
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  ensurePageState(page);
   const timeout = resolveActWaitTimeoutMs(opts.timeoutMs);
-  const fn = normalizeOptionalString(opts.fn) ?? "";
-  const predicateSource = fn ? normalizeBrowserEvaluateFunctionSource(fn) : "";
-  const predicate = fn ? createBrowserWaitPredicate(predicateSource) : undefined;
-  const { abortPromise, cleanup } = createAbortPromiseWithListener(opts.signal);
+  const fn = opts.fn;
+  const predicateSource = fn ? normalizeBrowserWaitFunctionSource(fn) : "";
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
   const waitForStep = async <T>(stepPromise: Promise<T>) => {
-    await awaitActionWithAbort(stepPromise, abortPromise, reconcileRemoteDialog);
+    await awaitActionWithAbort(stepPromise, opts.signal, reconcileRemoteDialog);
   };
   const waitForSettledStep = async <T>(stepPromise: Promise<T>) => {
     await stepPromise;
@@ -168,58 +139,61 @@ export async function waitForViaPlaywright(
   const runWaitSequence = async (
     waitFor: <T>(stepPromise: Promise<T>) => Promise<void>,
   ): Promise<void> => {
-    if (typeof opts.timeMs === "number" && Number.isFinite(opts.timeMs)) {
-      await waitFor(
-        page.waitForTimeout(
-          resolveBoundedDelayMs(opts.timeMs, "wait timeMs", ACT_MAX_WAIT_TIME_MS),
-        ),
-      );
+    if (opts.timeMs !== undefined) {
+      await waitFor(page.waitForTimeout(opts.timeMs));
     }
-    if (opts.text) {
-      await waitFor(
-        page.getByText(opts.text).first().waitFor({
-          state: "visible",
-          timeout,
-        }),
-      );
-    }
-    if (opts.textGone) {
-      await waitFor(
-        page.getByText(opts.textGone).first().waitFor({
-          state: "hidden",
-          timeout,
-        }),
-      );
+    for (const field of ["text", "textGone"] as const) {
+      const text = opts[field];
+      if (text) {
+        const state = field === "text" ? "visible" : "hidden";
+        await waitFor(page.getByText(text).first().waitFor({ state, timeout }));
+      }
     }
     if (opts.selector) {
-      const selector = normalizeOptionalString(opts.selector) ?? "";
-      if (selector) {
-        await waitFor(page.locator(selector).first().waitFor({ state: "visible", timeout }));
-      }
+      await waitFor(page.locator(opts.selector).first().waitFor({ state: "visible", timeout }));
     }
-    if (opts.url) {
-      const url = normalizeOptionalString(opts.url) ?? "";
-      if (url) {
-        await waitFor(page.waitForURL(url, { timeout }));
-      }
+    const urlPattern = opts.url;
+    if (urlPattern) {
+      // A string would reach Playwright's backtracking glob RegExp, which runs
+      // on this event loop against a URL the page chooses.
+      await waitFor(
+        page.waitForURL(
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
+          { timeout },
+        ),
+      );
     }
     if (opts.loadState) {
       await waitFor(page.waitForLoadState(opts.loadState, { timeout }));
     }
     if (fn) {
+      if (opts.assertCurrent) {
+        const assertion = assertInteractionCurrent(opts);
+        if (assertion) {
+          await assertion;
+        }
+        throwIfInteractionAborted(opts.signal);
+      }
       // Passing the live document handle makes Playwright fail instead of
       // recreating this predicate in a replacement execution context.
       const documentHandle = await page.evaluateHandle(() => globalThis.document);
       try {
+        const assertion = assertInteractionCurrent(opts);
+        if (assertion) {
+          await assertion;
+        }
         throwIfInteractionAborted(opts.signal);
         await waitFor(
-          page.waitForFunction(
-            predicate!,
-            {
-              document: documentHandle,
-            } satisfies BrowserWaitPredicateState,
-            { timeout },
-          ),
+          page
+            .waitForFunction(
+              evaluateBrowserWaitPredicate,
+              {
+                document: documentHandle,
+                source: predicateSource,
+              } satisfies BrowserWaitPredicateState,
+              { timeout },
+            )
+            .then((result) => result.dispose()),
         );
       } finally {
         await documentHandle.dispose();
@@ -227,38 +201,25 @@ export async function waitForViaPlaywright(
     }
   };
 
-  try {
-    // Playwright exposes no per-wait cancellation; retiring the shared
-    // connection would disrupt sibling tabs. Only executable waits need the
-    // request guard, which must own the full sequence before their predicate.
-    // `fn` shares the explicit evaluateEnabled trust contract with evaluate;
-    // this guard owns navigation during the action, not jobs trusted JS schedules later.
-    if (!fn) {
-      await runWaitSequence(waitForStep);
-      return;
-    }
-    await awaitNavigationGuardedInteraction(
-      {
-        action: async () => await runWaitSequence(waitForSettledStep),
-        cdpUrl: opts.cdpUrl,
-        page,
-        ...interactionNavigationPolicy(opts),
-        targetId: opts.targetId,
-      },
-      abortPromise,
-      opts.signal,
-      reconcileRemoteDialog,
-    );
-  } finally {
-    cleanup();
+  // Playwright exposes no per-wait cancellation; retiring the shared
+  // connection would disrupt sibling tabs. Only executable waits need the
+  // request guard, which must own the full sequence before their predicate.
+  // `fn` shares the explicit evaluateEnabled trust contract with evaluate;
+  // this guard owns navigation during the action, not jobs trusted JS schedules later.
+  if (!fn) {
+    await runWaitSequence(waitForStep);
+    return;
   }
+  await runGuardedPageInteraction(page, opts, () => runWaitSequence(waitForSettledStep));
 }
 
-type ScreenshotOptions = {
+type ScreenshotOptions = CurrentDocumentPolicy & {
   fullPage?: boolean;
   type?: "png" | "jpeg";
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Effective launch mode recorded on the owned Chrome process, when known. */
+  headless?: boolean;
 };
 
 async function runScreenshotOperation<T>(
@@ -288,6 +249,26 @@ function screenshotLocator(page: Page, ref?: string, element?: string): Locator 
   return ref ? refLocator(page, ref) : element ? page.locator(element).first() : undefined;
 }
 
+async function renderHiddenTab(page: Page): Promise<() => Promise<void>> {
+  const session = await page
+    .context()
+    .newCDPSession(page)
+    .catch(() => undefined);
+  if (!session) {
+    return async () => {};
+  }
+  session.on("Page.screencastFrame", ({ sessionId }) => {
+    void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+  });
+  await session
+    .send("Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 1, maxHeight: 1 })
+    .catch(() => {});
+  return async () => {
+    await session.send("Page.stopScreencast").catch(() => {});
+    await session.detach().catch(() => {});
+  };
+}
+
 async function capturePageScreenshot(
   page: Page,
   opts: ScreenshotOptions,
@@ -296,6 +277,12 @@ async function capturePageScreenshot(
   opts.signal?.throwIfAborted();
   if (locator && opts.fullPage) {
     throw new Error("fullPage is not supported for element screenshots");
+  }
+  // Background tabs never produce a frame, so the native capture would never settle
+  // and keep this page's transition queue busy. Headless Chrome activates the tab, as
+  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
+  if (opts.headless !== false) {
+    await page.bringToFront().catch(() => {});
   }
   const type = opts.type ?? "png";
   const emulation = ensurePageState(page).emulation;
@@ -308,75 +295,87 @@ async function capturePageScreenshot(
   // could keep retrying a missing selector after the caller has already timed out.
   const element = await locator?.elementHandle({ timeout: preparation.timeout });
   try {
-    await element?.scrollIntoViewIfNeeded(preparation);
-    opts.signal?.throwIfAborted();
-    if (!owner) {
-      // The outer deadline owns cancellation. Playwright's timeout rejects
-      // before native capture/restoration finishes, releasing the queue too early.
-      return {
-        buffer: await (element
-          ? element.screenshot({ type, timeout: 0 })
-          : page.screenshot({ type, fullPage: Boolean(opts.fullPage), timeout: 0 })),
-      };
-    }
+    return await withPageDocumentRead(page, opts, async () => {
+      // A DevTools screencast makes Chromium render the hidden tab for this capture
+      // without activating it, so the user's visible tab and focus never change.
+      const stopRendering = opts.headless === false ? await renderHiddenTab(page) : undefined;
+      try {
+        await element?.scrollIntoViewIfNeeded(preparation);
+        opts.signal?.throwIfAborted();
+        if (!owner) {
+          // The outer deadline owns cancellation. Playwright's timeout rejects
+          // before native capture/restoration finishes, releasing the queue too early.
+          return {
+            buffer: await (element
+              ? element.screenshot({ type, timeout: 0 })
+              : page.screenshot({ type, fullPage: Boolean(opts.fullPage), timeout: 0 })),
+          };
+        }
 
-    const box = element ? await element.boundingBox() : undefined;
-    if (locator && (!box || !box.width || !box.height)) {
-      throw new Error("Cannot take a screenshot of an element that is not visible or has no size");
-    }
-    const metrics = await owner.session.send("Page.getLayoutMetrics");
-    const visual = metrics.cssVisualViewport;
-    let clip = { ...metrics.cssContentSize, scale: 1 };
-    if (box) {
-      const x = Math.floor(box.x + visual.pageX);
-      const y = Math.floor(box.y + visual.pageY);
-      clip = {
-        x,
-        y,
-        width: Math.ceil(box.x + visual.pageX + box.width) - x,
-        height: Math.ceil(box.y + visual.pageY + box.height) - y,
-        scale: 1,
-      };
-    } else if (!opts.fullPage) {
-      clip = {
-        x: visual.pageX,
-        y: visual.pageY,
-        width: Math.ceil(owner.viewport.width / visual.scale),
-        height: Math.ceil(owner.viewport.height / visual.scale),
-        scale: visual.scale,
-      };
-    }
-    const captureBeyondViewport = Boolean(
-      (opts.fullPage || locator) &&
-      (clip.width > owner.viewport.width || clip.height > owner.viewport.height),
-    );
-    opts.signal?.throwIfAborted();
-    // Chromium restores the capturing session's metrics. A new session or
-    // Playwright's own session would replace this device owner's DPR and screen.
-    const result = await owner.session.send("Page.captureScreenshot", {
-      format: type,
-      clip,
-      captureBeyondViewport,
-    });
-    return { buffer: Buffer.from(result.data, "base64"), clip };
-  } finally {
-    try {
-      if (emulation?.touch) {
-        // Full-page and oversized element captures can reset touch emulation.
-        // Both screenshot backends restore the value set by this page's owner.
-        await emulation.touch.session.send("Emulation.setTouchEmulationEnabled", {
-          enabled: emulation.touch.enabled,
+        const box = element ? await element.boundingBox() : undefined;
+        if (locator && (!box || !box.width || !box.height)) {
+          throw new Error(
+            "Cannot take a screenshot of an element that is not visible or has no size",
+          );
+        }
+        const metrics = await owner.session.send("Page.getLayoutMetrics");
+        const visual = metrics.cssVisualViewport;
+        let clip = { ...metrics.cssContentSize, scale: 1 };
+        if (box) {
+          const x = Math.floor(box.x + visual.pageX);
+          const y = Math.floor(box.y + visual.pageY);
+          clip = {
+            x,
+            y,
+            width: Math.ceil(box.x + visual.pageX + box.width) - x,
+            height: Math.ceil(box.y + visual.pageY + box.height) - y,
+            scale: 1,
+          };
+        } else if (!opts.fullPage) {
+          clip = {
+            x: visual.pageX,
+            y: visual.pageY,
+            width: Math.ceil(owner.viewport.width / visual.scale),
+            height: Math.ceil(owner.viewport.height / visual.scale),
+            scale: visual.scale,
+          };
+        }
+        const captureBeyondViewport = Boolean(
+          (opts.fullPage || locator) &&
+          (clip.width > owner.viewport.width || clip.height > owner.viewport.height),
+        );
+        opts.signal?.throwIfAborted();
+        // Chromium restores the capturing session's metrics. A new session or
+        // Playwright's own session would replace this device owner's DPR and screen.
+        const result = await owner.session.send("Page.captureScreenshot", {
+          format: type,
+          clip,
+          captureBeyondViewport,
         });
+        return { buffer: Buffer.from(result.data, "base64"), clip };
+      } finally {
+        try {
+          if (emulation?.touch) {
+            // Full-page and oversized element captures can reset touch emulation.
+            // Both screenshot backends restore the value set by this page's owner.
+            await emulation.touch.session.send("Emulation.setTouchEmulationEnabled", {
+              enabled: emulation.touch.enabled,
+            });
+          }
+        } finally {
+          await stopRendering?.();
+        }
       }
-    } finally {
-      await element?.dispose();
-    }
+    });
+  } finally {
+    await element?.dispose();
   }
 }
 
 export async function takeScreenshotViaPlaywright(
-  opts: InteractionTargetOptions & ScreenshotOptions & { ref?: string; element?: string },
-): Promise<{ buffer: Buffer }> {
+  opts: InteractionTargetOptions &
+    ScreenshotOptions & { ref?: string; element?: string; selectMenuId?: string },
+): Promise<Pick<ScreenshotCapture, "buffer" | "closedSelectMenuId">> {
   const page = await getPageForTargetId(opts);
   return await runScreenshotOperation(page, opts, async (signal) => {
     restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
@@ -385,42 +384,45 @@ export async function takeScreenshotViaPlaywright(
       { ...opts, signal },
       screenshotLocator(page, opts.ref, opts.element),
     );
-    return { buffer };
+    return {
+      buffer,
+      ...(opts.selectMenuId && !(await isPanelSelectOpen(page, opts.selectMenuId))
+        ? { closedSelectMenuId: opts.selectMenuId }
+        : {}),
+    };
   });
 }
 
 type LabeledScreenshotOptions = InteractionTargetOptions &
   ScreenshotOptions & {
-    refs: Record<string, { role: string; name?: string; nth?: number }>;
-    maxLabels?: number;
+    refs?: Record<string, { role: string; name?: string; nth?: number }>;
     ref?: string;
     element?: string;
   };
 
 export async function screenshotWithLabelsViaPlaywright(opts: LabeledScreenshotOptions) {
   const page = await getPageForTargetId(opts);
-  return await runScreenshotOperation(page, opts, (signal) =>
-    screenshotWithLabelsOnPage(page, { ...opts, signal }),
-  );
+  return await runScreenshotOperation(page, opts, async (signal) => {
+    restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
+    const locator = screenshotLocator(
+      page,
+      normalizeOptionalString(opts.ref),
+      normalizeOptionalString(opts.element),
+    );
+    await locator?.waitFor({
+      state: "attached",
+      timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    });
+    return await withPageDocumentRead(page, { ...opts, signal }, () =>
+      screenshotWithLabelsOnPage(page, { ...opts, signal }),
+    );
+  });
 }
 
-async function screenshotWithLabelsOnPage(
-  page: Page,
-  opts: LabeledScreenshotOptions,
-): Promise<{
-  buffer: Buffer;
-  labels: number;
-  skipped: number;
-  annotations: AnnotationItem[];
-}> {
+async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOptions) {
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
-  const maxLabels =
-    typeof opts.maxLabels === "number" && Number.isFinite(opts.maxLabels)
-      ? Math.max(1, Math.floor(opts.maxLabels))
-      : ANNOTATION_MAX_LABELS_DEFAULT;
-
-  const refKey = normalizeOptionalString(opts.ref) ?? undefined;
-  const elementSelector = normalizeOptionalString(opts.element) ?? undefined;
+  const refKey = normalizeOptionalString(opts.ref);
+  const elementSelector = normalizeOptionalString(opts.element);
   const locator = screenshotLocator(page, refKey, elementSelector);
   const space: CoordinateSpace = opts.fullPage
     ? "fullpage"
@@ -470,17 +472,18 @@ async function screenshotWithLabelsOnPage(
     };
   }
 
-  const refKeys = Object.keys(opts.refs ?? {});
+  const refs = opts.refs ?? ensurePageState(page).roleRefs ?? {};
+  const refKeys = Object.keys(refs);
   const inputs: RawAnnotationInput[] = [];
   let skippedRefs = 0;
   for (const ref of refKeys) {
-    const refInfo = opts.refs[ref];
+    const refInfo = refs[ref];
     if (refInfo === undefined) {
       continue;
     }
     const target = refLocator(page, ref);
     // Full-page tail refs cannot contribute annotations after the label budget fills.
-    if (space === "fullpage" && inputs.length >= maxLabels) {
+    if (space === "fullpage" && inputs.length >= ANNOTATION_MAX_LABELS_DEFAULT) {
       skippedRefs += 1;
       continue;
     }
@@ -509,7 +512,6 @@ async function screenshotWithLabelsOnPage(
     scroll: origin,
     viewport: view,
     elementRect,
-    maxLabels,
   });
 
   try {
@@ -576,10 +578,10 @@ export async function setInputFilesViaPlaywright(
     inputRef?: string;
     element?: string;
     paths: string[];
+    timeoutMs?: number;
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  ensurePageState(page);
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
   if (!opts.paths.length) {
     throw new Error("paths are required");
@@ -598,7 +600,11 @@ export async function setInputFilesViaPlaywright(
   await runCancellablePageInteraction(
     page,
     opts,
-    async (signal) => await locator.setInputFiles(resolvedFiles, { signal }),
+    async (signal) =>
+      await locator.setInputFiles(resolvedFiles, {
+        timeout: normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+        signal,
+      }),
     inputRef || element,
   );
 }

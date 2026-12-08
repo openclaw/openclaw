@@ -1,158 +1,56 @@
-/**
- * Installs context guards for oversized tool-result histories.
- */
+import { isDeepStrictEqual } from "node:util";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
+import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
+import { resolveContextEngineTranscriptByteLimit } from "../../context-engine/registry.js";
 import type {
   ContextEngine,
+  ContextEngineAssembleBudget,
   ContextEngineRuntimeContext,
   ContextEngineRuntimeSettings,
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
-import { estimateTokens, type AgentMessage } from "../runtime/index.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
+import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
+import { historyLengthBeforeUser } from "../internal-runtime-context.js";
+import type { Agent, AgentMessage } from "../runtime/index.js";
+import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
-import { formatContextLimitTruncationNotice } from "./context-truncation-notice.js";
 import { log } from "./logger.js";
-import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./run/midturn-precheck.js";
-import {
-  shouldPreemptivelyCompactBeforePrompt,
-  type CompactionReplayPressureContext,
-} from "./run/preemptive-compaction.js";
 import {
   TOOL_IMAGE_CHARS,
   TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE,
   type MessageCharEstimateCache,
-  createMessageCharEstimateCache,
+  estimateMessageChars,
+  formatImageOmissionNotice,
   estimateMessageCharsCached,
   getToolResultText,
   isToolResultMessage,
 } from "./tool-result-char-estimator.js";
-import { truncateToolResultMessage, truncateToolResultText } from "./tool-result-truncation.js";
-
-const TRANSCRIPT_PROMPT_TEXT_KEY = "__openclawTranscriptPromptText";
-
-type GuardableTransformContext = (
-  messages: AgentMessage[],
-  signal: AbortSignal,
-) => AgentMessage[] | Promise<AgentMessage[]>;
-
-type GuardableAgent = object;
-
-type GuardableAgentRecord = {
-  transformContext?: GuardableTransformContext;
-};
-
-type MidTurnPrecheckOptions = {
-  getReplay?: () => CompactionReplayPressureContext;
-  enabled?: boolean;
-  contextTokenBudget: number;
-  reserveTokens: () => number;
-  toolResultMaxChars?: number;
-  getSystemPrompt?: () => string | undefined;
-  getPrePromptMessageCount?: () => number;
-  onMidTurnPrecheck?: (request: MidTurnPrecheckRequest) => void;
-};
-
-export function markTranscriptPromptText(message: AgentMessage, text: string): void {
-  Object.defineProperty(message, TRANSCRIPT_PROMPT_TEXT_KEY, {
-    configurable: true,
-    enumerable: true,
-    value: text,
-  });
-}
-
-function getTranscriptPromptText(message: AgentMessage): string | undefined {
-  const value = Reflect.get(message, TRANSCRIPT_PROMPT_TEXT_KEY);
-  return typeof value === "string" ? value : undefined;
-}
-
-function restoreTranscriptPromptText(
-  message: AgentMessage,
-  cache: WeakMap<AgentMessage, AgentMessage>,
-): AgentMessage {
-  const transcriptText = getTranscriptPromptText(message);
-  if (transcriptText === undefined || message.role !== "user") {
-    return message;
-  }
-  const cached = cache.get(message);
-  if (cached) {
-    return cached;
-  }
-  const content = (message as { content?: unknown }).content;
-  const messageRest = { ...message };
-  Reflect.deleteProperty(messageRest, TRANSCRIPT_PROMPT_TEXT_KEY);
-  let restoredMessage: AgentMessage = message;
-  if (typeof content === "string") {
-    restoredMessage = Object.assign(messageRest, { content: transcriptText });
-  } else if (Array.isArray(content)) {
-    let restored = false;
-    const nextContent = content.map((block) => {
-      if (restored || !block || typeof block !== "object") {
-        return block;
-      }
-      const textBlock = block as { type?: unknown; text?: unknown };
-      if (textBlock.type !== "text" || typeof textBlock.text !== "string") {
-        return block;
-      }
-      restored = true;
-      return Object.assign({}, block, { text: transcriptText });
-    });
-    if (restored) {
-      restoredMessage = Object.assign(messageRest, { content: nextContent });
-    }
-  }
-  cache.set(message, restoredMessage);
-  return restoredMessage;
-}
-
-function stripTranscriptPromptMarker(message: AgentMessage): AgentMessage {
-  if (getTranscriptPromptText(message) === undefined) {
-    return message;
-  }
-  const messageRest = { ...message };
-  Reflect.deleteProperty(messageRest, TRANSCRIPT_PROMPT_TEXT_KEY);
-  return messageRest;
-}
-
-function projectTranscriptPromptMessages(
-  messages: AgentMessage[],
-  cache: WeakMap<AgentMessage, AgentMessage>,
-): AgentMessage[] {
-  let changed = false;
-  const projected = messages.map((message) => {
-    const next = restoreTranscriptPromptText(message, cache);
-    changed ||= next !== message;
-    return next;
-  });
-  return changed ? projected : messages;
-}
-
-function stripTranscriptPromptMarkers(messages: AgentMessage[]): AgentMessage[] {
-  let changed = false;
-  const stripped = messages.map((message) => {
-    const next = stripTranscriptPromptMarker(message);
-    changed ||= next !== message;
-    return next;
-  });
-  return changed ? stripped : messages;
-}
+import { isToolResultTextBlock } from "./tool-result-text-budget.js";
+import {
+  formatOmittedCharsNotice,
+  truncateToolResultMessage,
+  truncateToolResultText,
+} from "./tool-result-truncation.js";
 
 function replaceToolResultContent(
   msg: AgentMessage,
   replacement: string | unknown[],
 ): AgentMessage {
   const content = (msg as { content?: unknown }).content;
-  const rest = { ...msg };
-  Reflect.deleteProperty(rest, "details");
-  return {
-    ...rest,
+  const result = {
+    ...msg,
     content:
       typeof replacement === "string" && !(typeof content === "string" || content === undefined)
         ? [{ type: "text", text: replacement }]
         : replacement,
   } as AgentMessage;
-}
-
-function estimateBudgetToRawChars(maxChars: number): number {
-  return Math.max(0, Math.floor(maxChars / TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE));
+  Reflect.deleteProperty(result, "details");
+  return result;
 }
 
 function truncateToolResultToChars(
@@ -173,37 +71,26 @@ function truncateToolResultToChars(
     const isImage = (block: unknown) =>
       Boolean(block) && typeof block === "object" && (block as { type?: unknown }).type === "image";
     const isText = (block: unknown): block is { type: "text"; text: string } =>
-      Boolean(block) &&
-      typeof block === "object" &&
-      (block as { type?: unknown }).type === "text" &&
-      typeof (block as { text?: unknown }).text === "string";
+      isToolResultTextBlock(block) && block.type === "text";
     const imageCount = content.filter(isImage).length;
-    const omissionNotice = (retainedImages: number) => {
-      const omittedImages = imageCount - retainedImages;
-      return (
-        `[${omittedImages} image${omittedImages === 1 ? "" : "s"} omitted from context` +
-        `${retainedImages === 0 ? "; no images fit the context limit" : ""}; rerun with fewer images]`
-      );
-    };
     const projectContent = (retainedContent: unknown[], noticeText?: string) => {
       const notice = noticeText ? [{ type: "text", text: noticeText }] : [];
-      const reservedChars = estimateMessageCharsCached(
-        replaceToolResultContent(msg, [
-          ...retainedContent.filter((block) => !isText(block)),
-          ...notice,
-        ]),
-        cache,
-      );
+      const reservedChars = estimateMessageChars(msg, [
+        ...retainedContent.filter((block) => !isText(block)),
+        ...notice,
+      ]);
       const bounded = truncateToolResultMessage(
         replaceToolResultContent(msg, retainedContent),
         Math.max(0, maxChars - reservedChars),
         { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE },
       );
-      return replaceToolResultContent(msg, [
-        // SAFETY: Array input is preserved or mapped to another array by truncateToolResultMessage.
-        ...(bounded as { content: unknown[] }).content,
-        ...notice,
-      ]);
+      // SAFETY: Array input is preserved or mapped to another array by truncateToolResultMessage.
+      const boundedContent = (bounded as { content: unknown[] }).content;
+      return {
+        message: replaceToolResultContent(msg, [...boundedContent, ...notice]),
+        compactedText: boundedContent.length < retainedContent.length,
+        boundedContent,
+      };
     };
 
     // Image cost alone rules out larger prefixes. The allocator still reserves
@@ -214,38 +101,39 @@ function truncateToolResultToChars(
       const retainedContent = content.filter(
         (block) => !isImage(block) || ++seenImages <= retainedImages,
       );
-      const projected = projectContent(
+      const { message, compactedText, boundedContent } = projectContent(
         retainedContent,
-        retainedImages < imageCount ? omissionNotice(retainedImages) : undefined,
+        retainedImages < imageCount
+          ? formatImageOmissionNotice(imageCount, retainedImages)
+          : undefined,
       );
-      const projectedContent = (projected as { content: unknown[] }).content;
       if (
+        !compactedText &&
         retainedContent.some((block, index) => {
-          const projectedBlock = projectedContent[index];
+          const projectedBlock = boundedContent[index];
           return isText(block) && block.text && (!isText(projectedBlock) || !projectedBlock.text);
         })
       ) {
         continue;
       }
-      if (estimateMessageCharsCached(projected, cache) <= maxChars) {
-        return projected;
+      if (estimateMessageCharsCached(message, cache) <= maxChars) {
+        return message;
       }
     }
     // Dropping unfit non-text content must not flatten away surviving semantic
     // blocks. Reserve a visible notice even when only omission markers can fit.
-    const omittedChars = estimateMessageCharsCached(
-      replaceToolResultContent(
-        msg,
-        content.filter((block) => !isText(block)),
-      ),
-      cache,
+    const omittedChars = estimateMessageChars(
+      msg,
+      content.filter((block) => !isText(block)),
     );
     return projectContent(
       content.filter(isText),
       imageCount > 0
-        ? omissionNotice(0)
-        : formatContextLimitTruncationNotice(Math.max(1, estimateBudgetToRawChars(omittedChars))),
-    );
+        ? formatImageOmissionNotice(imageCount, 0)
+        : formatOmittedCharsNotice(
+            Math.max(1, Math.floor(omittedChars / TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE)),
+          ),
+    ).message;
   }
 
   const truncatedText = truncateToolResultText(getToolResultText(msg), maxChars, {
@@ -255,47 +143,88 @@ function truncateToolResultToChars(
   return replaceToolResultContent(msg, truncatedText);
 }
 
-function enforceToolResultLimit(params: {
-  messages: AgentMessage[];
-  maxSingleToolResultChars: number;
-}): AgentMessage[] {
-  const { messages, maxSingleToolResultChars } = params;
-  const estimateCache = createMessageCharEstimateCache();
-  let changed = false;
-  const guarded = messages.map((message) => {
-    const next = truncateToolResultToChars(message, maxSingleToolResultChars, estimateCache);
-    changed ||= next !== message;
-    return next;
+type RequestToolSchemas = Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0]["tools"];
+
+// Budgets mid-turn history in raw token units so a view that fills it exactly
+// still passes the mid-turn precheck for the same request. When the provider measured
+// the view this hook sent last, the budget scales by measured over estimated tokens of
+// that same view, so dense content cannot push the real request past the prompt budget.
+function resolveMidTurnHistoryTokenBudget(params: {
+  budget: ContextEngineAssembleBudget;
+  systemPrompt?: string;
+  tools?: RequestToolSchemas;
+  pendingMessages: AgentMessage[];
+  measured?: { promptTokens: number; view: AgentMessage[] };
+}): number {
+  // Price fixed content and assembled history in the precheck's nominal units.
+  // The pending exchange already carries the active prompt.
+  const { contextWindowTokens, reserveTokens } = params.budget;
+  const promptBudget =
+    Math.max(1, Math.floor(contextWindowTokens)) -
+    resolveEffectiveCompactionReserveTokens({
+      contextTokenBudget: contextWindowTokens,
+      reserveTokens,
+    });
+  const estimate = createFreshLlmBoundaryTokenEstimator({
+    systemPrompt: params.systemPrompt,
+    tools: params.tools,
+    retainCompletionUsage: true,
+    safetyMargin: 1,
   });
-  return changed ? guarded : messages;
+  const price = (messages: AgentMessage[]) =>
+    estimate({
+      messages: messages.map((message) => projectRecordedModelPrompt(message)),
+      prompt: "",
+    });
+  // The outer tool-result guard caps each result after this hook, so the provider
+  // measured the capped view.
+  const maxChars = resolveToolResultContextMaxChars(contextWindowTokens);
+  const cache: MessageCharEstimateCache = new WeakMap();
+  const scale = params.measured
+    ? Math.max(
+        1,
+        params.measured.promptTokens /
+          price(
+            params.measured.view.map((message) =>
+              truncateToolResultToChars(message, maxChars, cache),
+            ),
+          ),
+      )
+    : 1;
+  return Math.max(1, Math.floor(promptBudget / scale - price(params.pendingMessages)));
 }
 
-function hasNewToolResultAfterFence(params: {
-  messages: AgentMessage[];
-  prePromptMessageCount: number;
-}): boolean {
-  for (const message of params.messages.slice(params.prePromptMessageCount)) {
-    if (isToolResultMessage(message)) {
-      return true;
+// An engine that projects the active turn returns it last and in order. The admitted
+// prompt, assistant tool calls and carriers stay host-owned; only tool output may change.
+// The engine saw a copy, so the outgoing turn is rebuilt from the host's own messages.
+function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMessage[]) {
+  const projected = assembled.slice(assembled.length - activeTurn.length);
+  const sent = structuredClone(activeTurn);
+  if (projected.length !== activeTurn.length) {
+    throw new Error("context engine changed the active turn beyond tool result content");
+  }
+  return projected.map((message, index) => {
+    const original = activeTurn[index]!;
+    const expected = sent[index]!;
+    if (
+      message.role !== "toolResult" ||
+      original.role !== "toolResult" ||
+      expected.role !== "toolResult"
+    ) {
+      if (!isDeepStrictEqual(message, expected)) {
+        throw new Error("context engine changed the active turn beyond tool result content");
+      }
+      return original;
     }
-  }
-  return false;
-}
-
-function toMidTurnPrecheckRequest(
-  result: ReturnType<typeof shouldPreemptivelyCompactBeforePrompt>,
-): MidTurnPrecheckRequest | null {
-  if (result.route === "fits") {
-    return null;
-  }
-  return {
-    route: result.route,
-    estimatedPromptTokens: result.estimatedPromptTokens,
-    promptBudgetBeforeReserve: result.promptBudgetBeforeReserve,
-    overflowTokens: result.overflowTokens,
-    toolResultReducibleChars: result.toolResultReducibleChars,
-    effectiveReserveTokens: result.effectiveReserveTokens,
-  };
+    const { content, details: _details, ...kept } = message;
+    const { content: sentContent, details: _sentDetails, ...expectedKept } = expected;
+    if (!Array.isArray(content) || !isDeepStrictEqual(kept, expectedKept)) {
+      throw new Error("context engine changed the active turn beyond tool result content");
+    }
+    return isDeepStrictEqual(content, sentContent)
+      ? original
+      : Object.assign({}, original, { content });
+  });
 }
 
 /**
@@ -304,45 +233,57 @@ function toMidTurnPrecheckRequest(
  * attempts retain their eager lifecycle and finalization checkpoint.
  */
 export function installContextEngineLoopHook(params: {
-  agent: GuardableAgent;
+  agent: Pick<Agent, "transformContext">;
   contextEngine: ContextEngine;
   sessionId: string;
   sessionKey?: string;
   sessionTarget?: ContextEngineSessionTarget;
   sessionFile: string;
   tokenBudget?: number;
+  getSystemPrompt?: () => string | undefined;
+  getTools?: () => RequestToolSchemas;
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
+  retryAdmission?: UserTurnTranscriptAdmissionReceipt;
+  getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
     messages: AgentMessage[];
     prePromptMessageCount: number;
   }) => ContextEngineRuntimeContext | undefined;
+  /** Prices the pre-assembly request with the host's context-pressure owner. */
+  getAssemblyBudget?: (messages: AgentMessage[]) => ContextEngineAssembleBudget;
+  /** Reports whether the latest mid-turn assembly asked for a compaction. */
+  onCompactionRequest?: (requested: boolean) => void;
+  /** A projected tool result differs from what the previous request carried. */
+  onActiveTurnRewrite?: () => void;
   runtimeSettings?: ContextEngineRuntimeSettings;
-  /** True when this turn belongs to a heartbeat run. */
-  isHeartbeat?: boolean;
 }): () => void {
   const { contextEngine, sessionId, sessionKey, sessionFile, tokenBudget, modelId } = params;
-  const mutableAgent = params.agent as GuardableAgentRecord;
+  const sessionIdentity = { sessionId, sessionKey };
+  const mutableAgent = params.agent;
   const originalTransformContext = mutableAgent.transformContext;
   let lastSeenLength: number | null = null;
   let lastAssembledView: AgentMessage[] | null = null;
   let lastSourceMessages: AgentMessage[] | null = null;
-  const transcriptProjectionCache = new WeakMap<AgentMessage, AgentMessage>();
+  // The view the previous request carried, which its measured usage describes.
+  let lastSentView: AgentMessage[] | null = null;
+  const projectsActiveTurn = contextEngine.info.activeTurnProjection === "tool-results";
 
-  mutableAgent.transformContext = (async (messages: AgentMessage[], signal: AbortSignal) => {
+  mutableAgent.transformContext = async (messages, signal) => {
     signal?.throwIfAborted();
     const transformed = originalTransformContext
       ? await originalTransformContext.call(mutableAgent, messages, signal)
       : messages;
     signal?.throwIfAborted();
     const sourceMessages = Array.isArray(transformed) ? transformed : messages;
-    const transcriptMessages = params.deferredTurn
-      ? sourceMessages
-      : projectTranscriptPromptMessages(sourceMessages, transcriptProjectionCache);
-    const providerMessages = stripTranscriptPromptMarkers(sourceMessages);
+    if (!contextEngine.info.ownsCompaction) {
+      return sourceMessages;
+    }
+    const transcriptMessages = sourceMessages;
+    const providerMessages = sourceMessages;
     const sourceHistoryChanged =
       lastSeenLength != null &&
       lastSourceMessages != null &&
@@ -352,58 +293,65 @@ export function installContextEngineLoopHook(params: {
     if (sourceHistoryChanged) {
       lastSeenLength = null;
       lastAssembledView = null;
+      lastSentView = null;
     }
 
     // Seed the loop fence from the attempt's pre-prompt message count when available.
     // This keeps the first real post-tool-call iteration eligible for compaction even
     // if the hook's first observed call happens after tool results were appended.
+    const initialCount = params.getPrePromptMessageCount?.();
     const prePromptMessageCount = Math.max(
       0,
       Math.min(
         transcriptMessages.length,
-        lastSeenLength ?? params.getPrePromptMessageCount?.() ?? transcriptMessages.length,
+        lastSeenLength ?? initialCount ?? transcriptMessages.length,
       ),
     );
 
-    if (transcriptMessages.length <= prePromptMessageCount) {
+    const retryKey = params.retryAdmission?.idempotencyKey;
+    const retryStart = retryKey
+      ? historyLengthBeforeUser(providerMessages, retryKey)
+      : providerMessages.length;
+    const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
+    const firstRestoredView = restored && lastSeenLength === null;
+    const hasNewMessages = transcriptMessages.length > prePromptMessageCount;
+    if (!hasNewMessages && !(projectsActiveTurn && firstRestoredView)) {
       lastSeenLength = prePromptMessageCount;
       lastSourceMessages = transcriptMessages;
-      return lastAssembledView ?? providerMessages;
+      lastSentView = lastAssembledView ?? providerMessages;
+      return lastSentView;
     }
+    const preassemblyMessages = providerMessages.slice();
     try {
+      // The tool loop gets the after-turn runtime context: no transcript rewrite capability.
+      const runtimeContext = params.getRuntimeContext?.({
+        messages: transcriptMessages,
+        prePromptMessageCount,
+      });
       if (!params.deferredTurn) {
         if (typeof contextEngine.afterTurn === "function") {
           await contextEngine.afterTurn({
-            sessionId,
-            sessionKey,
+            ...sessionIdentity,
             sessionTarget: params.sessionTarget,
             sessionFile,
             messages: transcriptMessages,
             prePromptMessageCount,
             tokenBudget,
-            runtimeContext: params.getRuntimeContext?.({
-              messages: transcriptMessages,
-              prePromptMessageCount,
-            }),
+            runtimeContext,
             runtimeSettings: params.runtimeSettings,
-            isHeartbeat: params.isHeartbeat,
           });
         } else {
           const newMessages = transcriptMessages.slice(prePromptMessageCount);
           if (typeof contextEngine.ingestBatch === "function") {
             await contextEngine.ingestBatch({
-              sessionId,
-              sessionKey,
+              ...sessionIdentity,
               messages: newMessages,
-              isHeartbeat: params.isHeartbeat,
             });
           } else {
             for (const message of newMessages) {
               await contextEngine.ingest({
-                sessionId,
-                sessionKey,
+                ...sessionIdentity,
                 message,
-                isHeartbeat: params.isHeartbeat,
               });
               signal?.throwIfAborted();
             }
@@ -414,122 +362,138 @@ export function installContextEngineLoopHook(params: {
       }
       lastSeenLength = transcriptMessages.length;
       lastSourceMessages = transcriptMessages;
-      // An admitted turn is not in the engine's store yet. Assemble accepted
-      // history separately, then retain the host-owned user/tool exchange.
       const historyLength = params.deferredTurn
-        ? (params.getPrePromptMessageCount?.() ?? 0)
+        ? Math.min(
+            initialCount ?? 0,
+            retryKey
+              ? retryStart
+              : historyLengthBeforeUser(providerMessages, params.getCurrentUserIdempotencyKey?.()),
+          )
         : providerMessages.length;
       const pendingMessages = providerMessages.slice(historyLength);
-      const pendingTokens = pendingMessages.reduce(
-        (sum, message) => sum + estimateTokens(message),
-        0,
-      );
-      const assembled = await contextEngine.assemble({
-        sessionId,
-        sessionKey,
-        messages: providerMessages.slice(0, historyLength),
+      // A projecting engine receives the active turn after the history and returns it.
+      const projecting = projectsActiveTurn && pendingMessages.length > 0;
+      const budget = params.getAssemblyBudget?.(providerMessages);
+      const response = transcriptMessages.findLast((message) => message.role === "assistant");
+      const measuredUsage =
+        response?.role === "assistant" ? response.usage?.contextUsage : undefined;
+      const assemblyInput = {
+        ...sessionIdentity,
+        // The engine gets a copy of the active turn so the host keeps the originals to check.
+        messages: [
+          ...providerMessages.slice(0, historyLength),
+          ...(projecting ? structuredClone(pendingMessages) : []),
+        ],
         ...params.deferredTurn,
         tokenBudget:
-          tokenBudget === undefined ? undefined : Math.max(1, tokenBudget - pendingTokens),
+          budget &&
+          resolveMidTurnHistoryTokenBudget({
+            budget,
+            systemPrompt: params.getSystemPrompt?.(),
+            tools: params.getTools?.(),
+            pendingMessages: projecting ? [] : pendingMessages,
+            ...(lastSentView && measuredUsage?.state === "available"
+              ? { measured: { promptTokens: measuredUsage.promptTokens, view: lastSentView } }
+              : {}),
+          }),
         model: modelId,
         runtimeSettings: params.runtimeSettings,
-      });
+        runtimeContext,
+        budget,
+      };
+      const assembled = await runWithSessionTranscriptReadFence(params.retryAdmission, () =>
+        contextEngine.assemble(assemblyInput),
+      );
       signal?.throwIfAborted();
-      if (assembled && Array.isArray(assembled.messages)) {
-        const modelMessages = pendingMessages.length
-          ? [...assembled.messages, ...pendingMessages]
-          : assembled.messages;
-        lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
-        return lastAssembledView;
+      if (!contextEngine.info.ownsCompaction) {
+        params.onCompactionRequest?.(false);
+        return providerMessages;
       }
-      lastAssembledView = null;
-    } catch {
+      if (!assembled || !Array.isArray(assembled.messages)) {
+        throw new Error("context engine assembly returned invalid messages");
+      }
+      const active = projecting
+        ? readProjectedActiveTurn(assembled.messages, pendingMessages)
+        : pendingMessages;
+      let history = projecting ? assembled.messages.slice(0, -active.length) : assembled.messages;
+      if (restored) {
+        history = history.slice(0, historyLengthBeforeUser(history, retryKey));
+        history = boundContextEngineAssembly(
+          { ...assembled, messages: params.repairAssembledMessages?.(history) ?? history },
+          resolveContextEngineTranscriptByteLimit(contextEngine),
+        ).messages;
+      }
+      if (projecting) {
+        // Tool output the previous request already carried changes its cached prefix.
+        const sent = new Map(
+          (lastSentView ?? []).flatMap((message) =>
+            message.role === "toolResult" ? [[message.toolCallId, message.content]] : [],
+          ),
+        );
+        if (
+          active.some(
+            (message) =>
+              message.role === "toolResult" &&
+              sent.has(message.toolCallId) &&
+              !isDeepStrictEqual(sent.get(message.toolCallId), message.content),
+          )
+        ) {
+          params.onActiveTurnRewrite?.();
+        }
+      }
+      const modelMessages = active.length ? history.concat(active) : history;
+      params.onCompactionRequest?.(hasNewMessages && assembled.requestCompaction === true);
+      lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
+      lastSentView = lastAssembledView;
+      return lastAssembledView;
+    } catch (error) {
+      params.onCompactionRequest?.(false);
+      // Restore the provider array even when afterTurn mutated it before failing.
+      providerMessages.splice(0, providerMessages.length, ...preassemblyMessages);
       signal?.throwIfAborted();
-      // Best-effort: any engine failure falls through to the raw source
-      // messages so the tool loop still makes forward progress.
+      log.warn(
+        `[context-engine] context engine ${contextEngine.info.id} mid-turn assembly failed; ` +
+          `sending unassembled history error=${truncateUtf16Safe(formatErrorMessage(error), 300)}`,
+      );
+      // Retry from the original fence so failed assembly cannot consume history.
       lastSeenLength = prePromptMessageCount;
       lastAssembledView = null;
       lastSourceMessages = transcriptMessages;
     }
 
+    lastSentView = providerMessages;
     return providerMessages;
-  }) as GuardableTransformContext;
+  };
 
   return () => {
     mutableAgent.transformContext = originalTransformContext;
+    // The removed hook stays reachable from retained run callbacks; drop its assembled history.
+    lastAssembledView = null;
+    lastSourceMessages = null;
+    lastSentView = null;
   };
 }
 
 export function installToolResultContextGuard(params: {
-  agent: GuardableAgent;
+  agent: Pick<Agent, "transformContext">;
   contextWindowTokens: number;
-  midTurnPrecheck?: MidTurnPrecheckOptions;
 }): () => void {
   const maxSingleToolResultChars = resolveToolResultContextMaxChars(params.contextWindowTokens);
 
-  // Agent.transformContext is private in session runtime, so access it via a
-  // narrow runtime view to keep callsites type-safe while preserving behavior.
-  const mutableAgent = params.agent as GuardableAgentRecord;
+  const mutableAgent = params.agent;
   const originalTransformContext = mutableAgent.transformContext;
-  let lastSeenLength: number | null = null;
 
-  mutableAgent.transformContext = (async (messages: AgentMessage[], signal: AbortSignal) => {
+  mutableAgent.transformContext = async (messages, signal) => {
     const transformed = originalTransformContext
       ? await originalTransformContext.call(mutableAgent, messages, signal)
       : messages;
 
     const sourceMessages = Array.isArray(transformed) ? transformed : messages;
-    const contextMessages = enforceToolResultLimit({
-      messages: sourceMessages,
-      maxSingleToolResultChars,
-    });
-    if (params.midTurnPrecheck?.enabled) {
-      const prePromptMessageCount = Math.max(
-        0,
-        Math.min(
-          contextMessages.length,
-          lastSeenLength ??
-            params.midTurnPrecheck.getPrePromptMessageCount?.() ??
-            contextMessages.length,
-        ),
-      );
-      lastSeenLength = prePromptMessageCount;
-      if (
-        hasNewToolResultAfterFence({
-          messages: contextMessages,
-          prePromptMessageCount,
-        })
-      ) {
-        // Use the same post-truncation view the runtime will send to the next model call.
-        // Recovery re-applies truncation to the persisted session manager, so
-        // this precheck is only a routing signal, not the source of truth.
-        const precheck = shouldPreemptivelyCompactBeforePrompt({
-          replay: params.midTurnPrecheck.getReplay?.(),
-          messages: contextMessages,
-          systemPrompt: params.midTurnPrecheck.getSystemPrompt?.(),
-          // During a tool loop, the active user prompt is already part of messages.
-          prompt: "",
-          contextTokenBudget: params.midTurnPrecheck.contextTokenBudget,
-          reserveTokens: params.midTurnPrecheck.reserveTokens(),
-          toolResultMaxChars: params.midTurnPrecheck.toolResultMaxChars,
-        });
-        const request = toMidTurnPrecheckRequest(precheck);
-        log.debug(
-          `[context-overflow-midturn-precheck] tool-result-guard check route=${precheck.route} ` +
-            `messages=${contextMessages.length} prePromptMessageCount=${prePromptMessageCount} ` +
-            `estimatedPromptTokens=${precheck.estimatedPromptTokens} ` +
-            `promptBudgetBeforeReserve=${precheck.promptBudgetBeforeReserve} ` +
-            `overflowTokens=${precheck.overflowTokens}`,
-        );
-        if (request) {
-          params.midTurnPrecheck.onMidTurnPrecheck?.(request);
-          throw new MidTurnPrecheckSignal(request);
-        }
-      }
-      lastSeenLength = contextMessages.length;
-    }
-    return contextMessages;
-  }) as GuardableTransformContext;
+    const estimateCache = new WeakMap<AgentMessage, number>();
+    return mapArrayIfChanged(sourceMessages, (message) =>
+      truncateToolResultToChars(message, maxSingleToolResultChars, estimateCache),
+    );
+  };
 
   return () => {
     mutableAgent.transformContext = originalTransformContext;

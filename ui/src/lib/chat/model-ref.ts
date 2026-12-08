@@ -1,13 +1,13 @@
-// Chat model reference normalization.
+import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
+import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-
-const LEGACY_OPENAI_PROVIDER_IDS = new Set(["codex", "openai-codex"]);
 
 export function normalizeChatModelProviderId(provider: string): string {
   const normalized = provider.trim().toLowerCase();
-  return LEGACY_OPENAI_PROVIDER_IDS.has(normalized) ? "openai" : normalized;
+  return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
 }
 
+/** Serialize a raw model ID and its provider, not an already-qualified ref. */
 export function buildQualifiedChatModelValue(model: string, provider?: string | null): string {
   const trimmedModel = model.trim();
   if (!trimmedModel) {
@@ -17,10 +17,15 @@ export function buildQualifiedChatModelValue(model: string, provider?: string | 
   if (!trimmedProvider) {
     return trimmedModel;
   }
-  const providerPrefix = `${trimmedProvider.toLowerCase()}/`;
-  return trimmedModel.toLowerCase().startsWith(providerPrefix)
-    ? trimmedModel
-    : `${trimmedProvider}/${trimmedModel}`;
+  // OpenRouter expands bare native IDs (e.g. auto) through its manifest's prefixWhenBare.
+  if (
+    trimmedProvider.toLowerCase() === "openrouter" &&
+    trimmedModel.toLowerCase().startsWith("openrouter/") &&
+    !trimmedModel.includes("/", "openrouter/".length)
+  ) {
+    return trimmedModel;
+  }
+  return `${trimmedProvider}/${trimmedModel}`;
 }
 
 export function normalizeChatModelOverrideValue(
@@ -41,7 +46,9 @@ function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): 
   if (!normalized) {
     return false;
   }
-  return catalog.some((entry) => createQualifiedCatalogKey(entry) === normalized);
+  return catalog.some(
+    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalized,
+  );
 }
 
 function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
@@ -50,22 +57,11 @@ function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry
     return "";
   }
 
-  let matchedValue = "";
-  for (const entry of catalog) {
-    if (entry.id.trim().toLowerCase() !== normalizedModel) {
-      continue;
-    }
-    const candidate = buildQualifiedChatModelValue(entry.id, entry.provider);
-    if (!matchedValue) {
-      matchedValue = candidate;
-      continue;
-    }
-    if (matchedValue.toLowerCase() !== candidate.toLowerCase()) {
-      return "";
-    }
-  }
-
-  return matchedValue;
+  const values = catalog
+    .filter((entry) => entry.id.trim().toLowerCase() === normalizedModel)
+    .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider));
+  const first = values[0] ?? "";
+  return values.every((value) => value.toLowerCase() === first.toLowerCase()) ? first : "";
 }
 
 export function resolvePreferredServerChatModelValue(
@@ -94,7 +90,6 @@ export function resolvePreferredServerChatModelValue(
       : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  const qualifiedServerValue = buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   const normalizedModel = trimmedModel.toLowerCase();
   const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
@@ -105,16 +100,12 @@ export function resolvePreferredServerChatModelValue(
 
   // Session model/provider fields form one server-owned pair. Prefer the provider-qualified
   // route only when the catalog confirms that provider owns this raw nested model id.
-  if (serverProviderOwnsRawModelId && hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
+  if (serverProviderOwnsRawModelId) {
+    return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
   if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
     return trimmedModel;
-  }
-
-  if (hasCatalogQualifiedValue(catalog, qualifiedServerValue)) {
-    return qualifiedServerValue;
   }
 
   const matchedCatalogValue = resolveUniqueCatalogValueById(trimmedModel, catalog);
@@ -146,77 +137,78 @@ function formatRawCatalogLabel(entry: ModelCatalogEntry): string {
 }
 
 function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
-  const name = entry.name.trim();
-  const alias = entry.alias?.trim();
+  let name = entry.name.trim();
+  let alias = entry.alias?.trim();
+  if (normalizeChatModelProviderId(entry.provider) === "clawrouter") {
+    // The provider group already identifies the route; keep model labels model-only.
+    name = name.replace(/\s+via\s+clawrouter$/iu, "");
+    alias = alias?.replace(/\s+via\s+clawrouter$/iu, "");
+  }
   if (!name || !alias) {
     return name || alias || "";
   }
-  if (alias.toLowerCase() === name.toLowerCase()) {
+  const normalizedName = name.toLowerCase();
+  const normalizedAlias = alias.toLowerCase();
+  // Only omit a whole family name immediately before a trailing numeric version.
+  // Substrings and custom route/configuration labels still add information.
+  const family = normalizedName.replace(/[\s-]+\d+(?:\.\d+)*$/u, "");
+  if (
+    normalizedAlias === normalizedName ||
+    (family !== normalizedName &&
+      (family === normalizedAlias || family.endsWith(` ${normalizedAlias}`)))
+  ) {
     return name;
   }
   // Aliases are selectable metadata, not a replacement for model identity.
   // Preserve richer custom labels only when they already contain the full name.
-  return alias.toLowerCase().includes(name.toLowerCase()) ? alias : `${name} · ${alias}`;
+  return normalizedAlias.includes(normalizedName) ? alias : `${name} · ${alias}`;
 }
 
-function createQualifiedCatalogKey(entry: ModelCatalogEntry): string {
-  return buildQualifiedChatModelValue(entry.id, entry.provider).trim().toLowerCase();
-}
+type ChatModelDisplayLookup = ReadonlyMap<string, { label: string; brandedLabel?: string }>;
 
-function createNameProviderKey(name: string, provider?: string | null): string {
-  return `${name.toLowerCase()}\u0000${provider?.trim().toLowerCase() ?? ""}`;
-}
-
-type ChatModelDisplayLookup = ReadonlyMap<string, string>;
-
-export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): Map<string, string> {
+export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): ChatModelDisplayLookup {
   const nameToValues = new Map<string, Set<string>>();
   const nameProviderToValues = new Map<string, Set<string>>();
-
-  for (const entry of catalog) {
+  const entries = catalog.map((entry) => {
     const name = resolveCatalogDisplayName(entry);
+    return {
+      entry,
+      name,
+      qualifiedKey: normalizeAgentModelRefForConfig(
+        buildQualifiedChatModelValue(entry.id, entry.provider),
+      ),
+      nameKey: name.toLowerCase(),
+      providerKey: `${name.toLowerCase()}\u0000${entry.provider?.trim().toLowerCase() ?? ""}`,
+    };
+  });
+
+  for (const { name, qualifiedKey, nameKey, providerKey } of entries) {
     if (!name) {
       continue;
     }
-
-    const qualifiedKey = createQualifiedCatalogKey(entry);
-    const normalizedName = name.toLowerCase();
-    const providerKey = createNameProviderKey(name, entry.provider);
-
-    const nameValues = nameToValues.get(normalizedName) ?? new Set<string>();
+    const nameValues = nameToValues.get(nameKey) ?? new Set<string>();
     nameValues.add(qualifiedKey);
-    nameToValues.set(normalizedName, nameValues);
+    nameToValues.set(nameKey, nameValues);
 
     const nameProviderValues = nameProviderToValues.get(providerKey) ?? new Set<string>();
     nameProviderValues.add(qualifiedKey);
     nameProviderToValues.set(providerKey, nameProviderValues);
   }
 
-  const displayLookup = new Map<string, string>();
-  for (const entry of catalog) {
-    const qualifiedKey = createQualifiedCatalogKey(entry);
-    const name = resolveCatalogDisplayName(entry);
-    if (!name) {
-      displayLookup.set(qualifiedKey, formatRawCatalogLabel(entry));
-      continue;
-    }
-
-    const normalizedName = name.toLowerCase();
-    if ((nameToValues.get(normalizedName)?.size ?? 0) <= 1) {
-      displayLookup.set(qualifiedKey, name);
-      continue;
-    }
-
-    const provider = entry.provider?.trim();
-    if ((nameProviderToValues.get(createNameProviderKey(name, provider))?.size ?? 0) <= 1) {
-      displayLookup.set(qualifiedKey, provider ? `${name} · ${provider}` : `${name} · ${entry.id}`);
-      continue;
-    }
-
-    displayLookup.set(qualifiedKey, `${name} · ${formatRawCatalogLabel(entry)}`);
-  }
-
-  return displayLookup;
+  return new Map(
+    entries.map(({ entry, name, qualifiedKey, nameKey, providerKey }) => {
+      if (!name || (nameToValues.get(nameKey)?.size ?? 0) <= 1) {
+        return [qualifiedKey, { label: name || formatRawCatalogLabel(entry) }];
+      }
+      const provider = entry.provider?.trim();
+      if (!provider) {
+        return [qualifiedKey, { label: `${name} · ${entry.id}` }];
+      }
+      const brandedLabel =
+        (nameProviderToValues.get(providerKey)?.size ?? 0) > 1 ? `${name} · ${entry.id}` : name;
+      return [qualifiedKey, { label: `${brandedLabel} · ${provider}`, brandedLabel }];
+    }),
+  );
 }
 
 export function formatCatalogChatModelDisplayFromLookup(
@@ -228,7 +220,10 @@ export function formatCatalogChatModelDisplayFromLookup(
     return "";
   }
 
-  return displayLookup.get(trimmed.toLowerCase()) ?? formatChatModelDisplay(trimmed);
+  return (
+    displayLookup.get(normalizeAgentModelRefForConfig(trimmed))?.label ??
+    formatChatModelDisplay(trimmed)
+  );
 }
 
 export function buildChatModelOptionFromLookup(
@@ -238,6 +233,8 @@ export function buildChatModelOptionFromLookup(
   const value = buildQualifiedChatModelValue(entry.id, entry.provider);
   return {
     value,
-    label: displayLookup.get(value.toLowerCase()) ?? formatRawCatalogLabel(entry),
+    label:
+      displayLookup.get(normalizeAgentModelRefForConfig(value))?.label ??
+      formatRawCatalogLabel(entry),
   };
 }

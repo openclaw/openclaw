@@ -1,260 +1,335 @@
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { describe, expect, it } from "vitest";
+import * as runtime from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
+import { describe, expect, it, vi } from "vitest";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+  type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
+  type JsonObject,
 } from "./protocol.js";
-import { buildDeveloperInstructions } from "./thread-prompt.js";
+import {
+  buildDeveloperInstructions,
+  prepareCodexThreadPrompt,
+  resolveCodexOpenClawBaseInstructions,
+  type CodexThreadPromptContext,
+} from "./thread-prompt.js";
 
-const delegationTools: CodexDynamicToolSpec[] = [
-  {
+function tool(
+  name: string,
+  properties: JsonObject = {},
+  deferLoading = false,
+): CodexDynamicToolFunctionSpec {
+  return {
     type: "function",
-    name: "sessions_spawn",
-    description: "Spawn an OpenClaw session",
-    inputSchema: { type: "object" },
-  },
-  {
-    type: "function",
-    name: "sessions_send",
-    description: "Send to an OpenClaw session",
-    inputSchema: { type: "object" },
-  },
-  {
-    type: "function",
-    name: "subagents",
-    description: "List OpenClaw subagents",
-    inputSchema: { type: "object" },
-  },
-  {
-    type: "namespace",
-    name: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
-    description: "Direct OpenClaw tools",
-    tools: [
-      {
-        type: "function",
-        name: "sessions_yield",
-        description: "Yield for OpenClaw session events",
-        inputSchema: { type: "object" },
-      },
-    ],
-  },
+    name,
+    description: name,
+    inputSchema: { type: "object", properties },
+    deferLoading,
+  };
+}
+
+function namespace(tools: CodexDynamicToolFunctionSpec[], name = "openclaw"): CodexDynamicToolSpec {
+  return { type: "namespace", name, description: "OpenClaw tools", tools };
+}
+
+const spawnTool = tool("sessions_spawn", {
+  runtime: { type: "string", enum: ["subagent", "acp"] },
+});
+const delegationTools = [
+  spawnTool,
+  tool("sessions_send"),
+  tool("subagents"),
+  namespace([tool("sessions_yield")], CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE),
 ];
 
-function createParams(overrides: Partial<EmbeddedRunAttemptParams> = {}): EmbeddedRunAttemptParams {
-  return {
-    agentId: "main",
-    config: {},
-    modelId: "gpt-5.6-luna",
-    sessionKey: "agent:main:main",
-    sourceReplyDeliveryMode: "automatic",
-    ...overrides,
-  } as EmbeddedRunAttemptParams;
+function render(
+  params: Partial<CodexThreadPromptContext> = {},
+  options: Parameters<typeof buildDeveloperInstructions>[1] = {},
+) {
+  return buildDeveloperInstructions(
+    {
+      agentId: "main",
+      config: {},
+      modelId: "gpt-5.6-luna",
+      sessionKey: "agent:main:main",
+      sourceReplyDeliveryMode: "automatic",
+      ...params,
+    },
+    {
+      dynamicTools: delegationTools,
+      ...options,
+    },
+  );
 }
 
-function buildInstructions(overrides: Partial<EmbeddedRunAttemptParams> = {}): string {
-  return buildDeveloperInstructions(createParams(overrides), {
-    dynamicTools: delegationTools,
-  });
-}
-
-describe("buildDeveloperInstructions delegation guidance", () => {
-  it("shares the visible-session delegation policy with a canonical main session", () => {
-    const instructions = buildInstructions();
-
-    expect(instructions).toContain("## Delegation");
-    expect(instructions).toContain("delegate via native `spawn_agent`");
-    expect(instructions).toContain("spawn `sessions_spawn` with `visible=true`");
-    expect(instructions).toContain("Announcing spawns notify when the run ends");
-    expect(instructions).toContain("Collectors require explicit result collection instead.");
-    expect(instructions.indexOf("## Delegation")).toBeGreaterThan(
-      instructions.indexOf("When a native child's result belongs in a later turn"),
-    );
-  });
-
-  it("omits the policy outside the canonical main session", () => {
-    expect(buildInstructions({ sessionKey: "agent:main:slack:channel:C01234567" })).not.toContain(
-      "## Delegation",
-    );
-  });
-
-  it("honors an explicit suggest mode in the canonical main session", () => {
-    expect(
-      buildInstructions({
-        config: { agents: { defaults: { subagents: { delegationMode: "suggest" } } } },
+describe("buildDeveloperInstructions deferred tool discovery", () => {
+  it("reuses native preparation across renders without changing prompt ownership", () => {
+    const params = { config: {}, agentId: "main", modelId: "gpt-5.5" };
+    const expected = resolveCodexOpenClawBaseInstructions(params, {
+      nativeModelProvider: "custom-native",
+      preparedRuntimePrompt: prepareCodexThreadPrompt(params, {
+        provider: "custom-native",
+        modelId: params.modelId,
       }),
-    ).not.toContain("## Delegation");
+    });
+    const build = vi.spyOn(runtime, "buildAgentRuntimePlan");
+    try {
+      const prepared = prepareCodexThreadPrompt(params, {
+        provider: "custom-native",
+        modelId: "gpt-5.5",
+      });
+      expect(Object.isFrozen(prepared)).toBe(true);
+      expect(prepared.modelProfile?.resolved.context).toMatchObject({
+        providerId: "custom-native",
+        canonicalModelId: "gpt-5.5",
+        runtime: "codex",
+      });
+      expect(prepared.modelProfile?.toolSearch).toBeUndefined();
+      for (let renderIndex = 0; renderIndex < 2; renderIndex++) {
+        expect(
+          resolveCodexOpenClawBaseInstructions(params, {
+            nativeModelProvider: "openai",
+            preparedRuntimePrompt: prepared,
+          }),
+        ).toBe(expected);
+      }
+      expect(
+        resolveCodexOpenClawBaseInstructions(params, {
+          nativeModelProvider: "openai",
+          preparedRuntimePrompt: { prompt: undefined },
+        }),
+      ).toBe(resolveCodexOpenClawBaseInstructions(params, {}));
+      expect(
+        resolveCodexOpenClawBaseInstructions(params, {
+          preparedRuntimePrompt: { modelProfile: prepared.modelProfile },
+        }),
+      ).toBe(resolveCodexOpenClawBaseInstructions(params, {}));
+      expect(build).toHaveBeenCalledTimes(1);
+      const replacement = prepareCodexThreadPrompt(params, {
+        provider: "replacement-native",
+        modelId: "replacement-model",
+      });
+      expect(build).toHaveBeenCalledTimes(2);
+      expect(replacement.modelProfile?.resolved.context.providerId).toBe("replacement-native");
+      expect(prepared.modelProfile?.resolved.context.providerId).toBe("custom-native");
+    } finally {
+      build.mockRestore();
+    }
+  });
+
+  it("passes the selected native profile through the retained OpenAI prompt owner", () => {
+    const owner = vi.fn(() => ({ stablePrefix: "OpenAI-owned marker" }));
+    const providerRuntimeHandle = {
+      provider: "openai",
+      modelId: "gpt-5.4",
+      prepared: true,
+      plugin: { id: "openai", label: "OpenAI", auth: [], resolveSystemPromptContribution: owner },
+    } satisfies NonNullable<
+      Parameters<typeof runtime.buildAgentRuntimePlan>[0]["providerRuntimeHandle"]
+    > & { plugin: ProviderPlugin };
+    const outer = runtime.buildAgentRuntimePlan({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      harnessRuntime: "codex",
+      config: {},
+      providerRuntimeHandle,
+    });
+    const params = { config: {}, modelId: "gpt-5.4", runtimePlan: outer };
+    const prepared = prepareCodexThreadPrompt(params, {
+      provider: "openclaw_token_sharing",
+      modelId: "gpt-5.4",
+    });
+    const resolve = vi.spyOn(outer.prompt, "resolveSystemPromptContribution");
+    try {
+      const rendered = resolveCodexOpenClawBaseInstructions(params, {
+        preparedRuntimePrompt: prepared,
+      });
+      expect(rendered).toContain("OpenAI-owned marker");
+      expect(owner).toHaveBeenCalledOnce();
+      expect(prepared.modelProfile?.resolved.context.providerId).toBe("openclaw_token_sharing");
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ provider: "openai" }), {
+        modelProfile: prepared.modelProfile,
+      });
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  // The base carries this policy unless it is identity-only (none) or empty (ring zero).
+  it.each<[string, Partial<CodexThreadPromptContext>, number]>([
+    ["full", {}, 0],
+    ["minimal", { promptMode: "minimal" }, 0],
+    ["none", { promptMode: "none" }, 1],
+    ["ring-zero", { toolsAllow: ["openclaw"] }, 1],
+  ])("keeps developer-carrier policy only without a base: %s", (_mode, params, count) => {
+    const instructions = render(params, { dynamicTools: [], hostSystemAgentActive: true });
+    expect(instructions.match(/Permission blocks:/g) ?? []).toHaveLength(count);
+  });
+
+  it("renders the provider's stable policy into the base instructions", () => {
+    const base = resolveCodexOpenClawBaseInstructions(
+      {
+        agentId: "main",
+        config: {},
+        modelId: "gpt-5.6-luna",
+        runtimePlan: {
+          prompt: {
+            provider: "openai",
+            resolveSystemPromptContribution: (context: object) => ({
+              stablePrefix: JSON.stringify(context),
+            }),
+          },
+        } as unknown as CodexThreadPromptContext["runtimePlan"],
+      },
+      { dynamicTools: [] },
+    );
+    expect(base).toContain(`"provider":"openai","modelId":"gpt-5.6-luna","promptMode":"full"`);
+  });
+
+  it("resolves supervised guidance from the native provider without an outer plan", () => {
+    const supervised = {
+      agentId: "main",
+      config: { plugins: { entries: { openai: { config: { personality: "off" } } } } },
+      modelId: "gpt-5.5",
+    };
+    const openai = resolveCodexOpenClawBaseInstructions(supervised, {
+      nativeModelProvider: "openai",
+      preparedRuntimePrompt: prepareCodexThreadPrompt(supervised, {
+        provider: "openai",
+        modelId: supervised.modelId,
+      }),
+    });
+    expect(openai).toContain("<execution_policy>");
+    expect(openai).not.toContain("## Interaction Style");
+    // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
+    expect(
+      resolveCodexOpenClawBaseInstructions(supervised, {
+        nativeModelProvider: "custom-native",
+        preparedRuntimePrompt: prepareCodexThreadPrompt(supervised, {
+          provider: "custom-native",
+          modelId: supervised.modelId,
+        }),
+      }),
+    ).toContain("## Interaction Style");
+    expect(
+      resolveCodexOpenClawBaseInstructions(supervised, { nativeModelProvider: "openai" }),
+    ).not.toContain("<execution_policy>");
+    expect(resolveCodexOpenClawBaseInstructions(supervised, {})).not.toContain(
+      "<execution_policy>",
+    );
   });
 
   it.each([
-    { name: "report-only delegation", overrides: { delegationCapability: "report_only" } },
-    { name: "disabled tools", overrides: { disableTools: true } },
-    // Subagent runs must not be told to delegate again; the native runtime
-    // suppresses the same section for minimal/none prompt modes.
-    { name: "minimal subagent prompt mode", overrides: { promptMode: "minimal" } },
-    { name: "prompt mode none", overrides: { promptMode: "none" } },
-  ] as const)("omits the policy for $name", ({ overrides }) => {
-    expect(buildInstructions(overrides)).not.toContain("## Delegation");
-  });
+    [false, false, false],
+    [true, false, false],
+    [false, false, true],
+    [true, false, true],
+    [true, true, false],
+  ] as const)(
+    "selects discovery (JavaScript: %s, code-only: %s, restricted: %s)",
+    (enabled, codeOnly, restricted) => {
+      const instructions = render(
+        restricted ? { toolsAllow: ["message"], sourceReplyDeliveryMode: "message_tool_only" } : {},
+        {
+          nativeCodeModeEnabled: enabled,
+          nativeCodeModeOnlyEnabled: codeOnly,
+          dynamicTools: codeOnly
+            ? []
+            : restricted
+              ? [tool("message")]
+              : [namespace([tool("dashboard", {}, true)])],
+        },
+      );
+      if (restricted || codeOnly) {
+        for (const name of ["ALL_TOOLS", "`tool_search`"]) {
+          expect(instructions).not.toContain(name);
+        }
+      } else {
+        expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
+        expect(instructions).toContain("openclaw.dashboard");
+      }
+    },
+  );
 });
 
-describe("buildDeveloperInstructions credential guidance", () => {
-  const secretTool: CodexDynamicToolSpec = {
-    type: "function",
-    name: "secrets",
-    description: "Request protected credentials",
-    inputSchema: { type: "object" },
-  };
+describe("buildDeveloperInstructions delegation guidance", () => {
+  it.each<Partial<CodexThreadPromptContext>>([
+    { delegationCapability: "report_only" },
+    { disableTools: true },
+    { toolsAllow: [] },
+  ])("does not advertise delegation when delegation is disabled (%j)", (overrides) => {
+    const instructions = render(overrides);
+    expect(instructions).not.toContain("sessions_spawn");
+  });
 
-  it.each([
-    { name: "direct", dynamicTools: [secretTool], toolName: "secrets" },
-    {
-      name: "deferred",
-      dynamicTools: [{ ...secretTool, deferLoading: true }],
-      toolName: "secrets",
-    },
-    {
-      name: "namespaced",
-      dynamicTools: [
-        { type: "namespace", name: "openclaw", description: "Tools", tools: [secretTool] },
-      ],
-      toolName: "openclaw.secrets",
-    },
-  ] satisfies { name: string; dynamicTools: CodexDynamicToolSpec[]; toolName: string }[])(
-    "teaches the actual $name credential route",
-    ({ dynamicTools, toolName }) => {
-      const instructions = buildDeveloperInstructions(createParams(), { dynamicTools });
-      expect(instructions).toContain(`\`${toolName}\`: list metadata first`);
-      expect(instructions).toContain("request only missing task-needed credentials: name + reason");
-      expect(instructions).toContain("exact allowedHosts for egress");
-      expect(instructions).toContain("Human masked entry -> protected shared store");
-      expect(instructions).toContain("metadata/ref only");
-      expect(instructions).toContain("returned store SecretRef on supported config fields");
-      expect(instructions).toContain("Gateway egress needs enabled proxy + allowed hosts");
-      expect(instructions).toContain("no plaintext fallback");
-      expect(instructions).toContain("auto-injected opaque env sentinel under stored name");
-      expect(instructions).toContain("No secret templates; never override/print that variable");
-      expect(instructions).toContain("Native shell/sandbox/node: no protected injection");
-      expect(instructions).toContain("late saves need next turn");
-      expect(instructions).toContain(
-        "no_answer: continue independent work; if the credential blocks progress, explain the missing setup",
-      );
+  it("omits discovery and delegation guidance for an explicitly empty tool allowlist", () => {
+    const instructions = render({ toolsAllow: [] }, { dynamicTools: [] });
+
+    expect(instructions).not.toContain("ALL_TOOLS");
+    expect(instructions).not.toContain("`tool_search`");
+  });
+
+  it.each([false, true])(
+    "routes session creation from available tools in suggest mode (deferred: %s)",
+    (deferLoading) => {
+      const renderCreation = (createAvailable: boolean) =>
+        render(
+          { sessionKey: "agent:main:dashboard:task" },
+          {
+            dynamicTools: [
+              ...delegationTools,
+              namespace([
+                tool(createAvailable ? "sessions_create" : "sessions", {}, deferLoading),
+                tool("suggest_task", {}, deferLoading),
+              ]),
+            ],
+          },
+        );
+      const instructions = renderCreation(true);
+
+      expect(instructions).toContain("`openclaw.sessions_create`");
+      const helperRoute = instructions
+        .split("\n")
+        .find((line) => line.includes("`sessions_spawn`"));
+      expect(helperRoute).toContain('`sessions_spawn` with `runtime="subagent"`');
+      expect(instructions).toContain("`openclaw.suggest_task`");
+      expect(instructions).not.toContain("## Delegation");
+      expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
     },
   );
 
-  it.each([
-    { name: "absent", options: { dynamicTools: [] }, overrides: {} },
-    { name: "unsupplied", options: {}, overrides: {} },
-    {
-      name: "disabled",
-      options: { dynamicTools: [secretTool] },
-      overrides: { disableTools: true },
-    },
-  ])("keeps safety but hides the named credential route when $name", ({ options, overrides }) => {
-    const instructions = buildDeveloperInstructions(createParams(overrides), options);
-    expect(instructions).not.toContain("`secrets`");
-    expect(instructions).not.toContain("SecretRef");
-    expect(instructions).toContain("host-owned masked credential entry");
-    expect(instructions).toContain("safe external setup");
+  it("omits the policy for prompt mode none", () => {
+    expect(render({ promptMode: "none" })).not.toContain("## Delegation");
   });
 });
 
 describe("buildDeveloperInstructions UI presentation guidance", () => {
-  const uiTools = ["show_widget", "dashboard", "portal"].map(
-    (name) =>
-      ({
-        type: "function",
-        name,
-        description: `Use ${name}`,
-        inputSchema: { type: "object" },
-      }) satisfies CodexDynamicToolSpec,
+  const uiTools = ["screen", "show_widget", "dashboard", "portal", "message"].map((name) =>
+    tool(name, name === "message" ? { clawhub: {} } : {}, true),
   );
 
-  it.each([
-    { name: "direct", dynamicTools: uiTools, prefix: "" },
-    {
-      name: "deferred",
-      dynamicTools: uiTools.map((tool) => ({ ...tool, deferLoading: true })),
-      prefix: "",
-    },
-    {
-      name: "namespaced deferred",
-      dynamicTools: [
-        {
-          type: "namespace",
-          name: "openclaw",
-          description: "OpenClaw tools",
-          tools: uiTools.map((tool) => ({ ...tool, deferLoading: true })),
-        },
-      ],
-      prefix: "openclaw.",
-    },
-  ] satisfies { name: string; dynamicTools: CodexDynamicToolSpec[]; prefix: string }[])(
-    "explains the actual $name presentation routes",
-    ({ dynamicTools, prefix }) => {
-      const instructions = buildDeveloperInstructions(createParams(), { dynamicTools });
+  it("explains the actual namespaced deferred presentation routes", () => {
+    const dynamicTools = [namespace(uiTools)];
+    const instructions = render({}, { dynamicTools });
 
-      expect(instructions).toContain("## UI Presentation");
-      for (const tool of uiTools) {
-        expect(instructions).toContain(`\`${prefix}${tool.name}\``);
-      }
-      expect(instructions).toContain("pin=true");
-      expect(instructions).toContain("publicUrl");
-      expect(instructions).toContain("result.presentation");
-      expect(instructions).toContain("inline support varies by surface");
-    },
-  );
-
-  it("distinguishes unavailable custom authoring from dashboard and portal support", () => {
-    const instructions = buildDeveloperInstructions(createParams(), {
-      dynamicTools: uiTools.filter((tool) => tool.name !== "show_widget"),
-    });
-
-    expect(instructions).toContain("`dashboard`");
-    expect(instructions).toContain("`portal`");
+    expect(instructions).toContain("## UI Presentation");
+    for (const uiTool of uiTools) {
+      expect(instructions).toContain(`openclaw.${uiTool.name}`);
+    }
     expect(instructions).toContain(
-      "Custom authoring is unavailable this turn, not unsupported by dashboards.",
+      '`openclaw.message(action="send", clawhub={query:"capability"})`',
     );
-    expect(instructions).not.toContain("`show_widget`");
-  });
-
-  it.each([
-    { name: "absent", dynamicTools: [], overrides: {} },
-    { name: "unsupplied", dynamicTools: undefined, overrides: {} },
-    { name: "disabled", dynamicTools: uiTools, overrides: { disableTools: true } },
-    { name: "minimal", dynamicTools: uiTools, overrides: { promptMode: "minimal" } },
-    { name: "none", dynamicTools: uiTools, overrides: { promptMode: "none" } },
-  ] satisfies {
-    name: string;
-    dynamicTools: CodexDynamicToolSpec[] | undefined;
-    overrides: Partial<EmbeddedRunAttemptParams>;
-  }[])("omits presentation guidance when $name", ({ dynamicTools, overrides }) => {
-    const instructions = buildDeveloperInstructions(createParams(overrides), { dynamicTools });
-
-    expect(instructions).not.toContain("## UI Presentation");
   });
 });
 
 describe("buildDeveloperInstructions delivery-mode stability", () => {
-  it.each([false, true])("keeps thread policy stable with message available=%s", (available) => {
-    const dynamicTools: CodexDynamicToolSpec[] = available
-      ? [
-          {
-            type: "function",
-            name: "message",
-            description: "Send messages",
-            inputSchema: { type: "object" },
-          },
-        ]
-      : [];
+  it("keeps thread policy stable with message available", () => {
+    const dynamicTools = [tool("message")];
     const instructions = (["automatic", "message_tool_only", "automatic"] as const).map(
-      (sourceReplyDeliveryMode) =>
-        buildDeveloperInstructions(createParams({ sourceReplyDeliveryMode }), { dynamicTools }),
+      (sourceReplyDeliveryMode) => render({ sourceReplyDeliveryMode }, { dynamicTools }),
     );
 
     expect(instructions[1]).toBe(instructions[0]);
     expect(instructions[2]).toBe(instructions[0]);
-    if (!available) {
-      expect(instructions[0]).not.toContain("message(action=send)");
-    }
   });
 });

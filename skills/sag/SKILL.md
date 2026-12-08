@@ -7,7 +7,7 @@ metadata:
     "openclaw":
       {
         "emoji": "🔊",
-        "requires": { "bins": ["sag"], "env": ["ELEVENLABS_API_KEY"] },
+        "requires": { "bins": ["sag"] },
         "primaryEnv": "ELEVENLABS_API_KEY",
         "install":
           [
@@ -31,6 +31,7 @@ API key (required)
 
 - `ELEVENLABS_API_KEY` (preferred)
 - `SAG_API_KEY` also supported by the CLI
+- Key file via `--api-key-file`, `ELEVENLABS_API_KEY_FILE`, or `SAG_API_KEY_FILE`
 
 Quick start
 
@@ -71,11 +72,14 @@ Confirm voice + speaker before long output.
 When the user asks for a "voice" reply (e.g., "crazy scientist voice", "explain in voice"), generate audio and send it:
 
 ```bash
-# Generate audio file
-sag -v Clawd -o /tmp/voice-reply.mp3 "Your message here"
+dir=$(mktemp -d) || exit 1
+sag -v Clawd -o "$dir/reply.mp3" "Your message here" && test -s "$dir/reply.mp3"
+```
 
-# Then include in reply:
-# MEDIA:/tmp/voice-reply.mp3
+Only after generation succeeds, attach that request’s file to the reply.
+
+```text
+MEDIA:<actual generated path>
 ```
 
 Voice character tips:

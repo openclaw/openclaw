@@ -1,20 +1,56 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
   peekAdjustedParamsForToolCall,
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
+import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
-import { createToolErrorState } from "./tool-error-state.js";
+import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState } from "./tool-mutation.js";
+import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import { normalizeToolPolicyName } from "./tool-policy-shared.js";
+import { readToolResultDetails } from "./tool-result-error.js";
+
+const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
+
+function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
+  const details = readToolResultDetails(result);
+  const timeoutMs = details?.timeoutMs;
+  if (
+    details?.timedOut !== true ||
+    typeof timeoutMs !== "number" ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs <= 0
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "timeout",
+    timeoutMs,
+    ...(details.partial === true && Array.isArray(details.results) && details.results.length > 0
+      ? { partialResults: details.results.length }
+      : {}),
+  };
+}
 
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
-  const errors = createToolErrorState();
+  let lastToolError: ToolErrorSummary | undefined;
+  // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
+  let failedDispatchTarget: string | undefined;
+  // Inspections and their own errors may settle while a publication is still blocked.
+  const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
     const effectReceipt = readToolEffectReceipt(observation.result);
@@ -38,24 +74,116 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
-    let lastToolError: ToolErrorSummary | undefined;
-    if (observation.outcome === "failure") {
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !mutation.mutatingAction;
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
+    const details = readToolResultDetails(observation.result);
+    // Steering skips and handled message omissions neither fail nor recover earlier work.
+    const preservesFailure =
+      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
+      (observation.outcome !== "failure" &&
+        observation.toolName === "message" &&
+        projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
+    // The dispatcher reports the catalog tool its argument reader resolved, so recovery keys
+    // on the target the dispatcher ran, not on its own reading of the arguments.
+    const isDispatch = isToolCallDispatcherName(observation.toolName);
+    const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
+    const dispatchedToolId = dispatchedTool?.id;
+    const isKnowledgeRemember = isDispatch
+      ? details?.sideEffectPluginId === "knowledge" &&
+        typeof dispatchedTool?.name === "string" &&
+        normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
+      : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const receipt = isKnowledgeRemember
+      ? asRecord(readToolResultDetails(targetResult)?.receipt)
+      : undefined;
+    const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
+    if (
+      !preservesFailure &&
+      observation.outcome === "success" &&
+      executionStarted &&
+      requestId &&
+      (receipt?.state === undefined || receipt.state === "published")
+    ) {
+      unresolvedPublications.delete(requestId);
+    }
+    if (!preservesFailure && observation.outcome === "failure") {
       const mutatingAction = executionStarted && mutation.mutatingAction;
+      const terminalDiagnostic =
+        observation.failure?.terminalDiagnostic ??
+        (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
+      const dispatchedToolName = isDispatch
+        ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
+        : undefined;
+      const conflicted = executionStarted && receipt?.state === "conflict" ? requestId : undefined;
+      // A dispatch wraps the displayed target error. Keep the recovery message from its text.
+      const conflictMessage =
+        isDispatch && conflicted
+          ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
+          : undefined;
       const failure: ToolErrorSummary = {
         toolName: observation.toolName,
+        ...(dispatchedToolName && dispatchedToolName !== observation.toolName
+          ? { dispatchedToolName }
+          : {}),
         ...(observation.meta ? { meta: observation.meta } : {}),
         ...observation.failure,
+        ...(conflictMessage ? { error: conflictMessage } : {}),
+        ...(conflicted
+          ? {
+              errorCode: "knowledge_publication_conflict",
+              meta: conflicted,
+              ...(isDispatch ? { dispatchedToolName: "knowledge_remember" } : {}),
+            }
+          : {}),
+        ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
         executionStarted,
         mutatingAction,
       };
-      lastToolError = errors.recordFailure(failure).lastToolError;
-    } else {
-      lastToolError = errors.recordSuccess(observation.toolName).lastToolError;
+      if (conflicted) {
+        unresolvedPublications.set(conflicted, failure);
+      } else {
+        lastToolError = failure;
+        failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+      }
+    } else if (
+      !preservesFailure &&
+      lastToolError &&
+      // A call to a missing tool did nothing and has no name a retry could reuse, so the
+      // next successful executed call recovers it. A dispatch recovers by its catalog target;
+      // one the catalog did not resolve has no target to retry, so any later dispatch
+      // recovers it. A call to a tool the catalog declares replay-safe (read, web_fetch, ...)
+      // that ran and failed changed nothing, so any later successful executed call recovers
+      // it. Otherwise only the same tool recovers: a failed mutation, a call blocked before it
+      // ran, or a tool with no catalog read-only fact (browser, exec).
+      (lastToolError.unknownTool
+        ? executionStarted
+        : isToolCallDispatcherName(lastToolError.toolName)
+          ? isDispatch &&
+            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          : lastToolError.executionStarted &&
+              !lastToolError.mutatingAction &&
+              isReplaySafeToolCall(lastToolError.toolName, {})
+            ? executionStarted
+            : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
+              normalizeLowercaseStringOrEmpty(observation.toolName))
+    ) {
+      lastToolError = undefined;
     }
 
+    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
     return {
-      ...(lastToolError ? { lastToolError } : {}),
+      ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,
       ...(executedArguments ? { executedArguments } : {}),
       sideEffectEvidence: executionStarted && !replaySafe,

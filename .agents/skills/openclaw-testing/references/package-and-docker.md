@@ -57,6 +57,9 @@ built output. Remove temporary probe config and verify cleanup.
 
 ## Docker And Live Lanes
 
+For new or changed Docker lanes, use
+[`$openclaw-docker-e2e-authoring`](../../openclaw-docker-e2e-authoring/SKILL.md).
+
 Prefer the prepared GitHub workflow for Docker/release proof. Select
 `docker_lanes` in `openclaw-live-and-e2e-checks-reusable.yml` and disable unrelated
 live, repository E2E, and release-path suites where the selected lane permits.
@@ -72,8 +75,8 @@ Inspect the scheduler before allocating expensive proof:
 OPENCLAW_DOCKER_ALL_LANES=<lane> node scripts/test-docker-all.mjs --plan-json
 ```
 
-The scenario catalog `scripts/lib/docker-e2e-scenarios.mjs` owns lanes;
-`scripts/lib/docker-e2e-plan.mjs` owns image/package/credential requirements.
+The scenario catalog `scripts/lib/docker-e2e-scenarios.mts` owns lanes;
+`scripts/lib/docker-e2e-plan.mts` owns image/package/credential requirements.
 The functional image installs the same prebuilt tarball mounted by bare lanes;
 repo sources are not the installed application. The canonical packer is
 `scripts/package-openclaw-for-docker.mjs`.

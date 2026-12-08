@@ -4,7 +4,9 @@ const FEATURED_PROVIDER_AUTH_GROUP_ORDER = new Map<string, number>([
   ["xai", 2],
   ["google", 3],
   ["anthropic", 4],
+  ["copilot", 5],
 ]);
+const providerAuthGroupCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 
 /** Keep native and CLI onboarding on one first-tier provider order. */
 export function isFeaturedProviderAuthChoiceGroup(groupId: string): boolean {
@@ -17,9 +19,12 @@ export function compareProviderAuthChoiceGroups(
 ): number {
   const priorityA = FEATURED_PROVIDER_AUTH_GROUP_ORDER.get(a.id) ?? Number.POSITIVE_INFINITY;
   const priorityB = FEATURED_PROVIDER_AUTH_GROUP_ORDER.get(b.id) ?? Number.POSITIVE_INFINITY;
-  return (
+  const order =
     priorityA - priorityB ||
-    a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
-    a.id.localeCompare(b.id, undefined, { sensitivity: "base" })
-  );
+    providerAuthGroupCollator.compare(a.label, b.label) ||
+    providerAuthGroupCollator.compare(a.id, b.id);
+  if (order !== 0 || a.id === b.id) {
+    return order;
+  }
+  return a.id < b.id ? -1 : 1;
 }

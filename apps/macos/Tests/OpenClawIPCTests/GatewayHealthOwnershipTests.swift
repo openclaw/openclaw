@@ -17,12 +17,14 @@ private final class HealthGatewayFixture {
     let revision = LockIsolated<UInt64>(1)
     let requests = LockIsolated<[Request]>([])
     let held = LockIsolated<Request?>(nil)
+    private let heldRequestRecorded = AsyncTestSignal()
     let onHeldRequest = LockIsolated<(@Sendable (Request) -> Void)?>(nil)
     let holdHealth = LockIsolated(false)
     let holdPreflight = LockIsolated(true)
+    let isReachable = LockIsolated(true)
     let gateway: GatewayConnection
     let control: ControlChannel
-    private let previousAccent = AppStateStore.shared.profileAccentHex
+    private let previousAccent = AppStateStore.shared.profileAccent
     private let previousMainKey = WorkActivityStore.shared.mainSessionKey
     private let previousMode = AppStateStore.shared.connectionMode
 
@@ -32,12 +34,15 @@ private final class HealthGatewayFixture {
         let revision = self.revision
         let requests = self.requests
         let held = self.held
+        let heldRequestRecorded = self.heldRequestRecorded
         let onHeldRequest = self.onHeldRequest
         let holdHealth = self.holdHealth
         let holdPreflight = self.holdPreflight
+        let isReachable = self.isReachable
         let session = GatewayTestWebSocketSession(taskFactory: {
             let owner = revision.value == 1 ? "A" : "B"
             return GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard isReachable.value else { throw URLError(.cannotConnectToHost) }
                 guard sendIndex > 0 else { return }
                 let data: Data
                 switch message {
@@ -58,6 +63,7 @@ private final class HealthGatewayFixture {
                         onHeldRequest(request)
                     } else {
                         held.setValue(request)
+                        heldRequestRecorded.notify()
                     }
                 } else {
                     Self.respond(request)
@@ -93,20 +99,22 @@ private final class HealthGatewayFixture {
         AppStateStore.shared.connectionMode = self.previousMode
         WorkActivityStore.shared.reset()
         WorkActivityStore.shared.setMainSessionKey(self.previousMainKey)
-        AppStateStore.shared.profileAccentHex = self.previousAccent
+        AppStateStore.shared.profileAccent = self.previousAccent
     }
 
-    func waitForHeld(after previousID: String? = nil) async throws -> Request {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while self.held.value == nil || self.held.value?.id == previousID, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
+    func waitForHeld(
+        after previousID: String? = nil,
+        sourceLocation: SourceLocation = #_sourceLocation) async throws -> Request
+    {
+        try await self.heldRequestRecorded.wait("held health request", sourceLocation: sourceLocation) {
+            self.held.value != nil && self.held.value?.id != previousID
         }
         let request = try #require(self.held.value)
         try #require(request.id != previousID)
         return request
     }
 
-    nonisolated static func respond(_ request: Request, failure: Bool = false) {
+    nonisolated static func respond(_ request: Request, failure: Bool = false, coreReady: Bool = true) {
         let json: String
         if failure {
             json = #"""
@@ -115,7 +123,7 @@ private final class HealthGatewayFixture {
             """#
         } else {
             let payload = #"""
-            {"ok":true,"ts":1800000000000,"durationMs":1,
+            {"ok":true,"coreReady":\#(coreReady),"ts":1800000000000,"durationMs":1,
              "channels":{"fixture":{"linked":true}},"channelOrder":["fixture"],
              "channelLabels":{"fixture":"Gateway \#(request.owner)"},
              "sessions":{"path":"/synthetic","count":0,"recent":[]}}
@@ -126,7 +134,7 @@ private final class HealthGatewayFixture {
     }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct GatewayHealthOwnershipTests {
     @Test(arguments: [false, true], [false, true])
@@ -140,11 +148,12 @@ struct GatewayHealthOwnershipTests {
             let store = HealthStore(control: fixture.control)
             fixture.onHeldRequest.setValue { [revision = fixture.revision] request in
                 if replaceGateway { revision.setValue(2) }
-                HealthGatewayFixture.respond(request, failure: failHealth)
+                HealthGatewayFixture.respond(request, failure: failHealth, coreReady: false)
             }
             await store.refresh(onDemand: true)
             let result = (
                 snapshot: store.snapshot, lastError: store.lastError,
+                indicator: store.debugGatewayIndicator(mode: .local, startup: .running(details: nil)).label,
                 isRefreshing: store.isRefreshing, lastPingMs: fixture.control.lastPingMs)
             let requests = fixture.requests.value
             await fixture.stop()
@@ -158,6 +167,7 @@ struct GatewayHealthOwnershipTests {
                 #expect(result.lastError != nil)
                 #expect(result.snapshot == nil)
             } else {
+                #expect(result.indicator == String(localized: "Unavailable"))
                 #expect(result.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 #expect(result.lastError == nil)
                 #expect(result.lastPingMs != nil)
@@ -206,15 +216,15 @@ struct GatewayHealthOwnershipTests {
         try await TestIsolation.withIsolatedState {
             let fixture = HealthGatewayFixture()
             let store = HealthStore(control: fixture.control)
+            let timeout = GatewayProcessManager.Status.failed("Gateway did not start in time")
             var refresh: Task<Void, Never>?
             do {
                 await store.refresh()
                 let lease = try #require(await fixture.gateway.captureServerLease())
                 let socket = try #require(fixture.requests.value.last?.socket)
                 socket.emitReceiveFailure()
-                let deadline = ContinuousClock.now + .seconds(2)
-                while fixture.gateway.serverLeaseMatchesCurrentState(lease), ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(2))
+                try await TestWait.state("retired health server lease") {
+                    !fixture.gateway.serverLeaseMatchesCurrentState(lease)
                 }
                 #expect(!fixture.gateway.serverLeaseMatchesCurrentState(lease))
                 fixture.holdHealth.setValue(true)
@@ -229,10 +239,15 @@ struct GatewayHealthOwnershipTests {
                 } else {
                     read = first
                 }
+                #expect(store.debugGatewayIndicator(mode: .local, startup: timeout).label == timeout.label)
                 HealthGatewayFixture.respond(read, failure: true)
                 await pendingRefresh.value
                 #expect(store.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 #expect(store.lastError != nil)
+                fixture.holdHealth.setValue(false)
+                await store.refresh()
+                #expect(store.debugGatewayIndicator(mode: .local, startup: timeout).label == String(localized: "Ready"))
+                #expect(store.debugGatewayIndicator(mode: .remote, startup: timeout).label == timeout.label)
                 fixture.revision.setValue(2)
                 #expect(store.snapshot == nil)
                 #expect(store.lastError == nil)
@@ -257,28 +272,21 @@ struct GatewayHealthOwnershipTests {
             do {
                 let a = try await fixture.waitForHeld()
                 HealthGatewayFixture.respond(a)
-                let firstDeadline = ContinuousClock.now + .seconds(2)
-                while store.snapshot == nil, ContinuousClock.now < firstDeadline {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                try await TestWait.state("Gateway A health snapshot") { store.snapshot != nil }
                 #expect(store.snapshot?.channelLabels?["fixture"] == "Gateway A")
+                fixture.isReachable.setValue(false)
                 a.socket.emitReceiveFailure()
-                let disconnectDeadline = ContinuousClock.now + .seconds(2)
-                while store.lastError == nil, ContinuousClock.now < disconnectDeadline {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                try await TestWait.state("health disconnect error") { store.lastError != nil }
                 #expect(store.lastError != nil)
                 #expect(store.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 fixture.revision.setValue(2)
                 #expect(store.lastError == nil)
+                fixture.isReachable.setValue(true)
                 _ = try await fixture.gateway.acquireServerLease()
                 let b = try await fixture.waitForHeld(after: a.id)
                 #expect(store.snapshot == nil)
                 HealthGatewayFixture.respond(b)
-                let secondDeadline = ContinuousClock.now + .seconds(2)
-                while store.snapshot == nil, ContinuousClock.now < secondDeadline {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                try await TestWait.state("Gateway B health snapshot") { store.snapshot != nil }
                 #expect(store.snapshot?.channelLabels?["fixture"] == "Gateway B")
                 #expect(!store.isRefreshing)
             } catch {
@@ -301,21 +309,19 @@ struct GatewayHealthOwnershipTests {
             do {
                 let initial = try await fixture.waitForHeld()
                 HealthGatewayFixture.respond(initial)
-                let deadline = ContinuousClock.now + .seconds(2)
-                while store.isRefreshing || store.snapshot == nil, ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(2))
+                try await TestWait.state("completed initial health refresh") {
+                    !store.isRefreshing && store.snapshot != nil
                 }
                 try #require(store.snapshot?.channelLabels?["fixture"] == "Gateway A")
                 try #require(!store.isRefreshing)
                 let read = Task { await store.refresh(onDemand: onDemand) }
                 refresh = read
                 let pending = try await fixture.waitForHeld(after: initial.id)
+                // Keep the outage active so a replacement hello cannot start another refresh before these assertions.
+                fixture.isReachable.setValue(false)
                 pending.socket.emitReceiveFailure()
                 await read.value
-                let disconnectDeadline = ContinuousClock.now + .seconds(2)
-                while store.lastError == nil, ContinuousClock.now < disconnectDeadline {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                try await TestWait.state("health disconnect error") { store.lastError != nil }
                 #expect(store.lastError != nil)
                 #expect(!store.isRefreshing)
                 #expect(store.snapshot?.channelLabels?["fixture"] == (onDemand ? nil : "Gateway A"))

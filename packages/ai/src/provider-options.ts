@@ -1,16 +1,82 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "./provider-types.js";
 import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.js";
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
 import type { StreamOptions } from "./types.js";
 
-export type OpenAIResponsesCompactionRejection = {
-  data: string;
-  id?: string;
-};
-
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
   afterToolIdentities: readonly string[];
+};
+
+type RequestModelIdentity = Pick<ProviderModel, "provider" | "id" | "api"> & { baseUrl?: string };
+const measuredRequestPressures = new WeakMap<
+  ProviderContext,
+  Pick<ProviderContext, "messages" | "tools" | "systemPrompt"> & {
+    model: RequestModelIdentity;
+    tokens: number;
+  }
+>();
+
+/** Request-local pressure admitted by the host's matched provider-usage owner. */
+export const measuredRequestPressure = {
+  set(model: RequestModelIdentity, context: ProviderContext, tokens: number | undefined): void {
+    if (tokens === undefined) {
+      measuredRequestPressures.delete(context);
+      return;
+    }
+    measuredRequestPressures.set(context, {
+      model: { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl },
+      messages: context.messages,
+      tools: context.tools,
+      systemPrompt: context.systemPrompt,
+      tokens,
+    });
+  },
+  get(model: RequestModelIdentity, context: ProviderContext): number | undefined {
+    const pressure = measuredRequestPressures.get(context);
+    return pressure &&
+      pressure.model.provider === model.provider &&
+      pressure.model.id === model.id &&
+      pressure.model.api === model.api &&
+      pressure.model.baseUrl === model.baseUrl &&
+      pressure.messages === context.messages &&
+      pressure.tools === context.tools &&
+      pressure.systemPrompt === context.systemPrompt
+      ? pressure.tokens
+      : undefined;
+  },
+};
+
+// The host and provider can load different builds of this module. Option spreads retain the symbol.
+const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
+export type ProviderToolResultObserver = (result: {
+  toolName: string;
+  resultContentSource: "network";
+}) => void;
+type ProviderToolResultCarrier = object & { [providerToolResultKey]?: ProviderToolResultObserver };
+
+export const providerToolResultObserver = {
+  get(owner: ProviderToolResultCarrier | undefined): ProviderToolResultObserver | undefined {
+    return owner?.[providerToolResultKey];
+  },
+  set<T extends ProviderToolResultCarrier>(
+    owner: T,
+    observer: ProviderToolResultObserver | undefined,
+  ): T {
+    if (observer) {
+      owner[providerToolResultKey] = observer;
+    } else {
+      delete owner[providerToolResultKey];
+    }
+    return owner;
+  },
+  copy(source: ProviderToolResultCarrier | undefined, target: ProviderToolResultCarrier): void {
+    const observer = source?.[providerToolResultKey];
+    if (observer) {
+      target[providerToolResultKey] = observer;
+    }
+  },
 };
 
 const CODE_MODE_TOOL_SURFACE_OBSERVER = Symbol("openaiCodeModeToolSurfaceObserver");
@@ -64,18 +130,49 @@ export const reasoningTagTextPolicy = {
   },
 };
 
+const PREPARED_REQUEST_SUFFIX = Symbol("preparedRequestSuffix");
+
+/** The caller supplies a captured wire prefix; transport repair must retain its late tool results. */
+export const preparedRequestSuffix = {
+  mark(context: object, toolCallIds: ReadonlySet<string>): void {
+    Reflect.set(context, PREPARED_REQUEST_SUFFIX, toolCallIds);
+  },
+  has(context: object): boolean {
+    return Reflect.has(context, PREPARED_REQUEST_SUFFIX);
+  },
+  hasToolCall(context: object, id: string): boolean {
+    // SAFETY: Only mark() writes this private carrier, with captured prefix wire IDs.
+    const ids = Reflect.get(context, PREPARED_REQUEST_SUFFIX) as ReadonlySet<string> | undefined;
+    return ids?.has(id) ?? false;
+  },
+  toolCallId(context: object, id: string, normalized: string): string {
+    // SAFETY: Only mark() writes this private carrier, with the captured prefix's wire IDs.
+    const ids = Reflect.get(context, PREPARED_REQUEST_SUFFIX) as ReadonlySet<string> | undefined;
+    return ids && !ids.has(id) && ids.has(normalized) ? normalized : id;
+  },
+};
+
 export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 export type AnthropicContextManagementOptions = {
-  anthropicServerCompaction?: boolean;
-  anthropicCompactThreshold?: number;
   cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
 };
 
 /** Provider options shared by the Anthropic provider and canonical transport. */
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {
+  /**
+   * Called when Anthropic rejected an OAuth request with claude_code_version_too_old
+   * and the transport adopted the version it named. Owners persist it so the next
+   * process starts at that version instead of being rejected again.
+   */
+  onClaudeCodeVersionRequired?: (version: string) => void;
+  /**
+   * Called when Anthropic rejected `speed: "fast"` for this model; the transport
+   * already resent the request at standard speed. Owners stop offering fast mode.
+   */
+  onFastModeUnsupported?: (modelId: string) => void;
   /**
    * Enable extended thinking.
    * For Opus 4.6+ and Sonnet 4.6: uses adaptive thinking (model decides when/how much to think).
@@ -121,13 +218,11 @@ export interface AnthropicOptions extends StreamOptions, AnthropicContextManagem
 }
 
 /** Options shared by the OpenAI Responses and Completions transports. */
-export type BaseOpenAIStreamOptions = StreamOptions & {
+export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   topP?: number;
   authProfileId?: string;
   firstEventTimeoutMs?: number;
   onFirstEventTimeout?: (reason: Error) => void;
-  /** Internal owner notification after a server rejects a persisted compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: OpenAIResponsesCompactionRejection) => void;
   openclawCodeModeToolSurface?: boolean;
   openclawCodeModeAllowedHostedToolTypes?: Set<string>;
   frequencyPenalty?: number;
@@ -137,7 +232,8 @@ export type BaseOpenAIStreamOptions = StreamOptions & {
 
 /** Superset retained under the provider's published compatibility type name. */
 export type OpenAICompletionsOptions = BaseOpenAIStreamOptions & {
+  streaming?: boolean;
   toolChoice?: OpenAICompletionsToolChoice;
-  reasoning?: OpenAIReasoningEffort;
-  reasoningEffort?: OpenAIReasoningEffort;
+  reasoning?: OpenAIReasoningEffort | "off";
+  reasoningEffort?: OpenAIReasoningEffort | "off";
 };

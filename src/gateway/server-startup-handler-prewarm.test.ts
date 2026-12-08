@@ -1,270 +1,343 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as hostIo from "../infra/host-io-pressure.js";
+import * as hostMemory from "../infra/host-memory.js";
 import {
   resetGatewayWorkAdmission,
-  tryBeginGatewayRootWorkAdmission,
+  markGatewayRestartDraining,
+  tryBeginGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../shared/session-list-limits.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 
 const mocks = vi.hoisted(() => ({
   events: [] as string[],
-  canPrewarmCombinedSessionStoresForGateway: vi.fn(() => {
-    mocks.events.push("sessions.count");
-    return true;
+  executeRequest: vi.fn(),
+  prewarmLocalWorkspaceTemplates: vi.fn<
+    typeof import("./worker-environments/local-workspace-prewarm.js").prewarmLocalWorkspaceTemplates
+  >(async () => {}),
+  prewarmGatewaySessionHistory: vi.fn(async () => {}),
+  prewarmContextWindowCacheAfterReady: vi.fn(async () => {}),
+  getMemoryCapabilityRegistration: vi.fn<() => { pluginId: string } | undefined>(),
+  prewarmMemorySearchWorker: vi.fn(async () => {
+    mocks.events.push("memory-search");
   }),
-  loadCombinedSessionStoreForGatewayCore: vi.fn((_cfg: unknown, options: { agentId: string }) => {
-    mocks.events.push(`sessions.load.${options.agentId}`);
-    return {
-      durableStorePath: `/state/${options.agentId}.sqlite`,
-      storePath: `/state/${options.agentId}.sqlite`,
-      store: {},
-    };
-  }),
-  listSessionsFromStoreAsync: vi.fn(async (params: { opts: { agentId: string } }) => {
-    mocks.events.push(`sessions.rows.${params.opts.agentId}`);
-    return { sessions: [] };
-  }),
+  loadBundledPluginPublicArtifactModuleSync: vi.fn(() => ({
+    prewarmMemorySearchWorker: mocks.prewarmMemorySearchWorker,
+  })),
   listManagedPlugins: vi.fn(async () => {
     mocks.events.push("plugins");
     return { plugins: [] };
   }),
 }));
 
-vi.mock("../config/sessions/combined-store-gateway.js", () => ({
-  canPrewarmCombinedSessionStoresForGateway: mocks.canPrewarmCombinedSessionStoresForGateway,
-  loadCombinedSessionStoreForGatewayCore: mocks.loadCombinedSessionStoreForGatewayCore,
+// mock-isolation: Exercise scheduling and cancellation without allocating repository containers.
+vi.mock("./worker-environments/local-workspace-prewarm.js", () => ({
+  prewarmLocalWorkspaceTemplates: mocks.prewarmLocalWorkspaceTemplates,
 }));
 
-vi.mock("./session-utils-list.js", () => ({
-  listSessionsFromStoreAsync: mocks.listSessionsFromStoreAsync,
+vi.mock("./server-history-prewarm.js", () => ({
+  prewarmGatewaySessionHistory: mocks.prewarmGatewaySessionHistory,
 }));
 
 vi.mock("../plugins/management-service.js", () => ({
   listManagedPlugins: mocks.listManagedPlugins,
 }));
 
-const { scheduleGatewayHandlerPrewarm } = await import("./server-startup-handler-prewarm.js");
+vi.mock("./server-chat.js", () => {
+  mocks.events.push("agent-events");
+  return { createAgentEventHandler: mocks.executeRequest };
+});
+vi.mock("./server-session-key.js", () => ({ resolveSessionForRun: mocks.executeRequest }));
+vi.mock("./server-methods/core-handlers.js", async () => {
+  const { createLazyCoreHandlers } = await import("./server-methods/lazy-core-handlers.js");
+  return {
+    coreGatewayHandlers: createLazyCoreHandlers({
+      methods: ["chat.history", "chat.send", "sessions.list"],
+      loadHandlers: async () => {
+        mocks.events.push("handlers");
+        return {
+          "chat.history": mocks.executeRequest,
+          "chat.send": mocks.executeRequest,
+          "sessions.list": mocks.executeRequest,
+        };
+      },
+    }),
+  };
+});
+vi.mock("../agents/context.js", () => ({
+  prewarmContextWindowCacheAfterReady: mocks.prewarmContextWindowCacheAfterReady,
+}));
+
+vi.mock("../plugins/memory-state.js", () => ({
+  getMemoryCapabilityRegistration: mocks.getMemoryCapabilityRegistration,
+}));
+
+vi.mock("../plugins/public-surface-loader.js", () => ({
+  loadBundledPluginPublicArtifactModuleSync: mocks.loadBundledPluginPublicArtifactModuleSync,
+}));
+
+const { scheduleGatewayHandlerPrewarm, scheduleGatewayPrewarm } =
+  await import("./server-startup-handler-prewarm.js");
+
+type PrewarmOptions = Parameters<typeof scheduleGatewayHandlerPrewarm>[0];
+const sidecars: Array<ReturnType<typeof scheduleGatewayHandlerPrewarm>> = [];
+function prewarmOptions(options: Partial<PrewarmOptions> = {}): PrewarmOptions {
+  return {
+    scheduler: createTestGatewayScheduler("fake-timers"),
+    getConfig: () => ({}),
+    log: { warn: vi.fn() },
+    ...options,
+  };
+}
+function schedule(options: Partial<PrewarmOptions> = {}) {
+  const sidecar = scheduleGatewayHandlerPrewarm(prewarmOptions(options));
+  sidecars.push(sidecar);
+  return sidecar;
+}
+
+async function drainPrewarm() {
+  // Dynamic imports can enqueue another idle timer after the current timer drain.
+  do {
+    await vi.runAllTimersAsync();
+    await vi.dynamicImportSettled();
+  } while (vi.getTimerCount() > 0);
+}
 
 beforeEach(() => {
+  vi.useFakeTimers();
   mocks.events.length = 0;
-  mocks.canPrewarmCombinedSessionStoresForGateway.mockClear();
-  mocks.canPrewarmCombinedSessionStoresForGateway.mockImplementation(() => {
-    mocks.events.push("sessions.count");
-    return true;
-  });
-  mocks.loadCombinedSessionStoreForGatewayCore.mockClear();
-  mocks.listSessionsFromStoreAsync.mockClear();
-  mocks.listManagedPlugins.mockClear();
+  vi.clearAllMocks();
+  mocks.getMemoryCapabilityRegistration.mockReset();
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(process, "availableMemory").mockReturnValue(0);
+  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
+  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(sidecars.splice(0).map((sidecar) => Promise.resolve(sidecar.stop())));
+  vi.restoreAllMocks();
   vi.useRealTimers();
   resetGatewayWorkAdmission();
 });
 
-describe("scheduleGatewayHandlerPrewarm", () => {
-  it("warms the sidebar roster page and process-stable plugin data in dashboard order", async () => {
-    vi.useFakeTimers();
-    const cfg = {
-      agents: { list: [{ id: "main", default: true }, { id: "research" }] },
-    } as never;
+it("prewarms handlers and Memory Core without executing requests", async () => {
+  mocks.getMemoryCapabilityRegistration.mockReturnValue({ pluginId: "memory-core" });
+  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
 
-    const sidecar = scheduleGatewayHandlerPrewarm({
-      cfgAtStart: cfg,
-      log: { warn: vi.fn() },
-    });
+  schedule({ getConfig: () => cfg });
+  await drainPrewarm();
 
-    expect(mocks.events).toEqual([]);
-    await vi.runAllTimersAsync();
-
-    expect(mocks.events).toEqual([
-      "sessions.count",
-      "sessions.load.main",
-      "sessions.rows.main",
-      "sessions.load.research",
-      "sessions.rows.research",
-      "plugins",
-    ]);
-    expect(mocks.loadCombinedSessionStoreForGatewayCore).toHaveBeenNthCalledWith(1, cfg, {
-      agentId: "main",
-      projection: "list",
-    });
-    expect(mocks.loadCombinedSessionStoreForGatewayCore).toHaveBeenNthCalledWith(2, cfg, {
-      agentId: "research",
-      projection: "list",
-    });
-    expect(mocks.listSessionsFromStoreAsync).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        cfg,
-        opts: {
-          agentId: "main",
-          configuredAgentsOnly: true,
-          includeDerivedTitles: true,
-          includeGlobal: true,
-          includeUnknown: true,
-          limit: SIDEBAR_SESSION_ROSTER_LIMIT,
-        },
-      }),
-    );
-    expect(mocks.listManagedPlugins).toHaveBeenCalledWith({ config: cfg });
-    expect(mocks.canPrewarmCombinedSessionStoresForGateway).toHaveBeenCalledWith(cfg, {
-      agentIds: ["main", "research"],
-      maxRows: 2_000,
-    });
-    await sidecar.stop();
+  expect(mocks.events).toContain("handlers");
+  expect(mocks.executeRequest).not.toHaveBeenCalled();
+  expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledExactlyOnceWith(cfg, {
+    isCancelled: expect.any(Function),
   });
+  expect(mocks.loadBundledPluginPublicArtifactModuleSync).toHaveBeenCalledOnce();
+  expect(mocks.prewarmMemorySearchWorker).toHaveBeenCalledExactlyOnceWith(cfg);
+});
 
-  it("waits for gateway readiness before warming handler data", async () => {
-    vi.useFakeTimers();
-    let releaseGatewayReady!: () => void;
-    const gatewayReady = new Promise<void>((resolve) => {
-      releaseGatewayReady = resolve;
-    });
-    const load = vi.fn(async () => {});
+it("leaves browser handlers cold when Control UI is explicitly disabled", async () => {
+  const cfg: OpenClawConfig = { gateway: { controlUi: { enabled: false } } };
+  schedule({ getConfig: () => cfg });
+  await drainPrewarm();
 
-    const sidecar = scheduleGatewayHandlerPrewarm({
-      cfgAtStart: {} as never,
-      log: { warn: vi.fn() },
-      items: [{ name: "sessions", load }],
-      waitForPostReadyWork: () => gatewayReady,
-    });
-
-    await vi.advanceTimersToNextTimerAsync();
-    expect(load).not.toHaveBeenCalled();
-
-    releaseGatewayReady();
-    await vi.runAllTimersAsync();
-    expect(load).toHaveBeenCalledOnce();
-    await sidecar.stop();
+  expect(mocks.events).not.toContain("handlers");
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+  expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+  expect(mocks.prewarmContextWindowCacheAfterReady).toHaveBeenCalledExactlyOnceWith({
+    config: cfg,
+    isCancelled: expect.any(Function),
   });
+  expect(mocks.executeRequest).not.toHaveBeenCalled();
+});
 
-  it("waits for admitted request work before warming handler data", async () => {
-    vi.useFakeTimers();
-    const admission = tryBeginGatewayRootWorkAdmission();
-    if (!admission) {
-      throw new Error("Expected request work admission");
-    }
-    const load = vi.fn(async () => {});
-    const sidecar = scheduleGatewayHandlerPrewarm({
-      cfgAtStart: {} as never,
-      log: { warn: vi.fn() },
-      items: [{ name: "sessions", load }],
-    });
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect(load).not.toHaveBeenCalled();
-
-    admission.release();
-    await vi.advanceTimersByTimeAsync(249);
-    expect(load).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
-    await sidecar.stop();
-  });
-
-  it("stays stopped when readiness arrives after shutdown", async () => {
-    vi.useFakeTimers();
-    let releaseGatewayReady!: () => void;
-    const gatewayReady = new Promise<void>((resolve) => {
-      releaseGatewayReady = resolve;
-    });
-    const load = vi.fn(async () => {});
-
-    const sidecar = scheduleGatewayHandlerPrewarm({
-      cfgAtStart: {} as never,
-      log: { warn: vi.fn() },
-      items: [{ name: "sessions", load }],
-      waitForPostReadyWork: () => gatewayReady,
-    });
-
-    await vi.advanceTimersToNextTimerAsync();
-    await sidecar.stop();
-    releaseGatewayReady();
-    await vi.runAllTimersAsync();
-
-    expect(load).not.toHaveBeenCalled();
-  });
-
-  it("logs failures and continues without changing later request behavior", async () => {
-    vi.useFakeTimers();
+it.each([
+  ["handlers", false],
+  ["handlers", true],
+  ["dependencies", false],
+  ["dependencies", true],
+] as const)(
+  "waits for readiness and respects shutdown (%s, stopped: %s)",
+  async (kind, stopped) => {
+    const ready = createDeferred();
     const warn = vi.fn();
-    const laterPrewarm = vi.fn(async () => {});
-    const requestLoad = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(new Error("cold read failed"))
-      .mockResolvedValue("request result");
+    const observed =
+      kind === "handlers"
+        ? mocks.prewarmGatewaySessionHistory
+        : mocks.prewarmLocalWorkspaceTemplates;
+    const options = { waitForPostReadyWork: () => ready.promise, log: { warn } };
+    const sidecar =
+      kind === "handlers" ? schedule(options) : scheduleDependencyPreparation(options);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observed).not.toHaveBeenCalled();
+    if (stopped) {
+      await sidecar.stop();
+    }
+    ready.resolve();
+    if (kind === "handlers") {
+      await drainPrewarm();
+    } else {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.dynamicImportSettled();
+    }
+    expect(observed).toHaveBeenCalledTimes(stopped ? 0 : 1);
+    await sidecar.stop();
+    expect(warn).not.toHaveBeenCalled();
+  },
+);
 
-    scheduleGatewayHandlerPrewarm({
-      cfgAtStart: {} as never,
-      log: { warn },
-      items: [
-        {
-          name: "broken",
-          load: requestLoad,
-        },
-        { name: "later", load: laterPrewarm },
-      ],
-    });
+it("stops before scheduling another event-loop turn", async () => {
+  const firstDone = createDeferred();
+  mocks.prewarmGatewaySessionHistory.mockImplementationOnce(() => firstDone.promise);
+  const sidecar = schedule();
 
-    await vi.runAllTimersAsync();
+  await vi.advanceTimersToNextTimerAsync();
+  await vi.dynamicImportSettled();
+  expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
+  const stopping = sidecar.stop();
+  firstDone.resolve();
+  await stopping;
+  await drainPrewarm();
 
-    expect(warn).toHaveBeenCalledWith(
-      "post-ready gateway data prewarm failed for broken: Error: cold read failed",
-    );
-    expect(requestLoad).toHaveBeenCalledOnce();
-    expect(laterPrewarm).toHaveBeenCalledOnce();
-    await expect(requestLoad()).resolves.toBe("request result");
+  expect(mocks.events).not.toContain("handlers");
+});
+it("skips optional discovery if foreground work arrives after admission", async () => {
+  mocks.getMemoryCapabilityRegistration.mockReturnValue({ pluginId: "memory-core" });
+  schedule({
+    startupTrace: {
+      measure: async (_name, load) => {
+        const request = expectDefined(
+          tryBeginGatewayIndependentRootWorkAdmission("test-request"),
+          "foreground admission",
+        );
+        try {
+          return await load();
+        } finally {
+          request.release();
+        }
+      },
+    },
   });
+  await drainPrewarm();
+  expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
+});
 
-  it("skips optional session prewarm when the combined session stores are large", async () => {
-    vi.useFakeTimers();
-    const info = vi.fn();
-    mocks.canPrewarmCombinedSessionStoresForGateway.mockImplementation(() => {
-      mocks.events.push("sessions.count");
-      return false;
+function scheduleDependencyPreparation(options: Partial<PrewarmOptions> = {}) {
+  const handles = scheduleGatewayPrewarm(prewarmOptions(options));
+  const sidecar = {
+    stop: async () => {
+      await Promise.all(handles.map((handle) => Promise.resolve(handle.stop())));
+    },
+  };
+  sidecars.push(sidecar);
+  return sidecar;
+}
+
+it.skipIf(Boolean(process.versions.bun))(
+  "leaves host memory to requests until a later prewarm starts with enough headroom",
+  async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const free = vi.mocked(os.freemem).mockReturnValue(128 * 1024 ** 2);
+    expect(scheduleGatewayPrewarm(prewarmOptions())).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
+    expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+
+    free.mockReturnValue(1024 ** 3);
+    sidecars.push(...scheduleGatewayPrewarm(prewarmOptions()));
+    await vi.waitFor(() => {
+      expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+      expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
     });
-    const cfg = {
-      agents: { list: [{ id: "main", default: true }, { id: "research" }] },
-    } as never;
+  },
+);
 
-    scheduleGatewayHandlerPrewarm({
-      cfgAtStart: cfg,
-      log: { info, warn: vi.fn() },
+it.each(["close", "restart"] as const)(
+  "cancels dependency preparation on %s and joins installer cleanup",
+  async (kind) => {
+    const started = createDeferred<AbortSignal>();
+    const cleanup = createDeferred();
+    mocks.prewarmLocalWorkspaceTemplates.mockImplementationOnce(async ({ signal }) => {
+      started.resolve(signal);
+      await cleanup.promise;
     });
-    await vi.runAllTimersAsync();
+    const handle = scheduleDependencyPreparation();
+    let stopping: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const signal = await started.promise;
+      if (kind === "restart") {
+        markGatewayRestartDraining();
+      }
+      let closed = false;
+      stopping = Promise.resolve(handle.stop()).then(() => {
+        closed = true;
+      });
+      expect(signal.aborted).toBe(true);
+      await Promise.resolve();
+      expect(closed).toBe(false);
+      cleanup.resolve();
+      await stopping;
+      expect(closed).toBe(true);
+    } finally {
+      cleanup.resolve();
+      await handle.stop();
+      await stopping;
+    }
+  },
+);
 
-    expect(mocks.events).toEqual(["sessions.count", "plugins"]);
-    expect(info).toHaveBeenCalledWith(
-      "skipping optional dashboard session prewarm: combined stores exceed 2000 rows",
-    );
+it("skips handler warmups when readiness arrives under pressure and retries templates after recovery", async () => {
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  const ready = createDeferred();
+  scheduleDependencyPreparation({ waitForPostReadyWork: () => ready.promise });
+  await vi.advanceTimersByTimeAsync(0);
+  lowMemory.mockReturnValue(true);
+  ready.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.dynamicImportSettled();
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+  expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
+
+  lowMemory.mockReturnValue(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.dynamicImportSettled();
+  expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+});
+
+it("skips delayed context preparation when memory falls after history was warmed", async () => {
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  schedule();
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
+  lowMemory.mockReturnValue(true);
+  await drainPrewarm();
+  expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
+  expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+});
+
+it("checks memory between dependency template preparations", async () => {
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  vi.spyOn(hostIo, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  let deferred: boolean | undefined;
+  mocks.prewarmLocalWorkspaceTemplates.mockImplementationOnce(async ({ shouldDefer }) => {
+    lowMemory.mockReturnValue(true);
+    deferred = await shouldDefer?.();
   });
-
-  it("stops before scheduling another event-loop turn", async () => {
-    vi.useFakeTimers();
-    let releaseFirst!: () => void;
-    const first = vi.fn(
-      async () =>
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        }),
-    );
-    const second = vi.fn(async () => {});
-    const sidecar = scheduleGatewayHandlerPrewarm({
-      cfgAtStart: {} as never,
-      log: { warn: vi.fn() },
-      items: [
-        { name: "first", load: first },
-        { name: "second", load: second },
-      ],
-    });
-
-    await vi.advanceTimersToNextTimerAsync();
-    expect(first).toHaveBeenCalledOnce();
-    const stopping = sidecar.stop();
-    releaseFirst();
-    await stopping;
-    await vi.runAllTimersAsync();
-
-    expect(second).not.toHaveBeenCalled();
-  });
+  const handles = scheduleGatewayPrewarm(prewarmOptions());
+  sidecars.push(...handles);
+  // A concurrent handler warmup also defers templates, masking the pressure transition.
+  await expectDefined(
+    handles.find((handle) => handle.name === "handler-prewarm"),
+    "handler warmup",
+  ).stop();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.dynamicImportSettled();
+  expect(deferred).toBe(true);
 });

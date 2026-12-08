@@ -1,29 +1,17 @@
 /** Convert bridge and transcript values into detached JSON-compatible data. */
-export function toToolSearchJsonSafe(value: unknown): unknown {
-  if (value === undefined) {
-    return null;
-  }
+export function toToolSearchJsonSafe(
+  value: unknown,
+  replace?: (this: unknown, key: string, value: unknown) => unknown,
+): unknown {
   try {
-    const serialized = JSON.stringify(value);
+    const serialized = JSON.stringify(value, replace);
     return serialized === undefined ? null : (JSON.parse(serialized) as unknown);
   } catch {
     if (value instanceof Error) {
       return value.message;
     }
-    if (value === null) {
-      return null;
-    }
-    switch (typeof value) {
-      case "string":
-        return value;
-      case "number":
-      case "boolean":
-      case "bigint":
-      case "symbol":
-      case "function":
-        return String(value);
-      default:
-        return Object.prototype.toString.call(value);
-    }
+    return typeof value === "bigint" || typeof value === "function"
+      ? String(value)
+      : Object.prototype.toString.call(value);
   }
 }

@@ -51,6 +51,17 @@ public struct TalkWaveformPalette: Equatable, Sendable {
             Color(white: 0.72),
             Color(white: 0.82),
         ])
+
+    fileprivate func contourColors(for phase: TalkWaveformPhase) -> (primary: Color, secondary: Color) {
+        let primary = self.active.first ?? .red
+        let secondary = self.active.dropFirst().first ?? primary
+        switch phase {
+        case .listening:
+            return (secondary, primary)
+        case .idle, .thinking, .speaking:
+            return (primary, secondary)
+        }
+    }
 }
 
 public struct TalkWaveformView: View {
@@ -150,7 +161,7 @@ public struct TalkAvatarWaveformView<Avatar: View>: View {
     }
 
     private var measuredContour: some View {
-        let colors = self.contourColors
+        let colors = self.palette.contourColors(for: self.phase)
         let renderedSamples = self.reduceMotion ? [0.16] : self.renderedSamples
         let previousSamples = renderedSamples.count > 1
             ? Array(renderedSamples.dropLast())
@@ -187,7 +198,7 @@ public struct TalkAvatarWaveformView<Avatar: View>: View {
 
     private func fallbackContour(isActive: Bool) -> some View {
         let frozen = self.reduceMotion || !isActive
-        let colors = self.contourColors
+        let colors = self.palette.contourColors(for: self.phase)
 
         return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: frozen)) { timeline in
             let time = frozen ? 0 : timeline.date.timeIntervalSince(TalkWaveformClock.born)
@@ -247,105 +258,6 @@ public struct TalkAvatarWaveformView<Avatar: View>: View {
         self.capturedSamples.append(min(max(level, 0), 1))
         if self.capturedSamples.count > 16 {
             self.capturedSamples.removeFirst(self.capturedSamples.count - 16)
-        }
-    }
-
-    private var contourColors: (primary: Color, secondary: Color) {
-        let primary = self.palette.active.first ?? .red
-        let secondary = self.palette.active.dropFirst().first ?? primary
-        switch self.phase {
-        case .listening:
-            return (secondary, primary)
-        case .idle, .thinking, .speaking:
-            return (primary, secondary)
-        }
-    }
-}
-
-/// A compact, center-origin voice envelope for constrained surfaces such as
-/// Dynamic Island. Its geometry comes only from recent audio-level samples;
-/// there is no time-based carrier, GIF-like loop, or layout-changing width.
-/// The widget and watch targets compile this source directly; keep the trace
-/// module-internal instead of expanding OpenClawChatUI's public API.
-struct TalkVoiceTraceView: View {
-    var phase: TalkWaveformPhase
-    var palette: TalkWaveformPalette
-    var samples: [Double]
-    var sampleRange: ClosedRange<Double>
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(
-        phase: TalkWaveformPhase,
-        palette: TalkWaveformPalette = .standard,
-        samples: [Double] = [],
-        sampleRange: ClosedRange<Double> = 0...1)
-    {
-        self.phase = phase
-        self.palette = palette
-        self.samples = samples
-        self.sampleRange = sampleRange
-    }
-
-    var body: some View {
-        let isActive = self.phase != .idle
-        let colors = self.traceColors
-        let renderedSamples = self.reduceMotion ? [0.16] : (self.samples.isEmpty ? [0.03] : self.samples)
-        let previousSamples = renderedSamples.count > 1
-            ? Array(renderedSamples.dropLast())
-            : renderedSamples
-
-        Canvas { context, size in
-            let middle = size.height / 2
-            var baseline = Path()
-            baseline.move(to: CGPoint(x: 0, y: middle))
-            baseline.addLine(to: CGPoint(x: size.width, y: middle))
-            context.stroke(
-                baseline,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        colors.primary.opacity(0),
-                        colors.secondary.opacity(0.36),
-                        colors.primary.opacity(0),
-                    ]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: size.width, y: 0)),
-                lineWidth: 0.75)
-
-            // The back contour is the immediately preceding real envelope,
-            // creating depth without introducing an unrelated oscillator.
-            let backPath = TalkWaveformMath.traceEnvelopePath(
-                in: size,
-                samples: previousSamples,
-                sampleRange: self.sampleRange,
-                scale: 0.72)
-            context.fill(backPath, with: .color(colors.secondary.opacity(0.28)))
-
-            let frontPath = TalkWaveformMath.traceEnvelopePath(
-                in: size,
-                samples: renderedSamples,
-                sampleRange: self.sampleRange,
-                scale: 1)
-            context.fill(
-                frontPath,
-                with: .linearGradient(
-                    Gradient(colors: [colors.primary.opacity(0.82), colors.secondary, colors.primary.opacity(0.82)]),
-                    startPoint: CGPoint(x: 0, y: middle),
-                    endPoint: CGPoint(x: size.width, y: middle)))
-        }
-        .shadow(color: colors.primary.opacity(0.22), radius: 2)
-        .opacity(isActive ? 1 : 0)
-        .accessibilityHidden(true)
-    }
-
-    private var traceColors: (primary: Color, secondary: Color) {
-        let primary = self.palette.active.first ?? .red
-        let secondary = self.palette.active.dropFirst().first ?? primary
-        switch self.phase {
-        case .listening:
-            return (secondary, primary)
-        case .idle, .thinking, .speaking:
-            return (primary, secondary)
         }
     }
 }
@@ -423,10 +335,9 @@ enum TalkWaveformMath {
         baseRadius: CGFloat,
         amplitude: CGFloat,
         time: Double,
-        seed: Double,
-        sampleCount: Int = 96) -> Path
+        seed: Double) -> Path
     {
-        let count = max(sampleCount, 24)
+        let count = 96
         var points: [CGPoint] = []
         points.reserveCapacity(count)
 
@@ -444,8 +355,7 @@ enum TalkWaveformMath {
         }
 
         var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
+        path.move(to: points[0])
         path.addLines(Array(points.dropFirst()))
         path.closeSubpath()
         return path
@@ -474,10 +384,9 @@ enum TalkWaveformMath {
         baseRadius: CGFloat,
         amplitude: CGFloat,
         samples: [Double],
-        scale: Double = 1,
-        sampleCount: Int = 72) -> Path
+        scale: Double = 1) -> Path
     {
-        let count = max(sampleCount, 24)
+        let count = 72
         var path = Path()
 
         for index in 0..<count {
@@ -501,58 +410,9 @@ enum TalkWaveformMath {
     static func radialEnvelopeMagnitude(progress: Double, samples: [Double]) -> Double {
         guard !samples.isEmpty else { return 0.08 }
         let x = min(max(progress, 0), 1)
-        let mirroredHistory = abs(x * 2 - 1) * Double(max(samples.count - 1, 0))
+        let mirroredHistory = abs(x * 2 - 1) * Double(samples.count - 1)
         let level = Self.interpolatedEnvelopeSample(at: mirroredHistory, samples: samples)
         return 0.08 + 0.92 * pow(level, 0.72)
-    }
-
-    /// A closed envelope whose newest audio sample lives at the center and whose
-    /// prior samples radiate toward both edges. `sampleRange` lets constrained
-    /// surfaces render a focused segment without changing the underlying signal.
-    static func traceEnvelopePath(
-        in size: CGSize,
-        samples: [Double],
-        sampleRange: ClosedRange<Double> = 0...1,
-        scale: Double = 1,
-        sampleCount: Int = 48) -> Path
-    {
-        let count = max(sampleCount, 16)
-        let midY = Double(size.height) / 2
-        let halfHeight = max(1, midY - 1)
-        var upper: [CGPoint] = []
-        upper.reserveCapacity(count + 1)
-
-        for index in 0...count {
-            let localProgress = Double(index) / Double(count)
-            let progress = sampleRange.lowerBound + localProgress * (sampleRange.upperBound - sampleRange.lowerBound)
-            let magnitude = Self.traceEnvelopeMagnitude(progress: progress, samples: samples)
-            let displacement = halfHeight * min(max(scale, 0), 1) * magnitude
-            upper.append(CGPoint(
-                x: Double(size.width) * localProgress,
-                y: midY - displacement))
-        }
-
-        var path = Path()
-        guard let first = upper.first else { return path }
-        path.move(to: first)
-        path.addLines(Array(upper.dropFirst()))
-        for point in upper.reversed() {
-            path.addLine(to: CGPoint(x: point.x, y: 2 * midY - point.y))
-        }
-        path.closeSubpath()
-        return path
-    }
-
-    static func traceEnvelopeMagnitude(progress: Double, samples: [Double]) -> Double {
-        let x = min(max(progress, 0), 1)
-        guard x > 0, x < 1 else { return 0 }
-        let taper = pow(max(0, sin(.pi * x)), 0.48)
-        guard !samples.isEmpty else { return 0.03 * taper }
-
-        let distanceFromCenter = abs(x - 0.5) * 2
-        let historyPosition = distanceFromCenter * Double(max(samples.count - 1, 0))
-        let level = Self.interpolatedEnvelopeSample(at: historyPosition, samples: samples)
-        return taper * (0.03 + 0.97 * pow(level, 0.72))
     }
 
     /// Catmull-Rom interpolation keeps sparse ActivityKit samples fluid while

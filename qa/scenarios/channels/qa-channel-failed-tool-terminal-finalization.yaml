@@ -32,7 +32,7 @@ scenario:
       requiredProviderMode: mock-openai
       channelId: qa-failed-terminal
       promptSnippet: Failed tool terminal recovery QA check
-      retryNeedle: The previous assistant turn completed its tool calls but did not produce a user-visible answer.
+      retryNeedle: "Do not repeat completed tool calls or restart from scratch. Do not call tools in this step."
       expectedMarker: QA-FAILED-TOOL-FINALIZED-OK
       expectedReply: "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK"
 
@@ -69,7 +69,7 @@ flow:
           saveAs: inbound
         - set: inboundEvents
           value:
-            expr: "state.getSnapshot().events.filter((event) => event.kind === 'inbound-message' && event.accountId === transport.accountId && event.message.id === inbound.id)"
+            expr: "state.getSnapshot().events.filter((event) => event.kind === 'inbound-message' && event.accountId === transport.accountId && event.message.id === inbound.id && event.message.conversation.kind === inbound.conversation.kind && event.message.conversation.id === inbound.conversation.id)"
         - assert:
             expr: "inbound.accountId === transport.accountId && inboundEvents.length === 1 && Number.isSafeInteger(inboundEvents[0].cursor) && inboundEvents[0].cursor > 0"
             message: expected one account-qualified inbound event cursor
@@ -79,7 +79,7 @@ flow:
         - call: waitForCondition
           args:
             - lambda:
-                expr: "state.getAcknowledgedPollCursor(transport.accountId) >= inboundCursor ? true : undefined"
+                expr: "state.hasCompletedInboundEvent(transport.accountId, inboundCursor) || undefined"
             - 60000
         - set: settled
           value:
@@ -127,9 +127,12 @@ flow:
             message:
               expr: "`expected one Code Mode read plan, got ${JSON.stringify(readPlans)}`"
         - assert:
-            expr: "scenarioRequests.length === 2 && continuations.length === 1 && !String(continuations[0].allInputText ?? '').includes(config.retryNeedle)"
-            message:
-              expr: "`expected one failure-honest continuation, got ${JSON.stringify(continuations)}`"
+            expr: |-
+              scenarioRequests.length === 2 && continuations.length === 1 &&
+                scenarioRequests[0].plannedToolName === 'read' &&
+                scenarioRequests[1].toolOutputCallId === readPlans[0].plannedToolCallId &&
+                !String(continuations[0].allInputText ?? '').includes(config.retryNeedle)
+            message: expected one read followed by its failure-honest continuation
         - set: readExecCalls
           value:
             expr: "(Array.isArray(continuations[0].body?.input) ? continuations[0].body.input : []).filter((item) => item?.type === 'function_call' && item.name === 'exec' && String(item.arguments ?? '').includes('qa-failed-terminal-missing-file.txt'))"
@@ -148,6 +151,7 @@ flow:
           args:
             - ref: env
             - ref: sessionKey
+            - includeCodeModeControl: true
         - assert:
             expr: "transcript.assistantToolCallCounts.exec === 1 && transcript.completedToolCallCounts.exec === 1 && !transcript.successfulToolCallCounts.exec"
             message:

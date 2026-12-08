@@ -1,616 +1,449 @@
 @preconcurrency import ActivityKit
 import Foundation
+import OpenClawKit
 import os
+import UIKit
 
-/// Owns the single ActivityKit presentation for connection, attention, tool,
-/// and voice state. Producers update independent inputs; the arbiter decides
-/// which state is visible so lower-priority updates cannot hide urgent work.
+/// The person's choice in Settings. Live Activities are off until they turn them on.
+enum LiveActivityPreference {
+    static let key = "liveActivities.enabled"
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.bool(forKey: self.key)
+    }
+}
+
+/// Owns the single ActivityKit activity for the whole app. Producers publish the open session,
+/// voice chat and the agent's identity; the mapper decides what the activity says.
 @MainActor
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
 
-    private struct PendingActivityUpdate {
-        var state: OpenClawActivityAttributes.ContentState
-        var staleDate: Date?
-    }
-
-    private struct StatusPresentation {
-        let status: OpenClawActivityAttributes.ContentState.Status
-        let verbatimDetail: String?
-    }
-
     private let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "LiveActivity")
-    private let connectingStaleSeconds: TimeInterval = 120
-    private let transientStaleSeconds: TimeInterval = 300
-    private let hydrationStaleSeconds: TimeInterval = 300
+    /// An ending stays on the Lock Screen this long after it leaves the island.
+    private let lockScreenLinger: TimeInterval = 15 * 60
     private let voiceSamplePublishDelay = Duration.milliseconds(500)
-    private let voiceStaleRefreshDelay = Duration.seconds(240)
-    private let toolStaleRefreshDelay = Duration.seconds(240)
+    /// Without an update for this long, the widget treats the state as out of date.
+    static let staleAfter: TimeInterval = 300
+    static let renewalInterval: TimeInterval = 240
+    private var producerCanRenew = false
+    private var renewalTask: Task<Void, Never>?
+    private var identityAgentID: String?
 
-    private var arbiter = LiveActivityPresentationArbiter()
+    private var turn: LiveActivityTurnInput?
+    private var voice: LiveActivityVoiceInput?
+    private var identity = LiveActivityIdentity(agentName: "OpenClaw", badge: "OC", avatarFile: nil)
+    private var avatarSource: ObjectIdentifier?
+    /// The agent's avatar as the activity shows it; the Settings preview reuses it.
+    private(set) var avatar: UIImage?
+    private var tracker = LiveActivityTurnTracker()
+    private var hasReceivedInput = false
+
     private var currentActivity: Activity<OpenClawActivityAttributes>?
     private var currentState: OpenClawActivityAttributes.ContentState?
-    private var currentStaleDate: Date?
-    private var pendingActivityUpdate: PendingActivityUpdate?
-    private var activityUpdateTask: Task<Void, Never>?
-    private var activityGeneration: UInt64 = 0
+    private var currentSessionKey: String?
+    private var pendingUpdate: (content: ActivityContent<OpenClawActivityAttributes.ContentState>, alert: Bool)?
+    private var updateTask: Task<Void, Never>?
+    private var terminalTask: Task<Void, Never>?
     private var voiceSampleBuffer = LiveActivityVoiceSampleBuffer()
-    private var pendingVoiceSample: UInt8?
     private var voiceSampleTask: Task<Void, Never>?
-    private var voiceStaleRefreshTask: Task<Void, Never>?
-    private var voiceStaleRefreshGeneration: UInt64 = 0
-    private var toolStaleRefreshTask: Task<Void, Never>?
-    private var toolStaleRefreshGeneration: UInt64 = 0
-    #if DEBUG
-    private var voicePreviewActive = false
-    #endif
 
     private init() {
         self.hydrateCurrentAndPruneDuplicates()
     }
 
-    func showConnecting(
-        statusText: String = String(localized: "Connecting..."),
-        agentName: String,
-        sessionKey: String)
-    {
-        let presentation = Self.connectingPresentation(statusText: statusText)
-        let startedAt = Self.lifecycleStartedAt(
-            existing: self.arbiter.connection,
-            agentName: agentName,
-            sessionKey: sessionKey)
-        let state = OpenClawActivityAttributes.ContentState(
-            status: presentation.status,
-            verbatimDetail: presentation.verbatimDetail,
-            startedAt: startedAt)
-        self.arbiter.setConnection(self.request(
-            state: state,
-            staleAfter: self.connectingStaleSeconds,
-            agentName: agentName,
-            sessionKey: sessionKey))
-        self.reconcile(reason: "connecting")
+    var isEnabled: Bool {
+        LiveActivityPreference.isEnabled
     }
 
-    func showAttention(statusText: String, agentName: String, sessionKey: String) {
-        let presentation = Self.attentionPresentation(statusText: statusText)
-        let startedAt = Self.lifecycleStartedAt(
-            existing: self.arbiter.attention,
-            agentName: agentName,
-            sessionKey: sessionKey)
-        let state = OpenClawActivityAttributes.ContentState(
-            status: presentation.status,
-            verbatimDetail: presentation.verbatimDetail,
-            startedAt: startedAt)
-        self.arbiter.setAttention(self.request(
-            state: state,
-            staleAfter: nil,
-            agentName: agentName,
-            sessionKey: sessionKey))
-        self.reconcile(reason: "attention")
-    }
-
-    func showTool(id: String, name: String, agentName: String, agentBadge: String, sessionKey: String) {
-        let toolName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty, !toolName.isEmpty else { return }
-        let state = OpenClawActivityAttributes.ContentState(
-            status: .toolRunning,
-            verbatimDetail: nil,
-            startedAt: .now,
-            agentBadge: agentBadge,
-            toolName: toolName)
-        self.arbiter.startTool(
-            id: id,
-            request: self.request(
-                state: state,
-                staleAfter: self.transientStaleSeconds,
-                agentName: agentName,
-                sessionKey: sessionKey))
-        self.ensureToolStaleRefreshTask()
-        self.reconcile(reason: "tool_started")
-    }
-
-    func endTool(id: String, sessionKey: String) {
-        self.arbiter.endTool(id: id, sessionKey: sessionKey)
-        if self.arbiter.activeToolCount == 0 {
-            self.stopToolStaleRefreshTask()
+    /// Settings turned the feature on or off. Off ends every activity right away.
+    func preferenceChanged() {
+        if self.isEnabled {
+            self.scheduleTerminalExpiry()
+            self.reconcile(reason: "enabled")
+        } else {
+            self.endAll(reason: "disabled")
         }
-        self.reconcile(reason: "tool_finished")
     }
 
-    func showVoice(
-        statusText: String,
-        isListening: Bool,
-        isSpeaking: Bool,
-        audioLevel: Double?,
-        agentName: String,
-        agentBadge: String,
-        sessionKey: String)
-    {
-        let status = LiveActivityPresentationArbiter.voiceStatus(
-            isListening: isListening,
-            isSpeaking: isSpeaking)
-        let detail = Self.voiceDetail(statusText, status: status)
-        let previousVoice = self.arbiter.voice
-        let hasSameOwner = Self.hasSameOwner(
-            previousVoice,
-            agentName: agentName,
-            sessionKey: sessionKey)
-        let startedAt = Self.lifecycleStartedAt(
-            existing: previousVoice,
-            agentName: agentName,
-            sessionKey: sessionKey)
-        let hasMeasuredAudio = isSpeaking || isListening
-        if !hasSameOwner || Self.shouldResetVoiceSamples(previousStatus: previousVoice?.state.status) {
-            self.resetVoiceSamples()
+    func updateTurn(_ input: LiveActivityTurnInput?, contextChanged: Bool = false) {
+        guard contextChanged || input != self.turn || !self.hasReceivedInput else { return }
+        if let terminal = self.tracker.terminal, terminal.sessionKey != input?.turn.sessionKey {
+            self.endCurrentActivity(reason: "session_changed", final: nil, dismissal: .immediate)
         }
-        if hasMeasuredAudio, let sample = LiveActivityVoiceSampleBuffer.quantize(audioLevel) {
-            self.voiceSampleBuffer.append(sample)
-        }
-        let state = OpenClawActivityAttributes.ContentState(
-            status: status,
-            verbatimDetail: detail,
-            startedAt: startedAt,
-            agentBadge: agentBadge,
-            voiceSamples: hasMeasuredAudio ? self.voiceSampleBuffer.payload : nil)
-        self.arbiter.setVoice(self.request(
-            state: state,
-            staleAfter: self.transientStaleSeconds,
-            agentName: agentName,
-            sessionKey: sessionKey))
-        self.ensureVoiceStaleRefreshTask()
-        self.reconcile(reason: "voice_changed")
+        self.turn = input
+        self.hasReceivedInput = true
+        self.tracker.observe(input, identity: self.identity, now: .now)
+        self.scheduleTerminalExpiry()
+        self.reconcile(reason: "turn")
     }
 
-    /// Coalesces the high-rate playback meter into a bounded two-updates-per-second
-    /// envelope. The widget gets real motion without building an ActivityKit queue.
+    func updateVoice(_ input: LiveActivityVoiceInput?) {
+        guard input != self.voice else { return }
+        if input == nil { self.voiceSampleBuffer.reset() }
+        var input = input
+        input?.samples = self.voiceSampleBuffer.payload
+        self.voice = input
+        self.hasReceivedInput = true
+        self.reconcile(reason: "voice")
+    }
+
+    /// Coalesces the audio meter to two updates a second. The bars follow the real level.
     func updateVoiceLevel(_ level: Double?) {
-        guard let status = arbiter.voice?.state.status,
-              status == .voiceSpeaking || status == .voiceListening,
+        guard self.voice != nil, self.voice?.isMuted == false,
               let sample = LiveActivityVoiceSampleBuffer.quantize(level)
         else { return }
-        self.pendingVoiceSample = sample
+        self.voiceSampleBuffer.append(sample)
         guard self.voiceSampleTask == nil else { return }
-        self.voiceSampleTask = Task { [weak self] in
-            guard let self else { return }
+        self.voiceSampleTask = Task {
             try? await Task.sleep(for: self.voiceSamplePublishDelay)
-            guard !Task.isCancelled else { return }
             self.voiceSampleTask = nil
-            self.publishPendingVoiceSample()
+            guard !Task.isCancelled, var voice = self.voice else { return }
+            voice.samples = self.voiceSampleBuffer.payload
+            self.voice = voice
+            self.reconcile(reason: "voice_level")
         }
     }
 
-    func endVoice() {
-        #if DEBUG
-        guard !self.voicePreviewActive else { return }
-        #endif
-        self.resetVoiceSamples()
-        self.stopVoiceStaleRefreshTask()
-        self.arbiter.setVoice(nil)
-        self.reconcile(reason: "voice_finished")
-    }
-
-    #if DEBUG
-    /// Simulator-only fixture. The widget supplies its own bounded animation;
-    /// ActivityKit receives a state transition rather than audio-rate updates.
-    func startVoicePreview() {
-        self.voicePreviewActive = true
-        self.showVoice(
-            statusText: "Speaking",
-            isListening: false,
-            isSpeaking: true,
-            audioLevel: nil,
-            agentName: "Aiden",
-            agentBadge: "🐕",
-            sessionKey: "live-activity-preview")
-    }
-    #endif
-
-    func handleReconnect() {
-        self.arbiter.clearConnectionState()
-        self.reconcile(reason: "connected")
-    }
-
-    func endActivity(reason: String) {
-        self.arbiter.clearAll()
-        self.stopToolStaleRefreshTask()
-        self.stopVoiceStaleRefreshTask()
-        self.resetVoiceSamples()
-        #if DEBUG
-        self.voicePreviewActive = false
-        #endif
-        self.endCurrentActivity(reason: reason)
-    }
-
-    private func request(
-        state: OpenClawActivityAttributes.ContentState,
-        staleAfter seconds: TimeInterval?,
+    /// Sample the turn and its identity together; an agent switch cannot publish half of either context.
+    func updateContext(
+        _ turn: LiveActivityTurnInput?,
         agentName: String,
-        sessionKey: String) -> LiveActivityPresentationRequest
+        badge: String,
+        avatar: UIImage?,
+        agentID: String)
     {
-        LiveActivityPresentationRequest(
-            state: state,
-            staleDate: seconds.map { Date().addingTimeInterval($0) },
-            agentName: agentName,
-            sessionKey: sessionKey)
+        let previous = self.identity
+        let agentChanged = self.identityAgentID != agentID
+        if agentChanged {
+            if self.identityAgentID != nil {
+                self.endCurrentActivity(reason: "agent_changed", final: nil, dismissal: .immediate)
+            }
+            self.tracker = LiveActivityTurnTracker()
+        }
+        self.identityAgentID = agentID
+        var identity = LiveActivityIdentity(agentName: agentName, badge: badge, avatarFile: self.identity.avatarFile)
+        let source = avatar.map { ObjectIdentifier($0) }
+        if source != self.avatarSource {
+            self.avatarSource = source
+            self.avatar = avatar
+            identity.avatarFile = avatar.flatMap { OpenClawActivityAvatarStore.store($0, key: agentID) }
+        }
+        self.identity = identity
+        self.updateTurn(turn, contextChanged: agentChanged || previous != identity)
     }
+
+    /// Stopped by you: the activity ends right away instead of showing how the turn ended.
+    func workStoppedByUser() {
+        self.tracker.dismissTerminal()
+        self.reconcile(reason: "stopped")
+    }
+
+    /// The app is going away from the Gateway (background, disconnect, another Gateway). An ending
+    /// stays on the Lock Screen; unfinished work says when the last update arrived.
+    func endActivity(reason: String) {
+        self.setProducerCanRenew(false)
+        self.turn = nil
+        self.voice = nil
+        self.voiceSampleBuffer.reset()
+        let lastState = self.currentState
+        let lastUpdate = self.tracker.lastUpdate ?? .now
+        self.tracker = LiveActivityTurnTracker()
+        self.terminalTask?.cancel()
+        self.terminalTask = nil
+        guard let lastState else {
+            self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
+            return
+        }
+        switch lastState.phase {
+        case .finished, .failed:
+            self.endCurrentActivity(
+                reason: reason,
+                final: lastState,
+                dismissal: .after(.now.addingTimeInterval(self.lockScreenLinger)))
+        case .thinking, .working, .approval, .question, .offline:
+            guard reason == "background_idle" else {
+                self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
+                return
+            }
+            var offline = lastState
+            offline.phase = .offline
+            offline.inCall = false
+            offline.updatedAt = lastUpdate
+            self.endCurrentActivity(
+                reason: reason,
+                final: offline,
+                dismissal: .after(.now.addingTimeInterval(self.lockScreenLinger)))
+        case .listening, .speaking, .muted:
+            self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
+        }
+    }
+
+    // MARK: - Reconcile
 
     private func reconcile(reason: String) {
-        guard let request = arbiter.current else {
-            self.endCurrentActivity(reason: reason)
+        guard self.isEnabled else {
+            if self.currentActivity != nil { self.endAll(reason: "disabled") }
             return
         }
-
-        if let activity = currentActivity,
-           activity.activityState == .active,
-           activity.attributes.agentName != request.agentName ||
-           activity.attributes.sessionKey != request.sessionKey
+        guard self.hasReceivedInput else { return }
+        let next = LiveActivityStateMapper.state(
+            turn: self.turn,
+            terminal: self.tracker.terminal,
+            voice: self.voice,
+            identity: self.identity,
+            lastUpdate: self.tracker.lastUpdate)
+        guard var next else {
+            self.endWithoutState(reason: reason)
+            return
+        }
+        let sessionKey = self.turn?.turn.sessionKey ?? self.tracker.terminal?.sessionKey ?? self.currentSessionKey ?? ""
+        if let current = self.currentState {
+            next.stepID = current.line == next.line ? current.stepID : current.stepID &+ 1
+        }
+        let attributes = LiveActivityPayload.attributes(agentName: self.identity.agentName, sessionKey: sessionKey)
+        guard let bounded = LiveActivityPayload.fit(next, attributes: attributes) else {
+            // Even the session link cannot fit. Do not leave an unrelated or obsolete activity behind.
+            self.endCurrentActivity(reason: "payload_too_large", final: nil, dismissal: .immediate)
+            return
+        }
+        if let activity = self.currentActivity, activity.activityState == .active || activity.activityState == .stale,
+           activity.attributes.agentName == attributes.agentName,
+           activity.attributes.sessionKey == sessionKey
         {
-            self.endCurrentActivity(reason: "context_changed")
-            self.startActivity(request)
+            self.enqueueUpdate(activity: activity, state: bounded)
+            self.updateRenewal()
             return
         }
+        if self.currentActivity != nil {
+            self.endCurrentActivity(reason: "context_changed", final: nil, dismissal: .immediate)
+        }
+        self.startActivity(state: bounded, attributes: attributes)
+        self.updateRenewal()
+    }
 
-        if let activity = currentActivity, activity.activityState == .active {
-            self.enqueueLatestUpdate(
-                activity: activity,
-                state: request.state,
-                staleDate: request.staleDate)
+    /// Nothing to show. A turn that just ended keeps its ending on the Lock Screen.
+    private func endWithoutState(reason: String) {
+        guard let state = self.currentState else {
+            self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
             return
         }
-
-        if let activity = currentActivity {
-            // An inactive activity can still have a suspended update worker. Retire
-            // that generation before replacing it or the new activity never starts one.
-            self.activityGeneration &+= 1
-            self.activityUpdateTask?.cancel()
-            self.activityUpdateTask = nil
-            self.pendingActivityUpdate = nil
-            self.end(activity: activity)
-            self.currentActivity = nil
-            self.currentState = nil
-            self.currentStaleDate = nil
+        if state.phase == .finished || state.phase == .failed {
+            self.endCurrentActivity(
+                reason: reason,
+                final: state,
+                dismissal: .after(.now.addingTimeInterval(self.lockScreenLinger)))
+        } else {
+            self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
         }
-        self.startActivity(request)
     }
 
-    private func publishPendingVoiceSample() {
-        guard let sample = pendingVoiceSample,
-              var request = arbiter.voice,
-              request.state.status == .voiceSpeaking || request.state.status == .voiceListening
-        else {
-            self.pendingVoiceSample = nil
-            return
-        }
-        self.pendingVoiceSample = nil
-        self.voiceSampleBuffer.append(sample)
-        request.state.voiceSamples = self.voiceSampleBuffer.payload
-        request.staleDate = Date().addingTimeInterval(self.transientStaleSeconds)
-        self.arbiter.setVoice(request)
-        self.reconcile(reason: "voice_level")
-    }
-
-    private func resetVoiceSamples() {
-        self.voiceSampleTask?.cancel()
-        self.voiceSampleTask = nil
-        self.pendingVoiceSample = nil
-        self.voiceSampleBuffer.reset()
-    }
-
-    /// Active tool calls refresh their bounded deadline while this process owns
-    /// them. Suspension or termination stops the heartbeat so stale work pauses.
-    private func ensureToolStaleRefreshTask() {
-        guard self.toolStaleRefreshTask == nil, self.arbiter.activeToolCount > 0 else { return }
-        self.toolStaleRefreshGeneration &+= 1
-        let generation = self.toolStaleRefreshGeneration
-        self.toolStaleRefreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                try? await Task.sleep(for: self.toolStaleRefreshDelay)
-                guard !Task.isCancelled,
-                      generation == self.toolStaleRefreshGeneration,
-                      self.arbiter.activeToolCount > 0
-                else { break }
-                self.arbiter.refreshTools(
-                    staleDate: Date().addingTimeInterval(self.transientStaleSeconds))
-                self.reconcile(reason: "tool_heartbeat")
+    private func scheduleTerminalExpiry() {
+        self.terminalTask?.cancel()
+        self.terminalTask = nil
+        guard self.isEnabled, let deadline = self.tracker.pendingTerminalDeadline(now: .now) else { return }
+        self.terminalTask = Task {
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            self.terminalTask = nil
+            if self.tracker.expireTerminal(now: .now) {
+                self.reconcile(reason: "terminal_expired")
             }
-            guard let self, generation == self.toolStaleRefreshGeneration else { return }
-            self.toolStaleRefreshTask = nil
         }
     }
 
-    private func stopToolStaleRefreshTask() {
-        self.toolStaleRefreshGeneration &+= 1
-        self.toolStaleRefreshTask?.cancel()
-        self.toolStaleRefreshTask = nil
-    }
+    // MARK: - ActivityKit
 
-    private func ensureVoiceStaleRefreshTask() {
-        guard self.voiceStaleRefreshTask == nil, self.arbiter.voice != nil else { return }
-        self.voiceStaleRefreshGeneration &+= 1
-        let generation = self.voiceStaleRefreshGeneration
-        self.voiceStaleRefreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                try? await Task.sleep(for: self.voiceStaleRefreshDelay)
-                guard !Task.isCancelled,
-                      generation == self.voiceStaleRefreshGeneration,
-                      self.arbiter.voice != nil
-                else { break }
-                self.arbiter.refreshVoice(
-                    staleDate: Date().addingTimeInterval(self.transientStaleSeconds))
-                self.reconcile(reason: "voice_heartbeat")
-            }
-            guard let self, generation == self.voiceStaleRefreshGeneration else { return }
-            self.voiceStaleRefreshTask = nil
-        }
-    }
-
-    private func stopVoiceStaleRefreshTask() {
-        self.voiceStaleRefreshGeneration &+= 1
-        self.voiceStaleRefreshTask?.cancel()
-        self.voiceStaleRefreshTask = nil
-    }
-
-    private func startActivity(_ request: LiveActivityPresentationRequest) {
+    private func startActivity(state: OpenClawActivityAttributes.ContentState, attributes: OpenClawActivityAttributes) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            self.logger.info("Live Activities disabled; skipping start")
+            self.logger.info("Live Activities disabled in iOS settings; skipping start")
             return
         }
-
         do {
             let activity = try Activity.request(
-                attributes: OpenClawActivityAttributes(
-                    agentName: request.agentName,
-                    sessionKey: request.sessionKey),
-                content: ActivityContent(state: request.state, staleDate: request.staleDate),
+                attributes: attributes,
+                content: ActivityContent(state: state, staleDate: self.staleDate(for: state)),
                 pushType: nil)
-            self.activityGeneration &+= 1
             self.currentActivity = activity
-            self.currentState = request.state
-            self.currentStaleDate = request.staleDate
+            self.currentState = state
+            self.currentSessionKey = attributes.sessionKey
             self.logger.info("started live activity id=\(activity.id, privacy: .public)")
+            // An ending left on the Lock Screen gives way to the new work, so cards never stack.
+            for other in Activity<OpenClawActivityAttributes>.activities where other.id != activity.id {
+                Task { await other.end(nil, dismissalPolicy: .immediate) }
+            }
         } catch {
             self.logger.error("failed to start live activity: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Keeps at most one ActivityKit update in flight and one replaceable next
-    /// value. Slow or throttled ActivityKit writes cannot build an obsolete queue.
-    private func enqueueLatestUpdate(
+    /// One update in flight and one replaceable next value, so a throttled ActivityKit never builds
+    /// a queue of obsolete states.
+    private func enqueueUpdate(
         activity: Activity<OpenClawActivityAttributes>,
-        state: OpenClawActivityAttributes.ContentState,
-        staleDate: Date?)
+        state: OpenClawActivityAttributes.ContentState)
     {
-        guard state != self.currentState || staleDate != self.currentStaleDate else { return }
+        guard state != self.currentState else { return }
+        let alert = Self.shouldAlert(from: self.currentState?.phase, to: state.phase)
         self.currentState = state
-        self.currentStaleDate = staleDate
-        self.pendingActivityUpdate = PendingActivityUpdate(state: state, staleDate: staleDate)
-        guard self.activityUpdateTask == nil else { return }
-        self.startUpdateWorker(activity: activity, generation: self.activityGeneration)
+        let content = ActivityContent(state: state, staleDate: self.staleDate(for: state))
+        self.pendingUpdate = (content, alert || self.pendingUpdate?.alert == true)
+        guard self.updateTask == nil else { return }
+        self.updateTask = Task {
+            while !Task.isCancelled, let pending = self.pendingUpdate {
+                self.pendingUpdate = nil
+                if pending.alert {
+                    await activity.update(pending.content, alertConfiguration: Self.alert(for: pending.content.state))
+                } else {
+                    await activity.update(pending.content)
+                }
+            }
+            if self.currentActivity?.id == activity.id { self.updateTask = nil }
+        }
     }
 
-    private func startUpdateWorker(activity: Activity<OpenClawActivityAttributes>, generation: UInt64) {
-        self.activityUpdateTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self,
-                      generation == self.activityGeneration,
-                      self.currentActivity?.id == activity.id,
-                      let pending = self.pendingActivityUpdate
-                else { break }
-                self.pendingActivityUpdate = nil
-                await activity.update(ActivityContent(state: pending.state, staleDate: pending.staleDate))
-            }
+    func setProducerCanRenew(_ available: Bool) {
+        self.producerCanRenew = available
+        self.updateRenewal()
+    }
 
-            guard let self, generation == self.activityGeneration else { return }
-            self.activityUpdateTask = nil
-            if self.pendingActivityUpdate != nil,
-               self.currentActivity?.id == activity.id
-            {
-                self.startUpdateWorker(activity: activity, generation: generation)
+    private func updateRenewal() {
+        guard self.producerCanRenew, self.isEnabled, self.currentActivity != nil,
+              Self.renewedState(self.currentState, now: .now) != nil
+        else {
+            self.renewalTask?.cancel()
+            self.renewalTask = nil
+            return
+        }
+        guard self.renewalTask == nil else { return }
+        self.renewalTask = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(Self.renewalInterval)) } catch { return }
+                guard !Task.isCancelled, self.producerCanRenew, self.isEnabled,
+                      let activity = self.currentActivity,
+                      let renewed = Self.renewedState(self.currentState, now: .now) else { return }
+                self.enqueueUpdate(activity: activity, state: renewed)
             }
         }
     }
 
-    private func endCurrentActivity(reason: String) {
-        guard let activity = currentActivity else { return }
-        let startedAt = self.currentState?.startedAt ?? .now
-        self.activityGeneration &+= 1
-        self.activityUpdateTask?.cancel()
-        self.activityUpdateTask = nil
-        self.pendingActivityUpdate = nil
+    nonisolated static func renewedState(
+        _ state: OpenClawActivityAttributes.ContentState?, now: Date) -> OpenClawActivityAttributes.ContentState?
+    {
+        guard var state else { return nil }
+        switch state.phase {
+        case .thinking, .working, .listening, .speaking, .muted:
+            state.updatedAt = now
+            return state
+        case .offline, .approval, .question, .finished, .failed:
+            return nil
+        }
+    }
+
+    private func staleDate(for state: OpenClawActivityAttributes.ContentState) -> Date? {
+        switch state.phase {
+        case .finished, .failed, .offline: nil
+        default: Date().addingTimeInterval(Self.staleAfter)
+        }
+    }
+
+    /// The island opens on its own when the agent needs you, and when the turn ends.
+    nonisolated static func shouldAlert(
+        from previous: OpenClawActivityAttributes.ContentState.Phase?,
+        to next: OpenClawActivityAttributes.ContentState.Phase) -> Bool
+    {
+        guard previous != next else { return false }
+        switch next {
+        case .approval, .question, .finished, .failed: return true
+        default: return false
+        }
+    }
+
+    private static func alert(for state: OpenClawActivityAttributes.ContentState) -> AlertConfiguration {
+        let body: String = switch state.phase {
+        case .approval: state.lockScreenLine ?? String(localized: "Command needs approval")
+        case .question: state.line ?? String(localized: "Question for you")
+        case .finished: state.reply ?? String(localized: "Reply ready")
+        default: state.line ?? String(localized: "Stopped with an error")
+        }
+        return AlertConfiguration(
+            title: LocalizedStringResource(stringLiteral: state.caption),
+            body: LocalizedStringResource(stringLiteral: body),
+            sound: .default)
+    }
+
+    private func endCurrentActivity(
+        reason: String,
+        final: OpenClawActivityAttributes.ContentState?,
+        dismissal: ActivityUIDismissalPolicy)
+    {
+        self.renewalTask?.cancel()
+        self.renewalTask = nil
+        guard let activity = self.currentActivity else { return }
+        self.updateTask?.cancel()
+        self.updateTask = nil
+        self.pendingUpdate = nil
         self.currentActivity = nil
         self.currentState = nil
-        self.currentStaleDate = nil
+        self.currentSessionKey = nil
         self.logger.info("ending live activity reason=\(reason, privacy: .public)")
-        let finalState = OpenClawActivityAttributes.ContentState(
-            status: .disconnected,
-            verbatimDetail: nil,
-            startedAt: startedAt)
-        Task {
-            await activity.end(
-                ActivityContent(state: finalState, staleDate: nil),
-                dismissalPolicy: .immediate)
-        }
+        let content = final.map { ActivityContent(state: $0, staleDate: nil) }
+        Task { await activity.end(content, dismissalPolicy: dismissal) }
     }
 
-    private func hydrateCurrentAndPruneDuplicates() {
-        let active = Activity<OpenClawActivityAttributes>.activities
-        guard !active.isEmpty else { return }
-
-        let now = Date()
-        let candidates = active.filter { activity in
-            let state = activity.content.state
-            guard activity.activityState == .active else { return false }
-            return Self.shouldHydrate(
-                status: state.status,
-                startedAt: state.startedAt,
-                staleDate: activity.content.staleDate,
-                now: now,
-                maximumStartAge: self.hydrationStaleSeconds)
+    /// Ends every activity this app owns, including ones an earlier launch left behind.
+    private func endAll(reason: String) {
+        self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
+        for activity in Activity<OpenClawActivityAttributes>.activities {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
+        self.terminalTask?.cancel()
+        self.terminalTask = nil
+    }
 
-        guard let keeper = candidates.max(by: {
-            $0.content.state.startedAt < $1.content.state.startedAt
-        }) else {
-            for activity in active {
-                self.end(activity: activity)
+    /// An activity from an earlier launch is kept until this launch publishes its first state, so
+    /// a button tap that wakes the app does not make the activity blink. Duplicates end.
+    private func hydrateCurrentAndPruneDuplicates() {
+        let active = Activity<OpenClawActivityAttributes>.activities.filter { $0.activityState == .active }
+        guard self.isEnabled else {
+            for activity in Activity<OpenClawActivityAttributes>.activities {
+                Task { await activity.end(nil, dismissalPolicy: .immediate) }
             }
             return
         }
-
-        self.activityGeneration &+= 1
+        guard let keeper = active.max(by: { $0.content.state.updatedAt < $1.content.state.updatedAt }) else { return }
         self.currentActivity = keeper
         self.currentState = keeper.content.state
-        self.currentStaleDate = keeper.content.staleDate
-        var request = LiveActivityPresentationRequest(
-            state: keeper.content.state,
-            staleDate: keeper.content.staleDate,
-            agentName: keeper.attributes.agentName,
-            sessionKey: keeper.attributes.sessionKey)
-        switch keeper.content.state.status {
-        case .approvalNeeded, .actionRequired, .attention:
-            self.arbiter.setAttention(request)
-        case .voiceActive, .voiceListening, .voiceSpeaking:
-            self.arbiter.setVoice(request)
-        case .toolRunning:
-            // A hydrated tool has no invocation ID to balance. Keep it as the
-            // lowest-priority fallback until a live producer replaces it.
-            request.staleDate = Date().addingTimeInterval(self.transientStaleSeconds)
-            self.arbiter.adoptInitialHydratedToolFallback(request)
-        case .connecting, .reconnecting, .paused:
-            self.arbiter.setConnection(request)
-        case .idle, .disconnected:
-            break
+        self.currentSessionKey = keeper.attributes.sessionKey
+        for activity in Activity<OpenClawActivityAttributes>.activities where activity.id != keeper.id {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
-        for activity in active where activity.id != keeper.id {
-            self.end(activity: activity)
-        }
-        // Hydrated tool fallbacks renew their bounded lifetime above. Reconcile
-        // that request so ActivityKit receives the renewed stale date too.
-        self.reconcile(reason: "hydrate")
+    }
+}
+
+/// Recent audio levels for the activity's bars.
+struct LiveActivityVoiceSampleBuffer {
+    private static let capacity = 12
+    private(set) var values: [UInt8] = []
+
+    var payload: [UInt8]? {
+        self.values.isEmpty ? nil : self.values
     }
 
-    /// Voice and tool activities renew `staleDate` while their producer is
-    /// alive. Their original start time can therefore be old without making a
-    /// heartbeat-refreshed presentation obsolete after process relaunch.
-    nonisolated static func shouldHydrate(
-        status: OpenClawActivityAttributes.ContentState.Status,
-        startedAt: Date,
-        staleDate: Date?,
-        now: Date,
-        maximumStartAge: TimeInterval = 300) -> Bool
-    {
-        guard status != .idle, status != .disconnected else { return false }
-        if let staleDate, staleDate <= now {
-            return false
-        }
-        switch status {
-        case .approvalNeeded, .actionRequired, .attention:
-            return true
-        case .voiceActive, .voiceListening, .voiceSpeaking, .toolRunning:
-            return staleDate != nil || now.timeIntervalSince(startedAt) < maximumStartAge
-        case .connecting, .reconnecting, .paused:
-            return now.timeIntervalSince(startedAt) < maximumStartAge
-        case .idle, .disconnected:
-            return false
+    static func quantize(_ level: Double?) -> UInt8? {
+        guard let level, level.isFinite else { return nil }
+        let clamped = min(max(level, 0), 1)
+        return UInt8((clamped * 255).rounded())
+    }
+
+    mutating func append(_ sample: UInt8) {
+        self.values.append(sample)
+        if self.values.count > Self.capacity {
+            self.values.removeFirst(self.values.count - Self.capacity)
         }
     }
 
-    /// A live voice producer owns the waveform buffer. Phase changes preserve
-    /// its recent envelope; only a newly adopted producer starts a new trace.
-    nonisolated static func shouldResetVoiceSamples(
-        previousStatus: OpenClawActivityAttributes.ContentState.Status?) -> Bool
-    {
-        previousStatus == nil
-    }
-
-    nonisolated static func hasSameOwner(
-        _ existing: LiveActivityPresentationRequest?,
-        agentName: String,
-        sessionKey: String) -> Bool
-    {
-        existing?.agentName == agentName && existing?.sessionKey == sessionKey
-    }
-
-    nonisolated static func lifecycleStartedAt(
-        existing: LiveActivityPresentationRequest?,
-        agentName: String,
-        sessionKey: String,
-        now: Date = .now) -> Date
-    {
-        guard self.hasSameOwner(existing, agentName: agentName, sessionKey: sessionKey) else {
-            return now
-        }
-        return existing?.state.startedAt ?? now
-    }
-
-    private func end(activity: Activity<OpenClawActivityAttributes>) {
-        let startedAt = activity.content.state.startedAt
-        Task {
-            await activity.end(
-                ActivityContent(
-                    state: OpenClawActivityAttributes.ContentState(
-                        status: .disconnected,
-                        verbatimDetail: nil,
-                        startedAt: startedAt),
-                    staleDate: nil),
-                dismissalPolicy: .immediate)
-        }
-    }
-
-    /// Existing callers still pass rendered app copy. Collapse known values here so
-    /// ActivityKit persists semantics; only unknown external detail remains verbatim.
-    private static func connectingPresentation(statusText: String) -> StatusPresentation {
-        if statusText == String(localized: "Connecting...") || statusText == "Connecting..." {
-            return StatusPresentation(status: .connecting, verbatimDetail: nil)
-        }
-        if statusText == String(localized: "Reconnecting...") || statusText == "Reconnecting..." {
-            return StatusPresentation(status: .reconnecting, verbatimDetail: nil)
-        }
-        return StatusPresentation(status: .connecting, verbatimDetail: self.normalizedDetail(statusText))
-    }
-
-    private static func attentionPresentation(statusText: String) -> StatusPresentation {
-        if statusText == String(localized: "Approval needed") || statusText == "Approval needed" {
-            return StatusPresentation(status: .approvalNeeded, verbatimDetail: nil)
-        }
-        if statusText == String(localized: "Action required") || statusText == "Action required" {
-            return StatusPresentation(status: .actionRequired, verbatimDetail: nil)
-        }
-        return StatusPresentation(status: .attention, verbatimDetail: self.normalizedDetail(statusText))
-    }
-
-    private static func normalizedDetail(_ value: String) -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func voiceDetail(
-        _ value: String,
-        status: OpenClawActivityAttributes.ContentState.Status) -> String?
-    {
-        let knownLabels: [String] = switch status {
-        case .voiceListening:
-            [
-                String(localized: "Listening"),
-                String(localized: "Listening (PTT)"),
-                String(localized: "Listening (Realtime)"),
-            ]
-        case .voiceSpeaking:
-            [
-                String(localized: "Speaking…"),
-                String(localized: "Speaking (System)…"),
-                String(localized: "Generating voice…"),
-            ]
-        case .voiceActive:
-            [String(localized: "Ready")]
-        default:
-            []
-        }
-        if knownLabels.contains(value) {
-            return nil
-        }
-        return self.normalizedDetail(value)
+    mutating func reset() {
+        self.values.removeAll(keepingCapacity: true)
     }
 }

@@ -1,10 +1,14 @@
 {
   "id": "venice",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["venice"],
+  "providerNames": {
+    "venice": "Venice"
+  },
   "contracts": {
     "usageProviders": ["venice"]
   },

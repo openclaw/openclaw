@@ -10,16 +10,27 @@ struct DashboardBrowserRect: Codable, Equatable, Sendable {
     let height: Double
 }
 
+struct DashboardBrowserCutout: Equatable, Sendable {
+    let rect: DashboardBrowserRect
+    let radius: Double
+}
+
 enum DashboardBrowserAction: String, Equatable, Sendable {
-    case back, forward, reload, stop, close, snapshot
+    case back, forward, reload, stop, close, snapshot, download
+}
+
+enum DashboardBrowserColorScheme: String, Equatable, Sendable {
+    case light, dark
 }
 
 enum DashboardBrowserRequest: Equatable, Sendable {
-    case open(tabId: String, url: URL, activate: Bool)
+    case open(tabId: String, url: URL, sessionKey: String?, activate: Bool)
     case navigate(tabId: String, url: URL)
     case action(DashboardBrowserAction, tabId: String)
     case present(scope: String, tabId: String?, rect: DashboardBrowserRect?, visible: Bool)
+    case overlayCutouts([DashboardBrowserCutout])
     case releaseScope(String)
+    case setColorScheme(DashboardBrowserColorScheme)
     case inspect(tabId: String, x: Double, y: Double)
 }
 
@@ -29,6 +40,9 @@ enum DashboardBrowserError: Error, LocalizedError {
     case duplicateTab
     case unavailable
     case captureFailed
+    case downloadFailed
+    case downloadInProgress
+    case dialogDeferred
 
     var errorDescription: String? {
         switch self {
@@ -37,6 +51,9 @@ enum DashboardBrowserError: Error, LocalizedError {
         case .duplicateTab: "This Mac tab already exists."
         case .unavailable: "The native browser is no longer available."
         case .captureFailed: "Could not capture this Mac tab. Try again after the page loads."
+        case .downloadFailed: "Could not download this asset. Try again after the page loads."
+        case .downloadInProgress: "This tab already has a download in progress."
+        case .dialogDeferred: "File dialogs are deferred by --no-activate. Relaunch without the flag and try again."
         }
     }
 }
@@ -66,8 +83,14 @@ final class DashboardBrowserMessageHandler: NSObject, WKScriptMessageHandlerWith
         switch type {
         case "open":
             let activate = try Self.boolean(payload["activate"] ?? true)
+            // Released UIs omit sessionKey; nil keeps their tabs window-owned, distinct
+            // from the empty shell scope. Remove when supported Mac/Gateway pairs all send it.
+            let sessionKey = try payload["sessionKey"].map { try Self.identifier($0, allowEmpty: true) }
             return try .open(
-                tabId: Self.identifier(payload["tabId"]), url: Self.url(payload["url"]), activate: activate)
+                tabId: Self.identifier(payload["tabId"]),
+                url: Self.url(payload["url"]),
+                sessionKey: sessionKey,
+                activate: activate)
         case "navigate":
             return try .navigate(tabId: Self.identifier(payload["tabId"]), url: Self.url(payload["url"]))
         case "present":
@@ -83,11 +106,7 @@ final class DashboardBrowserMessageHandler: NSObject, WKScriptMessageHandlerWith
                 guard let raw = payload["rect"] as? [String: Any] else {
                     throw DashboardBrowserError.invalidRequest
                 }
-                let width = try Self.number(raw["width"])
-                let height = try Self.number(raw["height"])
-                guard width >= 0, height >= 0 else { throw DashboardBrowserError.invalidRequest }
-                rect = try DashboardBrowserRect(
-                    x: Self.number(raw["x"]), y: Self.number(raw["y"]), width: width, height: height)
+                rect = try Self.rect(raw)
             }
             guard payload["tabId"] != nil else { throw DashboardBrowserError.invalidRequest }
             return try .present(
@@ -95,8 +114,25 @@ final class DashboardBrowserMessageHandler: NSObject, WKScriptMessageHandlerWith
                 tabId: tabId,
                 rect: rect,
                 visible: Self.boolean(payload["visible"]))
+        case "overlay-cutouts":
+            guard let raw = payload["cutouts"] as? [[String: Any]], raw.count <= 64 else {
+                throw DashboardBrowserError.invalidRequest
+            }
+            return try .overlayCutouts(raw.map { cutout in
+                let rect = try Self.rect(cutout)
+                let radius = try Self.number(cutout["radius"])
+                guard radius >= 0, radius <= min(rect.width, rect.height) / 2 else {
+                    throw DashboardBrowserError.invalidRequest
+                }
+                return DashboardBrowserCutout(rect: rect, radius: radius)
+            })
         case "release-scope":
             return try .releaseScope(Self.identifier(payload["scope"]))
+        case "set-color-scheme":
+            guard let value = payload["colorScheme"] as? String,
+                  let colorScheme = DashboardBrowserColorScheme(rawValue: value)
+            else { throw DashboardBrowserError.invalidRequest }
+            return .setColorScheme(colorScheme)
         case "inspect":
             let x = try Self.number(payload["x"])
             let y = try Self.number(payload["y"])
@@ -112,18 +148,24 @@ final class DashboardBrowserMessageHandler: NSObject, WKScriptMessageHandlerWith
 
     nonisolated static func url(_ value: Any?) throws -> URL {
         guard let string = value as? String, let url = URL(string: string),
-              string == "about:blank" ||
-              ((url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https") &&
-                  url.host?.isEmpty == false)
+              string == "about:blank" || ControlUIDocumentHost.isHTTPURL(url)
         else { throw DashboardBrowserError.invalidRequest }
         return url
     }
 
-    private nonisolated static func identifier(_ value: Any?) throws -> String {
-        guard let value = value as? String, !value.isEmpty,
+    private nonisolated static func identifier(_ value: Any?, allowEmpty: Bool = false) throws -> String {
+        guard let value = value as? String, allowEmpty || !value.isEmpty,
               value == value.trimmingCharacters(in: .whitespacesAndNewlines)
         else { throw DashboardBrowserError.invalidRequest }
         return value
+    }
+
+    private nonisolated static func rect(_ raw: [String: Any]) throws -> DashboardBrowserRect {
+        let width = try Self.number(raw["width"])
+        let height = try Self.number(raw["height"])
+        guard width >= 0, height >= 0 else { throw DashboardBrowserError.invalidRequest }
+        return try DashboardBrowserRect(
+            x: Self.number(raw["x"]), y: Self.number(raw["y"]), width: width, height: height)
     }
 
     private nonisolated static func number(_ value: Any?) throws -> Double {

@@ -7,19 +7,10 @@ import SwiftUI
 struct GlowingOpenClawIcon: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    let size: CGFloat
-    let mood: OpenClawMascotMood
-    let accessory: OpenClawMascotAccessory
-
-    init(
-        size: CGFloat = 148,
-        mood: OpenClawMascotMood = .idle,
-        accessory: OpenClawMascotAccessory = .none)
-    {
-        self.size = size
-        self.mood = mood
-        self.accessory = accessory
-    }
+    var size: CGFloat = 148
+    var mood: OpenClawMascotMood = .idle
+    var accessory: OpenClawMascotAccessory = .none
+    var eyeGlow = true
 
     var body: some View {
         // The large vector hero is decorative; 30 fps burns a core while setup sits idle.
@@ -27,7 +18,8 @@ struct GlowingOpenClawIcon: View {
             mood: self.mood,
             accessory: self.accessory,
             interactive: true,
-            minimumFrameInterval: 1.0 / 12.0)
+            minimumFrameInterval: 1.0 / 12.0,
+            eyeGlow: self.eyeGlow)
             .frame(width: self.size, height: self.size)
             .shadow(
                 color: OpenClawMascotView.heroGlowColor(for: self.colorScheme),
@@ -78,7 +70,7 @@ extension OnboardingView {
 
     private var mascotPage: MascotPage {
         switch self.activePageIndex {
-        case self.connectionPageIndex: .connection
+        case self.findPageIndex: .connection
         case self.cliPageIndex: .cli
         case self.aiPageIndex: .ai
         case self.readyPageIndex: .ready

@@ -1,9 +1,12 @@
-/**
- * Registry for native agent harness implementations and lifecycle cleanup.
- */
 import { retainCliRegistryHarnesses } from "../../cli/runtime-cleanup-scope.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import { runPluginCleanup } from "../../plugins/plugin-instance-scope.js";
+import { getPluginRegistryInspectionResources } from "../../plugins/registry-inspection-resources.js";
+import {
+  getPluginRegistryLifetime,
+  isPluginRegistryRetired,
+} from "../../plugins/registry-lifecycle.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 import {
   assertDirectPluginRegistrationReplacement,
   getPluginRegistryForContext,
@@ -11,8 +14,13 @@ import {
   resolveDirectPluginRegistrationOwner,
 } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { AgentHarnessSessionCleanupError } from "./errors.js";
+import type { ReplyQueueInputAdapter } from "./host-private-capabilities.js";
 import type {
   AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
   AgentHarnessNativeCompaction,
   AgentHarnessRegistrationOptions,
   AgentHarnessResetParams,
@@ -21,6 +29,8 @@ import type {
 
 const log = createSubsystemLogger("agents/harness");
 const CODEX_NATIVE_COMPACTION_OWNER_ID = "codex";
+// Diagnostic suppression is process-wide, including replacement plugin registries.
+const warnedResetHarnessIds = new Set<string>();
 
 function getAgentHarnesses() {
   const registry = getPluginRegistryForContext();
@@ -29,15 +39,30 @@ function getAgentHarnesses() {
   if (!registry || isPluginRegistryRetired(registry)) {
     return [];
   }
-  retainCliRegistryHarnesses(registry, (harness) =>
-    withPluginRuntimeRegistryScope(registry, () => disposeAgentHarness(harness)),
+  retainCliRegistryHarnesses(
+    registry,
+    (harness) => withPluginRuntimeRegistryScope(registry, () => disposeAgentHarness(harness)),
+    () =>
+      getPluginRegistryInspectionResources(registry)?.retain().release ??
+      getPluginRegistryLifetime(registry)?.retain(),
   );
   return registry.agentHarnesses;
 }
 
-/** Registers or replaces an agent harness under its trimmed id. */
 export function registerAgentHarness(
-  harness: AgentHarness,
+  harness: AgentHarnessLegacyImplementation<AgentHarness>,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessV3,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessImplementation,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessImplementation,
   options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
 ): void {
   const id = harness.id.trim();
@@ -63,15 +88,13 @@ export function registerAgentHarness(
     },
   };
   const existingIndex = harnesses.findIndex((registration) => registration.harness.id === id);
-  if (existingIndex !== -1) {
+  if (existingIndex === -1) {
+    harnesses.push(entry);
+  } else {
     assertDirectPluginRegistrationReplacement(
       harnesses[existingIndex]?.pluginId,
       `agent harness ${id}`,
     );
-  }
-  if (existingIndex === -1) {
-    harnesses.push(entry);
-  } else {
     harnesses.splice(existingIndex, 1, entry);
   }
 }
@@ -88,7 +111,7 @@ export function getRegisteredAgentHarness(id: string): RegisteredAgentHarness | 
 }
 
 /** Resolves the registry-owned approval identity for the exact registered harness object. */
-export function resolveAgentHarnessOwnerPluginId(harness: AgentHarness): string {
+export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementation): string {
   const registration = getRegisteredAgentHarness(harness.id);
   if (registration?.harness !== harness) {
     throw new Error(`Agent harness ${harness.id} changed during owner resolution.`);
@@ -96,9 +119,31 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarness): string 
   return registration.ownerPluginId ?? "core";
 }
 
+/** Bundled sinks migrate with this host; external sinks retain the shipped question projection. */
+export function resolveAgentHarnessQueueInputAdapter(
+  harness: AgentHarnessImplementation,
+): ReplyQueueInputAdapter {
+  const registry = getPluginRegistryForContext();
+  const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
+  if (registration?.harness !== harness) {
+    throw new Error(`Agent harness ${harness.id} changed during input adapter resolution.`);
+  }
+  // Direct facade registrations have no loader-owned bundle provenance.
+  const owner =
+    registration.source !== "runtime"
+      ? registry?.plugins.find(
+          (plugin) =>
+            plugin.id === registration.pluginId &&
+            plugin.source === registration.source &&
+            plugin.rootDir === registration.rootDir,
+        )
+      : undefined;
+  return owner?.origin === "bundled" ? "human-and-question-permission" : "legacy-question-category";
+}
+
 /** Resolves the private Codex compaction bridge from exact registry-owned capability state. */
 export function resolveCodexAgentHarnessNativeCompaction(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ): AgentHarnessNativeCompaction | undefined {
   if (harness.id !== CODEX_NATIVE_COMPACTION_OWNER_ID) {
     return undefined;
@@ -114,7 +159,6 @@ export function resolveCodexAgentHarnessNativeCompaction(
     : undefined;
 }
 
-/** Lists registered harness records for selection and lifecycle fan-out. */
 export function listRegisteredAgentHarnesses(): RegisteredAgentHarness[] {
   return getAgentHarnesses().map((entry) => ({
     harness: entry.harness,
@@ -127,36 +171,56 @@ export function clearAgentHarnesses(): void {
   getAgentHarnesses().length = 0;
 }
 
-/** Calls each registered harness session-reset hook without letting one failure stop the fan-out. */
+/** Resets each live harness owner once, retaining the caller's registry for direct hosts. */
 export async function resetRegisteredAgentHarnessSessions(
   params: AgentHarnessResetParams,
+  executionRegistries: readonly PluginRegistry[] = [],
 ): Promise<void> {
-  await Promise.all(
-    listRegisteredAgentHarnesses().map(async (entry) => {
-      if (!entry.harness.reset) {
-        return;
-      }
-      try {
-        await entry.harness.reset(params);
-      } catch (error) {
-        log.warn(`${entry.harness.label} session reset hook failed`, {
-          harnessId: entry.harness.id,
-          error,
-        });
-      }
-    }),
-  );
+  const current = getPluginRegistryForContext();
+  const registries = new Set([...executionRegistries, ...(current ? [current] : [])]);
+  const visited = new Set<AgentHarnessImplementation>();
+  let cleanupError: AgentHarnessSessionCleanupError | undefined;
+  for (const registry of registries) {
+    await withPluginRuntimeRegistryScope(registry, async () => {
+      await Promise.all(
+        listRegisteredAgentHarnesses().map(async (entry) => {
+          if (!entry.harness.reset || visited.has(entry.harness)) {
+            return;
+          }
+          visited.add(entry.harness);
+          try {
+            await entry.harness.reset(params);
+          } catch (error) {
+            if (error instanceof AgentHarnessSessionCleanupError) {
+              cleanupError ??= error;
+              return;
+            }
+            if (!warnedResetHarnessIds.has(entry.harness.id)) {
+              warnedResetHarnessIds.add(entry.harness.id);
+              log.warn(`${entry.harness.label} session reset hook failed`, {
+                harnessId: entry.harness.id,
+                error,
+              });
+            }
+          }
+        }),
+      );
+    });
+  }
+  // Join every started cleanup before releasing the caller's mutation admission.
+  if (cleanupError) {
+    throw cleanupError;
+  }
 }
 
-async function disposeAgentHarness(harness: AgentHarness): Promise<void> {
+async function disposeAgentHarness(harness: AgentHarnessImplementation): Promise<void> {
   try {
-    await harness.dispose?.();
+    await runPluginCleanup(harness, () => harness.dispose?.());
   } catch (error) {
     log.warn(`${harness.label} dispose hook failed`, { harnessId: harness.id, error });
   }
 }
 
-/** Calls each registered harness dispose hook during registry shutdown or reload. */
 export async function disposeRegisteredAgentHarnesses(): Promise<void> {
   await Promise.all(
     listRegisteredAgentHarnesses().map(({ harness }) => disposeAgentHarness(harness)),

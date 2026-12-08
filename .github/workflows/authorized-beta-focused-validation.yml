@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.19.0"
+  NODE_VERSION: "24.22.1"
 
 jobs:
   validate:
@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Checkout frozen candidate
@@ -57,7 +57,7 @@ jobs:
         with:
           ref: 3fbe94065c2b94f4c08acb6742a69938bf408d94
           path: candidate
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Setup Node environment
@@ -87,7 +87,7 @@ jobs:
           subject-path: ${{ runner.temp }}/authorized-beta-focused/evidence.json
 
       - name: Upload focused evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: authorized-beta-focused-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/authorized-beta-focused/evidence.json

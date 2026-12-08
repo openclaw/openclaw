@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,16 +33,18 @@ class RealtimePlayoutTest {
   private val acknowledgements = mutableListOf<String>()
   private val failures = mutableListOf<String>()
   private val statusOwner = Any()
+  private var playbackGain = 1f
   private val playout =
     RealtimePlayout(
       scope = CoroutineScope(job + StandardTestDispatcher(scheduler)),
       dispatcher = StandardTestDispatcher(scheduler),
       sampleRate = 24_000,
+      playbackGain = { playbackGain },
     )
 
   private fun session(id: String) =
     RealtimePlayout.Session(
-      onState = { _, _, _ -> },
+      onState = { _, _ -> },
       onMark = { mark -> acknowledgements += "$id/$mark" },
       onFailure = { error -> failures += "$id/$error" },
     )
@@ -67,6 +70,73 @@ class RealtimePlayoutTest {
     val cleared = playout.clear(session)
     assertFalse(cleared.isCompleted)
     scheduler.runCurrent()
+    assertTrue(cleared.isCompleted)
+    assertFalse(cleared.isCancelled)
+    assertEquals(AudioTrack.STATE_UNINITIALIZED, track.state)
+    assertFalse(playout.isPlaying)
+  }
+
+  @Test
+  fun relayFramedBacklogIsBoundedByBytesNotEntries() {
+    // Gateway relay output: 20 ms PCM frames at 24 kHz, each followed by a mark in the worst case.
+    val frame = ByteArray(960)
+    val frames = (RealtimePlayout.MAX_QUEUED_BYTES / frame.size).toInt()
+    repeat(frames) { index ->
+      assertEquals(null, playout.audio(session, frame, statusOwner))
+      assertEquals(null, playout.mark(session, "mark-$index"))
+    }
+    val tail = ByteArray((RealtimePlayout.MAX_QUEUED_BYTES % frame.size).toInt())
+    assertEquals(null, playout.audio(session, tail, statusOwner))
+    assertEquals(null, playout.mark(session, "tail"))
+    // Final transcript and audioDone refresh status without adding PCM.
+    repeat(2) { assertEquals(null, playout.refreshState(session, statusOwner)) }
+    assertTrue(failures.isEmpty())
+    assertTrue(session.active)
+
+    val overflow = checkNotNull(playout.audio(session, frame, statusOwner))
+    overflow()
+    assertEquals(listOf("session/audio playback queue overflow"), failures)
+    assertFalse(session.active)
+  }
+
+  @Test
+  fun pcmByteBudgetRemainsIndependentOfEntryCapacity() {
+    assertEquals(null, playout.audio(session, ByteArray(RealtimePlayout.MAX_QUEUED_BYTES.toInt()), statusOwner))
+    val overflow = checkNotNull(playout.audio(session, ByteArray(2), statusOwner))
+    overflow()
+    assertEquals(listOf("session/audio playback queue overflow"), failures)
+    assertFalse(session.active)
+  }
+
+  @Test
+  fun dequeuedRefreshesDoNotIncreaseMediaAllowance() {
+    repeat(2) { assertEquals(null, playout.refreshState(session, statusOwner)) }
+    scheduler.runCurrent()
+    repeat(RealtimePlayout.MAX_QUEUED_MEDIA) { assertEquals(null, playout.mark(session, "mark-$it")) }
+    val overflow = checkNotNull(playout.mark(session, "over-budget"))
+    overflow()
+    assertEquals(listOf("session/audio playback queue overflow"), failures)
+    assertFalse(session.active)
+  }
+
+  @Test
+  fun refreshOverflowPreservesClearHeadroomForAFullMediaBacklog() {
+    playout.audio(session, ByteArray(100), statusOwner)
+    scheduler.runCurrent()
+    val track = checkNotNull(PlayoutAudioTrack.track)
+    repeat(2) {
+      repeat(24) { assertEquals(null, playout.refreshState(session, statusOwner)) }
+      scheduler.runCurrent()
+    }
+    repeat(RealtimePlayout.MAX_QUEUED_MEDIA) { assertEquals(null, playout.mark(session, "mark-$it")) }
+    var overflow: (() -> Unit)? = null
+    repeat(64) {
+      if (overflow == null) overflow = playout.refreshState(session, statusOwner)
+    }
+    checkNotNull(overflow).invoke()
+    val cleared = playout.clear(session, acknowledge = false)
+    scheduler.runCurrent()
+    assertEquals(listOf("session/audio playback queue overflow"), failures)
     assertTrue(cleared.isCompleted)
     assertFalse(cleared.isCancelled)
     assertEquals(AudioTrack.STATE_UNINITIALIZED, track.state)
@@ -135,7 +205,7 @@ class RealtimePlayoutTest {
     PlayoutAudioTrack.presentedFrames = 0
     var releasedAtAcknowledgement = false
     val owner =
-      RealtimePlayout.Session({ _, _, _ -> }, {
+      RealtimePlayout.Session({ _, _ -> }, {
         releasedAtAcknowledgement = PlayoutAudioTrack.track?.state == AudioTrack.STATE_UNINITIALIZED
       }, { error(it) })
     playout.audio(owner, ByteArray(100), statusOwner)
@@ -157,6 +227,21 @@ class RealtimePlayoutTest {
     scheduler.advanceTimeBy(20)
     scheduler.runCurrent()
     assertFalse(playout.isPlaying)
+    assertTrue(failures.isEmpty())
+  }
+
+  @Test
+  fun bufferedSpeechFollowsFocusGainWithoutNewWrites() {
+    playout.audio(session, ByteArray(48_000), statusOwner)
+    scheduler.runCurrent()
+    assertNull(PlayoutAudioTrack.volume)
+    for (gain in listOf(0.2f, 0f, 1f)) {
+      playbackGain = gain
+      scheduler.advanceTimeBy(20)
+      scheduler.runCurrent()
+      assertEquals(gain, PlayoutAudioTrack.volume)
+    }
+    assertTrue(playout.isPlaying)
     assertTrue(failures.isEmpty())
   }
 
@@ -318,7 +403,7 @@ class RealtimePlayoutTest {
   fun cancellationStopsAlreadyQueuedAcknowledgements() {
     val acknowledged = mutableListOf<String>()
     val owner =
-      RealtimePlayout.Session({ _, _, _ -> }, { name ->
+      RealtimePlayout.Session({ _, _ -> }, { name ->
         acknowledged += name
         job.cancel()
       }, { error(it) })
@@ -365,9 +450,11 @@ class PlayoutAudioTrack : ShadowAudioTrack() {
     var timestampFrames: Long? = null
     var timestampNanos: Long? = null
     var track: AudioTrack? = null
+    var volume: Float? = null
     var writes = 0
 
     fun reset() {
+      volume = null
       result = null
       acceptedChunkBytes = null
       presentedFrames = null
@@ -391,6 +478,14 @@ class PlayoutAudioTrack : ShadowAudioTrack() {
     if (acceptedChunkBytes != null && writes > 0) ShadowSystemClock.advanceBy(Duration.ofMillis(100))
     writes += 1
     return result ?: super.native_write_byte(audioData, offsetInBytes, minOf(sizeInBytes, acceptedChunkBytes ?: sizeInBytes), format, isBlocking)
+  }
+
+  @Implementation
+  fun native_setVolume(
+    leftVolume: Float,
+    rightVolume: Float,
+  ) {
+    volume = leftVolume
   }
 
   @Implementation(minSdk = 31)

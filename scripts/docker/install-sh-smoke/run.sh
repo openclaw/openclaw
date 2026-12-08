@@ -41,7 +41,6 @@ UPDATE_BASELINE_VERSION="${OPENCLAW_INSTALL_UPDATE_BASELINE:-latest}"
 UPDATE_BASELINE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_BASELINE_TAG_URL:-}"
 UPDATE_EXPECT_VERSION="${OPENCLAW_INSTALL_UPDATE_EXPECT_VERSION:-}"
 UPDATE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_TAG_URL:-}"
-SELF_UPDATE_WARNING_FIXED_VERSION="${OPENCLAW_INSTALL_SELF_UPDATE_WARNING_FIXED_VERSION:-2026.5.25}"
 FRESHNESS_VERSION="${OPENCLAW_INSTALL_FRESHNESS_VERSION:-latest}"
 # npm min-release-age is days; 10000 keeps the control failure independent of normal release cadence.
 FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
@@ -156,75 +155,6 @@ is_self_swapped_package_process_exit() {
   [[ "$stderr" == *"[openclaw] Failed to start CLI:"* ]] &&
     [[ "$stderr" == *"ERR_MODULE_NOT_FOUND"* ]] &&
     [[ "$stderr" == *"/node_modules/openclaw/dist/"* ]]
-}
-
-is_version_before() {
-  local candidate="$1"
-  local floor="$2"
-  node - "$candidate" "$floor" <<'NODE'
-const [, , candidate, floor] = process.argv;
-function parse(version) {
-  const [core, prerelease = ""] = String(version).split("-", 2);
-  return {
-    core: core.split(".").map((part) => Number.parseInt(part, 10) || 0),
-    prerelease: prerelease ? prerelease.split(".") : [],
-  };
-}
-function comparePrerelease(left, right) {
-  if (left.length === 0 && right.length === 0) {
-    return 0;
-  }
-  if (left.length === 0) {
-    return 1;
-  }
-  if (right.length === 0) {
-    return -1;
-  }
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const l = left[index];
-    const r = right[index];
-    if (l === undefined) {
-      return -1;
-    }
-    if (r === undefined) {
-      return 1;
-    }
-    const ln = Number.parseInt(l, 10);
-    const rn = Number.parseInt(r, 10);
-    const lNumeric = String(ln) === l;
-    const rNumeric = String(rn) === r;
-    if (lNumeric && rNumeric && ln !== rn) {
-      return ln < rn ? -1 : 1;
-    }
-    if (lNumeric !== rNumeric) {
-      return lNumeric ? -1 : 1;
-    }
-    if (l !== r) {
-      return l < r ? -1 : 1;
-    }
-  }
-  return 0;
-}
-const left = parse(candidate);
-const right = parse(floor);
-for (let index = 0; index < Math.max(left.core.length, right.core.length); index += 1) {
-  const l = left.core[index] ?? 0;
-  const r = right.core[index] ?? 0;
-  if (l < r) {
-    process.exit(0);
-  }
-  if (l > r) {
-    process.exit(1);
-  }
-}
-const prereleaseOrder = comparePrerelease(left.prerelease, right.prerelease);
-process.exit(prereleaseOrder < 0 ? 0 : 1);
-NODE
-}
-
-allow_legacy_update_warning() {
-  [[ "${OPENCLAW_INSTALL_ALLOW_LEGACY_UPDATE_WARNING:-0}" == "1" ]] && return 0
-  is_version_before "$UPDATE_BASELINE_VERSION" "$SELF_UPDATE_WARNING_FIXED_VERSION"
 }
 
 npm_install_global() {
@@ -368,7 +298,21 @@ for (const pid of fs.readdirSync("/proc").filter((entry) => /^\d+$/.test(entry))
 for (const root of [path.join(os.homedir(), ".config/systemd"), path.join(os.homedir(), ".local/share/systemd"), "/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd", "/lib/systemd"]) {
   let entries;
   try {
-    entries = fs.readdirSync(root, { recursive: true, withFileTypes: true });
+    // Runs against historical installed releases, before current SDK helpers exist.
+    // Explicit systemd roots may be aliases; never descend through discovered links.
+    entries = [];
+    const pending = [{ directory: root, depth: 0 }];
+    while (pending.length) {
+      const { directory, depth } = pending.pop();
+      const handle = fs.opendirSync(directory);
+      try {
+        for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+          if (entries.length >= 100000 || depth >= 64) fail("systemd directory scan limit exceeded");
+          entries.push(entry);
+          if (entry.isDirectory()) pending.push({ directory: path.join(directory, entry.name), depth: depth + 1 });
+        }
+      } finally { handle.closeSync(); }
+    }
   } catch (error) {
     if (error.code === "ENOENT") continue;
     throw error;
@@ -417,6 +361,120 @@ run_update_smoke() {
 }
 
 
+# Published 9.4 continues in its old process after a successful package swap.
+# Accept only the observed 9.4 -> 9.5 warning, after JSON and fresh CLI checks;
+# another executable on PATH or a fresh process warning is still real skew.
+verify_historical_self_update_warning() {
+  local stderr="$1" outcome="$2" updater_status="$3"
+  [[ "$PACKAGE_NAME" == "openclaw" && "$UPDATE_BASELINE_VERSION" == "2026.9.4" &&
+     "$UPDATE_EXPECT_VERSION" == "2026.9.5" &&
+     "$outcome" == "applied" && "$updater_status" == "0" ]] || return 1
+  local line warning_count=0
+  while IFS= read -r line; do
+    [[ "$line" == *"config was written by version"* ]] || continue
+    [[ "$line" == "Your OpenClaw config was written by version 2026.9.5, but this command is running 2026.9.4." ]] || return 1
+    warning_count=$((warning_count + 1))
+  done <<<"$stderr"
+  [[ "$warning_count" == "1" ]] || return 1
+
+  local cmd_path npm_root fresh_output fresh_version
+  cmd_path="$(bash --noprofile --norc -c 'hash -r; command -v "$1"' _ "$PACKAGE_NAME")" || return 1
+  npm_root="$(quiet_npm root -g)" || return 1
+  # Bind the fresh PATH entry to the global package actually updated, not a
+  # different installation that happens to print the expected version.
+  node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const [command, root, expected] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[manifest.name];
+assert.equal(manifest.version, expected);
+assert.equal(typeof bin, "string");
+assert.equal(fs.realpathSync(command), fs.realpathSync(path.join(root, bin)));
+NODE
+  fresh_output="$("$cmd_path" --version 2>&1)" || return 1
+  [[ "$fresh_output" != *"config was written by version"* ]] || return 1
+  fresh_version="$(extract_openclaw_semver "$fresh_output")" || return 1
+  [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
+}
+
+# Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
+# candidate; the next Gateway start activates it. Require the same update run
+# to settle, then check an ordinary restart before returning the container to idle.
+activate_prepared_update() {
+  local run_id="$1"
+  local gateway_log gateway_pid gateway_port status_json settled=""
+  gateway_log="$(mktemp)"
+  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
+  echo "==> Activate prepared release with one Gateway start (run $run_id)"
+  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+    >"$gateway_log" 2>&1 &
+  gateway_pid=$!
+  local attempt
+  for attempt in $(seq 1 150); do
+    if ! kill -0 "$gateway_pid" 2>/dev/null; then
+      echo "ERROR: Gateway exited before the prepared update settled" >&2
+      cat "$gateway_log" >&2
+      return 1
+    fi
+    status_json="$(OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
+    settled="$(
+      RUN_ID="$run_id" STATUS_JSON="$status_json" node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+let lastRun;
+try { lastRun = JSON.parse(process.env.STATUS_JSON).lastRun; } catch {}
+if (lastRun?.runId === process.env.RUN_ID && lastRun.phase === "finished") {
+  process.stdout.write(String(lastRun.status));
+  process.exit(0);
+}
+// The launcher restores the baseline before its Gateway records the failure.
+let trial;
+try {
+  trial = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".openclaw/git-install/releases/.trial"), "utf8"));
+} catch {}
+if (trial?.runId === process.env.RUN_ID && trial.phase === "rolled-back") {
+  process.stdout.write(`trial rolled back: ${trial.outcome?.reason ?? "unknown"}`);
+}'
+    )"
+    [[ -z "$settled" ]] || break
+    sleep 2
+  done
+  kill -TERM "$gateway_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  if [[ "$settled" != "succeeded" ]]; then
+    echo "ERROR: prepared update $run_id did not settle as succeeded (got ${settled:-no terminal run})" >&2
+    cat "$gateway_log" >&2
+    return 1
+  fi
+  echo "==> Restart activated release without a pending trial"
+  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
+  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+    >"$gateway_log" 2>&1 &
+  gateway_pid=$!
+  local ready=0
+  for attempt in $(seq 1 150); do
+    if ! kill -0 "$gateway_pid" 2>/dev/null; then
+      break
+    fi
+    if curl -fsS --max-time 5 "http://127.0.0.1:$gateway_port/readyz" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  kill -TERM "$gateway_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  if [[ "$ready" != "1" ]]; then
+    echo "ERROR: activated release did not become ready on its next start" >&2
+    cat "$gateway_log" >&2
+    return 1
+  fi
+  rm -f "$gateway_log"
+  echo "==> Prepared update $run_id activated and settled"
+}
+
 run_update_candidate() {
   local UPDATE_BASELINE_VERSION="$1"
   local expected_outcome="$2"
@@ -425,21 +483,20 @@ run_update_candidate() {
   local update_status
   local update_stderr_file
   local update_stderr
-  local update_env=(
-    env
-    npm_config_omit=optional
-    NPM_CONFIG_OMIT=optional
-    OPENCLAW_ALLOW_ROOT=1
-  )
-  if allow_legacy_update_warning; then
-    update_env+=(OPENCLAW_UPDATE_IN_PROGRESS=1)
-  fi
   update_stderr_file="$(mktemp)"
+  local package_root build_info installed_build_before prepared_run_file
+  prepared_run_file="$(mktemp)"
+  package_root="$(quiet_npm root -g)/$PACKAGE_NAME"
+  if [[ -f "$package_root/.openclaw-launcher" ]]; then
+    package_root="$HOME/.openclaw/git-install/openclaw"
+  fi
+  build_info="$package_root/dist/build-info.json"
+  installed_build_before="$(node -p 'require(process.argv[1]).buildId' "$build_info" 2>/dev/null || true)"
   set +e
   UPDATE_JSON="$(
     run_with_heartbeat "openclaw update" \
-      "${update_env[@]}" \
-      openclaw update --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
+      env npm_config_omit=optional NPM_CONFIG_OMIT=optional OPENCLAW_ALLOW_ROOT=1 \
+      openclaw update --channel stable --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
   )"
   update_status=$?
   set -e
@@ -448,12 +505,6 @@ run_update_candidate() {
   printf "%s\n" "$UPDATE_JSON"
   if [[ -n "$update_stderr" ]]; then
     printf "%s\n" "$update_stderr" >&2
-  fi
-  if [[ "$update_stderr" == *"config was written by version"* ]] && allow_legacy_update_warning; then
-    echo "WARN: legacy baseline emitted a self-update version-skew warning; fixed baselines must not" >&2
-  elif [[ "$update_stderr" == *"config was written by version"* ]]; then
-    echo "ERROR: openclaw update emitted a self-update version-skew warning" >&2
-    return 1
   fi
   if [[ "$update_status" -ne 0 ]]; then
     if is_self_swapped_package_process_exit "$update_stderr"; then
@@ -469,6 +520,9 @@ run_update_candidate() {
     UPDATE_BASELINE_VERSION="$UPDATE_BASELINE_VERSION" \
     UPDATE_EXPECT_OUTCOME="$expected_outcome" \
     UPDATE_TAG_URL="$UPDATE_TAG_URL" \
+    BUILD_INFO="$build_info" \
+    INSTALLED_BUILD_BEFORE="$installed_build_before" \
+    PREPARED_RUN_FILE="$prepared_run_file" \
     node - <<'NODE'
 function parseFirstJsonObject(raw) {
   const start = raw.indexOf("{");
@@ -515,6 +569,81 @@ if (!["applied", "already-current"].includes(expectedOutcome)) {
   throw new Error(`unknown expected update outcome ${expectedOutcome}`);
 }
 const noOp = expectedOutcome === "already-current";
+function verifyInstalledBuild(expectedBuild = process.env.INSTALLED_BUILD_BEFORE) {
+  const fs = require("node:fs");
+  const before = String(process.env.INSTALLED_BUILD_BEFORE || "");
+  const after = JSON.parse(fs.readFileSync(String(process.env.BUILD_INFO || ""), "utf8")).buildId;
+  if (!before || before !== expectedBuild || after !== before) {
+    throw new Error(`already-current update changed or omitted installed build identity: ${before} -> ${after}`);
+  }
+}
+
+// A CLI result can wrap the run record and still carry its own runId.
+const wrappedRun = noOp && Object.hasOwn(payload, "run");
+if (wrappedRun) {
+  const run = payload.run;
+  if (typeof payload.runId !== "string" || !payload.runId || run?.runId !== payload.runId) {
+    throw new Error("unexpected wrapped update run identity");
+  }
+  if (run.phase !== "finished" || run.status !== "skipped" || run.reason !== "already-current") {
+    throw new Error("expected terminal skipped already-current update run");
+  }
+  if (!expectedUrl || run.target?.tag !== expectedUrl || run.target.version !== expectedVersion ||
+      run.target.channel !== "stable" || run.target.kind !== "package") {
+    throw new Error("unexpected wrapped update run target");
+  }
+  if (run.before?.version !== baselineVersion || run.after?.version !== expectedVersion ||
+      run.before.buildId !== payload.before?.buildId || run.after.buildId !== payload.after?.buildId) {
+    throw new Error("wrapped update run versions or builds disagree with CLI result");
+  }
+  // The wrapped ledger marks its validation phase skipped on the no-op path.
+  if (!Array.isArray(run.steps) || run.steps.some((step) =>
+    typeof step?.step !== "string" ||
+    ["activating", "restarting", "package-swap", "global install swap"].includes(step.step) ||
+    (step.step === "validating" && step.status !== "skipped")
+  )) {
+    throw new Error("wrapped update run had malformed steps or validated or activated a release");
+  }
+} else if (noOp && typeof payload.runId === "string") {
+  // Release-aware updaters (src/update) can report the bare update run record.
+  if (payload.phase !== "finished" || payload.status !== "skipped" || payload.reason !== "already-current") {
+    throw new Error(
+      `expected skipped already-current update record, got ${JSON.stringify([payload.status, payload.reason, payload.phase])}`,
+    );
+  }
+  if ((payload.before?.version ?? null) !== baselineVersion || payload.target?.version !== expectedVersion) {
+    throw new Error(`unexpected update record versions ${JSON.stringify([payload.before, payload.target])}`);
+  }
+  const recordSteps = Array.isArray(payload.steps) ? payload.steps : [];
+  if (!recordSteps.some((step) => step?.step === "prepare:pack" && step.status === "completed")) {
+    throw new Error("already-current update record did not stage the requested artifact");
+  }
+  if (recordSteps.some((step) => ["validating", "activating"].includes(step?.step))) {
+    throw new Error("already-current update record validated or activated a release");
+  }
+  if (typeof payload.before?.buildId !== "string" || !payload.before.buildId) {
+    throw new Error("already-current update record omitted the serving build identity");
+  }
+  verifyInstalledBuild(payload.before.buildId);
+  console.log("Verified already-current no-op: artifact staged, installed build unchanged, no activation");
+  process.exit(0);
+}
+if (!noOp && typeof payload.runId === "string" && payload.phase === "activating" &&
+    payload.status === "running") {
+  if ((payload.before?.version ?? null) !== baselineVersion || payload.after?.version !== expectedVersion ||
+      payload.target?.version !== expectedVersion) {
+    throw new Error(`unexpected prepared update versions ${JSON.stringify([payload.before, payload.after, payload.target])}`);
+  }
+  const recordSteps = Array.isArray(payload.steps) ? payload.steps : [];
+  for (const name of ["staging", "validating"]) {
+    if (!recordSteps.some((step) => step?.step === name && step.status === "completed")) {
+      throw new Error(`prepared update did not complete ${name}`);
+    }
+  }
+  require("node:fs").writeFileSync(String(process.env.PREPARED_RUN_FILE || ""), payload.runId);
+  console.log("Verified prepared update: candidate staged and validated, activation pending");
+  process.exit(0);
+}
 const legacySameVersionApply = noOp && allowLegacySameVersionApply && payload.status === "ok";
 const expectedStatus = noOp && !legacySameVersionApply ? "skipped" : "ok";
 if (payload.status !== expectedStatus) {
@@ -534,23 +663,34 @@ if (noOp && !legacySameVersionApply ? payload.reason !== "already-current" : pay
   throw new Error(`unexpected update reason ${JSON.stringify(payload.reason)}`);
 }
 const steps = Array.isArray(payload.steps) ? payload.steps : [];
-const updateStep = steps.find((step) => step?.name === "global update");
+// Published drivers use the display label; current candidates use the stable step ID.
+const updateStep = steps.find((step) =>
+  step?.name === "package-install" || step?.name === "global update",
+);
 if (!updateStep) {
-  throw new Error("missing global update step in update JSON");
+  throw new Error("missing package install step in update JSON");
 }
 if (Number(updateStep.exitCode ?? 1) !== 0) {
-  throw new Error(`global update step failed: ${JSON.stringify(updateStep)}`);
+  throw new Error(`package install step failed: ${JSON.stringify(updateStep)}`);
 }
-if (typeof updateStep.command !== "string" || !updateStep.command.includes(expectedUrl)) {
-  throw new Error(`global update step missing expected tgz URL: ${JSON.stringify(updateStep)}`);
+if (typeof updateStep.command !== "string" || !(wrappedRun
+  ? updateStep.command.split(/\s+/).includes(expectedUrl)
+  : updateStep.command.includes(expectedUrl))) {
+  throw new Error(`package install step missing expected tgz URL: ${JSON.stringify(updateStep)}`);
 }
 if (noOp && !legacySameVersionApply) {
   if (baselineVersion !== expectedVersion || typeof payload.before?.buildId !== "string" ||
       !payload.before.buildId || payload.after?.buildId !== payload.before.buildId) {
     throw new Error("already-current update changed or omitted installed build identity");
   }
-  if (steps.length !== 1) {
+  const allowedNoOpSteps = new Set(["package-install", "global update", "recovery-artifact-cleanup"]);
+  const cleanupSteps = steps.filter((step) => step?.name === "recovery-artifact-cleanup");
+  if (cleanupSteps.length > 1 || cleanupSteps.some((step) => Number(step.exitCode ?? 1) !== 0) ||
+      steps.some((step) => !allowedNoOpSteps.has(step?.name))) {
     throw new Error("already-current update performed unexpected activation or maintenance steps");
+  }
+  if (wrappedRun) {
+    verifyInstalledBuild(payload.before.buildId);
   }
   console.log("Verified already-current no-op: package staged, installed build unchanged, no activation");
   process.exit(0);
@@ -574,9 +714,25 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
 }
 NODE
 
+  local prepared_run_id
+  prepared_run_id="$(cat "$prepared_run_file")"
+  rm -f "$prepared_run_file"
+  if [[ -n "$prepared_run_id" ]]; then
+    activate_prepared_update "$prepared_run_id"
+  fi
+
   echo "==> Verify updated version"
   print_install_audit "updated install"
   verify_installed_cli "$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION"
+
+  if [[ "$update_stderr" == *"config was written by version"* ]]; then
+    if verify_historical_self_update_warning "$update_stderr" "$expected_outcome" "$update_status"; then
+      echo "WARN: published 2026.9.4 updater emitted its old-process warning; fresh PATH and global install verified as 2026.9.5" >&2
+    else
+      echo "ERROR: openclaw update emitted a self-update version-skew warning" >&2
+      return 1
+    fi
+  fi
 }
 
 run_npm_global_smoke() {

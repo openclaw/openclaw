@@ -1,15 +1,20 @@
 /** Test-only controls for plugin doctor contract loading. */
-import { pluginDoctorContractRegistryLoaderState } from "./doctor-contract-registry-loader-state.js";
+import type { PluginDoctorConfigContracts } from "./doctor-contract-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import type { PluginModuleLoaderFactory } from "./plugin-module-loader-cache.js";
 
 export function clearPluginDoctorContractRegistryCache(): void {
   clearPluginMetadataLifecycleCaches();
 }
 
-export function setPluginDoctorContractRegistryModuleLoaderFactoryForTest(
-  factory: PluginModuleLoaderFactory | undefined,
-): void {
-  pluginDoctorContractRegistryLoaderState.moduleLoaderFactory = factory;
-  clearPluginDoctorContractRegistryCache();
+/** Prepared empty contracts for tests whose subject is not plugin contract loading. */
+export function createPluginDoctorConfigContractsFixture(
+  overrides: Partial<PluginDoctorConfigContracts> = {},
+): PluginDoctorConfigContracts {
+  return {
+    legacyConfigRules: () => [],
+    providerRenames: [],
+    isDeferred: () => false,
+    applyCompatibilityMigrations: (config) => ({ config, changes: [] }),
+    ...overrides,
+  };
 }

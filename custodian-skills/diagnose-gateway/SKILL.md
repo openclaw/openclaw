@@ -28,7 +28,7 @@ Check these signatures without guessing:
 - degraded SecretRef owners — report the owner, never ids or values;
 - expired or rejected channel authentication (`channels status` per account);
 - `EADDRINUSE`, a second gateway listener, or service/config port mismatch (`lsof -nP -iTCP:<port> -sTCP:LISTEN`);
-- gateway crash loops: read the last startup stack in the gateway log; a schema-valid config that still crashes startup is a bug — capture the stack and report it.
+- gateway crash loops: read the last startup stack in the gateway log; a schema-valid config rules out schema rejection, not a port, dependency, or runtime failure. Report the first supported cause or the unresolved crash.
 
 Correlate timestamps and identify the first owner-boundary failure.
 
@@ -42,7 +42,7 @@ Translate each finding into the next action, naming the responsible skill when o
 
 ## Prove
 
-Repeat the smallest read-only probe that exposes the condition and record its output, for example:
+Repeat the smallest read-only check that exposes the condition and record its output, for example:
 
 ```
 openclaw gateway status --deep

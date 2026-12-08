@@ -1,0 +1,743 @@
+openclaw-systems-page,
+.systems-workspace,
+.systems-body,
+.systems-desktop {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+openclaw-systems-page {
+  height: 100%;
+}
+/* Systems renders in the full-bleed chat content column and reads in the standard wide
+   page column (.settings-page--wide: 1120px, --space-4 inline padding), centred. The
+   device head, the health strip and the desktop card share its edges. */
+.systems-workspace {
+  --systems-inset: var(--space-4);
+  flex-direction: column;
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  overflow: hidden;
+}
+.systems-toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: var(--space-4) var(--systems-inset) 14px;
+  flex: 0 0 auto;
+}
+.systems-heading {
+  flex: 1;
+  min-width: 0;
+}
+.systems-heading > .page-title {
+  overflow-wrap: anywhere;
+}
+.systems-heading__facts {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.systems-small-icon,
+.systems-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+}
+.systems-icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border: 1px solid var(--border);
+}
+.systems-icon-button:hover,
+.systems-icon-button[aria-pressed="true"] {
+  color: var(--text-strong);
+  background: var(--bg-hover);
+}
+.systems-focus:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.systems-icon-button:disabled {
+  opacity: 0.45;
+}
+.systems-icon-button svg {
+  width: 17px;
+  height: 17px;
+}
+/* The health strip: one row of equal cards, then one caption line. Complete lists live
+   in Details; the strip never acquires a nested scrollbar. */
+.systems-overview {
+  flex: 0 0 auto;
+  padding: 0 var(--systems-inset) 14px;
+}
+/* Loading, a device without telemetry and a full reading keep one strip height. */
+.systems-overview__telemetry:not(.systems-overview__telemetry--collapsed) {
+  min-height: var(--strip-height, 130px);
+}
+/* With stats off only notices keep the overview, which must not stay behind as an
+   empty focus stop. */
+.systems-overview--compact {
+  min-height: 0;
+}
+.systems-overview--compact:not(:has(> .systems-callout)) {
+  display: none;
+}
+.systems-overview .systems-vitals {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+.systems-overview .systems-vitals > * {
+  min-width: 0;
+  min-height: 100px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: calc(12px * var(--openclaw-corner-radius-scale));
+  background: var(--bg-hover);
+}
+.systems-volume-summary,
+.systems-overview .systems-no-telemetry {
+  padding: 8px 10px;
+}
+.systems-volume-summary > span {
+  font-weight: 400;
+  line-height: 20px;
+  white-space: normal;
+  overflow: visible;
+}
+.systems-overview .systems-metrics-caption {
+  flex-wrap: nowrap;
+  align-items: center;
+  white-space: nowrap;
+  min-height: 24px;
+  font-size: 11px;
+}
+.systems-strip__toggle {
+  margin-inline-end: -4px;
+}
+.systems-strip__toggle svg,
+.systems-strip-line svg,
+.systems-filter svg,
+.systems-machine__desktop svg {
+  width: 14px;
+  height: 14px;
+}
+/* Collapsed, the strip is one quiet line of headline values that expands again. */
+.systems-strip-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px 6px 12px;
+  border: 0;
+  border-radius: var(--field-radius);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+
+  &:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  & strong {
+    color: var(--text-strong);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.systems-strip-line__values {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  min-width: 0;
+}
+.systems-vitals {
+  display: grid;
+  gap: 10px;
+}
+.systems-vital {
+  min-height: 106px;
+}
+openclaw-sparkline.systems-vital .sparkline-tile__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+/* Match JetBrains Mono’s character advance while the metric caption uses a fallback. */
+.systems-vital .sparkline-tile__sub {
+  font-size-adjust: ch-width 0.6;
+}
+.systems-vital--memory {
+  color: var(--info);
+}
+.systems-vital--disk {
+  color: var(--accent);
+}
+.systems-metrics[data-stale="true"] {
+  & .systems-vital,
+  & .sparkline-tile__value,
+  & .systems-strip-line strong {
+    color: var(--muted);
+  }
+
+  & .sparkline-tile__dot--now {
+    animation: none;
+    box-shadow: none;
+  }
+}
+.systems-metrics-caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10px;
+}
+@media not (max-width: 768px) {
+  .systems-overview .systems-sample-time {
+    margin-left: auto;
+  }
+}
+.systems-no-telemetry {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.systems-session-link__title {
+  color: var(--text);
+  font-weight: 500;
+}
+.systems-body {
+  gap: 12px;
+  padding: 0 var(--systems-inset) var(--systems-inset);
+  position: relative;
+}
+/* The viewer is its own card at the composer's radius and takes the remaining height. */
+.systems-desktop,
+.systems-details {
+  border: 1px solid var(--border);
+  border-radius: var(--composer-radius);
+  background: var(--card);
+}
+.systems-desktop {
+  overflow: hidden;
+}
+/* A customizable select sizes to its selected option. Reserve the widest translated
+   choice without moving the other controls when the operator changes modes. */
+.systems-desktop .desktop-toolbar select.desktop-sizing {
+  display: inline-block;
+  width: max-content;
+  min-width: 88px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.systems-desktop .desktop-sizing::after {
+  display: block;
+  height: 0;
+  visibility: hidden;
+  content: attr(data-sizing-labels);
+  white-space: pre;
+  letter-spacing: normal;
+}
+.systems-state {
+  display: flex;
+  flex: 1;
+  min-height: 180px;
+  align-items: center;
+  justify-content: safe center;
+  flex-direction: column;
+  padding: 28px;
+  text-align: center;
+  color: var(--muted);
+  overflow: auto;
+
+  & h2 {
+    font-size: 18px;
+    color: var(--text-strong);
+    font-weight: 550;
+    margin: 18px 0 10px;
+  }
+
+  & p {
+    font-size: 12px;
+    max-width: 430px;
+    line-height: 1.7;
+    margin: 0;
+  }
+}
+.systems-state__icon svg {
+  width: 34px;
+  height: 34px;
+}
+.systems-text-button {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  margin-top: 18px;
+  font-size: 12px;
+}
+.systems-callout {
+  padding: 8px 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  background: var(--bg-elevated);
+  overflow-wrap: anywhere;
+}
+.systems-callout--error {
+  color: var(--danger);
+}
+.systems-callout button {
+  margin-left: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+}
+.systems-callout p {
+  margin: 5px 0;
+}
+.systems-details {
+  flex: 0 0 260px;
+  padding: 16px;
+  overflow: auto;
+
+  & header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  & h2 {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-strong);
+    margin: 0;
+  }
+
+  & h3 {
+    font-size: 11px;
+    font-weight: 600;
+    margin: 22px 0 9px;
+  }
+
+  & dl {
+    display: grid;
+    gap: 4px;
+    margin: 18px 0;
+    font-size: 11px;
+  }
+
+  & dt {
+    color: var(--muted);
+    margin-top: 9px;
+  }
+
+  & dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  & .systems-vitals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  & .systems-no-telemetry {
+    line-height: 1.6;
+  }
+
+  & ul {
+    font-size: 10px;
+    padding-left: 15px;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+  }
+}
+.systems-detail-hint {
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin: 7px 0;
+}
+.systems-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.systems-capabilities span {
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-family: var(--mono);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+.systems-session-link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.systems-session-link:hover .systems-session-link__title {
+  color: var(--accent);
+}
+/* Outranks the shared select's display so the picker stays phone-only. */
+.systems-workspace .systems-toolbar > select.systems-mobile-picker {
+  display: none;
+  min-width: 0;
+}
+.systems-sidebar {
+  padding: 6px 0 12px;
+  min-width: 0;
+}
+/* Same quiet filter row as the rest of the sidebar: no boxed field, the refresh
+   control only shows on hover/focus so the default state costs nothing. */
+.systems-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--sidebar-row-gap, 8px);
+  padding: 0 4px 0 var(--sidebar-inset, 8px);
+  min-height: var(--sidebar-session-row-min-height, 30px);
+  margin-bottom: 4px;
+  color: var(--muted);
+}
+
+.systems-filter > span,
+.systems-filter-menu {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.systems-filter-menu .oc-menu {
+  --oc-overlay-distance: 0px;
+  width: min(220px, calc(100dvw - 16px));
+}
+
+.systems-filter-menu .oc-menu-item__check {
+  display: none;
+}
+
+.systems-filter__sort > .oc-menu-item__label {
+  display: flex;
+}
+.systems-filter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  font-size: var(--control-ui-text-sm);
+  color: var(--text);
+  outline: none;
+}
+.systems-filter input::placeholder {
+  color: var(--muted);
+}
+.systems-small-icon {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+}
+.systems-filter .systems-small-icon {
+  transition:
+    opacity var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.systems-filter__refresh {
+  opacity: 0;
+}
+.systems-filter:hover .systems-filter__refresh,
+.systems-filter:focus-within .systems-filter__refresh {
+  opacity: 1;
+}
+.systems-small-icon:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.systems-filter__refresh:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+.systems-filter .systems-small-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.systems-filter:focus-within {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.systems-group {
+  margin: var(--sidebar-group-gap, 12px) 0 0;
+}
+.systems-group h3 {
+  margin: 0 4px 2px var(--sidebar-inset, 8px);
+  font-size: var(--control-ui-text-xs);
+  font-weight: 500;
+  color: var(--muted);
+}
+/* Rows read as two lines: the name in --text, the device fact under it in --muted,
+   selection as a text-tinted fill rather than an accent border. */
+.systems-machine {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sidebar-row-gap, 8px);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--sidebar-session-row-min-height, 30px);
+  padding: 6px 6px 6px var(--sidebar-inset, 8px);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  color: var(--muted);
+  transition:
+    background var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.systems-machine:hover {
+  background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
+  color: var(--text);
+}
+.systems-machine[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-strong);
+}
+.systems-machine__dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+  opacity: 0.45;
+}
+.systems-machine > .systems-machine__dot {
+  margin-top: calc((var(--sidebar-title-line-height, 18px) - 6px) / 2);
+}
+[data-status="available"] > .systems-machine__dot {
+  background: var(--ok);
+  opacity: 1;
+}
+[data-status="starting"] > .systems-machine__dot,
+[data-status="stopping"] > .systems-machine__dot {
+  background: var(--warn);
+  opacity: 1;
+}
+[data-status="error"] > .systems-machine__dot {
+  background: var(--danger);
+  opacity: 1;
+}
+.systems-machine__name {
+  flex: 1 1 auto;
+  line-height: var(--sidebar-title-line-height, 18px);
+  font-size: calc(13px * var(--control-ui-text-scale, 1));
+  font-weight: 500;
+  color: var(--text);
+}
+.systems-machine[aria-pressed="true"] .systems-machine__name {
+  color: var(--text-strong);
+}
+.systems-machine[data-status="unavailable"] .systems-machine__name {
+  font-weight: 400;
+  color: var(--muted);
+}
+.systems-machine__meta {
+  line-height: 16px;
+  font-size: var(--control-ui-text-xs);
+  color: var(--muted);
+}
+.systems-machine__meta:empty {
+  display: none;
+}
+.systems-machine[aria-pressed="true"] .systems-machine__meta {
+  color: var(--text);
+}
+.systems-machine__desktop {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.systems-sidebar__empty {
+  margin: 0;
+  padding: 8px var(--sidebar-inset, 8px);
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.6;
+}
+@media (max-width: 900px) {
+  .systems-details {
+    flex-basis: 230px;
+  }
+}
+@media (max-width: 768px) {
+  .systems-heading {
+    display: none;
+  }
+  /* Level with the 32px icon buttons beside it, and drawn with the same border. */
+  .systems-workspace .systems-toolbar > select.systems-mobile-picker {
+    --settings-control-height: 32px;
+
+    display: -webkit-inline-box;
+    flex: 1;
+    max-width: none;
+    height: 32px;
+    min-height: 32px;
+    border-color: var(--border);
+  }
+  .systems-desktop .desktop-toolbar select.settings-select {
+    border-color: var(--border);
+  }
+  .systems-workspace {
+    --systems-inset: 10px;
+  }
+  .systems-toolbar {
+    align-items: center;
+    padding-block: 10px;
+    gap: 7px;
+  }
+  .systems-details {
+    position: absolute;
+    inset: 0 0 0 auto;
+    border-radius: 0;
+    z-index: 2;
+    width: min(300px, 90%);
+    box-shadow: var(--shadow-lg);
+  }
+  .systems-overview .systems-vitals {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .systems-overview {
+    --strip-height: 240px;
+  }
+}
+
+@media (max-width: 400px) {
+  .systems-vitals {
+    gap: 6px;
+  }
+  .systems-vital .sparkline-tile__label {
+    white-space: normal;
+    letter-spacing: normal;
+  }
+  .systems-vital .sparkline-tile__value {
+    font-size: 14px;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 640px) {
+  /* Keep the persistent outlet at the chat inset; pad only this page's content. */
+  .systems-workspace {
+    --systems-inset: 0px;
+
+    padding: 8px 8px 16px;
+  }
+
+  .systems-desktop {
+    /* The panel tint belongs to the viewer's stage; the bar sits on the page. */
+    .bp:not(:fullscreen) {
+      background: transparent;
+    }
+
+    /* Keep the label's leading edge and the 88px hit area. Only reserve the
+       compact chevron inset used by the device picker above. */
+    @media (forced-colors: none) {
+      .desktop-toolbar select.desktop-sizing {
+        padding-inline-end: 28px;
+      }
+    }
+
+    /* Wrapped rows start at one edge and Disconnect closes the bar on the right. */
+    .desktop-toolbar__spacer {
+      display: none;
+    }
+    .desktop-toolbar--connection > :last-child {
+      margin-inline-start: auto;
+    }
+    /* Without app launchers the spacer breaks view controls from window controls, and its
+       empty line takes two row gaps. Fullscreen's tooltip wrapper has no box of its own. */
+    .desktop-toolbar.desktop-toolbar--connection:not(:has(> .desktop-apps)) {
+      row-gap: 4px;
+
+      & > .desktop-toolbar__spacer {
+        display: block;
+        flex: 0 0 100%;
+        order: 1;
+      }
+
+      & > :nth-last-child(-n + 4),
+      & .desktop-fullscreen-button {
+        order: 2;
+      }
+    }
+  }
+
+  .systems-toolbar > .systems-mobile-picker {
+    padding-inline-end: 28px;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Touch has no hover to reveal refresh; focus alone would hide it in the phone drawer. */
+@media (hover: none) {
+  .systems-filter__refresh {
+    opacity: 1;
+  }
+  .systems-filter__refresh:disabled {
+    opacity: 0.45;
+  }
+}
+
+.systems-volume-summary {
+  color: var(--muted);
+  font-size: 11px;
+
+  & ul {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  & li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    height: 20px;
+    line-height: 20px;
+  }
+
+  & li > span:last-child {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.systems-summary-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  line-height: 20px;
+  text-decoration: underline;
+}

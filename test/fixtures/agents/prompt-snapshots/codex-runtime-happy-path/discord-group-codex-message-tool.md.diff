@@ -1,5 +1,5 @@
---- telegram-direct-codex-message-tool.md	sha256=1f0e5aa6d2bd912cd45d8e604558bb4f4d82124496c23526c62d00e7e3cf8237
-+++ discord-group-codex-message-tool.md	sha256=63d926a4f2a0f55a67faace9939eb9e283a550c794b3da6f9bf60f9b375da41f
+--- telegram-direct-codex-message-tool.md	sha256=234cf62839e5c3c3d56ea79a6f1f8f3bbddfa7ce1500575bb7f41ef23b3478d2
++++ discord-group-codex-message-tool.md	sha256=fdd582d6ffa14c69a088488803591c738581fdc1e4a31bbbd22d8876b6547121
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
 +# Discord Group Codex Message Tool Turn
@@ -13,50 +13,52 @@
 -  "chatType": "direct",
 +  "channel": "discord",
 +  "chatType": "group",
-@@ -30,1 +30,1 @@
+@@ -29,1 +29,1 @@
 -  "toolSnapshot": "codex-dynamic-tools.telegram-direct.json",
 +  "toolSnapshot": "codex-dynamic-tools.discord-group.json",
-@@ -137,1 +137,1 @@
+@@ -142,1 +142,1 @@
 -  "threadId": "thread-telegram-direct-codex-message-tool"
 +  "threadId": "thread-discord-group-codex-message-tool"
-@@ -148,1 +148,1 @@
+@@ -157,1 +157,1 @@
 -      "value": "{\"sender\":{\"id\":\"1000001\",\"name\":\"Pash\",\"username\":\"pash\"}}"
 +      "value": "{\"sender\":{\"id\":\"424242\",\"name\":\"Pash\",\"username\":\"pash\"}}"
-@@ -183,1 +183,1 @@
--  "threadId": "thread-telegram-direct-codex-message-tool"
-+  "threadId": "thread-discord-group-codex-message-tool"
-@@ -222,1 +222,1 @@
+@@ -192,1 +192,1 @@
+-  "threadId": "thread-telegram-direct-codex-message-tool",
++  "threadId": "thread-discord-group-codex-message-tool",
+@@ -221,1 +221,1 @@
 -    "dynamicToolsFrom": "codex-dynamic-tools.telegram-direct.json",
 +    "dynamicToolsFrom": "codex-dynamic-tools.discord-group.json",
-@@ -234,1 +234,1 @@
--    "chars": 882,
-+    "chars": 881,
-@@ -254,2 +254,2 @@
--    "chars": 57821,
--    "roughTokens": 14456
-+    "chars": 58377,
-+    "roughTokens": 14595
+@@ -234,2 +234,2 @@
+-    "chars": 973,
+-    "roughTokens": 244
++    "chars": 972,
++    "roughTokens": 243
+@@ -250,2 +250,2 @@
+-    "chars": 104165,
+-    "roughTokens": 26042
++    "chars": 102369,
++    "roughTokens": 25593
 @@ -258,2 +258,2 @@
--    "chars": 3672,
--    "roughTokens": 918
-+    "chars": 4620,
-+    "roughTokens": 1155
-@@ -262,2 +262,2 @@
--    "chars": 28502,
--    "roughTokens": 7126
-+    "chars": 29820,
-+    "roughTokens": 7455
+-    "chars": 3366,
+-    "roughTokens": 842
++    "chars": 4242,
++    "roughTokens": 1061
 @@ -266,2 +266,2 @@
--    "chars": 86325,
--    "roughTokens": 21582
-+    "chars": 88199,
-+    "roughTokens": 22050
+-    "chars": 11819,
+-    "roughTokens": 2955
++    "chars": 13088,
++    "roughTokens": 3272
 @@ -270,2 +270,2 @@
--    "chars": 863,
--    "roughTokens": 216
-+    "chars": 1234,
-+    "roughTokens": 309
-@@ -478,4 +478,4 @@
+-    "chars": 115986,
+-    "roughTokens": 28997
++    "chars": 115459,
++    "roughTokens": 28865
+@@ -274,2 +274,2 @@
+-    "chars": 879,
+-    "roughTokens": 220
++    "chars": 1273,
++    "roughTokens": 319
+@@ -382,4 +382,4 @@
 -  "channel": "telegram",
 -  "provider": "telegram",
 -  "surface": "telegram",
@@ -65,24 +67,28 @@
 +  "provider": "discord",
 +  "surface": "discord",
 +  "chat_type": "group"
-@@ -486,1 +486,3 @@
--You are in a Telegram direct conversation. Normal final replies are private and are not automatically sent to this conversation. To post visible output here, use the message tool with action=send; the target defaults to this conversation. If no visible direct response is needed, do not call message(action=send). Your normal final answer stays private and will not be posted to the conversation.
-+You are in a Discord group chat. Normal final replies are private and are not automatically sent to this group chat. To post visible output here, use the message tool with action=send; the target defaults to this group chat. Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Avoid Markdown tables. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \n sequences; use real line breaks sparingly. If addressed to someone else, stay silent unless invited or correcting key facts. Discord: wrap bare URLs like <https://example.com> to suppress embeds. When subagent or session-spawn tools are available and a directly requested group-chat task will require several tool calls, prefer delegating bounded side investigations early so the channel gets a responsive path forward. Keep the critical path local, avoid subagents for simple one-step work, and only surface concise group-visible updates when they add value. If no visible group response is needed, do not call message(action=send).
-+
+@@ -391,1 +391,1 @@
+-You are in a Telegram direct conversation. Normal final replies are private and are not automatically sent to this conversation. To post visible output here, use the message tool with action=send; the target defaults to this conversation. If no visible direct response is needed, do not call message(action=send). Your normal final answer stays private and will not be posted to the conversation. If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently. Do not use silence to abandon an outstanding request or hide a failure.
++You are in a Discord group chat. Normal final replies are private and are not automatically sent to this group chat. To post visible output here, use the message tool with action=send; the target defaults to this group chat. Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Avoid Markdown tables. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \n sequences; use real line breaks sparingly. If addressed to someone else, stay silent unless invited or correcting key facts. Discord: wrap bare URLs like <https://example.com> to suppress embeds. When subagent or session-spawn tools are available and a directly requested group-chat task will require several tool calls, prefer delegating bounded side investigations early so the channel gets a responsive path forward. Keep the critical path local, avoid subagents for simple one-step work, and only surface concise group-visible updates when they add value. If no visible group response is needed, do not call message(action=send). If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently.
+@@ -392,0 +393,2 @@
 +Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.
-@@ -524,1 +526,1 @@
++
+@@ -428,1 +430,1 @@
 -<external_openclaw_current_sender>{"sender":{"id":"1000001","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
 +<external_openclaw_current_sender>{"sender":{"id":"424242","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
-@@ -566,1 +568,1 @@
+@@ -454,1 +456,1 @@
+-[OpenClaw conversation info: sender={"id":"1000001","name":"Pash","username":"pash"}]
++[OpenClaw conversation info: sender={"id":"424242","name":"Pash","username":"pash"}]
+@@ -473,1 +475,1 @@
 -{"chat_id":"user:1000001","message_id":"tg-msg-0001","sender":{"id":"1000001","name":"Pash","username":"pash"}}
-+{"chat_id":"channel:987654321","message_id":"discord-msg-0001","conversation_label":"OpenClaw/#agent-sandbox","sender":{"id":"424242","name":"Pash","username":"pash"},"group_subject":"OpenClaw maintainers","group_channel":"#agent-sandbox","group_space":"OpenClaw","is_group_chat":true,"was_mentioned":true,"history_count":2}
-@@ -569,1 +571,5 @@
++{"chat_id":"channel:987654321","message_id":"discord-msg-0001","conversation_label":"OpenClaw/#agent-sandbox","sender":{"id":"424242","name":"Pash","username":"pash"},"sender_time_zone":null,"group_subject":"OpenClaw maintainers","group_channel":"#agent-sandbox","group_space":"OpenClaw","is_group_chat":true,"was_mentioned":true,"history_count":2}
+@@ -476,1 +478,5 @@
 -Can you check whether the nightly build finished and tell me what happened?
 +Chat history since last reply: ⟦openclaw:ctx⟧
 +Peter: I pushed the Discord-side message-tool bridge.
 +Pash: @OpenClaw please verify the Codex happy path too.
 +
 +can you audit whether this prompt path has conflicting silence instructions?
-@@ -574,1 +580,1 @@
+@@ -481,1 +487,1 @@
 -Full JSON: `codex-dynamic-tools.telegram-direct.json`
 +Full tool overrides: `codex-dynamic-tools.discord-group.json` (base: `codex-dynamic-tools.telegram-direct.json`)

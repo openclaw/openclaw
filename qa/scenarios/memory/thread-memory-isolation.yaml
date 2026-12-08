@@ -20,7 +20,7 @@ scenario:
     - docs/channels/group-messages.md
   codeRefs:
     - extensions/memory-core/src/tools.ts
-    - extensions/qa-channel/src/protocol.ts
+    - src/plugin-sdk/qa-channel-protocol.ts
     - extensions/qa-lab/src/suite.ts
   execution:
     kind: flow
@@ -103,6 +103,7 @@ flow:
               ref: threadId
             threadTitle:
               expr: config.threadTitle
+          saveAs: inbound
         - call: waitForCondition
           saveAs: scenarioRequests
           args:
@@ -136,16 +137,24 @@ flow:
             expr: "finalRequest.cursor > searchResultRequest.cursor && finalRequest.toolOutputCallId === searchResultRequest.plannedToolCallId && finalRequest.toolOutputStructuredError !== true && String(finalRequest.toolOutput ?? '').includes(config.expectedNeedle) && !finalRequest.plannedToolName"
             message:
               expr: "`final thread request did not consume the matching memory_get result: ${JSON.stringify(finalRequest)}`"
-        - call: waitForOutboundMessage
+        - call: waitForCompletedQaReply
           saveAs: outbound
           args:
             - ref: state
-            - lambda:
-                params: [candidate]
-                expr: "((candidate.conversation.id === config.channelId && candidate.threadId === threadId) || candidate.conversation.id === threadId) && candidate.text.includes(config.expectedNeedle)"
+            - ref: inbound
             - expr: liveTurnTimeoutMs(env, 300000)
-            - sinceIndex:
-                ref: outboundStartIndex
+        - set: followupRequests
+          value:
+            expr: |-
+              (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${finalRequest.cursor}`)).filter((request) =>
+                (finalRequest.sessionId && request.sessionId === finalRequest.sessionId) || String(request.allInputText ?? '').includes(config.promptSnippet))
+        - assert:
+            expr: followupRequests.length === 0
+            message:
+              expr: "`unexpected provider work after the memory-backed answer: ${JSON.stringify(followupRequests.map(({ cursor, plannedToolName }) => ({ cursor, plannedToolName })))}`"
+        - assert:
+            expr: outbound.text.includes(config.expectedNeedle)
+            message: the retained thread reply did not contain the memory-backed fact
         - assert:
             expr: "!state.getSnapshot().messages.slice(outboundStartIndex).some((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === config.channelId && !candidate.threadId)"
             message: threaded memory answer leaked into root channel

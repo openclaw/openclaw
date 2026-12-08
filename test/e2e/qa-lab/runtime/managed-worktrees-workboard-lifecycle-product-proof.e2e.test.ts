@@ -1,17 +1,15 @@
 // QA Lab product proof for the Workboard-owned managed-worktree lifecycle.
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import type { ManagedWorktreeRecord } from "../../../../src/agents/worktrees/types.js";
+import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
-
-const execFileAsync = promisify(execFile);
+import { git, initializeRepository } from "./managed-worktrees-product-proof-fixture.js";
 
 type WorkboardWorkspace = {
   kind: "worktree";
@@ -49,26 +47,17 @@ afterEach(async () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trimEnd();
-}
-
-async function initializeRepository(root: string): Promise<string> {
-  const repo = path.join(root, "source");
+async function initializeRepositoryWithOrigin(root: string): Promise<string> {
   const remote = path.join(root, "origin.git");
-  await fs.mkdir(repo, { recursive: true });
-  await git(repo, "init", "-b", "main");
-  await git(repo, "config", "user.name", "OpenClaw Test");
-  await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
-  await git(repo, "commit", "-m", "initialize Workboard worktree fixture");
+  const { repo } = await initializeRepository(root, undefined, {
+    stagePath: "README.md",
+    commitMessage: "initialize Workboard worktree fixture",
+  });
   await git(root, "init", "--bare", remote);
   await git(repo, "remote", "add", "origin", remote);
   await git(repo, "push", "-u", "origin", "main");
   await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
-  return await fs.realpath(repo);
+  return repo;
 }
 
 async function startHarness() {
@@ -135,11 +124,11 @@ async function listWorktrees(): Promise<WorktreeListResult> {
 async function waitForMaterializedWorktree(params: {
   name: string;
   stateDir: string;
-  timeoutMs?: number;
+  dispatch: PromiseLike<unknown>;
+  signal: AbortSignal;
 }): Promise<string> {
   const worktreesRoot = path.join(params.stateDir, "worktrees");
-  const deadline = Date.now() + (params.timeoutMs ?? 15_000);
-  while (Date.now() < deadline) {
+  const inspect = async () => {
     const fingerprints = await fs.readdir(worktreesRoot, { withFileTypes: true }).catch(() => []);
     for (const fingerprint of fingerprints) {
       if (!fingerprint.isDirectory()) {
@@ -152,9 +141,34 @@ async function waitForMaterializedWorktree(params: {
         // The dispatcher has not materialized this checkout yet.
       }
     }
-    await sleep(20);
+    return undefined;
+  };
+  const dispatched = Promise.resolve(params.dispatch).then(() => true);
+  void dispatched.catch(() => {});
+  const message = `timed out waiting for managed worktree ${params.name}`;
+  try {
+    for (;;) {
+      params.signal.throwIfAborted();
+      const materialized = await inspect();
+      if (materialized) {
+        return materialized;
+      }
+      // Run-end cleanup can remove the checkout; observe it while dispatch is still running.
+      if (await Promise.race([sleep(20, false, { signal: params.signal }), dispatched])) {
+        // Dispatch awaits materialization. A fresh scan after its reply closes the last tick race.
+        const finalPath = await inspect();
+        if (finalPath) {
+          return finalPath;
+        }
+        throw new Error(message);
+      }
+    }
+  } catch (error) {
+    if (params.signal.aborted) {
+      throw new Error(message, { cause: error });
+    }
+    throw error;
   }
-  throw new Error(`timed out waiting for managed worktree ${params.name}`);
 }
 
 async function dispatchCardAndWaitForWorktree(params: {
@@ -162,6 +176,7 @@ async function dispatchCardAndWaitForWorktree(params: {
   cardId: string;
   name: string;
   stateDir: string;
+  signal: AbortSignal;
 }): Promise<{ materializedPath: string; started: WorkboardDispatchResult["started"][number] }> {
   if (!harness) {
     throw new Error("QA gateway harness is not running");
@@ -169,19 +184,29 @@ async function dispatchCardAndWaitForWorktree(params: {
   const dispatchPromise = harness.gateway.call("workboard.cards.dispatch", {
     boardId: params.boardId,
   });
+  const observation = new AbortController();
   const materializedPromise = waitForMaterializedWorktree({
     name: params.name,
     stateDir: params.stateDir,
+    dispatch: dispatchPromise,
+    signal: AbortSignal.any([params.signal, observation.signal]),
   });
-  const dispatch = (await dispatchPromise) as WorkboardDispatchResult;
-  expect(dispatch.startFailures).toEqual([]);
-  expect(dispatch.started).toEqual([
-    expect.objectContaining({ cardId: params.cardId, runId: expect.any(String) }),
-  ]);
-  return {
-    materializedPath: await materializedPromise,
-    started: dispatch.started[0]!,
-  };
+  void materializedPromise.catch(() => {});
+  try {
+    const dispatch = (await withinTest(dispatchPromise, params.signal)) as WorkboardDispatchResult;
+    expect(dispatch.startFailures).toEqual([]);
+    expect(dispatch.started).toEqual([
+      expect.objectContaining({ cardId: params.cardId, runId: expect.any(String) }),
+    ]);
+    return {
+      materializedPath: await withinTest(materializedPromise, params.signal),
+      started: dispatch.started[0]!,
+    };
+  } finally {
+    // Join the observer before afterEach removes the fixture or dispatch failure escapes.
+    observation.abort();
+    await materializedPromise.catch(() => {});
+  }
 }
 
 async function waitForWorktreeState(params: {
@@ -198,7 +223,9 @@ async function waitForWorktreeState(params: {
     }
     await sleep(50);
   }
-  throw new Error(`timed out waiting for managed worktree state ${params.id}`);
+  throw new Error(
+    `timed out waiting for managed worktree state ${params.id}; last=${JSON.stringify({ present: Boolean(record), removedAt: record?.removedAt, snapshotRef: record?.snapshotRef, runEndCleanup: record?.runEndCleanup })}`,
+  );
 }
 
 describe("managed worktrees Workboard-owner product proof", () => {
@@ -274,10 +301,10 @@ describe("managed worktrees Workboard-owner product proof", () => {
   it(
     "removes clean card worktrees and records dirty run-end retention",
     { timeout: 240_000 },
-    async () => {
+    async ({ signal }) => {
       const canonicalTmp = await fs.realpath(os.tmpdir());
       const fixtureRoot = tempDirs.make("openclaw-managed-worktree-workboard-", canonicalTmp);
-      const repo = await initializeRepository(fixtureRoot);
+      const repo = await initializeRepositoryWithOrigin(fixtureRoot);
       const activeHarness = await startHarness();
       const stateDir = path.join(await fs.realpath(activeHarness.gateway.tempRoot), "state");
       const boardId = "qa-worktree-clean";
@@ -289,6 +316,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
         cardId: card.id,
         name,
         stateDir,
+        signal,
       });
 
       const cards = (await activeHarness.gateway.call("workboard.cards.list", {
@@ -332,7 +360,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       expect(removed).toMatchObject({
         id: activeRecord?.id,
-        snapshotRef: `refs/openclaw/snapshots/${activeRecord?.id}`,
+        snapshotRef: `refs/openclaw/snapshots/clean-v1/${activeRecord?.id}`,
         removedAt: expect.any(Number),
         runEndCleanup: {
           outcome: "removed-lossless",
@@ -362,6 +390,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
           cardId: dirtyCard.id,
           name: dirtyName,
           stateDir,
+          signal,
         });
       const dirtyFile = path.join(dirtyPath, "untracked-note.txt");
       await fs.writeFile(dirtyFile, "retain this worktree\n");

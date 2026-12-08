@@ -1,11 +1,5 @@
-/**
- * Channel legacy config rule collector.
- *
- * Gathers channel-owned doctor migration rules from public artifacts and plugin hooks.
- */
 import type { LegacyConfigRule } from "../../config/legacy.shared.js";
-import type { OpenClawConfig } from "../../config/types.js";
-import { listPluginDoctorLegacyConfigRules } from "../../plugins/doctor-contract-registry.js";
+import type { PluginDoctorConfigContracts } from "../../plugins/doctor-contract-registry.js";
 import { isChannelConfigMetadataKey } from "../config-metadata.js";
 import { getBootstrapChannelPlugin } from "./bootstrap-registry.js";
 import { loadBundledChannelDoctorContractApi } from "./doctor-contract-api.js";
@@ -21,8 +15,7 @@ function collectConfiguredChannelIds(raw: unknown): ChannelId[] {
   }
   return Object.keys(channels)
     .map((channelId) => channelId.trim())
-    .filter((channelId) => channelId && !isChannelConfigMetadataKey(channelId))
-    .map((channelId) => channelId as ChannelId);
+    .filter((channelId) => channelId && !isChannelConfigMetadataKey(channelId));
 }
 
 function shouldIncludeLegacyRuleForTouchedPaths(
@@ -73,16 +66,14 @@ function collectRelevantChannelIdsForTouchedPaths(params: {
     }
     // Channel ids are the second segment under channels.*; deeper touched paths
     // still map back to the owning channel for rule collection.
-    touchedChannelIds.add(channelId as ChannelId);
+    touchedChannelIds.add(channelId);
   }
 
-  if (touchedChannelIds.size === 0) {
-    return [];
-  }
   return filteredChannelIds.filter((channelId) => touchedChannelIds.has(channelId));
 }
 
 export function collectChannelLegacyConfigRules(
+  contracts: PluginDoctorConfigContracts,
   raw?: unknown,
   touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
   excludedChannelIds?: ReadonlySet<ChannelId>,
@@ -116,12 +107,7 @@ export function collectChannelLegacyConfigRules(
     unresolvedChannelIds.push(channelId);
   }
   if (unresolvedChannelIds.length > 0) {
-    rules.push(
-      ...listPluginDoctorLegacyConfigRules({
-        config: raw as OpenClawConfig,
-        pluginIds: unresolvedChannelIds,
-      }),
-    );
+    rules.push(...contracts.legacyConfigRules(unresolvedChannelIds));
   }
 
   const seen = new Set<string>();

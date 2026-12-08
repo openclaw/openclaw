@@ -1,27 +1,22 @@
-// Realtime transcription websocket session streams audio to transcription providers.
 import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { toErrorObject, toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type WebSocket from "ws";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { createNodeProxyAgent } from "../infra/net/node-proxy-agent.js";
 import { createDebugProxyWebSocketAgent, resolveDebugProxySettings } from "../proxy-capture/env.js";
-import { captureWsEvent } from "../proxy-capture/runtime.js";
+import { captureWsEventAsync } from "../proxy-capture/runtime.js";
+import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
+import { copyOwnedBuffer } from "../shared/owned-buffer.js";
 import type {
   RealtimeTranscriptionSession,
   RealtimeTranscriptionSessionCallbacks,
 } from "./provider-types.js";
 
-// The installed receiver enforces maxPayload; Bun's built-in ws adapter ignores it.
-const require = createRequire(import.meta.url);
-let webSocketConstructor: Promise<typeof WebSocket> | undefined;
-function loadWebSocket(): Promise<typeof WebSocket> {
-  return (webSocketConstructor ??= import(
-    pathToFileURL(path.join(path.dirname(require.resolve("ws/package.json")), "wrapper.mjs")).href
-  ).then((module: typeof import("ws")) => module.default));
-}
+const loadWebSocket = createLazyRuntimeNamedExport(
+  () => import("../../packages/gateway-client/src/websocket.js"),
+  "WebSocket",
+);
 const WEBSOCKET_OPEN = 1;
 
 // Generic websocket-backed realtime transcription session. Providers supply URL,
@@ -49,6 +44,7 @@ export type RealtimeTranscriptionWebSocketSessionOptions<Event = unknown> = {
     | (() => Record<string, string> | Promise<Record<string, string>>);
   maxQueuedBytes?: number;
   maxReconnectAttempts?: number;
+  /** Starts provider-specific shutdown when the caller requests close(). */
   onClose?: (transport: RealtimeTranscriptionWebSocketTransport) => void;
   onMessage?: (event: Event, transport: RealtimeTranscriptionWebSocketTransport) => void;
   onOpen?: (transport: RealtimeTranscriptionWebSocketTransport) => void;
@@ -87,6 +83,7 @@ function defaultParseMessage(payload: Buffer): unknown {
 class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscriptionSession {
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
+  private closeNotified = false;
   private currentUrl = "";
   private queuedAudio: Array<Buffer | undefined> = [];
   private queuedAudioHead = 0;
@@ -121,6 +118,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     this.cancelConnecting?.();
     this.forceClose(previousSocket);
     this.closed = false;
+    this.closeNotified = false;
     this.readySinceMs = undefined;
     this.reconnecting = false;
     this.reconnectSupervisor.reset();
@@ -141,7 +139,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
   }
 
   close(): void {
-    if (this.closed) {
+    if (this.closed || !this.ensureCurrent()) {
       return;
     }
     this.closed = true;
@@ -164,23 +162,15 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     if (this.ws === socket) {
       // Keep the owning socket alive for provider final transcripts, but never
       // let its shutdown deadline terminate a later connection generation.
-      this.closeTimer = setTimeout(() => this.forceClose(socket), this.closeTimeoutMs);
+      this.closeTimer = setTimeout(
+        () => this.forceClose(socket),
+        this.options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
+      );
     }
   }
 
   isConnected(): boolean {
     return this.ready;
-  }
-
-  private get closeTimeoutMs(): number {
-    return this.options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-  }
-  private get connectTimeoutMs(): number {
-    return this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  }
-
-  private get maxQueuedBytes(): number {
-    return this.options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES;
   }
 
   private async doConnect(generation: number): Promise<void> {
@@ -201,10 +191,8 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
       const ownsSocket = () => ownsGeneration() && this.ws === socket;
 
       const clearConnectTimeout = () => {
-        if (connectTimeout) {
-          clearTimeout(connectTimeout);
-          connectTimeout = undefined;
-        }
+        clearTimeout(connectTimeout);
+        connectTimeout = undefined;
         if (this.cancelConnecting === finishClosedConnect) {
           this.cancelConnecting = undefined;
         }
@@ -264,9 +252,37 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
           failConnect(error);
           return;
         }
-        if (socket) {
-          this.closeForBackpressure(socket, error);
+        if (socket && socket === this.ws) {
+          const shouldReport = !this.closed;
+          this.closed = true;
+          this.cancelConnecting?.();
+          this.reconnectSupervisor.cancel();
+          this.clearQueuedAudio();
+          this.forceClose(socket);
+          if (shouldReport) {
+            this.emitError(error);
+          }
         }
+      };
+
+      const send = (payload: Buffer | string): boolean => {
+        if (
+          !socket ||
+          !ownsSocket() ||
+          socket.readyState !== WEBSOCKET_OPEN ||
+          !this.ensureCurrent()
+        ) {
+          return false;
+        }
+        const payloadBytes =
+          typeof payload === "string" ? Buffer.byteLength(payload) : payload.byteLength;
+        if (socket.bufferedAmount + payloadBytes > REALTIME_TRANSCRIPTION_WS_MAX_BUFFERED_BYTES) {
+          handleBackpressure();
+          return false;
+        }
+        this.capture({ direction: "outbound", kind: "ws-frame", payload });
+        socket.send(payload);
+        return true;
       };
 
       const transport: RealtimeTranscriptionWebSocketTransport = {
@@ -275,10 +291,11 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
           if (!ownsSocket()) {
             return;
           }
-          this.closed = true;
-          this.cancelConnecting?.();
-          this.reconnectSupervisor.cancel();
-          this.forceClose(socket);
+          const draining = this.closed;
+          this.abortCurrent();
+          if (draining) {
+            this.notifyClose();
+          }
         },
         failConnect: (error) => {
           if (ownsSocket()) {
@@ -292,9 +309,8 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
             finishConnect();
           }
         },
-        sendBinary: (payload) => this.send(payload, socket, generation, handleBackpressure),
-        sendJson: (payload) =>
-          this.send(JSON.stringify(payload), socket, generation, handleBackpressure),
+        sendBinary: send,
+        sendJson: (payload) => send(JSON.stringify(payload)),
       };
 
       connectTimeout = setTimeout(() => {
@@ -304,34 +320,28 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
               `${this.options.providerId} realtime transcription connection timeout`,
           ),
         );
-      }, this.connectTimeoutMs);
+      }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
 
       void (async () => {
-        let connection: { headers?: Record<string, string>; url: string };
-        let NpmWebSocket: typeof WebSocket;
         try {
-          [connection, NpmWebSocket] = await Promise.all([
+          const [connection, NpmWebSocket] = await Promise.all([
             this.resolveConnection(),
             loadWebSocket(),
           ]);
-        } catch (error) {
-          failConnect(toStringifiedError(error));
-          return;
-        }
-        if (settled) {
-          return;
-        }
-        if (!ownsGeneration() || this.closed) {
-          finishClosedConnect();
-          return;
-        }
+          if (settled) {
+            return;
+          }
+          if (!ownsGeneration() || this.closed || !this.ensureCurrent()) {
+            finishClosedConnect();
+            return;
+          }
 
-        this.currentUrl = connection.url;
-        try {
+          this.currentUrl = connection.url;
           socket = new NpmWebSocket(this.currentUrl, {
             headers: connection.headers,
             maxPayload: REALTIME_TRANSCRIPTION_WS_MAX_PAYLOAD_BYTES,
-            ...(proxyAgent ? { agent: proxyAgent } : {}),
+            // Share CIDR bypass and managed proxy trust with other Node transports.
+            agent: proxyAgent ?? createNodeProxyAgent({ mode: "env", targetUrl: connection.url }),
           });
           socket.binaryType = "nodebuffer";
           this.ws = socket;
@@ -346,7 +356,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
             return;
           }
           opened = true;
-          this.captureLocalOpen();
+          this.capture({ direction: "local", kind: "ws-open" });
           try {
             this.options.onOpen?.(transport);
             if (this.options.readyOnOpen) {
@@ -362,7 +372,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
             return;
           }
           const payload = data as Buffer;
-          this.captureFrame("inbound", payload);
+          this.capture({ direction: "inbound", kind: "ws-frame", payload });
           try {
             if (!this.options.onMessage) {
               return;
@@ -379,7 +389,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
             return;
           }
           const normalized = toStringifiedError(error);
-          this.captureError(normalized);
+          this.capture({ direction: "local", kind: "error", errorText: normalized.message });
           if (!opened || !settled) {
             failConnect(normalized);
             return;
@@ -392,19 +402,26 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
             return;
           }
           clearConnectTimeout();
-          this.captureClose(code, reasonBuffer);
+          this.capture({
+            direction: "local",
+            kind: "ws-close",
+            closeCode: code,
+            meta: { reason: reasonBuffer.length > 0 ? reasonBuffer.toString("utf8") : undefined },
+          });
           const readyForMs = this.readySinceMs === undefined ? 0 : Date.now() - this.readySinceMs;
           this.ready = false;
           this.readySinceMs = undefined;
           if (readyForMs >= RECONNECT_STABLE_RESET_MS) {
             this.reconnectSupervisor.reset();
           }
-          if (this.closeTimer) {
-            clearTimeout(this.closeTimer);
-            this.closeTimer = undefined;
-          }
+          clearTimeout(this.closeTimer);
+          this.closeTimer = undefined;
           if (this.closed) {
             this.forceClose(socket);
+            // A completed close handshake may omit its status code (1005).
+            if (code === 1000 || code === 1001 || code === 1005) {
+              this.notifyClose();
+            }
             return;
           }
           if (!opened || !settled) {
@@ -468,11 +485,11 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
   }
 
   private queueAudio(audio: Buffer): void {
-    const queued = Buffer.from(audio);
+    const queued = copyOwnedBuffer(audio);
     this.queuedAudio.push(queued);
     this.queuedBytes += queued.byteLength;
     while (
-      this.queuedBytes > this.maxQueuedBytes &&
+      this.queuedBytes > (this.options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES) &&
       this.queuedAudioHead < this.queuedAudio.length
     ) {
       // Keep the most recent audio when reconnects stall; old buffered audio is
@@ -483,7 +500,10 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
       this.queuedAudioHead += 1;
       this.queuedBytes -= dropped?.byteLength ?? 0;
     }
-    this.compactQueuedAudio();
+    if (this.queuedAudioHead > 0 && this.queuedAudioHead * 2 >= this.queuedAudio.length) {
+      this.queuedAudio = this.queuedAudio.slice(this.queuedAudioHead);
+      this.queuedAudioHead = 0;
+    }
   }
 
   private flushQueuedAudio(transport: RealtimeTranscriptionWebSocketTransport): void {
@@ -499,68 +519,38 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     this.clearQueuedAudio();
   }
 
-  private compactQueuedAudio(): void {
-    if (this.queuedAudioHead === 0 || this.queuedAudioHead * 2 < this.queuedAudio.length) {
-      return;
-    }
-    this.queuedAudio = this.queuedAudio.slice(this.queuedAudioHead);
-    this.queuedAudioHead = 0;
-  }
-
   private clearQueuedAudio(): void {
     this.queuedAudio = [];
     this.queuedAudioHead = 0;
     this.queuedBytes = 0;
   }
 
-  private send(
-    payload: Buffer | string,
-    socket: WebSocket | undefined,
-    generation: number,
-    handleBackpressure: () => void,
-  ): boolean {
-    if (
-      !socket ||
-      generation !== this.connectionGeneration ||
-      this.ws !== socket ||
-      socket.readyState !== WEBSOCKET_OPEN
-    ) {
+  private ensureCurrent(): boolean {
+    try {
+      this.options.callbacks.assertCurrent?.();
+      return true;
+    } catch (error) {
+      // Queued audio and reconnects can outlive the request that admitted them.
+      this.abortCurrent();
+      this.emitError(error);
       return false;
     }
-    const payloadBytes =
-      typeof payload === "string" ? Buffer.byteLength(payload) : payload.byteLength;
-    if (socket.bufferedAmount + payloadBytes > REALTIME_TRANSCRIPTION_WS_MAX_BUFFERED_BYTES) {
-      handleBackpressure();
-      return false;
-    }
-    this.captureFrame("outbound", payload);
-    socket.send(payload);
-    return true;
   }
 
-  private closeForBackpressure(socket: WebSocket, error: Error): void {
-    if (socket !== this.ws) {
-      return;
-    }
-    const shouldReport = !this.closed;
+  private abortCurrent(): void {
     this.closed = true;
     this.cancelConnecting?.();
     this.reconnectSupervisor.cancel();
     this.clearQueuedAudio();
-    this.forceClose(socket);
-    if (shouldReport) {
-      this.emitError(error);
-    }
+    this.forceClose();
   }
 
   private forceClose(socket: WebSocket | null | undefined = this.ws): void {
     if (socket !== this.ws) {
       return;
     }
-    if (this.closeTimer) {
-      clearTimeout(this.closeTimer);
-      this.closeTimer = undefined;
-    }
+    clearTimeout(this.closeTimer);
+    this.closeTimer = undefined;
     this.ready = false;
     this.readySinceMs = undefined;
     this.ws = null;
@@ -569,66 +559,42 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
   }
 
   private emitError(error: unknown): void {
-    const normalized = error instanceof Error ? error : new Error(String(error));
+    const normalized = toStringifiedError(error);
     try {
       this.options.callbacks.onError?.(normalized);
     } catch (callbackError) {
-      try {
-        this.captureError(
-          callbackError instanceof Error ? callbackError : new Error(String(callbackError)),
-        );
-      } catch {
-        // Error observers are diagnostic hooks; capture failures must not
-        // replace the original provider/session error.
-      }
+      this.capture({
+        direction: "local",
+        kind: "error",
+        errorText: toStringifiedError(callbackError).message,
+      });
     }
   }
 
-  private captureFrame(direction: "inbound" | "outbound", payload: Buffer | string): void {
-    captureWsEvent({
-      url: this.currentUrl,
-      direction,
-      kind: "ws-frame",
-      flowId: this.flowId,
-      payload,
-      meta: { provider: this.options.providerId, capability: "realtime-transcription" },
-    });
+  private notifyClose(): void {
+    if (this.closeNotified) {
+      return;
+    }
+    this.closeNotified = true;
+    try {
+      this.options.callbacks.onClose?.();
+    } catch (error) {
+      this.emitError(error);
+    }
   }
 
-  private captureLocalOpen(): void {
-    captureWsEvent({
+  private capture(event: Omit<Parameters<typeof captureWsEventAsync>[0], "url" | "flowId">): void {
+    // Finalization retains capture failures; callbacks only observe the returned Promise.
+    void captureWsEventAsync({
       url: this.currentUrl,
-      direction: "local",
-      kind: "ws-open",
       flowId: this.flowId,
-      meta: { provider: this.options.providerId, capability: "realtime-transcription" },
-    });
-  }
-
-  private captureError(error: Error): void {
-    captureWsEvent({
-      url: this.currentUrl,
-      direction: "local",
-      kind: "error",
-      flowId: this.flowId,
-      errorText: error.message,
-      meta: { provider: this.options.providerId, capability: "realtime-transcription" },
-    });
-  }
-
-  private captureClose(code: number, reasonBuffer: Buffer): void {
-    captureWsEvent({
-      url: this.currentUrl,
-      direction: "local",
-      kind: "ws-close",
-      flowId: this.flowId,
-      closeCode: code,
+      ...event,
       meta: {
         provider: this.options.providerId,
         capability: "realtime-transcription",
-        reason: reasonBuffer.length > 0 ? reasonBuffer.toString("utf8") : undefined,
+        ...event.meta,
       },
-    });
+    }).catch(() => {});
   }
 }
 

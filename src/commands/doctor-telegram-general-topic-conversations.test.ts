@@ -1,36 +1,141 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listConversations } from "../config/sessions/conversation-registry.js";
 import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import {
-  getSessionKysely,
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  createDoctorHealthFlowContext,
+  createDoctorPrompterFixture,
+  decideDoctorContributionPending,
+} from "../flows/doctor-health-context.test-support.js";
+import { initialDoctorHealthContribution } from "../flows/doctor-health-contributions-selection.test-support.js";
 import { resolveDoctorContributionHealthChecks } from "../flows/doctor-health-contributions.js";
 import { runDoctorHealthRepairs } from "../flows/doctor-repair-flow.js";
-import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { buildConversationRef } from "../routing/conversation-ref.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import {
-  closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 
 const CHECK_ID = "core/doctor/telegram-general-topic-conversations";
 
 describe("doctor Telegram General-topic conversation repair", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      for (const root of tempDirs.dirs) {
+        await cleanupSessionStateForTest({ stateDir: path.join(root, "state"), rootPath: root });
+      }
+      cleanup();
+    }),
+  );
   let cfg: OpenClawConfig;
   let env: NodeJS.ProcessEnv;
   let storePath: string;
+  async function repair() {
+    const check = (await resolveDoctorContributionHealthChecks()).find(
+      (candidate) => candidate.id === CHECK_ID,
+    );
+    expect(check).toBeDefined();
+    return runDoctorHealthRepairs(
+      { mode: "fix", runtime: { log() {}, error() {}, exit() {} }, cfg, env },
+      { checks: [check!] },
+    );
+  }
+
+  const delivery = (to: string) =>
+    normalizeSessionDeliveryState({
+      context: { channel: "telegram", accountId: "default", to, threadId: "1" },
+    });
+  async function seedLegacySession(group: string, sessionId: string) {
+    const scope = {
+      agentId: "main",
+      env,
+      sessionKey: `agent:main:telegram:group:${group}:topic:1`,
+      storePath,
+    };
+    const peerId = `${group}:topic:1`;
+    const target = `telegram:${peerId}`;
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: 100,
+      chatType: "group",
+      delivery: delivery(target),
+    });
+    const identity = {
+      channel: "telegram",
+      accountId: "default",
+      kind: "group",
+      threadId: "1",
+    } as const;
+    const legacyRef = buildConversationRef({ ...identity, peerId });
+    const canonicalRef = buildConversationRef({ ...identity, peerId: group });
+    // Recreate the released on-disk identity independently of the current session writer.
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        db.exec("PRAGMA defer_foreign_keys = ON");
+        db.prepare(`UPDATE conversations SET conversation_id = ?, peer_id = ?, delivery_target = ?
+        WHERE conversation_id = (SELECT primary_conversation_id FROM session_windows WHERE session_id = ?)`).run(
+          legacyRef,
+          peerId,
+          target,
+          sessionId,
+        );
+        db.prepare("UPDATE session_conversations SET conversation_id = ? WHERE session_id = ?").run(
+          legacyRef,
+          sessionId,
+        );
+        db.prepare(
+          "UPDATE session_windows SET primary_conversation_id = ? WHERE session_id = ?",
+        ).run(legacyRef, sessionId);
+      },
+      toDatabaseOptions(resolveSqliteReadScope(scope)),
+    );
+    return {
+      scope,
+      legacyRef,
+      canonicalRef,
+      resume: async (routePeerId: string) => {
+        const snapshot = await loadReplySessionInitializationSnapshot(scope);
+        const result = await commitReplySessionInitialization({
+          ...scope,
+          activeSessionKey: scope.sessionKey,
+          expectedRevision: snapshot.revision,
+          snapshotEntry: snapshot.currentEntry,
+          sessionEntry: { ...snapshot.currentEntry!, delivery: delivery(`telegram:${group}`) },
+          routeContext: { peerId: routePeerId },
+        });
+        expect(result.ok).toBe(true);
+      },
+      expectCanonical: async () =>
+        expect(await listConversations(scope, { channel: "telegram" })).toEqual([
+          expect.objectContaining({
+            peerId: group,
+            target: `telegram:${group}`,
+            threadId: "1",
+            role: "primary",
+            sessionId,
+            conversationRef: canonicalRef,
+          }),
+        ]),
+    };
+  }
 
   beforeEach(() => {
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     const root = tempDirs.make("openclaw-doctor-telegram-topic-");
     storePath = path.join(root, "sessions.json");
     cfg = { session: { store: storePath } };
@@ -41,160 +146,82 @@ describe("doctor Telegram General-topic conversation repair", () => {
     };
   });
 
-  afterEach(() => {
-    closeOpenClawAgentDatabasesForTest();
-  });
-
   it("merges an upgraded General-topic related binding exactly once", async () => {
-    const sessionKey = "agent:main:telegram:group:-1001234567890:topic:1";
-    const scope = { agentId: "main", env, sessionKey, storePath };
-    const delivery = (to: string) =>
-      normalizeSessionDeliveryState({
-        context: { channel: "telegram", accountId: "default", to, threadId: "1" },
-      });
-    await upsertSessionEntryCore(scope, {
-      sessionId: "topic-1-session",
-      updatedAt: 100,
-      chatType: "group",
-      delivery: delivery("telegram:-1001234567890:topic:1"),
-    });
-    await upsertSessionEntryCore(scope, {
-      sessionId: "topic-1-session",
-      updatedAt: 200,
-      chatType: "group",
-      delivery: delivery("telegram:-1001234567890"),
-    });
-
-    const before = listConversations(scope, { channel: "telegram" });
-    expect(
-      before
-        .map(({ target, role }) => ({ target, role }))
-        .toSorted((left, right) => left.target.localeCompare(right.target)),
-    ).toEqual([
-      { target: "telegram:-1001234567890", role: "primary" },
-      { target: "telegram:-1001234567890:topic:1", role: "related" },
-    ]);
-    const legacy = before.find((row) => row.role === "related");
-    const canonical = before.find((row) => row.role === "primary");
-    expect(legacy).toBeDefined();
-    expect(canonical).toBeDefined();
-
+    const group = "-1001234567890";
+    const { scope, legacyRef, canonicalRef, resume, expectCanonical } = await seedLegacySession(
+      group,
+      "topic-1-session",
+    );
+    await resume(group);
     const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteReadScope(scope)));
-    const db = getSessionKysely(database.db);
-    executeSqliteQuerySync(
-      database.db,
-      db.insertInto("conversation_deliveries").values({
-        operation_id: "legacy-delivery",
-        operation_kind: "send",
-        conversation_id: legacy!.conversationRef,
-        source_session_key: sessionKey,
-        message_hash: "hash",
-        status: "sent",
-        prepared_message_id: null,
-        platform_message_id: "message-1",
-        queue_id: null,
-        rejection_error: null,
-        reply_message_id: null,
-        reply_to_id: null,
-        reply_thread_id: "1",
-        reply_text: null,
-        reply_timestamp: null,
-        created_at: 100,
-        updated_at: 100,
-      }),
-    );
+    // An observed General-topic route can have a qualified peer and a bare delivery target.
+    database.db
+      .prepare("UPDATE conversations SET delivery_target = ? WHERE conversation_id = ?")
+      .run(`telegram:${group}`, legacyRef);
+    database.db
+      .prepare(`INSERT INTO conversation_deliveries
+      (operation_id, operation_kind, conversation_id, source_session_key, message_hash,
+       status, platform_message_id, reply_thread_id, created_at, updated_at)
+      VALUES ('legacy-delivery', 'send', ?, ?, 'hash', 'sent', 'message-1', '1', 100, 100)`)
+      .run(legacyRef, scope.sessionKey);
     expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
       user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
 
-    const check = (await resolveDoctorContributionHealthChecks()).find(
-      (candidate) => candidate.id === CHECK_ID,
-    );
-    expect(check).toBeDefined();
-    const runtime = { log() {}, error() {}, exit() {} };
-    const repaired = await runDoctorHealthRepairs(
-      { mode: "fix", runtime, cfg, env },
-      { checks: [check!] },
-    );
-    expect(repaired.remainingFindings).toEqual([]);
-    expect(repaired.changes).toEqual([
-      "Merged 1 stale Telegram General-topic conversation identity row(s).",
-    ]);
+    const repaired = await repair();
+    expect(repaired).toMatchObject({
+      remainingFindings: [],
+      changes: ["Merged 1 stale Telegram General-topic conversation identity row(s)."],
+    });
 
-    expect(listConversations(scope, { channel: "telegram" })).toEqual([
-      expect.objectContaining({
-        conversationRef: canonical!.conversationRef,
-        target: "telegram:-1001234567890",
-        threadId: "1",
-        role: "primary",
-        sessionId: "topic-1-session",
-      }),
-    ]);
+    await expectCanonical();
     expect(
-      executeSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("conversation_deliveries")
-          .select("conversation_id")
-          .where("operation_id", "=", "legacy-delivery"),
-      ).rows,
-    ).toEqual([{ conversation_id: canonical!.conversationRef }]);
+      database.db
+        .prepare("SELECT conversation_id FROM conversation_deliveries WHERE operation_id = ?")
+        .all("legacy-delivery"),
+    ).toEqual([{ conversation_id: canonicalRef }]);
     expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
       user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
 
-    const repeated = await runDoctorHealthRepairs(
-      { mode: "fix", runtime, cfg, env },
-      { checks: [check!] },
-    );
-    expect(repeated.findings).toEqual([]);
-    expect(repeated.changes).toEqual([]);
-    expect(listConversations(scope, { channel: "telegram" })).toHaveLength(1);
+    const repeated = await repair();
+    expect(repeated).toMatchObject({ findings: [], changes: [] });
+    expect(await listConversations(scope, { channel: "telegram" })).toHaveLength(1);
   });
 
   it("canonicalizes a legacy-only current entry before later session writes", async () => {
-    const sessionKey = "agent:main:telegram:group:-1002223334444:topic:1";
-    const scope = { agentId: "main", env, sessionKey, storePath };
-    await upsertSessionEntryCore(scope, {
-      sessionId: "legacy-only-session",
-      updatedAt: 100,
-      chatType: "group",
-      delivery: normalizeSessionDeliveryState({
-        context: {
-          channel: "telegram",
-          accountId: "default",
-          to: "telegram:-1002223334444:topic:1",
-          threadId: "1",
-        },
-      }),
-    });
+    const group = "-1002223334444";
+    const { scope, resume, expectCanonical } = await seedLegacySession(
+      group,
+      "legacy-only-session",
+    );
+    const contribution = initialDoctorHealthContribution(
+      "doctor:telegram-general-topic-conversations",
+    );
+    // Core contributions read the process environment, as in a Doctor run.
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", env.OPENCLAW_CONFIG_PATH);
+    const ctx = (shouldRepair: boolean) =>
+      createDoctorHealthFlowContext({
+        cfg,
+        env,
+        prompter: createDoctorPrompterFixture(shouldRepair),
+      });
+    const before = await listConversations(scope, { channel: "telegram" });
 
-    const check = (await resolveDoctorContributionHealthChecks()).find(
-      (candidate) => candidate.id === CHECK_ID,
-    );
-    expect(check).toBeDefined();
-    const runtime = { log() {}, error() {}, exit() {} };
-    const repaired = await runDoctorHealthRepairs(
-      { mode: "fix", runtime, cfg, env },
-      { checks: [check!] },
-    );
-    expect(repaired.remainingFindings).toEqual([]);
-    expect(listConversations(scope, { channel: "telegram" })).toEqual([
-      expect.objectContaining({
-        target: "telegram:-1002223334444",
-        threadId: "1",
-        role: "primary",
-        sessionId: "legacy-only-session",
-      }),
-    ]);
+    // Doctor's pending check reads the same detect the repair runs, without writing.
+    await expect(decideDoctorContributionPending(contribution, ctx(true))).resolves.toBe("work");
+    await expect(decideDoctorContributionPending(contribution, ctx(false))).resolves.toBe("none");
+    expect(await listConversations(scope, { channel: "telegram" })).toEqual(before);
+
+    await contribution.run(ctx(true));
+    await expectCanonical();
+    await expect(decideDoctorContributionPending(contribution, ctx(true))).resolves.toBe("none");
 
     await patchSessionEntryCore(scope, () => ({ displayName: "harmless later write" }));
-    expect(listConversations(scope, { channel: "telegram" })).toEqual([
-      expect.objectContaining({
-        target: "telegram:-1002223334444",
-        role: "primary",
-        sessionId: "legacy-only-session",
-      }),
-    ]);
+    await expectCanonical();
+
+    await resume(`${group}:topic:1`);
+    await expectCanonical();
   });
 });

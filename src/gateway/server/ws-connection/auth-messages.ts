@@ -1,5 +1,9 @@
 // WebSocket auth messages format client-specific handshake failures without exposing secret material.
 import {
+  ConnectErrorDetailCodes,
+  resolveAuthConnectErrorDetailCode,
+} from "../../../../packages/gateway-protocol/src/connect-error-details.js";
+import {
   isGatewayCliClient,
   isOperatorUiClient,
   isWebchatClient,
@@ -7,13 +11,42 @@ import {
 import type { ResolvedGatewayAuth } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
 
-/**
- * Human-readable WebSocket auth failure messages for CLI, UI, and webchat clients.
- */
 export type AuthProvidedKind = "token" | "bootstrap-token" | "device-token" | "password" | "none";
 
 const SETUP_CODE_REJECTED_MESSAGE =
   "unauthorized: setup code invalid, expired, revoked, or already used (create a new code; review `openclaw devices list`)";
+
+/** Device-less peers get a check name; only the operator log names a configured header. */
+export function trustedProxyRejectionReasons(
+  reason: string | undefined,
+  requiredHeaders?: readonly string[],
+) {
+  if (
+    resolveAuthConnectErrorDetailCode(reason) ===
+    ConnectErrorDetailCodes.AUTH_IDENTITY_HEADER_REQUIRED
+  ) {
+    const client = "trusted_proxy_missing_header";
+    const header = requiredHeaders?.find(
+      (name) => `${client}_${name}` === reason && /^[!#$%&'*+.^_`|~\w-]+$/u.test(name),
+    );
+    return { client, log: header ? `${client}_${header}` : client };
+  }
+  switch (reason) {
+    case "trusted_proxy_config_missing":
+    case "trusted_proxy_no_proxies_configured":
+    case "trusted_proxy_no_request":
+    case "trusted_proxy_untrusted_source":
+    case "trusted_proxy_loopback_source":
+    case "trusted_proxy_local_interface_check_failed":
+    case "trusted_proxy_local_interface_source":
+    case "trusted_proxy_user_missing":
+    case "trusted_proxy_user_not_allowed":
+    case "trusted_proxy_origin_not_allowed":
+      return { client: reason, log: reason };
+    default:
+      return undefined;
+  }
+}
 
 /** Formats a client-specific auth failure message without exposing secret values. */
 export function formatGatewayAuthFailureMessage(params: {
@@ -30,9 +63,9 @@ export function formatGatewayAuthFailureMessage(params: {
   if (client?.mode === "node" && reason?.startsWith("trusted_proxy_missing_header_")) {
     return "gateway rejected this node: trusted-proxy identity-header authentication is required and no usable machine credential was accepted; run `openclaw doctor` on the Gateway";
   }
-  const uiHint = "open the dashboard URL and paste the token in Control UI settings";
+  const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
-    "paste in Control UI settings or openclaw doctor --generate-gateway-token; restart";
+    "paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart";
   // Local CLI clients share this gateway's config and have no gateway.remote
   // block; pointing them at gateway.remote.* would be a dead end.
   const tokenHint = isCli
@@ -47,7 +80,7 @@ export function formatGatewayAuthFailureMessage(params: {
       ? "use this gateway's gateway.auth.password"
       : "set gateway.remote.password to match gateway.auth.password"
     : isControlUi || isWebchat
-      ? "enter the password in Control UI settings"
+      ? "enter the password in OpenClaw settings"
       : "provide gateway auth password";
   switch (reason) {
     case "token_missing":
@@ -56,6 +89,9 @@ export function formatGatewayAuthFailureMessage(params: {
       return `unauthorized: gateway token mismatch (${tokenHint})`;
     case "token_missing_config":
       return "unauthorized: gateway token not configured on gateway (set gateway.auth.token)";
+    case "token_redacted_config":
+    case "password_redacted_config":
+      return "gateway credential is a redaction sentinel (run openclaw doctor --fix on the Gateway, then restart and re-pair)";
     case "password_missing":
       return `unauthorized: gateway password missing (${passwordHint})`;
     case "password_mismatch":
@@ -74,6 +110,8 @@ export function formatGatewayAuthFailureMessage(params: {
       return "unauthorized: tailscale identity mismatch (use Tailscale Serve auth or gateway token/password)";
     case "rate_limited":
       return "unauthorized: too many failed authentication attempts (retry later)";
+    case "openclaw_id_not_admitted":
+      return "unauthorized: this device no longer has access to this claw (ask the owner to invite you again)";
     case PROXY_ATTRIBUTION_REQUIRED_REASON:
       return "unauthorized: proxy client attribution is required (configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers)";
     case "device_token_mismatch":

@@ -1,0 +1,294 @@
+import { onCleanup } from "solid-js";
+import type { ApplicationContext } from "../../app/context.ts";
+import {
+  MCP_APP_OPEN_EVENT,
+  type McpAppOpenEventDetail,
+  type McpAppOpenDetail,
+} from "../../components/mcp-app-launch.ts";
+import {
+  WIDGET_PROMPT_EVENT,
+  MCP_APP_CONTEXT_EVENT,
+  MCP_APP_MESSAGE_EVENT,
+  MCP_APP_FILE_OPEN_EVENT,
+  type McpAppMessageEventDetail,
+  type McpAppFileOpenEventDetail,
+  type McpAppContextEventDetail,
+  type WidgetPromptEventDetail,
+} from "../../components/mcp-app-pane-events.ts";
+import { t } from "../../i18n/index.ts";
+import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
+import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
+import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
+import { mcpAppMessageInput } from "../../lib/mcp-app-message.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { generateUUID } from "../../lib/uuid.ts";
+import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
+import type { SessionWorkspacePreview } from "./components/chat-sidebar-content-types.ts";
+
+registerMcpAppEnglish();
+
+// These are host-created DOM events. The sandbox bridge and catalog producers own
+// their payloads; the handlers below still check the receiving pane and live client.
+declare global {
+  interface HTMLElementEventMap {
+    [WIDGET_PROMPT_EVENT]: CustomEvent<WidgetPromptEventDetail>;
+    [MCP_APP_MESSAGE_EVENT]: CustomEvent<McpAppMessageEventDetail>;
+    [MCP_APP_FILE_OPEN_EVENT]: CustomEvent<McpAppFileOpenEventDetail>;
+    [MCP_APP_CONTEXT_EVENT]: CustomEvent<McpAppContextEventDetail>;
+    [MCP_APP_OPEN_EVENT]: CustomEvent<McpAppOpenEventDetail>;
+  }
+}
+
+type ChatPaneMcpAppState = ChatComposerScope &
+  Pick<
+    ChatPageHost,
+    | "sessionKey"
+    | "assistantAgentId"
+    | "handleSendChat"
+    | "handleOpenSidebar"
+    | "handleCloseSidebar"
+    | "sessionWorkspaceState"
+    | "connectionEpoch"
+    | "sessions"
+    | "client"
+    | "connected"
+    | "sidebarContent"
+  >;
+
+/** Read at delivery, not subscription time: retained panes can change presentation/connection. */
+export type ChatPaneMcpAppOwner = {
+  context: ApplicationContext;
+  state: ChatPaneMcpAppState;
+  presented: boolean;
+  agentId?: string;
+  launch?: McpAppOpenDetail;
+  /** Captures this state; the workspace owner still owns file admission and rendering. */
+  openFile: (path: string) => void | Promise<SessionWorkspacePreview | undefined>;
+  openAppPanel?: (slot: "detail" | "workspace") => void;
+};
+
+/** Create inside the mounted pane's Solid owner. */
+export function createChatPaneMcpApps(options: {
+  element: HTMLElement;
+  current: () => ChatPaneMcpAppOwner | null;
+}): () => void {
+  let disposed = false;
+  let openedLaunch: McpAppOpenDetail | undefined;
+  const retirementListeners = new Set<() => void>();
+  function syncLaunch(): void {
+    const owner = options.current();
+    const launch = owner?.launch;
+    if (
+      !owner ||
+      !launch ||
+      openedLaunch === launch ||
+      launch.owner !== owner.context.gateway.snapshot.client ||
+      launch.sessionKey !== owner.state.sessionKey
+    ) {
+      return;
+    }
+    openedLaunch = launch;
+    openLaunch(owner, launch);
+  }
+
+  function openLaunch(owner: ChatPaneMcpAppOwner, launch: McpAppOpenDetail, fileSuffix = ""): void {
+    const slot = owner.state.handleOpenSidebar({
+      kind: "mcp-app",
+      title: launch.entrypoint.title,
+      launch,
+      observeRetirement(retire) {
+        const workspace = sessionWorkspaceForHost(owner.state);
+        const check = () => {
+          const current = workspace.state;
+          const content = current?.previews.find(
+            (entry) => entry.id === current.activePreviewId,
+          )?.content;
+          if (
+            disposed ||
+            current?.sessionKey !== owner.state.sessionKey ||
+            current?.connectionEpoch !== owner.state.connectionEpoch ||
+            content?.kind !== "mcp-app" ||
+            content.launch !== launch ||
+            owner.context.gateway.snapshot.client !== launch.owner ||
+            owner.context.gateway.snapshot.phase !== "connected"
+          ) {
+            retire();
+          }
+        };
+        retirementListeners.add(retire);
+        const stopWorkspace = workspace.subscribe(check);
+        const stopGateway = owner.context.gateway.subscribe(check);
+        check();
+        return () => {
+          retirementListeners.delete(retire);
+          stopWorkspace();
+          stopGateway();
+        };
+      },
+      fileTab: {
+        id: `mcp-app:${launch.serverName}/${launch.entrypoint.toolName}:${launch.settings ? "settings" : "app"}${fileSuffix}`,
+        label: launch.entrypoint.title,
+      },
+    });
+    if (slot) {
+      owner.openAppPanel?.(slot);
+    }
+  }
+
+  function presentedEventOwner(event: CustomEvent<{ sessionKey: string }>) {
+    if (!(event instanceof CustomEvent) || event.defaultPrevented) {
+      return null;
+    }
+    const owner = options.current();
+    return owner?.presented && event.detail.sessionKey === owner.state.sessionKey ? owner : null;
+  }
+
+  function receiveWidgetPrompt(event: CustomEvent<WidgetPromptEventDetail>): void {
+    const detail = event.detail;
+    const text = typeof detail?.text === "string" ? detail.text.trim() : "";
+    if (text) {
+      if (detail.widgetPrompt === true) {
+        void options.current()?.state.handleSendChat(text, { widgetPrompt: true });
+      } else {
+        void options.current()?.state.handleSendChat(text);
+      }
+    }
+  }
+
+  function receiveMessage(event: CustomEvent<McpAppMessageEventDetail>): void {
+    const owner = presentedEventOwner(event);
+    if (!owner) {
+      return;
+    }
+    const detail = event.detail;
+    const { state, context } = owner;
+    event.preventDefault();
+    void (async () => {
+      if (detail.target === "new") {
+        const client = context.gateway.snapshot.client;
+        const connectionGeneration = client?.connectionGeneration;
+        const agentId = state.assistantAgentId || owner.agentId || "";
+        const selectionIntent = context.agentSelection.intentRevision;
+        const request = chatOutboxOwner(state).admissions.beginRequest(
+          state,
+          resolveUiConversationIdentity(state, state.sessionKey),
+          generateUUID(),
+        );
+        try {
+          const { sendMcpAppNewConversation } =
+            await import("../../lib/mcp-app-new-conversation.ts");
+          const current = options.current();
+          if (
+            disposed ||
+            request.signal.aborted ||
+            !current ||
+            current.state !== state ||
+            current.context !== context ||
+            state.client !== client ||
+            context.gateway.snapshot.client !== client ||
+            client?.connectionGeneration !== connectionGeneration ||
+            context.agentSelection.intentRevision !== selectionIntent ||
+            state.sessionKey !== detail.sessionKey ||
+            (state.assistantAgentId || current.agentId || "") !== agentId
+          ) {
+            return false;
+          }
+          return await sendMcpAppNewConversation(context, agentId, detail, request.signal);
+        } finally {
+          request.release();
+        }
+      }
+      const turn = mcpAppMessageInput(detail.content, context);
+      let admitted = false;
+      try {
+        await state.handleSendChat(turn.text, {
+          attachmentsOverride: turn.attachments,
+          widgetPrompt: true,
+          onOutboxAdmitted: () => {
+            admitted = true;
+          },
+        });
+        return admitted;
+      } finally {
+        if (!admitted) {
+          releaseChatAttachmentPayloads(turn.attachments);
+        }
+      }
+    })().then(detail.respond, () => detail.respond(false));
+  }
+
+  function receiveFile(event: CustomEvent<McpAppFileOpenEventDetail>): void {
+    const owner = presentedEventOwner(event);
+    if (!owner) {
+      return;
+    }
+    const detail = event.detail;
+    event.preventDefault();
+    void owner.openFile(detail.path);
+    detail.respond(true);
+  }
+
+  function receiveContext(event: CustomEvent<McpAppContextEventDetail>): void {
+    if (!(event instanceof CustomEvent)) {
+      return;
+    }
+    const detail = event.detail;
+    const owner = options.current();
+    const client = owner?.context.gateway.snapshot.client;
+    if (!owner || !client || detail.sessionKey !== owner.state.sessionKey) {
+      return;
+    }
+    const view = event
+      .composedPath()
+      .find(
+        (node): node is HTMLElement =>
+          node instanceof HTMLElement && node.localName === "mcp-app-view",
+      );
+    if (!view) {
+      return;
+    }
+    publishMcpAppContext(client, {
+      ...detail,
+      agentId: owner.state.assistantAgentId ?? undefined,
+      title: view.title || t("mcpApp.title"),
+    });
+  }
+
+  function receiveOpen(event: CustomEvent<McpAppOpenEventDetail>): void {
+    const owner = presentedEventOwner(event);
+    const detail = event.detail;
+    if (!owner) {
+      return;
+    }
+    if ("present" in detail) {
+      event.preventDefault();
+      detail.present(owner);
+    } else if (detail.owner === owner.context.gateway.snapshot.client) {
+      event.preventDefault();
+      openLaunch(owner, detail, `:${detail.filePath ?? ""}`);
+    }
+  }
+
+  // Pane-local listeners keep split-view prompts with their iframe.
+
+  const element = options.element;
+  const stopEvents = [
+    listen(element, MCP_APP_MESSAGE_EVENT, { handleEvent: receiveMessage }),
+    listen(element, MCP_APP_FILE_OPEN_EVENT, { handleEvent: receiveFile }),
+    listen(element, MCP_APP_CONTEXT_EVENT, { handleEvent: receiveContext }),
+    listen(element, MCP_APP_OPEN_EVENT, { handleEvent: receiveOpen }),
+    listen(element, WIDGET_PROMPT_EVENT, { handleEvent: receiveWidgetPrompt }),
+  ];
+  onCleanup(() => {
+    disposed = true;
+    for (const retire of retirementListeners) {
+      retire();
+    }
+    stopEvents.forEach((stop) => stop());
+  });
+  return syncLaunch;
+}

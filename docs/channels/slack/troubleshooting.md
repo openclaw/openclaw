@@ -41,10 +41,11 @@ openclaw logs --follow
 openclaw doctor
 ```
 
-    When preparation rejects an inbound event, the info-level log records
-    `Slack inbound event rejected during preparation` with a reason and routing IDs.
-    Records describe attempts: a rejected `message` event can still be followed by a
-    successful `app_mention` event for the same post. Self-message loop prevention stays quiet.
+    Each inbound message event that reaches preparation logs one info-level line:
+    `Slack inbound admitted: …` or `Slack inbound dropped: reason=<reason> …` with
+    routing IDs (never message text). Lines describe attempts: a dropped `message` event
+    can still be followed by an admitted `app_mention` event for the same post.
+    Self-message loop prevention stays quiet.
 
   </Accordion>
 
@@ -79,6 +80,13 @@ openclaw pairing list slack
 
   </Accordion>
 
+  <Accordion title="Session status could not return to active">
+    This normal-level diagnostic means Slack accepted `processing` but rejected the terminal `active` update. Enable [verbose logging](/logging) to inspect the Slack API failure. The diagnostic does not change the existing retry or cleanup behavior.
+
+    Rejected or unsupported `processing` writes do not trigger this diagnostic. An accepted `active` write does not guarantee that Slack Desktop has refreshed its working indicator.
+
+  </Accordion>
+
   <Accordion title="Socket mode not connecting">
     Validate bot + app tokens and Socket Mode enablement in Slack app settings.
     The App-Level Token needs `connections:write`, and the Bot User OAuth Token
@@ -110,8 +118,8 @@ openclaw pairing list slack
     snapshots, the HTTP account is configured but the current runtime could not
     resolve the SecretRef-backed signing secret.
 
-    A repeated `slack: webhook path ... already registered` log means two HTTP
-    accounts are using the same `webhookPath`; give each account a distinct path.
+    A `plugin: route conflict at ...` log means a webhook path is already owned.
+    Give each HTTP account a distinct `webhookPath` that does not overlap another plugin route.
 
   </Accordion>
 

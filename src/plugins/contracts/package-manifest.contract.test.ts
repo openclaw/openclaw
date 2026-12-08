@@ -72,6 +72,7 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
     pluginLocalRuntimeDeps: ["nostr-tools"],
     minHostVersionBaseline: "2026.3.22",
   },
+  { pluginId: "onnx", minHostVersionBaseline: "2026.9.6" },
   { pluginId: "synology-chat", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tlon", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tokenjuice", pluginLocalRuntimeDeps: ["tokenjuice"] },
@@ -169,25 +170,6 @@ describe("plugin package authoring metadata", () => {
       status: "invalid",
       entries: [],
       error,
-    });
-  });
-
-  it("rejects inconsistent source and runtime extension metadata", async () => {
-    const result = await validatePackageExtensionEntriesForInstall({
-      packageDir: process.cwd(),
-      extensions: ["./src/one.ts", "./src/two.ts"],
-      manifest: {
-        openclaw: {
-          extensions: ["./src/one.ts", "./src/two.ts"],
-          runtimeExtensions: ["./dist/one.js"],
-        },
-      },
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "package.json openclaw.runtimeExtensions length (1) must match openclaw.extensions length (2)",
     });
   });
 

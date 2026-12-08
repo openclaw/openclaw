@@ -1,4 +1,3 @@
-// Doctor quarantine for plugin entries whose config fails plugin-aware validation.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -7,13 +6,13 @@ import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 
 const PLUGIN_CONFIG_ISSUE_RE = /^plugins\.entries\.([^.]+)\.config(?:\.|$)/;
 
-function scanInvalidPluginConfig(cfg: OpenClawConfig): Set<string> {
+async function scanInvalidPluginConfig(cfg: OpenClawConfig): Promise<Set<string>> {
   const hits = new Set<string>();
   const validation = validateConfigObjectWithPlugins(cfg);
   if (validation.ok) {
     return hits;
   }
-  const legacyIssues = findDoctorLegacyConfigIssues(cfg);
+  const legacyIssues = await findDoctorLegacyConfigIssues(cfg);
   for (const issue of validation.issues) {
     if (!issue.message.startsWith("invalid config:")) {
       continue;
@@ -38,31 +37,24 @@ function scanInvalidPluginConfig(cfg: OpenClawConfig): Set<string> {
   return hits;
 }
 
-/** Disable plugin entries and clear config when plugin validation marks their config invalid. */
-export function maybeRepairInvalidPluginConfig(cfg: OpenClawConfig): {
+export async function maybeRepairInvalidPluginConfig(cfg: OpenClawConfig): Promise<{
   config: OpenClawConfig;
   changes: string[];
-} {
-  const hits = scanInvalidPluginConfig(cfg);
+}> {
+  const hits = await scanInvalidPluginConfig(cfg);
   if (hits.size === 0) {
     return { config: cfg, changes: [] };
   }
 
   const next = structuredClone(cfg);
   const entries = asNullableRecord(next.plugins?.entries);
-  if (!entries) {
-    return { config: cfg, changes: [] };
-  }
-
   const quarantined: string[] = [];
   for (const pluginId of hits) {
-    const entry = asNullableRecord(entries[pluginId]);
+    const entry = asNullableRecord(entries?.[pluginId]);
     if (!entry) {
       continue;
     }
-    if ("config" in entry) {
-      delete entry.config;
-    }
+    delete entry.config;
     entry.enabled = false;
     quarantined.push(pluginId);
   }

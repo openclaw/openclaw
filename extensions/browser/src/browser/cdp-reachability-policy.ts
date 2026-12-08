@@ -4,8 +4,8 @@
  * CDP control-plane probes may target loopback even when page navigation policy
  * is stricter, so this module scopes the exception to browser control only.
  */
-import type { SsrFPolicy } from "../infra/net/ssrf.js";
-import { normalizeHostname } from "../sdk-security-runtime.js";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { normalizeHostname } from "openclaw/plugin-sdk/security-runtime";
 import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
@@ -22,11 +22,11 @@ const cdpControlSourcePolicyByScopedPolicy = new WeakMap<SsrFPolicy, SsrFPolicy>
 
 function withCdpControlHostname(
   profile: ResolvedBrowserProfile,
-  ssrfPolicy?: SsrFPolicy,
-  requireAllowlistMatch = false,
-): SsrFPolicy | undefined {
+  ssrfPolicy: SsrFPolicy,
+  requireAllowlistMatch: boolean,
+): SsrFPolicy {
   const cdpHost = normalizeHostname(profile.cdpHost);
-  if (!ssrfPolicy || !cdpHost) {
+  if (!cdpHost) {
     return ssrfPolicy;
   }
   if (requireAllowlistMatch && !isCdpHostnameTrustedByPolicy(ssrfPolicy, cdpHost)) {
@@ -41,13 +41,7 @@ function hasPolicyEntries(values?: string[]): boolean {
   return (values ?? []).some((value) => value.trim().length > 0);
 }
 
-function requiresPinnedChromeMcpCdpTransport(
-  cdpPolicy: SsrFPolicy | undefined,
-  cdpHost: string,
-): boolean {
-  if (!cdpPolicy) {
-    return false;
-  }
+function requiresPinnedChromeMcpCdpTransport(cdpPolicy: SsrFPolicy, cdpHost: string): boolean {
   const policyIntent = cdpControlSourcePolicyByScopedPolicy.get(cdpPolicy) ?? cdpPolicy;
   // A blocklist only restricts this endpoint when its own host is denied;
   // unrelated denials must not disable a trusted explicit CDP endpoint.
@@ -65,16 +59,18 @@ function requiresPinnedChromeMcpCdpTransport(
   );
 }
 
+/** The one CDP policy of a profile's control connection; every CDP request of the profile uses it. */
 export function resolveCdpReachabilityPolicy(
   profile: ResolvedBrowserProfile,
-  ssrfPolicy?: SsrFPolicy,
-): SsrFPolicy | undefined {
+  ssrfPolicy: SsrFPolicy = {},
+): SsrFPolicy {
   const capabilities = getBrowserProfileCapabilities(profile);
   // The browser SSRF policy protects page/network navigation, not OpenClaw's
-  // own local CDP control plane. Explicit local loopback CDP profiles should
-  // not self-block health/control checks just because they target 127.0.0.1.
+  // own local CDP control plane. Explicit local loopback CDP profiles get a
+  // named private-network grant for their own CDP host, so a Docker port map
+  // or a restarted local Chrome still connects whatever the page policy says.
   if (!capabilities.isRemote && profile.cdpIsLoopback && profile.driver === "openclaw") {
-    return undefined;
+    return withExactHostnamePolicy({ allowPrivateNetwork: true }, profile.cdpHost);
   }
   // Configured local relays are control-plane endpoints even when page policy
   // excludes loopback. Remote CDP hosts must still satisfy an explicit
@@ -87,7 +83,7 @@ export const resolveCdpControlPolicy = resolveCdpReachabilityPolicy;
 
 export function assertChromeMcpCdpTransportAllowed(
   profile: ResolvedBrowserProfile,
-  cdpPolicy?: SsrFPolicy,
+  cdpPolicy: SsrFPolicy,
 ): void {
   if (profile.driver !== "existing-session" || !profile.cdpUrl) {
     return;

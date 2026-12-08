@@ -37,7 +37,6 @@ function expectMissingDeviceDecision(
     sharedAuthOk: true,
     authOk: true,
     hasSharedAuth: true,
-    isLocalClient: false,
     ...overrides,
   };
   expect(evaluateMissingDeviceIdentity(params).kind).toBe(expected);
@@ -71,12 +70,7 @@ describe("ws connect policy", () => {
     expectMissingDeviceDecision({ hasDeviceIdentity: true, role: "node" }, "allow");
 
     expectMissingDeviceDecision(
-      { role: "operator", isControlUi: true, isLocalClient: false },
-      "reject-control-ui-insecure-auth",
-    );
-
-    expectMissingDeviceDecision(
-      { role: "operator", isControlUi: true, isLocalClient: true },
+      { role: "operator", isControlUi: true },
       "reject-control-ui-insecure-auth",
     );
 
@@ -87,7 +81,6 @@ describe("ws connect policy", () => {
         localBackendSelfPairingOk: true,
         sharedAuthOk: false,
         hasSharedAuth: false,
-        isLocalClient: true,
       },
       "allow",
     );
@@ -98,7 +91,6 @@ describe("ws connect policy", () => {
         localBackendSelfPairingOk: true,
         sharedAuthOk: false,
         hasSharedAuth: false,
-        isLocalClient: true,
       },
       "reject-device-required",
     );
@@ -145,18 +137,12 @@ describe("ws connect policy", () => {
     );
   });
 
-  test("strict control-ui policy does not skip pairing", () => {
-    expectSkipPairing({ isControlUi: true, role: "node" }, null);
-    expectSkipPairing({ isControlUi: true, role: "operator" }, null);
-  });
-
   test("auth.mode=none skips pairing for operator control-ui only", () => {
-    // Control UI + operator + auth.mode=none: skip pairing (the fix for #42931)
+    // Control UI + operator + auth.mode=none: skip pairing
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "none" }, "auth-none");
     // Control UI + node role + auth.mode=none: still require pairing
     expectSkipPairing({ isControlUi: true, role: "node", authMode: "none" }, null);
     // Non-Control-UI + operator + auth.mode=none: still require pairing
-    // (prevents #43478 regression where ALL clients bypassed pairing)
     expectSkipPairing({ role: "operator", authMode: "none" }, null);
     // Control UI + operator + auth.mode=shared-key: no change
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "shared-key" }, null);

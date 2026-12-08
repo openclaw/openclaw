@@ -8,13 +8,18 @@ import { streamAnthropic } from "@openclaw/ai/internal/anthropic";
 import { createAnthropicMessagesTransportStreamFn } from "@openclaw/ai/transports";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isLiveTestEnabled } from "./live-test-helpers.js";
 import { shouldSkipLiveProviderDrift } from "./live-test-provider-drift.js";
 import { isLiveBillingDrift } from "./live-test-provider-drift.test-support.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const LIVE = isLiveTestEnabled(["ANTHROPIC_TRANSPORT_LIVE_TEST"]);
 const describeLive = LIVE ? describe : describe.skip;
-const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY ?? "";
+const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY?.trim() ?? "";
+if (isTruthyEnvValue(process.env.ANTHROPIC_LIVE_TEST) && !ANTHROPIC_KEY) {
+  throw new Error("ANTHROPIC_LIVE_TEST=1 requires ANTHROPIC_API_KEY");
+}
 const PROVIDER_LIVE = isLiveTestEnabled(["ANTHROPIC_LIVE_TEST"]) && Boolean(ANTHROPIC_KEY);
 const describeProviderLive = PROVIDER_LIVE ? describe : describe.skip;
 const OPUS_TUPLE_LIVE = isLiveTestEnabled(["ANTHROPIC_LIVE_TEST"]) && Boolean(ANTHROPIC_KEY);
@@ -69,17 +74,6 @@ async function readRequestBody(request: http.IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function skipAnthropicBillingDrift(
-  label: string,
-  result: { stopReason: string; errorMessage?: string },
-): boolean {
-  if (result.stopReason !== "error" || !isLiveBillingDrift(result.errorMessage ?? "")) {
-    return false;
-  }
-  console.warn(`[anthropic:live] skip ${label}: billing drift`);
-  return true;
-}
-
 function classifyProviderError(errorMessage: string | undefined): string {
   if (!errorMessage) {
     return "none";
@@ -125,18 +119,16 @@ describeLive("anthropic transport stream live", () => {
 
     const port = await waitForServerListening(server);
     try {
-      const model: AnthropicMessagesModel = {
+      const model: AnthropicMessagesModel = makeProviderModelFixture({
         id: "claude-sonnet-4-6",
         name: "Claude Sonnet 4.6",
         api: "anthropic-messages",
         provider: "anthropic",
         baseUrl: `http://127.0.0.1:${port}/v1`,
         reasoning: true,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 200000,
         maxTokens: 8192,
-      };
+      });
       const streamFn = createAnthropicMessagesTransportStreamFn();
       const stream = await Promise.resolve(
         streamFn(
@@ -182,19 +174,17 @@ describeLive("anthropic transport stream live", () => {
 });
 
 describeOpusTupleLive("anthropic Opus tuple schema provider live", () => {
-  it("accepts a draft-07 tuple tool after Anthropic projection", async () => {
-    const model: AnthropicMessagesModel = {
+  it("accepts a draft-07 tuple tool after Anthropic projection", async ({ skip }) => {
+    const model: AnthropicMessagesModel = makeProviderModelFixture({
       id: "claude-opus-4-8",
       name: "Claude Opus 4.8",
       api: "anthropic-messages",
       provider: "anthropic",
       baseUrl: "https://api.anthropic.com",
       reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 200_000,
       maxTokens: 512,
-    };
+    });
     const streamFn = createAnthropicMessagesTransportStreamFn();
     const stream = await Promise.resolve(
       streamFn(
@@ -228,8 +218,8 @@ describeOpusTupleLive("anthropic Opus tuple schema provider live", () => {
     );
 
     const result = await stream.result();
-    if (skipAnthropicBillingDrift("Opus tuple schema", result)) {
-      return;
+    if (result.stopReason === "error" && isLiveBillingDrift(result.errorMessage ?? "")) {
+      skip("Anthropic billing drift");
     }
     const toolCall = result.content.find(
       (block) => block.type === "toolCall" && block.name === "tuple_probe",
@@ -248,56 +238,76 @@ describeOpusTupleLive("anthropic Opus tuple schema provider live", () => {
 });
 
 describeProviderLive("anthropic transport stream provider live", () => {
-  it("keeps a healthy forced tool when a sibling descriptor is unreadable", async () => {
+  it.for([
+    {
+      name: "keeps a healthy forced tool when a sibling descriptor is unreadable",
+      sdk: false,
+      value: "LIVE_OK",
+      errorPrefix: "forced",
+    },
+    {
+      name: "keeps a healthy forced tool through the Anthropic SDK provider",
+      sdk: true,
+      value: "SDK_OK",
+      errorPrefix: "SDK forced",
+    },
+  ])("$name", { timeout: 45_000 }, async ({ sdk, value, errorPrefix }, { skip }) => {
     const modelId = process.env.OPENCLAW_LIVE_ANTHROPIC_TOOL_MODEL || "claude-haiku-4-5-20251001";
-    const model: AnthropicMessagesModel = {
+    const model: AnthropicMessagesModel = makeProviderModelFixture({
       id: modelId,
       name: modelId,
       api: "anthropic-messages",
       provider: "anthropic",
       baseUrl: "https://api.anthropic.com",
       reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 200_000,
       maxTokens: 512,
+    });
+    const context = {
+      messages: [
+        {
+          role: "user",
+          content: `Call healthy_probe with value ${value}.`,
+          ...(sdk ? { timestamp: Date.now() } : {}),
+        },
+      ],
+      tools: [
+        {
+          name: "unreadable_probe",
+          description: "Unreadable probe",
+          get parameters() {
+            throw new Error("live unreadable parameters getter");
+          },
+        },
+        {
+          name: "healthy_probe",
+          description: "Return the requested probe value.",
+          parameters: {
+            type: "object",
+            properties: { value: { type: "string" } },
+            required: ["value"],
+          },
+        },
+      ],
     };
-    const streamFn = createAnthropicMessagesTransportStreamFn();
-    const stream = await Promise.resolve(
-      streamFn(
-        model,
-        {
-          messages: [{ role: "user", content: "Call healthy_probe with value LIVE_OK." }],
-          tools: [
-            {
-              name: "unreadable_probe",
-              description: "Unreadable probe",
-              get parameters() {
-                throw new Error("live unreadable parameters getter");
-              },
-            },
-            {
-              name: "healthy_probe",
-              description: "Return the requested probe value.",
-              parameters: {
-                type: "object",
-                properties: { value: { type: "string" } },
-                required: ["value"],
-              },
-            },
-          ],
-        } as unknown as AnthropicStreamContext,
-        {
-          apiKey: ANTHROPIC_KEY,
-          maxTokens: 128,
-          toolChoice: { type: "tool", name: "healthy_probe" },
-        } as AnthropicStreamOptions,
-      ),
-    );
+    const options = {
+      apiKey: ANTHROPIC_KEY,
+      maxTokens: 128,
+      toolChoice: { type: "tool", name: "healthy_probe" },
+    } as AnthropicStreamOptions;
+    const stream = sdk
+      ? streamAnthropic(model, context as unknown as Parameters<typeof streamAnthropic>[1], options)
+      : await Promise.resolve(
+          createAnthropicMessagesTransportStreamFn()(
+            model,
+            context as unknown as AnthropicStreamContext,
+            options,
+          ),
+        );
 
     const result = await stream.result();
-    if (skipAnthropicBillingDrift("forced tool projection", result)) {
-      return;
+    if (result.stopReason === "error" && isLiveBillingDrift(result.errorMessage ?? "")) {
+      skip("Anthropic billing drift");
     }
     const toolCall = result.content.find(
       (block) => block.type === "toolCall" && block.name === "healthy_probe",
@@ -305,77 +315,12 @@ describeProviderLive("anthropic transport stream provider live", () => {
 
     expect(
       result.stopReason,
-      `forced tool projection failed; errorClass=${classifyProviderError(result.errorMessage)}`,
+      `${errorPrefix} tool projection failed; errorClass=${classifyProviderError(result.errorMessage)}`,
     ).toBe("toolUse");
     expect(toolCall).toMatchObject({
       type: "toolCall",
       name: "healthy_probe",
-      arguments: { value: "LIVE_OK" },
+      arguments: { value },
     });
-  }, 45_000);
-
-  it("keeps a healthy forced tool through the Anthropic SDK provider", async () => {
-    const modelId = process.env.OPENCLAW_LIVE_ANTHROPIC_TOOL_MODEL || "claude-haiku-4-5-20251001";
-    const model: AnthropicMessagesModel = {
-      id: modelId,
-      name: modelId,
-      api: "anthropic-messages",
-      provider: "anthropic",
-      baseUrl: "https://api.anthropic.com",
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 200_000,
-      maxTokens: 512,
-    };
-    const stream = streamAnthropic(
-      model,
-      {
-        messages: [
-          { role: "user", content: "Call healthy_probe with value SDK_OK.", timestamp: Date.now() },
-        ],
-        tools: [
-          {
-            name: "unreadable_probe",
-            description: "Unreadable probe",
-            get parameters() {
-              throw new Error("live unreadable parameters getter");
-            },
-          },
-          {
-            name: "healthy_probe",
-            description: "Return the requested probe value.",
-            parameters: {
-              type: "object",
-              properties: { value: { type: "string" } },
-              required: ["value"],
-            },
-          },
-        ],
-      } as unknown as Parameters<typeof streamAnthropic>[1],
-      {
-        apiKey: ANTHROPIC_KEY,
-        maxTokens: 128,
-        toolChoice: { type: "tool", name: "healthy_probe" },
-      },
-    );
-
-    const result = await stream.result();
-    if (skipAnthropicBillingDrift("SDK forced tool projection", result)) {
-      return;
-    }
-    const toolCall = result.content.find(
-      (block) => block.type === "toolCall" && block.name === "healthy_probe",
-    );
-
-    expect(
-      result.stopReason,
-      `SDK forced tool projection failed; errorClass=${classifyProviderError(result.errorMessage)}`,
-    ).toBe("toolUse");
-    expect(toolCall).toMatchObject({
-      type: "toolCall",
-      name: "healthy_probe",
-      arguments: { value: "SDK_OK" },
-    });
-  }, 45_000);
+  });
 });

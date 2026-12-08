@@ -1,10 +1,14 @@
 {
   "id": "fal",
+  "categories": ["media"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["fal"],
+  "providerNames": {
+    "fal": "fal.ai"
+  },
   "setup": {
     "providers": [
       {

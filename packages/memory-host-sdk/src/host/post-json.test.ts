@@ -1,9 +1,8 @@
 // Memory Host SDK tests cover post json behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import { postJson } from "./post-json.js";
 import { withRemoteHttpResponse } from "./remote-http.js";
-import { createPendingResponse } from "./response-snippet.test-harness.js";
+import { expectPendingResponseAbort } from "./response-snippet.test-harness.js";
 
 vi.mock("./remote-http.js", () => ({
   withRemoteHttpResponse: vi.fn(),
@@ -42,8 +41,10 @@ describe("postJson", () => {
     vi.clearAllMocks();
   });
 
-  it("parses JSON payload on successful response", async () => {
+  it("forwards the abort signal and parses JSON on success", async () => {
+    const controller = new AbortController();
     remoteHttpMock.mockImplementationOnce(async (params) => {
+      expect(params.signal).toBe(controller.signal);
       return await params.onResponse(jsonResponse({ data: [{ embedding: [1, 2] }] }));
     });
 
@@ -51,6 +52,7 @@ describe("postJson", () => {
       url: "https://memory.example/v1/post",
       headers: { Authorization: "Bearer test" },
       body: { input: ["x"] },
+      signal: controller.signal,
       errorPrefix: "post failed",
       parse: (payload) => payload,
     });
@@ -58,82 +60,52 @@ describe("postJson", () => {
     expect(result).toEqual({ data: [{ embedding: [1, 2] }] });
   });
 
-  it("forwards abort signals to the remote HTTP request", async () => {
-    const controller = new AbortController();
+  it.for([200, 429])("aborts response body reads for HTTP %s", (status, { signal }) =>
+    expectPendingResponseAbort({
+      status,
+      reason: new Error("body aborted"),
+      notStartedMessage: "POST JSON read did not start",
+      testSignal: signal,
+      start: (response, callerSignal) => {
+        remoteHttpMock.mockImplementationOnce(async (params) => {
+          return await params.onResponse(response);
+        });
+        return postJson({
+          url: "https://memory.example/v1/post",
+          headers: {},
+          body: {},
+          signal: callerSignal,
+          errorPrefix: "post failed",
+          parse: () => ({}),
+        });
+      },
+    }),
+  );
+
+  it("preserves HTTP cooldown and structured quota metadata", async () => {
     remoteHttpMock.mockImplementationOnce(async (params) => {
-      expect(params.signal).toBe(controller.signal);
-      return await params.onResponse(jsonResponse({ ok: true }));
-    });
-
-    await postJson({
-      url: "https://memory.example/v1/post",
-      headers: {},
-      body: {},
-      signal: controller.signal,
-      errorPrefix: "post failed",
-      parse: (payload) => payload,
-    });
-  });
-
-  it("applies abort signals while reading successful response bodies", async () => {
-    const fixture = createPendingResponse();
-    const controller = new AbortController();
-    const expected = new Error("body aborted");
-    remoteHttpMock.mockImplementationOnce(async (params) => {
-      return await params.onResponse(fixture.response);
-    });
-
-    const read = postJson({
-      url: "https://memory.example/v1/post",
-      headers: {},
-      body: {},
-      signal: controller.signal,
-      errorPrefix: "post failed",
-      parse: () => ({}),
-    });
-    const settled = read.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    try {
-      await withTestTimeout(fixture.readStarted, 1_000, "POST JSON read did not start");
-      expect(fixture.response.body?.locked).toBe(true);
-      controller.abort(expected);
-
-      await expect(withTestTimeout(settled, 1_000, "POST JSON abort did not settle")).resolves.toBe(
-        expected,
+      return await params.onResponse(
+        new Response(
+          JSON.stringify({ error: { code: "insufficient_quota", message: "Quota exhausted" } }),
+          { status: 429, headers: { "Retry-After": "18" } },
+        ),
       );
-      expect(fixture.cancel).toHaveBeenCalledOnce();
-      expect(fixture.response.body?.locked).toBe(false);
-    } finally {
-      controller.abort(expected);
-      fixture.dispose();
-      await withTestTimeout(settled, 1_000, "POST JSON cleanup did not settle");
-    }
-  });
-
-  it("attaches status to thrown error when requested", async () => {
-    remoteHttpMock.mockImplementationOnce(async (params) => {
-      return await params.onResponse(textResponse("bad gateway", 502));
     });
 
-    let error: unknown;
-    try {
-      await postJson({
+    await expect(
+      postJson({
         url: "https://memory.example/v1/post",
         headers: {},
         body: {},
         errorPrefix: "post failed",
-        attachStatus: true,
         parse: () => ({}),
-      });
-    } catch (caught) {
-      error = caught;
-    }
-
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe("post failed: 502 bad gateway");
-    expect((error as { status?: unknown }).status).toBe(502);
+      }),
+    ).rejects.toMatchObject({
+      status: 429,
+      statusCode: 429,
+      errorCode: "insufficient_quota",
+      retryAfterMs: 18_000,
+    });
   });
 
   it("bounds non-ok response bodies before formatting the error", async () => {
@@ -158,7 +130,7 @@ describe("postJson", () => {
         errorPrefix: "post failed",
         parse: () => ({}),
       }),
-    ).rejects.toThrow(`post failed: 502 ${"x".repeat(1_000)}... [truncated]`);
+    ).rejects.toMatchObject({ status: 502, errorBody: `${"x".repeat(499)}…` });
     expect(canceled).toBe(true);
   });
 

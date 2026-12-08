@@ -1,18 +1,81 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadGeneratedMusicAsset, generatedMusicAssetFromBase64 } from "./provider-assets.js";
+import {
+  downloadGeneratedMusicAsset,
+  extractGeneratedMusicFileCandidates,
+  generatedMusicAssetFromBase64,
+} from "./provider-assets.js";
+
+describe("extractGeneratedMusicFileCandidates", () => {
+  it("normalizes provider fields and omits blank or invalid optional metadata", () => {
+    expect(
+      extractGeneratedMusicFileCandidates({
+        audio: {
+          url: " https://cdn.example/track ",
+          content_type: " audio/mpeg ",
+          file_name: " track.mp3 ",
+        },
+        audio_file: { url: "https://cdn.example/other", content_type: " ", file_name: 42 },
+      }),
+    ).toEqual([
+      { url: "https://cdn.example/track", mimeType: "audio/mpeg", fileName: "track.mp3" },
+      { url: "https://cdn.example/other" },
+    ]);
+  });
+});
 
 describe("generatedMusicAssetFromBase64", () => {
-  it.each([
-    ["invalid alphabet", "not-base64!"],
-    ["non-canonical pad bits", "ZE=="],
-  ])("rejects %s", (_scenario, base64) => {
-    expect(() => generatedMusicAssetFromBase64({ base64, mimeType: "audio/mpeg" })).toThrow(
+  it("rejects non-canonical pad bits", () => {
+    expect(() => generatedMusicAssetFromBase64({ base64: "ZE==", mimeType: "audio/mpeg" })).toThrow(
       "Generated music asset contains malformed base64 audio data",
     );
   });
 });
 
 describe("downloadGeneratedMusicAsset", () => {
+  const download = (url: string, fetchFn: typeof fetch) =>
+    downloadGeneratedMusicAsset({
+      candidate: { url },
+      timeoutMs: 1_000,
+      fetchFn,
+      provider: "Example",
+      requestFailedMessage: "Example generated music download failed",
+    });
+
+  it("refuses a response-named loopback URL before connecting", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    await expect(download("http://127.0.0.1/backups/track.mp3", fetchFn)).rejects.toMatchObject({
+      name: "SsrFBlockedError",
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a redirect from a public URL to a private host", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(null, { status: 302, headers: { location: "http://10.0.0.5/track.mp3" } }),
+      );
+    await expect(download("http://93.184.215.14/track.mp3", fetchFn)).rejects.toMatchObject({
+      name: "SsrFBlockedError",
+    });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it("downloads a public URL and releases the request", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response("synthetic audio", { headers: { "content-type": "audio/wav" } }),
+      );
+    const asset = await download("http://93.184.215.14/track.mp3", fetchFn);
+    expect(asset).toMatchObject({
+      buffer: Buffer.from("synthetic audio"),
+      mimeType: "audio/wav",
+      metadata: { url: "http://93.184.215.14/track.mp3" },
+    });
+    expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
   it("preserves custom response MIME types and optional source metadata", async () => {
     const release = vi.fn(async () => undefined);
     const asset = await downloadGeneratedMusicAsset({

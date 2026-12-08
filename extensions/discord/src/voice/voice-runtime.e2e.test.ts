@@ -1,20 +1,28 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough, type Readable } from "node:stream";
+import { PassThrough } from "node:stream";
+import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { vi } from "vitest";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
+
+const { sendMessageDiscord } = vi.hoisted(() => ({ sendMessageDiscord: vi.fn() }));
+vi.mock("../send.outbound.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.outbound.js")>()),
+  sendMessageDiscord,
+}));
 
 defineDiscordVoiceTests(
   ({
     expect,
     it,
-    vi,
     ChannelType,
     createDefaultVoiceStates,
     createConnectionMock,
     joinVoiceChannelMock,
     entersStateMock,
-    createAudioPlayerMock,
     agentCommandMock,
     resolveVoiceIngressWithParticipantsMock,
     transcribeAudioFileMock,
@@ -27,6 +35,7 @@ defineDiscordVoiceTests(
     realtimeSessionMock,
     decodeOpusStreamChunksMock,
     managerModule,
+    listenersModule,
     realtimeModule,
     configureVoiceStateGateway,
     createClient,
@@ -38,7 +47,6 @@ defineDiscordVoiceTests(
     getLastAudioPlayer,
     beginSpeakerTurn,
     lastAgentCommandArgs,
-    lastAgentCommandToolNames,
     lastRealtimeBridgeParams,
     createJoinedAgentProxyFixture,
     lastTtsArgs,
@@ -48,6 +56,24 @@ defineDiscordVoiceTests(
     handleSpeakingStart,
     receiveRecordedSpeech,
   }) => {
+    const lastAgentCommandTools = () => {
+      const { runContext } = lastAgentCommandArgs();
+      const senderId =
+        runContext && typeof runContext === "object" && "senderId" in runContext
+          ? runContext.senderId
+          : undefined;
+      if (typeof senderId !== "string") {
+        throw new Error("expected agent command sender identity");
+      }
+      return createOpenClawCodingTools({
+        config: {},
+        senderIsOwner: senderId === "100000000000000001",
+        messageProvider: "discord",
+        workspaceDir: "/tmp/openclaw-discord-voice-tools",
+        agentDir: "/tmp/openclaw-discord-voice-agent",
+      });
+    };
+
     it("composes join, audio ingress, agent dispatch, playback, and leave", async () => {
       const connection = createConnectionMock();
       joinVoiceChannelMock.mockReturnValueOnce(connection);
@@ -73,9 +99,56 @@ defineDiscordVoiceTests(
       expect(manager.status()).toEqual([]);
     });
 
+    it.each(["stt-tts", "agent-proxy"] as const)(
+      "explains a destination identity failure without starting a %s turn",
+      async (mode) => {
+        sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
+          options.assertPlatformSendAuthorized();
+        });
+        const client = createClient();
+        client.fetchChannel.mockImplementation(async (channelId) => ({
+          id: channelId,
+          guildId: channelId === "2002" ? "g2" : "g1",
+          guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
+          type: ChannelType.GuildVoice,
+        }));
+        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
+          if (guildId === "g2") {
+            throw new Error("Missing Access");
+          }
+          return { user: { id: userId, username: userId }, roles: [] };
+        });
+        const manager = createManager(
+          makeVoiceConfig(
+            {
+              mode,
+              realtime: { provider: "openai" },
+              agentSession: { mode: "target", target: "channel:2002" },
+            },
+            { groupPolicy: "open", allowFrom: ["discord:100000000000000011"] },
+          ),
+          client,
+        );
+        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+        await receiveRecordedSpeech(
+          manager,
+          undefined,
+          getSessionEntry(manager),
+          "100000000000000011",
+        );
+        expect(client.fetchMember).toHaveBeenCalledWith("g2", "100000000000000011");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        expect(sendMessageDiscord).toHaveBeenCalledExactlyOnceWith(
+          "channel:1001",
+          expect.stringContaining("couldn’t verify your Discord identity"),
+          expect.objectContaining({ accountId: "default" }),
+        );
+      },
+    );
+
     it.each([
       {
-        name: "withholds owner-only tools from account allowlisted voice speakers",
+        name: "gates owner-only tools for account allowlisted voice speakers",
         userId: "u-owner",
         client: () => createClientWithMember("u-owner", "Owner", "1234"),
         manager: (client: ReturnType<typeof createClient>) =>
@@ -84,7 +157,7 @@ defineDiscordVoiceTests(
             client,
           ),
         expectedOwner: false,
-        toolNames: { include: ["exec"], exclude: ["gateway", "nodes", "openclaw"] },
+        toolNames: { include: ["exec"], ownerGated: ["gateway", "nodes", "openclaw"] },
       },
       ...["*", " * "].map((allowFrom, index) => ({
         name:
@@ -116,7 +189,7 @@ defineDiscordVoiceTests(
             },
           ),
         expectedOwner: true,
-        toolNames: { include: ["gateway", "nodes", "openclaw"], exclude: [] },
+        toolNames: { include: ["gateway", "nodes", "openclaw"], ownerGated: [] },
       },
       {
         name: "admits the Discord command-owner wildcard without owner voice authority",
@@ -131,7 +204,7 @@ defineDiscordVoiceTests(
             },
           ),
         expectedOwner: false,
-        toolNames: { include: ["exec"], exclude: ["gateway", "nodes", "openclaw"] },
+        toolNames: { include: ["exec"], ownerGated: ["gateway", "nodes", "openclaw"] },
       },
       {
         name: "does not use another provider's command owners for Discord voice",
@@ -183,14 +256,25 @@ defineDiscordVoiceTests(
           expect(agentCommandMock).not.toHaveBeenCalled();
         } else if (scenario.expectedOwner !== undefined) {
           expect(agentCommandMock).toHaveBeenCalledWith(
-            expect.objectContaining({ senderIsOwner: scenario.expectedOwner }),
+            expect.objectContaining({
+              runContext: expect.objectContaining({ senderId: scenario.userId }),
+            }),
             expect.anything(),
           );
         }
         if ("toolNames" in scenario && scenario.toolNames) {
-          const toolNames = lastAgentCommandToolNames();
+          const tools = lastAgentCommandTools();
+          const toolNames = tools.map((tool) => tool.name);
           scenario.toolNames.include.forEach((name) => expect(toolNames).toContain(name));
-          scenario.toolNames.exclude.forEach((name) => expect(toolNames).not.toContain(name));
+          for (const name of scenario.toolNames.ownerGated) {
+            const tool = expectDefined(
+              tools.find((candidate) => candidate.name === name),
+              "offered owner-only tool " + name,
+            );
+            const result = await tool.execute("voice-non-owner-" + name, {});
+            expect(result.details).toMatchObject({ gated: true });
+            expect(JSON.stringify(result.content)).toContain(`I did not run ${name}.`);
+          }
         }
       },
     );
@@ -220,6 +304,8 @@ defineDiscordVoiceTests(
       await entry.playbackQueue;
 
       expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
+        assertCurrent: expect.any(Function),
+        getToolAuthorityOverlayAsync: expect.any(Function),
         sessionKey: entry.route?.sessionKey,
         text: "use the smaller implementation",
       });
@@ -262,7 +348,8 @@ defineDiscordVoiceTests(
       expect(commandArgs?.model).toBe("openai/gpt-5.4-mini");
     });
 
-    it("runs voice replies under Discord voice output policy", async () => {
+    it("passes speech to the Discord voice agent and plays its reply", async ({ signal }) => {
+      transcribeAudioFileMock.mockResolvedValueOnce({ text: "Can you hear me?" });
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-voice-"));
       const audioPath = path.join(tempDir, "reply.mp3");
       await fs.writeFile(audioPath, "voice");
@@ -279,13 +366,13 @@ defineDiscordVoiceTests(
       );
       try {
         await receiveVoiceUtterance(manager, "u-guest");
-        await vi.waitFor(async () => {
-          const exists = await fs.access(audioPath).then(
-            () => true,
-            () => false,
-          );
-          expect(exists).toBe(false);
-        });
+        // Playback owns the reply file until its releaseAudio finally completes.
+        await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
+        const exists = await fs.access(audioPath).then(
+          () => true,
+          () => false,
+        );
+        expect(exists).toBe(false);
       } finally {
         await fs.rm(tempDir, { recursive: true, force: true });
       }
@@ -296,34 +383,12 @@ defineDiscordVoiceTests(
 
       expect(commandArgs?.messageChannel).toBe("discord");
       expect(commandArgs?.messageProvider).toBe("discord-voice");
-      expect(commandArgs?.message).toContain("Do not call the tts tool");
-      expect(commandArgs?.message).toContain("repair obvious transcription artifacts");
+      expect(commandArgs?.message?.endsWith("\nCan you hear me?")).toBe(true);
       expect(prepareTtsRequestMock).toHaveBeenCalledWith(
         expect.objectContaining({ text: "hello back" }),
       );
       expect(lastTtsArgs().channel).toBe("discord");
       expect(lastTtsArgs().text).toBe("hello back");
-    });
-
-    it("logs a bounded inbound transcript preview for voice debugging", async () => {
-      transcribeAudioFileMock.mockResolvedValueOnce({
-        text: `hello from voice\n\n${"x".repeat(700)}`,
-      });
-      const client = createClientWithMember("u-debug", "Debug", "0001", "Debug Speaker");
-      const manager = createManager(
-        makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-debug"] }),
-        client,
-        {},
-      );
-
-      await receiveVoiceUtterance(manager, "u-debug");
-
-      const transcriptLog = logVerboseMock.mock.calls
-        .map((call) => String(call[0]))
-        .find((message) => message.includes("transcript from Debug Speaker (u-debug)"));
-      expect(transcriptLog).toContain("hello from voice ");
-      expect(transcriptLog).not.toContain("\n");
-      expect(transcriptLog?.length).toBeLessThan(650);
     });
 
     it("logs a failed streaming provider once per session when using file fallback", async () => {
@@ -491,9 +556,6 @@ defineDiscordVoiceTests(
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Peter"');
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Sam"');
       expect(commandArgs?.extraSystemPrompt).not.toContain("Molty");
-      expect(commandArgs?.extraSystemPrompt).toContain(
-        "Use this roster when asked who is currently present",
-      );
     });
 
     it("re-fetches member roles for repeated voice auth checks", async () => {
@@ -524,8 +586,8 @@ defineDiscordVoiceTests(
       await receiveVoiceUtterance(manager, "u-role");
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
       const expectedSpeaker = {
-        senderIsOwner: false,
-        message: expect.stringContaining('speaker "Role Speaker"'),
+        runContext: { senderId: "u-role" },
+        message: expect.stringContaining('"Role Speaker"'),
       };
       expect(lastAgentCommandArgs()).toMatchObject(expectedSpeaker);
       client.fetchMember.mockResolvedValue({ ...member, roles: [] });
@@ -641,17 +703,12 @@ defineDiscordVoiceTests(
       const decodeReady = new Promise<void>((resolve) => {
         resolveDecode = resolve;
       });
-      decodeOpusStreamChunksMock.mockImplementationOnce(
-        async (
-          input: Readable,
-          callbacks: { onChunk: (pcm: Buffer, packet: Buffer) => void | Promise<void> },
-        ) => {
-          for await (const packet of input) {
-            await decodeReady;
-            await callbacks.onChunk(Buffer.alloc(96_000), packet);
-          }
-        },
-      );
+      decodeOpusStreamChunksMock.mockImplementationOnce(async (input, callbacks) => {
+        for await (const packet of input) {
+          await decodeReady;
+          await callbacks.onChunk(Buffer.alloc(96_000), packet);
+        }
+      });
       const manager = createManager(
         makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-speaker"] }),
       );
@@ -702,7 +759,7 @@ defineDiscordVoiceTests(
             resolveConnect = () => resolve(undefined);
           }),
       );
-      const player = createAudioPlayerMock();
+      const audio = { on: vi.fn(), off: vi.fn(), send: vi.fn() };
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
         accountId: "default",
         cfg: {},
@@ -712,7 +769,7 @@ defineDiscordVoiceTests(
           channelId: "1001",
           voiceSessionKey: "discord:g1:1001",
           route: { agentId: "agent-1", sessionKey: "discord:g1:1001" },
-          player,
+          audio,
         },
         mode: "agent-proxy",
         onTerminalError: vi.fn(),
@@ -722,14 +779,16 @@ defineDiscordVoiceTests(
       const connect = session.connect();
       await vi.waitFor(() => expect(realtimeSessionMock.connect).toHaveBeenCalledOnce());
       const provider = lastRealtimeBridgeParams();
-      session.close();
+      const closed = session.close();
       expect(provider.audioSink.isOpen?.()).toBe(false);
       resolveConnect();
       await connect;
+      await closed;
 
       provider.onReady?.();
       expect(provider.audioSink.isOpen?.()).toBe(false);
       expect(realtimeSessionMock.close).toHaveBeenCalledOnce();
+      expect(audio.send).toHaveBeenCalledExactlyOnceWith({ type: "output-shutdown" });
     });
 
     it("provider reset fences tool, playback, and consult completions", async () => {
@@ -773,19 +832,8 @@ defineDiscordVoiceTests(
         .spyOn(manager, "autoJoin")
         .mockRejectedValue(new Error("autoJoin rejected"));
 
-      const { DiscordVoiceReadyListener } = managerModule;
+      const { DiscordVoiceReadyListener } = listenersModule;
       const listener = new DiscordVoiceReadyListener(manager);
-
-      await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
-      expect(autoJoinSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it("DiscordVoiceResumedListener: runs autoJoin on gateway resume", async () => {
-      const manager = createManager();
-      const autoJoinSpy = vi.spyOn(manager, "autoJoin").mockResolvedValue(undefined);
-
-      const { DiscordVoiceResumedListener } = managerModule;
-      const listener = new DiscordVoiceResumedListener(manager);
 
       await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
       expect(autoJoinSpy).toHaveBeenCalledTimes(1);

@@ -1,30 +1,11 @@
-import {
-  PLUGIN_DECLARED_SURFACE_GROUPS,
-  type PluginDeclaredSurfaceGroup,
-} from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
+import { PLUGIN_DECLARED_SURFACES } from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginCapabilityConsentReview } from "../plugins/capability-summary.js";
+import { formatLocalGitSpecForDisplay } from "../plugins/git-source-spec.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { promptYesNo } from "./prompt.js";
-
-export type PluginCapabilityConsentCliOptions = {
-  onCapabilityConsent?: PluginCapabilityConsentHandler;
-};
-
-const CAPABILITY_GROUP_LABELS = {
-  channels: "Channels",
-  providers: "Providers",
-  tools: "Tools",
-  contracts: "Contracts",
-  hooks: "Hooks",
-  mcpServers: "MCP servers",
-  cliCommands: "CLI commands",
-  cliBackends: "CLI backends",
-  skills: "Skills",
-  dangerousConfigFlags: "Dangerous configuration flags",
-} satisfies Record<PluginDeclaredSurfaceGroup, string>;
 
 function sanitizeCapabilityValues(values: readonly string[]): string {
   return values.map((value) => sanitizeTerminalText(value)).join(", ");
@@ -38,7 +19,9 @@ export function formatPluginCapabilityConsentLines(
   const version = details.version ? ` @ ${sanitizeTerminalText(details.version)}` : "";
   const lines = [`Plugin capabilities require approval: ${name} (${pluginId})${version}`];
   if (details.source) {
-    const source = [details.source.kind, details.source.spec ?? details.source.packageName]
+    const { kind, spec, packageName } = details.source;
+    const localPath = kind === "git" && spec ? formatLocalGitSpecForDisplay(spec) : undefined;
+    const source = [kind, localPath ?? spec ?? packageName]
       .filter((value): value is string => Boolean(value))
       .map((value) => sanitizeTerminalText(value))
       .join(": ");
@@ -47,8 +30,7 @@ export function formatPluginCapabilityConsentLines(
       lines.push(`Integrity: ${sanitizeTerminalText(details.source.integrity)}`);
     }
   }
-  for (const group of PLUGIN_DECLARED_SURFACE_GROUPS) {
-    const label = CAPABILITY_GROUP_LABELS[group];
+  for (const { id: group, label } of PLUGIN_DECLARED_SURFACES) {
     const values = details.declared[group];
     if (values.length > 0) {
       lines.push(`${label}: ${sanitizeCapabilityValues(values)}`);
@@ -89,10 +71,12 @@ export function formatPluginCapabilityConsentLines(
 /** Resolve explicit or interactive plugin capability consent at the CLI boundary. */
 export function resolvePluginCapabilityConsentCliOptions(params: {
   acceptCapabilities?: boolean;
-  action: "install" | "enable" | "update";
+  action: "install" | "enable" | "update" | "reload";
   allowPrompt?: boolean;
   runtime?: RuntimeEnv;
-}): PluginCapabilityConsentCliOptions {
+}): {
+  onCapabilityConsent?: PluginCapabilityConsentHandler;
+} {
   if (params.acceptCapabilities) {
     return {
       onCapabilityConsent: async (details) => ({ reviewToken: details.reviewToken }),

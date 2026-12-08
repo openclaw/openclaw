@@ -1,7 +1,4 @@
-// Wizard gateway methods manage interactive setup wizard sessions and route
-// start/next/status/cancel RPCs through the wizard runtime.
 import { randomUUID } from "node:crypto";
-import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -11,22 +8,31 @@ import {
   validateWizardStartParams,
   validateWizardStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import type { ChannelSetupOperatorProfile } from "../../commands/channels/add-wizard.js";
 import type { OnboardOptions } from "../../commands/onboard-types.js";
+import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { createNonExitingRuntime, ExitError, type RuntimeEnv } from "../../runtime.js";
+import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import {
   sanitizeWizardStepForClient,
   WizardSession,
   type WizardStep,
 } from "../../wizard/session.js";
-import { formatForLog } from "../ws-log.js";
+import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import {
-  createAdmittedWizardSession,
-  respondSetupAdmissionBusy,
-  whenAdmittedWizardSessionSettled,
-} from "./setup-admission.js";
-import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
-import { assertValidParams } from "./validation.js";
+  canAccessWizardSession,
+  holdWizardTerminalResult,
+  noteWizardReader,
+  takeWizardTerminalResult,
+} from "../server-wizard-sessions.js";
+import { formatForLog } from "../ws-log.js";
+import { startGatewayWizard, whenAdmittedWizardSessionSettled } from "./setup-admission.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+import { prepareUserProfileAdministration } from "./users-profile-access.js";
+import { assertValidParams, defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
 export type SetupWizardRunner = (
   opts: OnboardOptions,
@@ -39,6 +45,8 @@ export type ChannelSetupWizardRunner = (
     channel?: string;
     onConfigured?: (accounts: Array<{ channel: string; accountId: string }>) => void;
     beforePersistentEffect?: () => Promise<void>;
+    assertPersistentEffectCurrent?: () => void;
+    operatorProfile?: ChannelSetupOperatorProfile;
   },
   runtime: RuntimeEnv,
   prompter: WizardPrompter,
@@ -54,9 +62,32 @@ export const runDefaultChannelSetupWizard: ChannelSetupWizardRunner = async (...
   return runChannelsSetupWizard(...args);
 };
 
-async function runHostedWizard(run: (runtime: RuntimeEnv) => Promise<void>): Promise<void> {
+/** A signed-in person administrator can link their own operator account during channel setup. */
+async function resolveChannelSetupOperatorProfile(
+  request: GatewayRequestHandlerOptions,
+): Promise<ChannelSetupOperatorProfile | undefined> {
+  const actor = resolveGatewayOperatorRoleActor(request.client);
+  if (actor?.kind !== "operator" || !actor.profileId) {
+    return undefined;
+  }
   try {
-    await run(createNonExitingRuntime());
+    await prepareUserProfileAdministration(request);
+    const profile = await prepareUserProfileRoleAuthority(actor.profileId);
+    if (!profile || profile.profileId === GATEWAY_OWNER_PROFILE_ID) {
+      return undefined;
+    }
+    return { profileId: profile.profileId, label: profile.display.displayName ?? "your profile" };
+  } catch {
+    return undefined;
+  }
+}
+
+async function runHostedWizard(run: (runtime: RuntimeEnv) => Promise<void>): Promise<void> {
+  await using cache = createPluginCache();
+  try {
+    await runOutsidePluginRuntimeGenerationScope(() =>
+      withPluginCache(cache, () => run(createNonExitingRuntime())),
+    );
   } catch (error) {
     // Hosted wizards share the Gateway process; a successful CLI-style exit
     // must complete only its session, while failures remain session errors.
@@ -78,153 +109,171 @@ function sanitizeWizardResultForClient<T extends { step?: WizardStep }>(result: 
   return result.step ? { ...result, step: sanitizeWizardStepForClient(result.step) } : result;
 }
 
-/** Resolves a live wizard session or sends the public not-found error. */
-function findWizardSessionOrRespond(params: {
-  context: GatewayRequestContext;
-  respond: RespondFn;
-  sessionId: string;
-}): WizardSession | null {
-  const session = params.context.wizardSessions.get(params.sessionId);
-  if (!session) {
-    params.respond(
-      false,
-      undefined,
-      errorShape(ErrorCodes.INVALID_REQUEST, "wizard not found", {
-        details: { code: GatewayErrorDetailCodes.WIZARD_NOT_FOUND },
-      }),
-    );
-    return null;
-  }
-  return session;
+function wizardSessionHandler<T extends { sessionId: string }>(
+  method: string,
+  validate: Validator<T>,
+  run: (
+    options: Omit<GatewayRequestHandlerOptions, "params"> & { params: T },
+    session: WizardSession,
+  ) => Promise<void>,
+) {
+  return defineValidatedGatewayHandler(method, validate, async (options) => {
+    const { context, params, client } = options;
+    const session = context.wizardSessions.get(params.sessionId);
+    if (!session || !canAccessWizardSession(session, client)) {
+      const held =
+        method === "wizard.next"
+          ? takeWizardTerminalResult(context.wizardSessions, params.sessionId, client)
+          : undefined;
+      if (held) {
+        options.respond(true, held, undefined);
+        return;
+      }
+      options.respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "wizard not found", {
+          details: { code: GatewayErrorDetailCodes.WIZARD_NOT_FOUND },
+        }),
+      );
+      return;
+    }
+    noteWizardReader(session, options.client);
+    await run(options, session);
+  });
 }
 
-/** Gateway handlers for the interactive setup wizard session lifecycle. */
 export const wizardHandlers: GatewayRequestHandlers = {
-  "wizard.start": async ({ params, respond, context }) => {
+  "wizard.start": async (request) => {
+    const { params, respond, context } = request;
     if (!assertValidParams(params, validateWizardStartParams, "wizard.start", respond)) {
       return;
     }
     const sessionId = randomUUID();
     const flow = params.flow ?? "setup";
+    const operatorProfile =
+      flow === "channels" ? await resolveChannelSetupOperatorProfile(request) : undefined;
     const createSession = () =>
-      flow === "channels"
-        ? new WizardSession((prompter, _signal, wizardSession) =>
-            runHostedWizard((runtime) =>
-              context.channelWizardRunner(
+      new WizardSession((prompter, _signal, wizardSession) =>
+        runHostedWizard((runtime) =>
+          flow === "channels"
+            ? context.channelWizardRunner(
                 {
-                  channel: readStringValue(params.channel),
+                  channel: params.channel,
                   onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
                   // Durable effects (plugin installs, config commit) must finish
                   // even if the client cancels mid-write.
                   beforePersistentEffect: async () => wizardSession.lockCancellation(),
+                  assertPersistentEffectCurrent: () =>
+                    wizardSession.assertPersistentEffectCurrent(),
+                  ...(operatorProfile ? { operatorProfile } : {}),
                 },
                 runtime,
                 prompter,
-              ),
-            ),
-          )
-        : new WizardSession((prompter) =>
-            runHostedWizard((runtime) =>
-              context.wizardRunner(
+              )
+            : context.wizardRunner(
                 {
                   mode: params.mode,
-                  workspace: readStringValue(params.workspace),
+                  workspace: params.workspace,
                   installDaemon: params.installDaemon,
                 },
                 runtime,
                 prompter,
               ),
-            ),
-          );
-    const session = await createAdmittedWizardSession(createSession, flow === "setup");
-    if (!session) {
-      respondSetupAdmissionBusy(respond);
-      return;
-    }
-    context.wizardSessions.set(sessionId, session);
-    const result = await session.next();
-    if (result.done) {
-      // Let the runner release setup admission before the terminal response,
-      // so an immediate replacement wizard is not rejected as still busy.
-      await whenAdmittedWizardSessionSettled(session);
-      context.purgeWizardSession(sessionId);
-    }
-    respond(true, { sessionId, ...sanitizeWizardResultForClient(result) }, undefined);
+        ),
+      );
+    await startGatewayWizard({
+      request,
+      sessionId,
+      // A lost start reply leaves the modal without a session id to cancel.
+      // Retire abandoned channel input without interrupting in-flight writes.
+      closeInputOnDisconnect: flow === "channels",
+      lockSetupTarget: flow === "setup",
+      createSession,
+      respondStarted: async (session) => {
+        const result = await session.next();
+        if (result.done) {
+          // Let the runner release setup admission before the terminal response,
+          // so an immediate replacement wizard is not rejected as still busy.
+          await whenAdmittedWizardSessionSettled(session);
+          context.purgeWizardSession(sessionId);
+        }
+        respond(true, { sessionId, ...sanitizeWizardResultForClient(result) }, undefined);
+      },
+    });
   },
-  "wizard.next": async ({ params, respond, context }) => {
-    if (!assertValidParams(params, validateWizardNextParams, "wizard.next", respond)) {
-      return;
-    }
-    const sessionId = params.sessionId;
-    const session = findWizardSessionOrRespond({ context, respond, sessionId });
-    if (!session) {
-      return;
-    }
-    const answer = params.answer as { stepId?: string; value?: unknown } | undefined;
-    if (answer) {
-      if (session.getStatus() !== "running") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "wizard not running"));
-        return;
-      }
-      try {
-        const validationError = await session.answer(answer.stepId ?? "", answer.value);
-        if (validationError) {
-          respond(
-            true,
-            {
-              ...sanitizeWizardResultForClient(await session.next()),
-              error: validationError,
-            },
-            undefined,
-          );
+  "wizard.next": wizardSessionHandler(
+    "wizard.next",
+    validateWizardNextParams,
+    async ({ params, respond, context }, session) => {
+      const { sessionId } = params;
+      const answer = params.answer;
+      if (answer) {
+        if (session.getStatus() !== "running") {
+          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "wizard not running"));
           return;
         }
-      } catch (err) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err)));
+        try {
+          const validationError = await session.answer(answer.stepId, answer.value);
+          if (validationError) {
+            respond(
+              true,
+              {
+                ...sanitizeWizardResultForClient(await session.next()),
+                error: validationError,
+              },
+              undefined,
+            );
+            return;
+          }
+        } catch (err) {
+          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err)));
+          return;
+        }
+      }
+      const result = sanitizeWizardResultForClient(await session.next());
+      if (result.done) {
+        // Keep terminal response ordering identical to wizard.start.
+        await whenAdmittedWizardSessionSettled(session);
+        holdWizardTerminalResult(context.wizardSessions, sessionId, session, result);
+        context.purgeWizardSession(sessionId);
+      }
+      respond(true, result, undefined);
+    },
+  ),
+  "wizard.cancel": wizardSessionHandler(
+    "wizard.cancel",
+    validateWizardCancelParams,
+    async ({ params, respond, context }, session) => {
+      const { sessionId } = params;
+      if (params.closeInput) {
+        session.close(new Error("The setup window was closed."));
+        await whenAdmittedWizardSessionSettled(session);
+        const status = readWizardStatus(session);
+        context.purgeWizardSession(sessionId);
+        respond(true, status, undefined);
         return;
       }
-    }
-    const result = await session.next();
-    if (result.done) {
-      // Keep terminal response ordering identical to wizard.start.
-      await whenAdmittedWizardSessionSettled(session);
+      const cancelled = session.cancel();
+      const status = readWizardStatus(session);
+      if (cancelled || status.status !== "running") {
+        const purge = () => context.purgeWizardSession(sessionId);
+        void whenAdmittedWizardSessionSettled(session).then(purge, purge);
+      }
+      respond(true, status, undefined);
+    },
+  ),
+  "wizard.status": wizardSessionHandler(
+    "wizard.status",
+    validateWizardStatusParams,
+    async ({ params, respond, context }, session) => {
+      const { sessionId } = params;
+      const status = readWizardStatus(session);
+      if (status.status !== "running") {
+        await whenAdmittedWizardSessionSettled(session);
+      }
       context.purgeWizardSession(sessionId);
-    }
-    respond(true, sanitizeWizardResultForClient(result), undefined);
-  },
-  "wizard.cancel": ({ params, respond, context }) => {
-    if (!assertValidParams(params, validateWizardCancelParams, "wizard.cancel", respond)) {
-      return;
-    }
-    const sessionId = params.sessionId;
-    const session = findWizardSessionOrRespond({ context, respond, sessionId });
-    if (!session) {
-      return;
-    }
-    const cancelled = session.cancel();
-    const status = readWizardStatus(session);
-    if (cancelled) {
-      const purge = () => context.purgeWizardSession(sessionId);
-      void whenAdmittedWizardSessionSettled(session).then(purge, purge);
-    } else if (status.status !== "running") {
-      context.purgeWizardSession(sessionId);
-    }
-    respond(true, status, undefined);
-  },
-  "wizard.status": async ({ params, respond, context }) => {
-    if (!assertValidParams(params, validateWizardStatusParams, "wizard.status", respond)) {
-      return;
-    }
-    const sessionId = params.sessionId;
-    const session = findWizardSessionOrRespond({ context, respond, sessionId });
-    if (!session) {
-      return;
-    }
-    const status = readWizardStatus(session);
-    if (status.status !== "running") {
-      await whenAdmittedWizardSessionSettled(session);
-    }
-    context.purgeWizardSession(sessionId);
-    respond(true, status, undefined);
-  },
+      respond(true, status, undefined);
+    },
+  ),
 };

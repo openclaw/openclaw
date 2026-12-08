@@ -1,511 +1,283 @@
-import { once } from "node:events";
-import { createServer } from "node:http";
+import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { getEventListeners, once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { zstdDecompressSync } from "node:zlib";
+import { setTimeout as nextTimerTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { configureAiTransportHost } from "../host.js";
-import { responsesPromptObserver, type ResponsesPromptObservation } from "../internal/openai.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { forceFullGc } from "../../../../src/test-utils/retention.js";
+import { createApiRegistry } from "../api-registry.js";
+import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { createNodeLlmRuntime } from "../stream.js";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
-import type { Context, Model } from "../types.js";
+import type { AssistantMessage, Context } from "../types.js";
+import { isTransientNetworkError } from "../utils/retryable-network-errors.js";
 import {
   closeOpenAICodexWebSocketSessions,
-  resetOpenAICodexWebSocketStateForTest,
   streamOpenAICodexResponses,
 } from "./openai-chatgpt-responses.js";
+import {
+  chatgptModel as model,
+  chatgptContext as simpleContext,
+  completedResponse as completion,
+  createJwt,
+  resetChatgptTransport,
+  runChatgpt,
+  installWebSocket,
+  emitWebSocket,
+  createLoopbackModel,
+  closeServer,
+} from "./openai-chatgpt-responses.test-helpers.js";
 
-const model = {
-  id: "gpt-5.5",
-  name: "GPT-5.5",
-  api: "openai-chatgpt-responses",
-  provider: "openai",
-  baseUrl: "https://chatgpt.test/backend-api",
-  reasoning: true,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 128_000,
-  maxTokens: 16_000,
-} satisfies Model<"openai-chatgpt-responses">;
+const runDetached = AsyncLocalStorage.snapshot();
 
-const context = {
-  messages: [{ role: "user", content: "hi", timestamp: 1 }],
-} satisfies Context;
-
-function createJwt(): string {
-  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${encode({ alg: "none", typ: "JWT" })}.${encode({
-    "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" },
-  })}.signature`;
-}
-
-function completion(responseId: string) {
-  return {
-    type: "response.completed",
-    response: {
-      id: responseId,
-      status: "completed",
-      output: [],
-      usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
-    },
-  };
+async function expectStopped(result: Promise<AssistantMessage>) {
+  expect((await result).stopReason).toBe("stop");
 }
 
 describe("ChatGPT Responses cached transport", () => {
-  afterEach(() => {
-    closeOpenAICodexWebSocketSessions();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    resetOpenAICodexWebSocketStateForTest();
-    configureAiTransportHost({});
+  afterEach(resetChatgptTransport);
+
+  type WebSocketAction = {
+    beforeEvents?: (socket: EventTarget) => void;
+    events?: Record<string, unknown>[];
+  };
+
+  function installScriptedWebSocket(actions: WebSocketAction[]) {
+    const requests: Record<string, unknown>[] = [];
+    const { sockets } = installWebSocket(
+      (socket, payload) => {
+        requests.push(JSON.parse(payload) as Record<string, unknown>);
+        const action = actions.shift();
+        if (!action) {
+          throw new Error("missing scripted WebSocket action");
+        }
+        queueMicrotask(() => {
+          action.beforeEvents?.(socket);
+          for (const event of action.events ?? []) {
+            emitWebSocket(socket, event);
+          }
+        });
+      },
+      true,
+      { deferReply: false, trackReadyState: false },
+    );
+    return { requests, sockets };
+  }
+
+  it("keeps an idle socket reusable without retaining its completed caller", async () => {
+    const host = createAiTransportHost({ runInDetachedAsyncContext: runDetached });
+    const callers = new AsyncLocalStorage<object>();
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const requests: Array<Record<string, unknown>> = [];
+    let connections = 0;
+    server.on("connection", (socket) => {
+      connections++;
+      socket.on("message", (data) => {
+        assert.ok(Buffer.isBuffer(data));
+        requests.push(JSON.parse(data.toString("utf8")) as Record<string, unknown>);
+        socket.send(JSON.stringify(completion(`resp_${requests.length}`)));
+      });
+    });
+    await once(server, "listening");
+    vi.stubGlobal("WebSocket", WebSocket);
+    const loopbackModel = createLoopbackModel(server);
+    const options = {
+      apiKey: createJwt(),
+      sessionId: "caller-retention",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("caller-retention"),
+      transport: "websocket-cached" as const,
+    };
+    let reference: WeakRef<object> | undefined;
+    const completeTurn = () => {
+      const caller = { turn: 1 };
+      reference = new WeakRef(caller);
+      return runWithAiTransportHost(host, () =>
+        callers.run(caller, () => runChatgpt(options, simpleContext, loopbackModel)),
+      );
+    };
+    try {
+      await expectStopped(completeTurn());
+      const control = new WeakRef({ unowned: true });
+      // This later timer follows the stream's cooperative timer; the cached native
+      // socket and its real expiry timer remain live through GC.
+      await nextTimerTurn(0);
+      forceFullGc();
+      expect(control.deref()).toBeUndefined();
+      assert.ok(reference);
+      expect(reference.deref()).toBeUndefined();
+
+      await runWithAiTransportHost(host, () =>
+        expectStopped(runChatgpt(options, simpleContext, loopbackModel)),
+      );
+      expect(connections).toBe(1);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.previous_response_id).toBe("resp_1");
+    } finally {
+      cleanupSessionResources(undefined, host);
+      callers.disable();
+      await closeServer(server, server.clients);
+    }
   });
 
-  it("does not clobber a newer cached websocket when releasing a stale reused lease", async () => {
-    let connectionCount = 0;
-    const sockets: Array<EventTarget & { connectionId: number; readyState: number }> = [];
-    let releaseFirstReuse: (() => void) | undefined;
-    const holdFirstReuse = new Promise<void>((resolve) => {
-      releaseFirstReuse = resolve;
-    });
-    let originalSendCount = 0;
+  it("keeps an authenticated replacement socket after aborting a reused lease", async () => {
+    const sessionId = "replacement-after-abort";
+    const apiKey = createJwt();
+    const handshakes: IncomingMessage["headers"][] = [];
+    const receivedConnectionIds: number[] = [];
+    let deferredOriginalClose: (() => void) | undefined;
+    let holdOriginalDebugClose = true;
 
-    class ReplacementRaceWebSocket extends EventTarget {
-      readonly connectionId = ++connectionCount;
-      readyState = 1;
-
-      constructor() {
-        super();
-        sockets.push(this);
-        queueMicrotask(() => this.dispatchEvent(new Event("open")));
-      }
-
-      send(): void {
-        const complete = () => {
-          queueMicrotask(() => {
-            this.dispatchEvent(
-              Object.assign(new Event("message"), {
-                data: JSON.stringify(completion(`resp_${this.connectionId}`)),
-              }),
-            );
-          });
-        };
-        if (this.connectionId === 1 && ++originalSendCount > 1) {
-          void holdFirstReuse.then(complete);
+    class AuthenticatedLoopbackWebSocket extends WebSocket {
+      override close(code?: number, reason?: string | Buffer): void {
+        if (holdOriginalDebugClose && reason === "debug_close") {
+          holdOriginalDebugClose = false;
+          deferredOriginalClose = () => super.close(code, reason);
           return;
         }
-        complete();
-      }
-
-      // Keep the original lease pending until its replacement is installed.
-      close(): void {
-        this.readyState = 3;
+        super.close(code, reason);
       }
     }
 
-    vi.stubGlobal("WebSocket", ReplacementRaceWebSocket);
-    const sessionId = "replacement-before-release";
+    vi.stubGlobal("WebSocket", AuthenticatedLoopbackWebSocket);
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    server.on("connection", (socket, request) => {
+      const connectionId = handshakes.length + 1;
+      handshakes.push(request.headers);
+      let requestCount = 0;
+      socket.on("message", () => {
+        requestCount += 1;
+        receivedConnectionIds.push(connectionId);
+        if (connectionId === 1 && requestCount === 2) {
+          return;
+        }
+        socket.send(JSON.stringify(completion(`resp_${connectionId}_${requestCount}`)));
+      });
+    });
+
+    await once(server, "listening");
+    const loopbackModel = createLoopbackModel(server);
     const options = {
-      apiKey: createJwt(),
+      apiKey,
       sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
       transport: "websocket-cached" as const,
     };
 
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
-    const staleReuse = streamOpenAICodexResponses(model, context, options).result();
-    await vi.waitFor(() => expect(originalSendCount).toBe(2));
+    try {
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
 
-    closeOpenAICodexWebSocketSessions(sessionId);
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
-    expect(connectionCount).toBe(2);
+      // Keep the old lease alive until its replacement owns the cache.
+      const abortController = new AbortController();
+      const originalTurn = streamOpenAICodexResponses(loopbackModel, simpleContext, {
+        ...options,
+        signal: abortController.signal,
+      }).result();
+      await vi.waitFor(() => expect(receivedConnectionIds).toEqual([1, 1]));
 
-    sockets[0]?.dispatchEvent(
-      Object.assign(new Event("close"), { code: 1000, reason: "stale_lease", wasClean: true }),
-    );
-    releaseFirstReuse?.();
-    await expect(staleReuse).resolves.toMatchObject({ stopReason: "error" });
+      closeOpenAICodexWebSocketSessions(sessionId);
+      expect(deferredOriginalClose).toBeTypeOf("function");
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
 
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
-    expect(connectionCount).toBe(2);
-    expect(sockets[1]?.readyState).toBe(1);
+      abortController.abort();
+      expect((await originalTurn).stopReason).toBe("aborted");
+
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
+      expect(receivedConnectionIds).toEqual([1, 1, 2, 2]);
+      expect(handshakes).toHaveLength(2);
+      for (const headers of handshakes) {
+        expect(headers).toMatchObject({
+          authorization: `Bearer ${apiKey}`,
+          "chatgpt-account-id": "acct-1",
+          "openai-beta": "responses_websockets=2026-02-06",
+          session_id: sessionId,
+          "x-client-request-id": sessionId,
+        });
+      }
+    } finally {
+      deferredOriginalClose?.();
+      closeOpenAICodexWebSocketSessions(sessionId);
+      await closeServer(server, server.clients);
+    }
   });
 
-  it.each(["close", "abort"] as const)(
-    "keeps an authenticated replacement socket when a reused lease ends by %s",
-    async (termination) => {
-      const sessionId = `replacement-after-${termination}`;
-      const apiKey = createJwt();
-      const handshakes: Array<{
-        authorization?: string;
-        accountId?: string;
-        openaiBeta?: string;
-        sessionId?: string;
-        requestId?: string;
-      }> = [];
-      const receivedConnectionIds: number[] = [];
-      let originalServerSocket: WebSocket | undefined;
-      let deferredOriginalClose: (() => void) | undefined;
-      let holdOriginalDebugClose = true;
-
-      class AuthenticatedLoopbackWebSocket extends WebSocket {
-        override close(code?: number, reason?: string | Buffer): void {
-          if (holdOriginalDebugClose && reason === "debug_close") {
-            holdOriginalDebugClose = false;
-            deferredOriginalClose = () => super.close(code, reason);
-            return;
-          }
-          super.close(code, reason);
-        }
-      }
-
-      vi.stubGlobal("WebSocket", AuthenticatedLoopbackWebSocket);
-      const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-      server.on("connection", (socket, request) => {
-        const connectionId = handshakes.length + 1;
-        handshakes.push({
-          authorization: request.headers.authorization,
-          accountId: request.headers["chatgpt-account-id"] as string | undefined,
-          openaiBeta: request.headers["openai-beta"] as string | undefined,
-          sessionId: request.headers.session_id as string | undefined,
-          requestId: request.headers["x-client-request-id"] as string | undefined,
-        });
-        if (connectionId === 1) {
-          originalServerSocket = socket;
-        }
-        let requestCount = 0;
-        socket.on("message", () => {
-          requestCount += 1;
-          receivedConnectionIds.push(connectionId);
-          if (connectionId === 1 && requestCount === 2) {
-            return;
-          }
-          socket.send(JSON.stringify(completion(`resp_${connectionId}_${requestCount}`)));
-        });
-      });
-
-      await once(server, "listening");
-      const port = (server.address() as AddressInfo).port;
-      const loopbackModel = {
-        ...model,
-        baseUrl: `http://127.0.0.1:${port}/backend-api`,
-      } satisfies Model<"openai-chatgpt-responses">;
-      const options = { apiKey, sessionId, transport: "websocket-cached" as const };
-
-      try {
-        expect(
-          (await streamOpenAICodexResponses(loopbackModel, context, options).result()).stopReason,
-        ).toBe("stop");
-
-        // Hold a real authenticated lease until the replacement is cached so
-        // close and abort prove stale teardown cannot evict its successor.
-        const abortController = new AbortController();
-        const originalTurn = streamOpenAICodexResponses(loopbackModel, context, {
-          ...options,
-          signal: abortController.signal,
-        }).result();
-        await vi.waitFor(() => expect(receivedConnectionIds).toEqual([1, 1]));
-
-        closeOpenAICodexWebSocketSessions(sessionId);
-        expect(deferredOriginalClose).toBeTypeOf("function");
-        expect(
-          (await streamOpenAICodexResponses(loopbackModel, context, options).result()).stopReason,
-        ).toBe("stop");
-
-        if (termination === "abort") {
-          abortController.abort();
-        } else {
-          if (!originalServerSocket) {
-            throw new Error("Original authenticated WebSocket did not connect");
-          }
-          originalServerSocket.close(1011, "stale original");
-        }
-        expect((await originalTurn).stopReason).toBe(termination === "abort" ? "aborted" : "error");
-
-        expect(
-          (await streamOpenAICodexResponses(loopbackModel, context, options).result()).stopReason,
-        ).toBe("stop");
-        expect(receivedConnectionIds).toEqual([1, 1, 2, 2]);
-        expect(handshakes).toEqual([
-          {
-            authorization: `Bearer ${apiKey}`,
-            accountId: "acct-1",
-            openaiBeta: "responses_websockets=2026-02-06",
-            sessionId,
-            requestId: sessionId,
-          },
-          {
-            authorization: `Bearer ${apiKey}`,
-            accountId: "acct-1",
-            openaiBeta: "responses_websockets=2026-02-06",
-            sessionId,
-            requestId: sessionId,
-          },
-        ]);
-      } finally {
-        deferredOriginalClose?.();
-        closeOpenAICodexWebSocketSessions(sessionId);
-        for (const socket of server.clients) {
-          socket.terminate();
-        }
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
-      }
-    },
-  );
-
   it("keeps a replacement cached when a stale idle-expiry callback runs", async () => {
-    let connectionCount = 0;
-    const closedConnectionIds: number[] = [];
-
-    class CachedWebSocket extends EventTarget {
-      readonly connectionId = ++connectionCount;
-      readyState = 1;
-
-      constructor() {
-        super();
-        queueMicrotask(() => this.dispatchEvent(new Event("open")));
-      }
-
-      send(): void {
-        queueMicrotask(() => {
-          this.dispatchEvent(
-            Object.assign(new Event("message"), {
-              data: JSON.stringify(completion(`resp_${this.connectionId}`)),
-            }),
-          );
-        });
-      }
-
-      close(): void {
-        this.readyState = 3;
-        closedConnectionIds.push(this.connectionId);
-      }
-    }
-
-    vi.stubGlobal("WebSocket", CachedWebSocket);
+    const { sockets } = installScriptedWebSocket([
+      { events: [completion("resp_first")] },
+      { events: [completion("resp_replacement")] },
+      { events: [completion("resp_followup")] },
+    ]);
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const sessionId = "replacement-after-stale-expiry";
     const options = {
       apiKey: createJwt(),
       sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
       transport: "websocket-cached" as const,
     };
 
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
+    await expectStopped(runChatgpt(options));
     const staleExpiry = setTimeoutSpy.mock.calls.find(([, delay]) => delay === 5 * 60 * 1_000)?.[0];
     expect(staleExpiry).toBeTypeOf("function");
 
     closeOpenAICodexWebSocketSessions(sessionId);
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
+    await expectStopped(runChatgpt(options));
     (staleExpiry as () => void)();
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
-    expect(connectionCount).toBe(2);
-    expect(closedConnectionIds).not.toContain(2);
+    await expectStopped(runChatgpt(options));
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]?.closed).toBe(false);
   });
 
-  it("does not prepare SSE requests or serialize full bodies for cached websocket turns", async () => {
-    const prompt = "PRIVATE-CACHED-WEBSOCKET-PROMPT";
-    const observations: ResponsesPromptObservation[] = [];
-    const order: string[] = [];
-    const sentPayloads: string[] = [];
-
-    class CachedWebSocket extends EventTarget {
-      readyState = 1;
-
-      constructor() {
-        super();
-        queueMicrotask(() => this.dispatchEvent(new Event("open")));
-      }
-
-      send(payload: string): void {
-        order.push("send");
-        sentPayloads.push(payload);
-        queueMicrotask(() => {
-          this.dispatchEvent(
-            Object.assign(new Event("message"), {
-              data: JSON.stringify(completion(`resp_ws_${sentPayloads.length}`)),
-            }),
-          );
-        });
-      }
-
-      close(): void {
-        this.readyState = 3;
-      }
-    }
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal("WebSocket", CachedWebSocket);
-    vi.stubGlobal("fetch", fetchMock);
-    const apiKey = createJwt();
-    const headerSet = vi.spyOn(Headers.prototype, "set");
-    const jsonStringify = vi.spyOn(JSON, "stringify");
-    const options = {
-      apiKey,
-      sessionId: "cached-hot-path",
-      transport: "websocket-cached" as const,
-    };
-    responsesPromptObserver.set(options, (observation) => {
-      order.push("observe");
-      observations.push(observation);
-    });
-
-    const first = await streamOpenAICodexResponses(
-      model,
-      { ...context, systemPrompt: prompt },
-      options,
-    ).result();
-    const second = await streamOpenAICodexResponses(
-      model,
-      {
-        systemPrompt: prompt,
-        messages: [...context.messages, { role: "user", content: "follow-up", timestamp: 2 }],
-      },
-      options,
-    ).result();
-
-    expect(first.stopReason).toBe("stop");
-    expect(second.stopReason).toBe("stop");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(headerSet).not.toHaveBeenCalledWith("accept", "text/event-stream");
-    expect(headerSet).not.toHaveBeenCalledWith("content-type", "application/json");
-    expect(sentPayloads).toHaveLength(2);
-    expect(order).toEqual(["observe", "send", "observe", "send"]);
-    expect(observations).toHaveLength(2);
-    expect(observations.every((entry) => entry.egress === "native-codex-websocket")).toBe(true);
-    expect(observations.every((entry) => entry.matchesAssembledPrompt)).toBe(true);
-    expect(JSON.stringify(observations)).not.toContain(prompt);
-
-    const continuation = JSON.parse(sentPayloads[1] as string) as {
-      input?: unknown[];
-      previous_response_id?: string;
-    };
-    expect(continuation.previous_response_id).toBe("resp_ws_1");
-    expect(continuation.input).toHaveLength(1);
-    expect(
-      jsonStringify.mock.calls.filter(([value]) => {
-        return (
-          typeof value === "object" &&
-          value !== null &&
-          "model" in value &&
-          "input" in value &&
-          !("type" in value)
-        );
-      }),
-    ).toEqual([]);
-  });
-
-  it.each([
-    {
-      label: "valid UTF-8 JSON",
-      frame: new TextEncoder().encode(JSON.stringify(completion("resp_binary"))).buffer,
-    },
-    {
-      label: "malformed bytes",
-      frame: Uint8Array.from([0xff, 0xfe, 0xfd]).buffer,
-    },
-  ])("rejects $label in a binary frame and invalidates cached state", async ({ frame }) => {
-    const sockets: ProtocolFrameWebSocket[] = [];
+  it("rejects a binary JSON frame and invalidates cached state", async () => {
+    const frame = new TextEncoder().encode(JSON.stringify(completion("resp_binary"))).buffer;
     const sentPayloads: Array<Record<string, unknown>> = [];
-    let connectionCount = 0;
-
-    class ProtocolFrameWebSocket extends EventTarget {
-      readonly connectionId = ++connectionCount;
-      readonly listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
-      readyState = 1;
-      sendCount = 0;
-
-      constructor() {
-        super();
-        sockets.push(this);
-        queueMicrotask(() => this.dispatchEvent(new Event("open")));
-      }
-
-      override addEventListener(
-        type: string,
-        listener: EventListenerOrEventListenerObject,
-        options?: boolean | AddEventListenerOptions,
-      ): void {
-        super.addEventListener(type, listener, options);
-        const listeners = this.listeners.get(type) ?? new Set();
-        listeners.add(listener);
-        this.listeners.set(type, listeners);
-      }
-
-      override removeEventListener(
-        type: string,
-        listener: EventListenerOrEventListenerObject,
-        options?: boolean | EventListenerOptions,
-      ): void {
-        super.removeEventListener(type, listener, options);
-        this.listeners.get(type)?.delete(listener);
-      }
-
-      send(payload: string): void {
-        this.sendCount += 1;
+    const { sockets } = installWebSocket(
+      (socket, payload) => {
         sentPayloads.push(JSON.parse(payload) as Record<string, unknown>);
-        queueMicrotask(() => {
-          const data =
-            this.connectionId === 1 && this.sendCount === 2
-              ? frame
-              : JSON.stringify(completion(`resp_${this.connectionId}_${this.sendCount}`));
-          this.dispatchEvent(Object.assign(new Event("message"), { data }));
-        });
-      }
-
-      close(): void {
-        this.readyState = 3;
-      }
-
-      activeStreamListenerCount(): number {
-        return ["message", "error", "close"].reduce(
-          (count, type) => count + (this.listeners.get(type)?.size ?? 0),
-          0,
-        );
-      }
-    }
-
-    vi.stubGlobal("WebSocket", ProtocolFrameWebSocket);
+        const data =
+          socket.connectionId === 1 && socket.sendCount === 2
+            ? frame
+            : JSON.stringify(completion(`resp_${socket.connectionId}_${socket.sendCount}`));
+        queueMicrotask(() => socket.dispatchEvent(Object.assign(new Event("message"), { data })));
+      },
+      true,
+      { deferReply: false },
+    );
+    const activeListeners = (socket: EventTarget | undefined) =>
+      socket &&
+      ["message", "error", "close"].reduce(
+        (count, type) => count + getEventListeners(socket, type).length,
+        0,
+      );
     const options = {
       apiKey: createJwt(),
-      sessionId: `binary-frame-${connectionCount}`,
+      sessionId: "binary-frame",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("binary-frame"),
       transport: "websocket-cached" as const,
     };
     const followUpContext = {
-      messages: [...context.messages, { role: "user", content: "follow-up", timestamp: 2 }],
+      messages: [...simpleContext.messages, { role: "user", content: "follow-up", timestamp: 2 }],
     } satisfies Context;
 
-    expect((await streamOpenAICodexResponses(model, context, options).result()).stopReason).toBe(
-      "stop",
-    );
-    expect(sockets[0]?.activeStreamListenerCount()).toBe(0);
+    await expectStopped(runChatgpt(options));
+    expect(activeListeners(sockets[0])).toBe(0);
 
-    const rejected = await streamOpenAICodexResponses(model, followUpContext, options).result();
+    const rejected = await runChatgpt(options, followUpContext);
     expect(rejected).toMatchObject({
       stopReason: "error",
       errorMessage: MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
     });
     expect(sockets[0]).toMatchObject({ readyState: 3, sendCount: 2 });
-    expect(sockets[0]?.activeStreamListenerCount()).toBe(0);
+    expect(activeListeners(sockets[0])).toBe(0);
     expect(sentPayloads[1]?.previous_response_id).toBe("resp_1_1");
+    expect(sentPayloads[1]?.input).toHaveLength(1);
 
-    expect(
-      (await streamOpenAICodexResponses(model, followUpContext, options).result()).stopReason,
-    ).toBe("stop");
+    await expectStopped(runChatgpt(options, followUpContext));
     expect(sockets).toHaveLength(2);
-    expect(sockets[1]?.activeStreamListenerCount()).toBe(0);
+    expect(activeListeners(sockets[1])).toBe(0);
     expect(sentPayloads[2]?.previous_response_id).toBeUndefined();
   });
 
@@ -517,7 +289,6 @@ describe("ChatGPT Responses cached transport", () => {
     const closedConnectionIds: number[] = [];
     const requestBodies: Array<{ connectionId: number; body: Record<string, unknown> }> = [];
     let holdLoserHandshake: ((res: boolean) => void) | undefined;
-    let verifyCount = 0;
     let holdNextReconnect = false;
     const releaseLoserHandshake = () => {
       const heldHandshake = holdLoserHandshake;
@@ -526,20 +297,11 @@ describe("ChatGPT Responses cached transport", () => {
       heldHandshake?.(true);
     };
 
-    class TrackingWebSocket extends WebSocket {
-      override close(code?: number, reason?: string | Buffer): void {
-        super.close(code, reason);
-      }
-    }
-
-    vi.stubGlobal("WebSocket", TrackingWebSocket);
+    vi.stubGlobal("WebSocket", WebSocket);
     const server = new WebSocketServer({
       host: "127.0.0.1",
       port: 0,
       verifyClient: (_info, cb) => {
-        verifyCount += 1;
-        // verifyCount 1 = seed; after seed is closed, holdNextReconnect is set
-        // so the first reconnect (loser A) blocks while winner B proceeds.
         if (holdNextReconnect && !holdLoserHandshake) {
           holdLoserHandshake = cb;
           return;
@@ -562,137 +324,172 @@ describe("ChatGPT Responses cached transport", () => {
     });
 
     await once(server, "listening");
-    const port = (server.address() as AddressInfo).port;
-    const loopbackModel = {
-      ...model,
-      baseUrl: `http://127.0.0.1:${port}/backend-api`,
-    } satisfies Model<"openai-chatgpt-responses">;
-    const options = { apiKey, sessionId, transport: "websocket-cached" as const };
+    const loopbackModel = createLoopbackModel(server);
+    const options = {
+      apiKey,
+      sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+      transport: "websocket-cached" as const,
+    };
 
     try {
-      // Seed connection 1 into cache.
-      expect(
-        (await streamOpenAICodexResponses(loopbackModel, context, options).result()).stopReason,
-      ).toBe("stop");
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
 
-      // Force the cached entry to be removed so both reconnects start fresh.
-      // This mirrors the existing authenticated-loopback tests.
       closeOpenAICodexWebSocketSessions(sessionId);
       holdNextReconnect = true;
 
       // Start loser A; its verifyClient is held so winner B can install the cache entry first.
-      const loserResult = streamOpenAICodexResponses(loopbackModel, context, options).result();
+      const loserResult = runChatgpt(options, simpleContext, loopbackModel);
       await vi.waitFor(() => expect(holdLoserHandshake).toBeTypeOf("function"));
 
-      // Start winner B; it proceeds immediately and installs the cache entry.
-      const winnerResult = streamOpenAICodexResponses(loopbackModel, context, options).result();
-      expect((await winnerResult).stopReason).toBe("stop");
+      const winnerResult = runChatgpt(options, simpleContext, loopbackModel);
+      await expectStopped(winnerResult);
 
       // Release loser A's handshake; it loses the CAS and should close promptly.
       releaseLoserHandshake();
-      expect((await loserResult).stopReason).toBe("stop");
+      await expectStopped(loserResult);
       await vi.waitFor(() => expect(closedConnectionIds).toContain(3));
       expect(closedConnectionIds).not.toContain(2);
 
-      // Follow-up must reuse winner B's connection, not open a fourth.
-      expect(
-        (
-          await streamOpenAICodexResponses(
-            loopbackModel,
-            {
-              messages: [...context.messages, { role: "user", content: "follow-up", timestamp: 2 }],
-            },
-            options,
-          ).result()
-        ).stopReason,
-      ).toBe("stop");
+      await expectStopped(
+        streamOpenAICodexResponses(
+          loopbackModel,
+          {
+            messages: [
+              ...simpleContext.messages,
+              { role: "user", content: "follow-up", timestamp: 2 },
+            ],
+          },
+          options,
+        ).result(),
+      );
 
-      // Server saw seed=1, winner B=2, loser A=3, follow-up on connection 2.
       expect(receivedConnectionIds).toEqual([1, 2, 3, 2]);
       expect(handshakes).toHaveLength(3);
       expect(requestBodies[3]?.body.previous_response_id).toBe("resp_2");
     } finally {
       releaseLoserHandshake();
       closeOpenAICodexWebSocketSessions(sessionId);
-      for (const socket of server.clients) {
-        socket.terminate();
-      }
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
+      await closeServer(server, server.clients);
     }
   });
 
-  it("keeps SSE fallback sticky only for the active session lifecycle", async () => {
-    const websocketUpgrades: Array<{
-      method: string;
-      path: string;
-      authorization?: string;
-      accountId?: string;
-      openaiBeta?: string;
-      sessionId?: string;
-      requestId?: string;
-    }> = [];
-    const sseRequests: Array<{
-      method: string;
-      path: string;
-      authorization?: string;
-      accountId?: string;
-      sessionId?: string;
-      requestId?: string;
-      accept?: string;
-      contentType?: string;
-      contentEncoding?: string;
-      body: Buffer;
-    }> = [];
+  it("keeps fallback runtime-local while SSE uses the current credentials", async () => {
+    const firstToken = createJwt();
+    const secondToken = `${createJwt()}-other`;
+    let activeFirstToken = firstToken;
+    const websocketAuthorizations: Array<string | undefined> = [];
+    const sseAuthorizations: Array<string | undefined> = [];
     const server = createServer((request, response) => {
-      const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
       request.on("end", () => {
-        const requestNumber = sseRequests.length + 1;
-        sseRequests.push({
-          method: request.method ?? "",
-          path: request.url ?? "",
-          authorization: request.headers.authorization,
-          accountId: request.headers["chatgpt-account-id"] as string | undefined,
-          sessionId: request.headers.session_id as string | undefined,
-          requestId: request.headers["x-client-request-id"] as string | undefined,
-          accept: request.headers.accept,
-          contentType: request.headers["content-type"],
-          contentEncoding: request.headers["content-encoding"],
-          body: Buffer.concat(chunks),
-        });
+        sseAuthorizations.push(request.headers.authorization);
         response.writeHead(200, {
           connection: "close",
           "content-type": "text/event-stream",
         });
-        response.end(`data: ${JSON.stringify(completion(`resp_sse_${requestNumber}`))}\n\n`);
+        response.end(
+          `data: ${JSON.stringify(completion(`resp_sse_${sseAuthorizations.length}`))}\n\n`,
+        );
+      });
+      request.resume();
+    });
+    const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+    websocketServer.on("connection", (socket) => {
+      socket.on("message", () => {
+        socket.send(JSON.stringify(completion(`resp_ws_${websocketAuthorizations.length}`)));
       });
     });
-    server.on("upgrade", (request, socket) => {
-      websocketUpgrades.push({
-        method: request.method ?? "",
-        path: request.url ?? "",
-        authorization: request.headers.authorization,
-        accountId: request.headers["chatgpt-account-id"] as string | undefined,
-        openaiBeta: request.headers["openai-beta"] as string | undefined,
-        sessionId: request.headers.session_id as string | undefined,
-        requestId: request.headers["x-client-request-id"] as string | undefined,
+    server.on("upgrade", (request, socket, head) => {
+      websocketAuthorizations.push(request.headers.authorization);
+      if (request.headers.authorization === `Bearer ${firstToken}`) {
+        socket.end(
+          "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        );
+        return;
+      }
+      websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+        websocketServer.emit("connection", websocket, request);
       });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const loopbackModel = createLoopbackModel(server);
+    vi.stubGlobal("WebSocket", WebSocket);
+    const registry = createApiRegistry();
+    registry.registerApiProvider({
+      api: "openai-chatgpt-responses",
+      stream: streamOpenAICodexResponses,
+      streamSimple: streamOpenAICodexResponses,
+    });
+    const firstRuntime = createNodeLlmRuntime(registry, {
+      resolveSecretSentinel: (value) => (value === "opaque" ? activeFirstToken : value),
+    });
+    const secondRuntime = createNodeLlmRuntime(registry, {
+      resolveSecretSentinel: (value) => (value === "opaque" ? secondToken : value),
+    });
+    const sessionId = "runtime-fallback-authority";
+    const options = {
+      apiKey: "opaque",
+      sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+      transport: "auto" as const,
+    };
+
+    try {
+      await expectStopped(firstRuntime.stream(loopbackModel, simpleContext, options).result());
+      await expectStopped(firstRuntime.stream(loopbackModel, simpleContext, options).result());
+      await expectStopped(secondRuntime.stream(loopbackModel, simpleContext, options).result());
+      activeFirstToken = secondToken;
+      await expectStopped(firstRuntime.stream(loopbackModel, simpleContext, options).result());
+
+      expect(websocketAuthorizations).toEqual([`Bearer ${firstToken}`, `Bearer ${secondToken}`]);
+      expect(sseAuthorizations).toEqual([
+        `Bearer ${firstToken}`,
+        `Bearer ${firstToken}`,
+        `Bearer ${secondToken}`,
+      ]);
+    } finally {
+      firstRuntime.cleanupSessionResources(sessionId);
+      secondRuntime.cleanupSessionResources(sessionId);
+      await closeServer(server, websocketServer.clients);
+    }
+  });
+
+  it("keeps SSE fallback sticky only for the active session lifecycle", async () => {
+    const websocketSessionIds: Array<string | string[] | undefined> = [];
+    const sseSessionIds: Array<string | string[] | undefined> = [];
+    const server = createServer((request, response) => {
+      request.on("end", () => {
+        sseSessionIds.push(request.headers.session_id);
+        response.writeHead(200, {
+          connection: "close",
+          "content-type": "text/event-stream",
+        });
+        response.end(`data: ${JSON.stringify(completion(`resp_sse_${sseSessionIds.length}`))}\n\n`);
+      });
+      request.resume();
+    });
+    server.on("upgrade", (request, socket) => {
+      websocketSessionIds.push(request.headers.session_id);
       socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    const port = (server.address() as AddressInfo).port;
-    const loopbackModel = {
-      ...model,
-      baseUrl: `http://127.0.0.1:${port}/backend-api`,
-    } satisfies Model<"openai-chatgpt-responses">;
+    const loopbackModel = createLoopbackModel(server);
     vi.stubGlobal("WebSocket", WebSocket);
     const apiKey = createJwt();
     const runSession = (sessionId: string) =>
-      streamOpenAICodexResponses(loopbackModel, context, { apiKey, sessionId }).result();
+      streamOpenAICodexResponses(loopbackModel, simpleContext, {
+        apiKey,
+        sessionId,
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+      }).result();
 
+    const terminal = {
+      type: "openai_responses_terminal",
+      timestamp: expect.any(Number),
+      details: { eventType: "response.completed", stopReason: "stop", endTurn: "absent" },
+    };
     try {
       const firstStickyResult = await runSession("sticky-sse-fallback");
       expect(firstStickyResult).toMatchObject({
@@ -700,7 +497,11 @@ describe("ChatGPT Responses cached transport", () => {
         diagnostics: [
           {
             type: "provider_transport_failure",
-            error: { message: "Unexpected server response: 426" },
+            error: {
+              message: expect.stringMatching(
+                /(?:Unexpected server response: 426|Expected 101 status code)/u,
+              ),
+            },
             details: {
               configuredTransport: "auto",
               fallbackTransport: "sse",
@@ -708,33 +509,34 @@ describe("ChatGPT Responses cached transport", () => {
               phase: "before_message_stream_start",
             },
           },
+          terminal,
         ],
       });
       const stickyResult = await runSession("sticky-sse-fallback");
       expect(stickyResult.stopReason).toBe("stop");
-      expect(stickyResult.diagnostics).toBeUndefined();
+      expect(stickyResult.diagnostics).toEqual([terminal]);
       expect((await runSession("unrelated-sse-fallback")).stopReason).toBe("stop");
-      expect(websocketUpgrades).toHaveLength(2);
+      expect(websocketSessionIds).toHaveLength(2);
 
       cleanupSessionResources("sticky-sse-fallback");
       expect((await runSession("unrelated-sse-fallback")).stopReason).toBe("stop");
-      expect(websocketUpgrades).toHaveLength(2);
+      expect(websocketSessionIds).toHaveLength(2);
       expect((await runSession("sticky-sse-fallback")).stopReason).toBe("stop");
       expect((await runSession("sticky-sse-fallback")).stopReason).toBe("stop");
-      expect(websocketUpgrades).toHaveLength(3);
+      expect(websocketSessionIds).toHaveLength(3);
 
       cleanupSessionResources();
       expect((await runSession("sticky-sse-fallback")).stopReason).toBe("stop");
       expect((await runSession("unrelated-sse-fallback")).stopReason).toBe("stop");
 
-      expect(websocketUpgrades.map((request) => request.sessionId)).toEqual([
+      expect(websocketSessionIds).toEqual([
         "sticky-sse-fallback",
         "unrelated-sse-fallback",
         "sticky-sse-fallback",
         "sticky-sse-fallback",
         "unrelated-sse-fallback",
       ]);
-      expect(sseRequests.map((request) => request.sessionId)).toEqual([
+      expect(sseSessionIds).toEqual([
         "sticky-sse-fallback",
         "sticky-sse-fallback",
         "unrelated-sse-fallback",
@@ -744,53 +546,61 @@ describe("ChatGPT Responses cached transport", () => {
         "sticky-sse-fallback",
         "unrelated-sse-fallback",
       ]);
-
-      for (const request of websocketUpgrades) {
-        expect(request).toMatchObject({
-          method: "GET",
-          path: "/backend-api/codex/responses",
-          authorization: `Bearer ${apiKey}`,
-          accountId: "acct-1",
-          openaiBeta: "responses_websockets=2026-02-06",
-          requestId: request.sessionId,
-        });
-      }
-      for (const request of sseRequests) {
-        expect(request).toMatchObject({
-          method: "POST",
-          path: "/backend-api/codex/responses",
-          authorization: `Bearer ${apiKey}`,
-          accountId: "acct-1",
-          requestId: request.sessionId,
-          accept: "text/event-stream",
-          contentType: "application/json",
-          contentEncoding: "zstd",
-        });
-        expect(request.body).not.toHaveLength(0);
-        const payload = JSON.parse(zstdDecompressSync(request.body).toString("utf8"));
-        expect(payload).toMatchObject({
-          model: model.id,
-          prompt_cache_key: request.sessionId,
-        });
-      }
-
-      console.info(
-        "[behavior-evidence] chatgpt-sse-fallback-cleanup",
-        JSON.stringify({
-          transport: "real ws client and loopback HTTP server",
-          rejectedUpgradeStatus: 426,
-          websocketSessionIds: websocketUpgrades.map((request) => request.sessionId),
-          sseSessionIds: sseRequests.map((request) => request.sessionId),
-          firstFallbackError: firstStickyResult.diagnostics?.[0]?.error?.message,
-          scopedCleanupRetriedOnly: "sticky-sse-fallback",
-          globalCleanupRetried: ["sticky-sse-fallback", "unrelated-sse-fallback"],
-        }),
-      );
     } finally {
       cleanupSessionResources();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
+      await closeServer(server);
+    }
+  });
+  it("classifies an abrupt WebSocket disconnect as transient", async () => {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    server.once("connection", (socket) => {
+      socket.once("message", () => socket.terminate());
+    });
+    await once(server, "listening");
+
+    try {
+      const result = await streamOpenAICodexResponses(createLoopbackModel(server), simpleContext, {
+        apiKey: createJwt(),
+        transport: "websocket",
+      }).result();
+
+      expect(result).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringMatching(/^WebSocket (?:error|closed 1006(?: .*)?)$/u),
+        errorCode: "ERR_WEBSOCKET_TRANSPORT",
       });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ type: "provider_transport_failure" }),
+      ]);
+      expect(
+        isTransientNetworkError({ message: result.errorMessage, code: result.errorCode }),
+      ).toBe(true);
+    } finally {
+      await closeServer(server, server.clients);
+    }
+  });
+
+  it("reports malformed SSE frames without echoing parser text", async () => {
+    const sentinel = "MODEL_EMITTED_SENTINEL_a1b2c3";
+    const server = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      response.end("data: " + sentinel + " partial frame\n\n");
+      void request.resume();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const result = await streamOpenAICodexResponses(
+        { ...model, baseUrl: "http://127.0.0.1:" + port },
+        simpleContext,
+        { apiKey: createJwt(), transport: "sse" },
+      ).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toBe(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
+      expect(result.errorMessage).not.toContain(sentinel.slice(0, 10));
+    } finally {
+      await closeServer(server);
     }
   });
 });

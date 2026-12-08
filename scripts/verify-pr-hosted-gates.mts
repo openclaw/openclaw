@@ -13,7 +13,8 @@ import {
   stringFlag,
 } from "./lib/arg-utils.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { execGhApiRead, plainGhEnv } from "./lib/plain-gh.mjs";
+import { loadHostedWorkflowRunsFromChecks } from "./lib/hosted-workflow-discovery.mts";
+import { execGhApiRead, execGhRead, plainGhEnv } from "./lib/plain-gh.mjs";
 
 const SCHEDULED_HOSTED_WORKFLOW_PATHS = new Map([
   ["Blacksmith Testbox", ".github/workflows/ci-check-testbox.yml"],
@@ -58,6 +59,7 @@ type CollectHostedGateEvidenceParams = {
   workflowRuns: WorkflowRun[];
   ciGateJobs?: CiGateJob[];
   loadCiReuseCandidates?: () => WorkflowRun[];
+  loadExactHeadEvidence?: () => { workflowRuns: WorkflowRun[]; ciGateJobs: CiGateJob[] };
   execGit?: ExecGit;
   notApplicableScheduledWorkflows?: string[];
   changelogOnly?: boolean;
@@ -300,6 +302,12 @@ function latestRun(runs: WorkflowRun[]) {
   )[0];
 }
 
+function latestNonSkippedScheduledRun(runs: WorkflowRun[]) {
+  return latestRun(
+    runs.filter((run) => !(run.status === "completed" && run.conclusion === "skipped")),
+  );
+}
+
 function runUpdatedAtMs(run: Pick<WorkflowRun, "updated_at"> | undefined) {
   const value = Date.parse(run?.updated_at ?? "");
   return Number.isFinite(value) ? value : null;
@@ -321,6 +329,8 @@ function isSuccessfulRecentRun(run: WorkflowRun | undefined, nowMs: number) {
 function runGit(args: string[], { input }: { input?: string } = {}) {
   const result = spawnSync("git", args, {
     encoding: "utf8",
+    // Presence probes must not invoke Git's unnegotiated promisor fetch.
+    env: args[0] === "cat-file" ? { ...process.env, GIT_NO_LAZY_FETCH: "1" } : process.env,
     input,
     maxBuffer: GIT_MAX_BUFFER_BYTES,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -377,7 +387,7 @@ function ensureCommitAvailable(sha: string, execGit: ExecGit) {
     return true;
   } catch {
     try {
-      execGit(["fetch", "origin", sha]);
+      execGit(["fetch", "--no-tags", "--no-write-fetch-head", "origin", sha]);
       execGit(["cat-file", "-e", `${sha}^{commit}`]);
       return true;
     } catch {
@@ -543,7 +553,10 @@ function successfulRunOrThrow(
   }: { allowManual?: boolean; nowMs?: number; ciGateJobs?: CiGateJob[] } = {},
 ) {
   const matchingRuns = matchingAuthoritativeRuns(runs, workflowName, sha, allowManual);
-  const run = workflowName === "CI" ? preferredCiRun(matchingRuns, nowMs) : latestRun(matchingRuns);
+  const run =
+    workflowName === "CI"
+      ? preferredCiRun(matchingRuns, nowMs)
+      : latestNonSkippedScheduledRun(matchingRuns);
   if (run && isSuccessfulRecentRun(run, nowMs)) {
     return run;
   }
@@ -587,7 +600,7 @@ function hasSuccessfulRecentReleaseGate(workflowRuns: WorkflowRun[], sha: string
   return isSuccessfulRecentRun(releaseGate, nowMs);
 }
 
-function runBelongsToPullRequest(
+export function runBelongsToPullRequest(
   run: WorkflowRun,
   pr: number,
   pullRequestCommitShas: Set<string>,
@@ -625,7 +638,7 @@ function canCoverQueuedBuildArtifacts(
     if (matchingRuns.length === 0 && notApplicableScheduledWorkflowNames?.has(workflowName)) {
       return true;
     }
-    const run = latestRun(matchingRuns);
+    const run = latestNonSkippedScheduledRun(matchingRuns);
     return isSuccessfulRecentRun(run, nowMs);
   });
   if (!supportingGatesPassed) {
@@ -683,14 +696,17 @@ export function collectHostedGateEvidence({
   pullRequestCommitShas = [],
   pullRequestHeadBranch = "",
   pullRequestHeadRepository = "",
-  workflowRuns,
-  ciGateJobs = [],
+  workflowRuns: listedWorkflowRuns,
+  ciGateJobs: listedCiGateJobs = [],
   loadCiReuseCandidates = () => [],
+  loadExactHeadEvidence,
   execGit = runGit,
   notApplicableScheduledWorkflows,
   changelogOnly = false,
   nowMs = Date.now(),
 }: CollectHostedGateEvidenceParams): HostedGateEvidence {
+  let workflowRuns = listedWorkflowRuns;
+  let ciGateJobs = listedCiGateJobs;
   if (!Array.isArray(workflowRuns)) {
     throw new Error("workflowRuns must be an array.");
   }
@@ -776,24 +792,47 @@ export function collectHostedGateEvidence({
         nowMs,
         ciGateJobs,
       });
-    } catch (exactCiError) {
-      let candidateRuns: WorkflowRun[];
-      try {
-        candidateRuns = loadCiReuseCandidates();
-      } catch {
-        candidateRuns = [];
+    } catch (initialCiError) {
+      let exactCiError = initialCiError;
+      if (loadExactHeadEvidence) {
+        // Only missing/unsuccessful list proof needs the more expensive check scan.
+        // Discovery errors escape: incomplete evidence cannot authorize reuse.
+        const discovered = loadExactHeadEvidence();
+        const runsById = new Map(workflowRuns.map((run) => [run.id, run]));
+        for (const run of discovered.workflowRuns) {
+          runsById.set(run.id, run);
+        }
+        workflowRuns = [...runsById.values()];
+        ciGateJobs = [...ciGateJobs, ...discovered.ciGateJobs];
+        try {
+          ciRun = successfulRunOrThrow(workflowRuns, "CI", sha, {
+            allowManual: true,
+            nowMs,
+            ciGateJobs,
+          });
+        } catch (error) {
+          exactCiError = error;
+        }
       }
-      ciReuse = findPatchIdenticalCiReuse({
-        sha,
-        mainSha,
-        candidateRuns,
-        nowMs,
-        execGit,
-      });
-      if (!ciReuse) {
-        throw exactCiError;
+      if (!ciRun) {
+        let candidateRuns: WorkflowRun[];
+        try {
+          candidateRuns = loadCiReuseCandidates();
+        } catch {
+          candidateRuns = [];
+        }
+        ciReuse = findPatchIdenticalCiReuse({
+          sha,
+          mainSha,
+          candidateRuns,
+          nowMs,
+          execGit,
+        });
+        if (!ciReuse) {
+          throw exactCiError;
+        }
+        ciRun = ciReuse.run;
       }
-      ciRun = ciReuse.run;
     }
   }
 
@@ -1053,10 +1092,17 @@ function loadCiGateJobs(
     // fine — a run that finished successfully still proves this attempt, and
     // a non-success completion must not be blessed by its own earlier gate.
     const current = JSON.parse(
-      execGhApiRead(`repos/${repo}/actions/runs/${run.id}`, {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
+      execGhRead(
+        [
+          "api",
+          `repos/${repo}/actions/runs/${run.id}`,
+          "--method",
+          "GET",
+          "-H",
+          "Cache-Control: max-age=0",
+        ],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      ),
     ) as unknown;
     if (!isRecord(current)) {
       return [];
@@ -1071,19 +1117,45 @@ function loadCiGateJobs(
   });
 }
 
-function main(argv = process.argv.slice(2)) {
+export function main(argv = process.argv.slice(2), observation?: unknown) {
   const args = parseArgs(argv);
-  const pullRequest = JSON.parse(
-    execGhApiRead(`repos/${args.repo}/pulls/${args.pr}`, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-  ) as unknown;
-  const head = isRecord(pullRequest) && isRecord(pullRequest.head) ? pullRequest.head : undefined;
-  const headRepo = head && isRecord(head.repo) ? head.repo : undefined;
-  const headBranch = head ? readStringField(head, "ref") : undefined;
-  const headRepository = headRepo ? readStringField(headRepo, "full_name") : undefined;
-  const headSha = head ? readStringField(head, "sha") : undefined;
+  let headBranch: string | undefined;
+  let headRepository: string | undefined;
+  let headSha: string | undefined;
+  if (observation === undefined) {
+    const pullRequest = JSON.parse(
+      execGhRead(
+        [
+          "api",
+          `repos/${args.repo}/pulls/${args.pr}`,
+          "--method",
+          "GET",
+          "-H",
+          "Cache-Control: max-age=0",
+        ],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      ),
+    ) as unknown;
+    const head = isRecord(pullRequest) && isRecord(pullRequest.head) ? pullRequest.head : undefined;
+    const headRepo = head && isRecord(head.repo) ? head.repo : undefined;
+    headBranch = head ? readStringField(head, "ref") : undefined;
+    headRepository = headRepo ? readStringField(headRepo, "full_name") : undefined;
+    headSha = head ? readStringField(head, "sha") : undefined;
+  } else {
+    if (
+      !isRecord(observation) ||
+      observation.number !== args.pr ||
+      !isRecord(observation.baseRepository) ||
+      observation.baseRepository.nameWithOwner !== args.repo
+    ) {
+      throw new Error(`Carried observation does not identify ${args.repo}#${args.pr}.`);
+    }
+    headBranch = readStringField(observation, "headRefName");
+    headRepository = isRecord(observation.headRepository)
+      ? readStringField(observation.headRepository, "nameWithOwner")
+      : undefined;
+    headSha = readStringField(observation, "headRefOid");
+  }
   if (!headBranch || !headRepository || !headSha) {
     throw new Error(`PR #${args.pr} is missing head metadata.`);
   }
@@ -1103,6 +1175,36 @@ function main(argv = process.argv.slice(2)) {
     pullRequestHeadRepository: headRepository,
     workflowRuns,
     ciGateJobs: loadCiGateJobs(args.repo, workflowRuns, args.sha),
+    loadExactHeadEvidence: () => {
+      const discovered = loadHostedWorkflowRunsFromChecks(
+        {
+          repo: args.repo,
+          sha: args.sha,
+          pr: args.pr,
+          headBranch,
+          headRepository,
+          workflows: new Map([
+            [CI_WORKFLOW_PATH, "CI"],
+            ...[...SCHEDULED_HOSTED_WORKFLOW_PATHS].map(
+              ([name, workflowPath]) => [workflowPath, name] as const,
+            ),
+          ]),
+        },
+        (endpoint) =>
+          JSON.parse(
+            stripAnsi(
+              execGhApiRead(endpoint, {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              }),
+            ),
+          ),
+      ).map(toWorkflowRun);
+      return {
+        workflowRuns: discovered,
+        ciGateJobs: loadCiGateJobs(args.repo, discovered, args.sha),
+      };
+    },
     loadCiReuseCandidates: () => loadCiReuseCandidateRuns(args.repo, headBranch),
     notApplicableScheduledWorkflows: notApplicableScheduledHostedWorkflows(changedPaths),
     changelogOnly: args.changelogOnly,

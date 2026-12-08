@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import { sanitizeUntrustedFileName } from "../../infra/fs-safe-advanced.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { readMediaBuffer } from "../../media/store.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
-import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
-import { MAX_PAYLOAD_BYTES } from "../server-constants.js";
+import {
+  MAX_CHAT_VIDEO_UPLOAD_BYTES,
+  chatVideoUploadLimit,
+  resolveChatAttachmentMaxBytes,
+} from "../chat-attachment-policy.js";
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
   WORKER_ATTACHMENT_DIRECTORY_PATTERN,
@@ -48,7 +52,7 @@ try {
   } else {
     if (operation !== "write" || !name || name === "." || name === ".." || /[\\/\x00]/.test(name)) throw Error("invalid attachment name");
     const offset = Number(offsetText), size = Number(sizeText);
-    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < offset || size > ${MAX_PAYLOAD_BYTES}) throw Error("invalid attachment size");
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < offset || size > ${Math.max(MAX_PAYLOAD_BYTES, MAX_CHAT_VIDEO_UPLOAD_BYTES)}) throw Error("invalid attachment size");
     const encoded = fs.readFileSync(0, "utf8");
     if (encoded.length > ${Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4}) throw Error("attachment chunk exceeds limit");
     const bytes = Buffer.from(encoded, "base64");
@@ -90,11 +94,14 @@ export async function prepareWorkerTurnAttachments(params: {
   >;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
+  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
+  assertRunCurrent?: () => void;
 }): Promise<string | undefined> {
   const { turn, tunnel, assertCurrent } = params;
   const check = () => {
     turn.abortSignal?.throwIfAborted();
+    params.assertRunCurrent?.();
     assertCurrent();
   };
   check();
@@ -109,7 +116,10 @@ export async function prepareWorkerTurnAttachments(params: {
     heldFacts ?? (message ? readPersistedMediaFacts(message) : undefined) ?? turn.media ?? [];
   const files: Array<{ name: string; buffer: Buffer }> = [];
   const seen = new Set<string>();
-  let remainingBytes = MAX_PAYLOAD_BYTES;
+  const videoLimit = chatVideoUploadLimit(turn.config ?? {});
+  let remainingBytes = facts.some((fact) => fact.contentType?.startsWith("video/"))
+    ? Math.max(MAX_PAYLOAD_BYTES, videoLimit)
+    : MAX_PAYLOAD_BYTES;
   const maxBytes = resolveChatAttachmentMaxBytes(turn.config ?? {});
   for (const fact of facts) {
     const sources = [fact.url, fact.path];
@@ -144,7 +154,10 @@ export async function prepareWorkerTurnAttachments(params: {
     const saved = await readMediaBuffer(
       reference.id,
       "inbound",
-      Math.min(maxBytes, remainingBytes),
+      Math.min(
+        fact.contentType?.startsWith("video/") ? Math.max(videoLimit, maxBytes) : maxBytes,
+        remainingBytes,
+      ),
     );
     check();
     remainingBytes -= saved.buffer.length;
@@ -158,7 +171,7 @@ export async function prepareWorkerTurnAttachments(params: {
     return undefined;
   }
   const directory = `${WORKER_ATTACHMENT_DIRECTORY_PREFIX}${randomUUID()}`;
-  const deadline = Date.now() + turn.timeoutMs;
+  const deadline = performance.now() + turn.timeoutMs;
   const execute = async (
     operation: "init" | "write" | "cleanup",
     args: string[] = [],
@@ -167,8 +180,10 @@ export async function prepareWorkerTurnAttachments(params: {
     const cleanup = operation === "cleanup";
     const assertDispatchCurrent = cleanup ? assertCurrent : check;
     assertDispatchCurrent();
-    const timeoutMs = cleanup ? 5_000 : Math.min(60_000, Math.max(1, deadline - Date.now()));
-    if (!cleanup && Date.now() >= deadline) {
+    const timeoutMs = cleanup
+      ? 5_000
+      : Math.min(60_000, Math.max(1, Math.floor(deadline - performance.now())));
+    if (!cleanup && performance.now() >= deadline) {
       throw new Error("Cloud attachment transfer timed out; retry this turn.");
     }
     const result = await tunnel.runWorkspaceCommand({
@@ -187,7 +202,11 @@ export async function prepareWorkerTurnAttachments(params: {
       timeoutMs,
       ...(!cleanup && turn.abortSignal ? { signal: turn.abortSignal } : {}),
     });
-    assertDispatchCurrent();
+    // Retain the created directory identity before checking run revocation so
+    // the catch path can clean it using the still-current placement claim.
+    if (operation !== "init") {
+      assertDispatchCurrent();
+    }
     if (result.termination !== "exit" || result.code !== 0) {
       throw new Error(
         `Cloud attachment transfer failed: ${truncateUtf16Safe(result.stderr.trim() || "remote write failed", 512)}. Retry this turn.`,

@@ -2,13 +2,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import type { WizardSelectParams } from "./prompts.js";
+import { WizardCancelledError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
 
 vi.mock("../plugins/manifest-registry.js", () => ({
   loadPluginManifestRegistryCore: () => ({ plugins: [], diagnostics: [] }),
@@ -17,11 +19,18 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   loadPluginManifestRegistryForPluginRegistry: () => ({ plugins: [], diagnostics: [] }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("./setup.shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./setup.shared.js")>();
   return {
@@ -42,13 +51,12 @@ vi.mock("./setup.gateway-config.js", () => ({
         bind: "loopback",
         authMode: "token",
         gatewayToken: "fixture-token",
-        tailscaleMode: "off",
       },
     };
   },
 }));
 vi.mock("./setup.migration-import.js", () => ({
-  detectSetupMigrationSources: async () => [],
+  detectSetupMigrationSources: async () => ({ detections: [], providerDescriptors: [] }),
   listSetupMigrationOptions: async () => [],
   runSetupMigrationImport: vi.fn(),
 }));
@@ -82,87 +90,80 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("classic setup matched config bases", () => {
-  it.each(
-    ["retained-roster", "rebased-roster", "new-roster", "fresh-config"].flatMap((state) =>
-      [false, true].map((telemetry) => ({ state, telemetry })),
-    ),
-  )(
-    "preserves consent and pending edits for $state (telemetry: $telemetry)",
-    async ({ state, telemetry }) => {
-      await withTempHome(async (home) => {
-        const stateDir = path.join(home, ".openclaw");
-        const configPath = path.join(stateDir, "openclaw.json");
-        const workspace = path.join(home, "workspace");
-        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-        vi.stubEnv("CLASSIC_RESPONSE_PREFIX", "prefix-before");
-        await fs.mkdir(stateDir, { recursive: true });
-        if (state !== "fresh-config") {
-          const config: OpenClawConfig = {
-            agents: {
-              defaults: { workspace },
-              ...(state === "retained-roster"
-                ? { entries: { main: { workspace } } }
-                : state === "rebased-roster"
-                  ? { entries: { main: {} } }
-                  : {}),
-            },
-            gateway: { mode: "local", port: 18789 },
-            messages: { responsePrefix: "${CLASSIC_RESPONSE_PREFIX}" },
-            plugins: { enabled: false },
-          };
-          await fs.writeFile(configPath, JSON.stringify(config));
+it.each([true, false])("preserves rebased provenance with consent %s", async (acceptRisk) => {
+  await withTempHome(async (home) => {
+    const stateDir = path.join(home, ".openclaw");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const workspace = path.join(home, "workspace");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("CLASSIC_RESPONSE_PREFIX", "prefix-before");
+    await fs.mkdir(stateDir, { recursive: true });
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace }, entries: { main: {} } },
+      gateway: { mode: "local", port: 18789 },
+      messages: { responsePrefix: "${CLASSIC_RESPONSE_PREFIX}" },
+      memory: { search: { enabled: false, query: { maxResults: 7 } } },
+      plugins: { enabled: false },
+    };
+    await fs.writeFile(configPath, JSON.stringify(config));
+    resetConfigRuntimeState();
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(acceptRisk)
+      .mockResolvedValueOnce(false);
+    const prompter = createWizardPrompter({
+      confirm,
+      select: async <T>(params: WizardSelectParams<T>): Promise<T> => {
+        const choice = params.options.find((option) => option.value === false);
+        if (!choice) {
+          throw new Error(`Unexpected selection: ${params.message}`);
         }
-        resetConfigRuntimeState();
-        const confirm = vi.fn(async () => true);
-        const prompter = createWizardPrompter({
-          confirm,
-          select: async <T>(params: WizardSelectParams<T>): Promise<T> => {
-            const choice = params.options.find((option) => option.value === telemetry);
-            if (!choice) {
-              throw new Error(`Unexpected selection: ${params.message}`);
-            }
-            return choice.value;
-          },
-        });
-        await runSetupWizard(
-          {
-            flow: "quickstart",
-            mode: "local",
-            authChoice: "skip",
-            agentName: "main",
-            workspace,
-            gatewayPort: 19001,
-            installDaemon: false,
-            skipChannels: true,
-            skipSearch: true,
-            skipSkills: true,
-            skipHealth: true,
-            skipHooks: true,
-            skipUi: true,
-          },
-          runtime,
-          prompter,
-        );
+        return choice.value;
+      },
+    });
+    const setup = runSetupWizard(
+      {
+        flow: "quickstart",
+        mode: "local",
+        authChoice: "skip",
+        agentName: "main",
+        workspace,
+        gatewayPort: 19001,
+        installDaemon: false,
+        skipChannels: true,
+        skipSearch: true,
+        skipSkills: true,
+        skipHealth: true,
+        skipHooks: true,
+        skipUi: true,
+      },
+      runtime,
+      prompter,
+    );
+    if (!acceptRisk) {
+      await expect(setup).rejects.toBeInstanceOf(WizardCancelledError);
+      expect(confirm.mock.calls).toEqual([
+        [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      ]);
+      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual(config);
+      return;
+    }
+    await setup;
 
-        const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
-        expect.soft(saved.wizard?.securityAcknowledgedAt).toEqual(expect.any(String));
-        expect
-          .soft(saved.telemetry)
-          .toEqual({ enabled: telemetry, consentedAt: expect.any(String) });
-        expect.soft(saved.gateway?.port).toBe(19001);
-        expect.soft(saved.agents?.defaults?.workspace).toBe(workspace);
-        expect.soft(saved.agents?.entries).toHaveProperty("main");
-        if (state !== "fresh-config") {
-          expect.soft(saved.messages?.responsePrefix).toBe("${CLASSIC_RESPONSE_PREFIX}");
-        } else {
-          expect.soft(saved.messages?.responsePrefix).toBeUndefined();
-        }
-        expect.soft(saved.agents?.defaults).not.toHaveProperty("maxConcurrent");
-        expect.soft(saved.agents?.defaults).not.toHaveProperty("compaction");
-        expect(confirm).toHaveBeenCalledOnce();
-      });
-    },
-  );
+    const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+    expect.soft(saved.wizard?.securityAcknowledgedAt).toEqual(expect.any(String));
+    expect.soft(saved.telemetry).toEqual({ enabled: false, consentedAt: expect.any(String) });
+    expect.soft(saved.gateway?.port).toBe(19001);
+    expect.soft(saved.agents?.defaults?.workspace).toBe(workspace);
+    expect.soft(saved.agents?.entries).toHaveProperty("main");
+    expect.soft(saved.messages?.responsePrefix).toBe("${CLASSIC_RESPONSE_PREFIX}");
+    expect.soft(saved.memory).toEqual(config.memory);
+    expect.soft(saved.agents?.defaults).not.toHaveProperty("maxConcurrent");
+    expect.soft(saved.agents?.defaults).not.toHaveProperty("compaction");
+    expect(confirm.mock.calls).toEqual([
+      [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      [expect.objectContaining({ initialValue: false })],
+    ]);
+  });
 });

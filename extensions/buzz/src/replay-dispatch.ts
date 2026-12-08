@@ -1,3 +1,5 @@
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+
 const REPLAY_DISPATCH_CONCURRENCY = 8;
 export const BUZZ_REPLAY_DISPATCH_MAX_PENDING = 1_024;
 const REPLAY_HISTORY_MAX_PER_ROOM = 100;
@@ -9,28 +11,16 @@ export type BuzzReplayDispatchReservation = {
   release: () => void;
 };
 
-type BuzzReplayDispatchQueue = {
-  enqueue: (task: () => Promise<void>) => BuzzReplayDispatchAdmission;
-  reserveCapacity: (slots: number) => Promise<BuzzReplayDispatchReservation | undefined>;
-  close: () => Promise<void>;
-};
-
-export function createBuzzReplayDispatchQueue(params: {
-  onTaskError: (error: unknown) => void;
-}): BuzzReplayDispatchQueue {
+export function createBuzzReplayDispatchQueue(params: { onTaskError: (error: unknown) => void }) {
   const pending: Array<() => Promise<void>> = [];
   let pendingHead = 0;
   let active = 0;
   let closed = false;
-  let resolveDrained: (() => void) | undefined;
-  const drained = new Promise<void>((resolve) => {
-    resolveDrained = resolve;
-  });
+  const drained = createDeferred();
 
   const settleDrained = () => {
     if (closed && active === 0) {
-      resolveDrained?.();
-      resolveDrained = undefined;
+      drained.resolve();
     }
   };
 
@@ -54,12 +44,9 @@ export function createBuzzReplayDispatchQueue(params: {
     }
     const startCount = Math.min(REPLAY_DISPATCH_CONCURRENCY - active, pending.length - pendingHead);
     for (let index = 0; index < startCount; index += 1) {
-      const task = pending[pendingHead];
+      const task = pending[pendingHead]!;
       pendingHead += 1;
       compactPending();
-      if (!task) {
-        continue;
-      }
       active += 1;
       void Promise.resolve()
         .then(task)
@@ -116,11 +103,7 @@ export function createBuzzReplayDispatchQueue(params: {
 
   const settleReservationWaiters = () => {
     while (reservationWaiters.length > 0) {
-      const waiter = reservationWaiters[0];
-      if (!waiter) {
-        reservationWaiters.shift();
-        continue;
-      }
+      const waiter = reservationWaiters[0]!;
       if (closed) {
         reservationWaiters.shift();
         waiter.resolve(undefined);
@@ -136,7 +119,7 @@ export function createBuzzReplayDispatchQueue(params: {
 
   return {
     enqueue: enqueueTask,
-    async reserveCapacity(slots) {
+    async reserveCapacity(slots: number) {
       if (closed) {
         return undefined;
       }
@@ -153,15 +136,55 @@ export function createBuzzReplayDispatchQueue(params: {
       pendingHead = 0;
       settleReservationWaiters();
       settleDrained();
-      await drained;
+      await drained.promise;
+    },
+  };
+}
+
+/** Coalesce overflow into one active recovery and one pending time range per room. */
+export function createBuzzDroppedEventRecovery(params: {
+  recover: (channelId: string, range: { since: number; until: number }) => Promise<void>;
+  signal: AbortSignal;
+}) {
+  const dropped = new Map<string, { since: number; until: number }>();
+  let started = false;
+  const run = async (channelId: string, range: { since: number; until: number }) => {
+    try {
+      while (range.since <= range.until && !params.signal.aborted) {
+        const pass = { ...range };
+        range.since = Number.POSITIVE_INFINITY;
+        range.until = Number.NEGATIVE_INFINITY;
+        await params.recover(channelId, pass);
+      }
+    } finally {
+      dropped.delete(channelId);
+    }
+  };
+  return {
+    record(channelId: string, createdAt: number) {
+      const range = dropped.get(channelId);
+      if (range) {
+        range.since = Math.min(range.since, createdAt);
+        range.until = Math.max(range.until, createdAt);
+        return;
+      }
+      const next = { since: createdAt, until: createdAt };
+      dropped.set(channelId, next);
+      if (started) {
+        void run(channelId, next);
+      }
+    },
+    // Initial subscription history can overflow before the tracker is ready.
+    start() {
+      started = true;
+      for (const [channelId, range] of dropped) {
+        void run(channelId, range);
+      }
     },
   };
 }
 
 export function resolveBuzzRoomHistoryLimit(roomCount: number): number {
   const totalCapacity = BUZZ_REPLAY_DISPATCH_MAX_PENDING + REPLAY_DISPATCH_CONCURRENCY;
-  return Math.min(
-    REPLAY_HISTORY_MAX_PER_ROOM,
-    Math.max(1, Math.floor(totalCapacity / Math.max(1, roomCount))),
-  );
+  return Math.min(REPLAY_HISTORY_MAX_PER_ROOM, Math.floor(totalCapacity / roomCount));
 }

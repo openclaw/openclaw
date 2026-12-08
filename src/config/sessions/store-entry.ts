@@ -1,7 +1,7 @@
-// Store entry lookup resolves canonical keys and safe legacy aliases.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
+  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   parseThreadSessionSuffix,
   requiresFoldedSessionKeyAliasProof,
@@ -9,7 +9,7 @@ import {
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
-} from "../../utils/delivery-context.shared.js";
+} from "../../utils/delivery-context.read.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionCanonicalDeliveryEvidence = Pick<SessionEntry, "delivery" | "groupId">;
@@ -43,13 +43,8 @@ function normalizeEntryTarget(value: unknown): string {
     return "";
   }
   const trimmed = value.trim();
-  const sigilIndexes = ["!", "#"]
-    .map((sigil) => trimmed.indexOf(sigil))
-    .filter((index) => index >= 0);
-  if (sigilIndexes.length === 0) {
-    return trimmed;
-  }
-  return trimmed.slice(Math.min(...sigilIndexes));
+  const sigilIndex = trimmed.search(/[!#]/);
+  return sigilIndex < 0 ? trimmed : trimmed.slice(sigilIndex);
 }
 
 function entryDeliveryTargets(entry: SessionCanonicalDeliveryEvidence | undefined): string[] {
@@ -60,9 +55,6 @@ function entryDeliveryTargets(entry: SessionCanonicalDeliveryEvidence | undefine
 }
 
 function normalizeEntryThreadId(value: unknown): string {
-  if (value == null) {
-    return "";
-  }
   if (typeof value !== "string" && typeof value !== "number") {
     return "";
   }
@@ -86,6 +78,11 @@ export function isConfirmedLowercasedLegacyAlias(
   if (!requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return true;
   }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return delivery?.channel === "matrix" && delivery.threadId === eventId;
+  }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targetMatches = entryDeliveryTargets(entry).some((target) =>
@@ -107,6 +104,14 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
   if (!entry || !requiresFoldedSessionKeyAliasProof(normalizedKey)) {
     return false;
   }
+  const eventId = matrixDmThreadEventId(normalizedKey);
+  if (eventId) {
+    const delivery = deliveryContextFromSession(entry);
+    return (
+      (delivery?.channel !== undefined && delivery.channel !== "matrix") ||
+      (delivery?.threadId !== undefined && delivery.threadId !== eventId)
+    );
+  }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targets = entryDeliveryTargets(entry);
@@ -126,6 +131,12 @@ export function resolveDeliveryProvenCanonicalSessionKey(
   const normalizedKey = normalizeStoreSessionKey(sessionKey);
   const delivery = deliveryContextFromSession(entry);
   const channel = delivery?.channel?.trim().toLowerCase();
+  if (channel === "matrix" && typeof delivery?.threadId === "string") {
+    const foldedEvent = matrixDmThreadEventId(normalizedKey);
+    if (foldedEvent && foldedEvent === delivery.threadId.toLowerCase()) {
+      return normalizedKey.slice(0, -foldedEvent.length) + delivery.threadId;
+    }
+  }
   const peerId =
     channel && delivery?.to ? normalizeConversationPeerId(channel, delivery.to) : undefined;
   if (!channel || !peerId) {
@@ -169,7 +180,7 @@ export function resolveDeliveryProvenCanonicalSessionKey(
     : normalizedKey;
 }
 
-export function collectSessionEntryLookupKeys(_database: unknown, sessionKey: string): string[] {
+export function collectSessionEntryLookupKeys(sessionKey: string): string[] {
   const trimmedKey = sessionKey.trim();
   return trimmedKey
     ? [
@@ -187,8 +198,10 @@ type SessionEntryCandidate = {
 };
 
 export function resolveSessionEntryCandidates(params: {
-  entries: readonly SessionEntryCandidate[];
+  entries: Iterable<SessionEntryCandidate>;
   sessionKey: string;
+  /** Every consumed candidate has already passed canonical-key validation. */
+  canonicalKeys?: true;
 }): {
   normalizedKey: string;
   existing: SessionEntryCandidate | undefined;
@@ -197,7 +210,15 @@ export function resolveSessionEntryCandidates(params: {
   const trimmedKey = params.sessionKey.trim();
   const normalizedKey = normalizeStoreSessionKey(trimmedKey);
   const foldedLegacyKeys = foldedSessionKeyAliasCandidates(normalizedKey);
-  const entries = new Map(params.entries.map((candidate) => [candidate.sessionKey, candidate]));
+  const lookupKeys = params.canonicalKeys
+    ? new Set([trimmedKey, normalizedKey, ...foldedLegacyKeys])
+    : undefined;
+  const entries = new Map<string, SessionEntryCandidate>();
+  for (const candidate of params.entries) {
+    if (!lookupKeys || lookupKeys.has(candidate.sessionKey)) {
+      entries.set(candidate.sessionKey, candidate);
+    }
+  }
   const legacyKeySet = new Set<string>();
   const trimmedCandidate = entries.get(trimmedKey);
   if (
@@ -225,7 +246,7 @@ export function resolveSessionEntryCandidates(params: {
     }
   }
   // An exact (opaque-preserving-normalized) entry always wins over any folded
-  // legacy alias, regardless of freshness (openclaw#75670). Only when no exact
+  // legacy alias, regardless of freshness. Only when no exact
   // entry exists do we fall back to a confirmed legacy alias.
   const exactEntry = entries.get(normalizedKey);
   const usableExactEntry = hasMismatchedCaseSensitiveDeliveryProof(exactEntry?.entry, normalizedKey)
@@ -251,7 +272,7 @@ export function resolveSessionEntryCandidates(params: {
     }
   }
   for (const [candidateKey, candidate] of entries) {
-    if (candidateKey === normalizedKey) {
+    if (params.canonicalKeys || candidateKey === normalizedKey) {
       continue;
     }
     // Only collapse TRUE canonical aliases (same opaque-preserving key, e.g. a

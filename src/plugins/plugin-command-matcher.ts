@@ -5,32 +5,33 @@ import {
 import type { RegisteredPluginCommand } from "./command-registry-state.js";
 import { pluginCommandSupportsChannel } from "./plugin-command-metadata.js";
 
+type MatchablePluginCommand = Pick<
+  RegisteredPluginCommand,
+  "name" | "nativeNames" | "channels" | "acceptsArgs"
+>;
+
 type PluginCommandAliasScope = { kind: "all" } | { kind: "provider"; provider: string };
 
-function listInvocationKeys(
-  command: RegisteredPluginCommand,
+function matchesInvocationName(
+  command: MatchablePluginCommand,
   aliasScope: PluginCommandAliasScope,
-): string[] {
-  const keys = new Set<string>();
-  const add = (value: string | undefined) => {
-    const normalized = normalizeOptionalLowercaseString(value);
-    if (normalized) {
-      keys.add(`/${normalized}`);
-    }
-  };
-  add(command.name);
+  candidateName: string,
+): boolean {
+  // Native aliases remain live; preserve their reads even when the command name matches.
+  let matched = normalizeOptionalLowercaseString(command.name) === candidateName;
   if (aliasScope.kind === "all") {
     for (const alias of Object.values(command.nativeNames ?? {})) {
-      if (typeof alias === "string") {
-        add(alias);
+      if (typeof alias === "string" && normalizeOptionalLowercaseString(alias) === candidateName) {
+        matched = true;
       }
     }
-    return [...keys];
+    return matched;
   }
   const provider = normalizeOptionalLowercaseString(aliasScope.provider);
   const providerAlias = provider ? command.nativeNames?.[provider] : undefined;
-  add(typeof providerAlias === "string" ? providerAlias : command.nativeNames?.default);
-  return [...keys];
+  const aliasName =
+    typeof providerAlias === "string" ? providerAlias : command.nativeNames?.default;
+  return normalizeOptionalLowercaseString(aliasName) === candidateName || matched;
 }
 
 export function parsePluginInvocation(commandBody: string) {
@@ -45,22 +46,23 @@ export function parsePluginInvocation(commandBody: string) {
   };
 }
 
-export function matchRegisteredPluginCommand(params: {
-  commands: readonly RegisteredPluginCommand[];
+export function matchRegisteredPluginCommand<T extends MatchablePluginCommand>(params: {
+  commands: readonly T[];
   commandBody: string;
   channel?: string;
   aliasScope: PluginCommandAliasScope;
-}): { command: RegisteredPluginCommand; args?: string } | null {
+}): { command: T; args?: string } | null {
   const invocation = parsePluginInvocation(params.commandBody);
   if (!invocation) {
     return null;
   }
   const { keys, args } = invocation;
   for (const candidateKey of keys) {
+    const candidateName = candidateKey.slice(1);
     const command = params.commands.find(
       (candidate) =>
         pluginCommandSupportsChannel(candidate, params.channel) &&
-        listInvocationKeys(candidate, params.aliasScope).includes(candidateKey),
+        matchesInvocationName(candidate, params.aliasScope, candidateName),
     );
     if (command) {
       // The preferred spelling owns argument rejection; do not try another command.

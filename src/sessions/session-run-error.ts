@@ -1,62 +1,120 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
-import { renderUserFacingText } from "../agents/embedded-agent-helpers/user-facing-text.js";
+import {
+  renderAssistantRequestFailureCopy,
+  renderRecordedAssistantFailureCopy,
+} from "../agents/failover/assistant-request-failure-copy.js";
+import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
+import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,
   type SessionTranscriptWriteScope,
 } from "../config/sessions/session-accessor.js";
-import { redactSensitiveText } from "../logging/redact.js";
+import type { CustomMessageReportAppend } from "../config/sessions/session-accessor.sqlite-transcript-reports.types.js";
+import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
+import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import {
+  formatProviderCyberPolicyText,
+  isProviderRefusalNoticeText,
+  PROVIDER_CYBER_POLICY_NOTICE,
+} from "../shared/assistant-error-format.js";
+import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
+import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
+import { STATE_CONTENTION_SUMMARY } from "./session-run-error-presentation.js";
 
-const SESSION_RUN_ERROR_MAX_CHARS = 160;
 const RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE = "run-failed-before-reply";
 
-function sanitizeSessionRunError(error: unknown, maxChars: number): string {
-  const text = renderUserFacingText(error, { errorContext: true }).replace(/\s+/g, " ").trim();
-  return truncateUtf16Safe(redactSensitiveText(text, { mode: "tools" }), maxChars);
-}
-
-/** Shared transcript outcome for owners that already committed a failed run. */
-export async function recordGatewaySessionRunFailure(params: {
+type GatewaySessionRunFailure = {
   target: SessionTranscriptWriteScope & { sessionId: string };
   runId: string;
   error: unknown;
+  errorKind?: "state_contention";
+  suppressErrorNotice?: boolean;
+  /** Host-authored copy already shown to the requester; wins over error-derived copy. */
+  notice?: string;
+  summaryAsTitle?: true;
+  /** Desktop-only presentation metadata; never replaces shared content. */
+  desktopNotice?: string;
+  /** Provider error observation; only its bounded cause is kept. */
+  errorObservation?: unknown;
   assertCommitAllowed?: () => void;
-}): Promise<void> {
+  sessionEntryCurrent?: SessionEntryCurrentCheck;
+};
+
+export async function recordGatewaySessionRunFailure(
+  params: GatewaySessionRunFailure,
+): Promise<void> {
   const { runId } = params;
-  const error = sanitizeSessionRunError(params.error, 512) || "unknown error";
-  const result = await appendSessionTranscriptReport(params.target, {
-    kind: "custom",
-    customTypes: [RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE],
-    suppressWhenAssistantRun: runId,
-    selectReport: (latest) => {
-      params.assertCommitAllowed?.();
-      if (isRecord(latest?.details) && latest.details.runId === runId) {
-        return undefined;
-      }
-      return {
-        customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
-        content: `This turn did not run: ${error}.`,
-        display: true,
-        details: { runId, error },
-      };
+  const storageFailure = classifyGatewayStorageFailure(params.error);
+  const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
+  const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
+  const cyberPolicyNotice =
+    formatProviderCyberPolicyText(observation?.providerErrorCode) ??
+    (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
+  const error = truncateSessionRunError(sanitized, 512);
+  const cause = readRunFailureCause(params.errorObservation);
+  const content =
+    params.errorKind === "state_contention"
+      ? STATE_CONTENTION_SUMMARY
+      : (params.notice ??
+        renderAssistantRequestFailureCopy({ storageFailure }) ??
+        cyberPolicyNotice ??
+        // A host-created update error's message is the instruction the user needs.
+        (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        renderCodexAppServerFailureCopy(sanitized) ??
+        (isProviderRefusalNoticeText(sanitized)
+          ? `Your request couldn't be completed: ${sanitized}`
+          : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        renderRecordedAssistantFailureCopy(
+          {
+            errorMessage: sanitized,
+            observedFailure: observation
+              ? { code: observation.providerErrorCode, reason: observation.failoverReason }
+              : undefined,
+          },
+          { includeRawFormatDetails: false },
+        ) ??
+        "Your request couldn't be completed.");
+  const report: CustomMessageReportAppend = {
+    customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
+    content,
+    display: params.suppressErrorNotice !== true,
+    excludeFromContext: true,
+    details: {
+      runId,
+      error,
+      // A missing answer is not a failure: its own sentence is the card's title, as on channels.
+      ...(params.summaryAsTitle ||
+      isHostMissingReplyNoticeText(content) ||
+      (cyberPolicyNotice && !params.notice && !params.errorKind)
+        ? { summaryAsTitle: true }
+        : {}),
+      ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
+      ...(params.errorKind ? { errorKind: params.errorKind } : {}),
+      ...(cause ? { cause } : {}),
     },
-  });
+  };
+  const result = await withSessionTranscriptWriteAssertion(
+    params.target,
+    () => params.assertCommitAllowed?.(),
+    () =>
+      appendSessionTranscriptReport(
+        params.target,
+        {
+          kind: "custom",
+          customTypes: [RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE],
+          selectReport: (latest) => {
+            params.assertCommitAllowed?.();
+            return isRecord(latest?.details) && latest.details.runId === runId ? undefined : report;
+          },
+        },
+        { sessionEntryCurrent: params.sessionEntryCurrent },
+      ),
+  );
   if (!result.ok) {
     throw new Error(`Failed run notice could not be appended: ${result.error.code}`);
   }
-}
-
-export function resolveSessionRunError(
-  outcome: { error?: string },
-  status: SessionRunStatus,
-): string | undefined {
-  if (
-    (status !== "failed" && status !== "timeout") ||
-    typeof outcome.error !== "string" ||
-    !outcome.error.trim()
-  ) {
-    return undefined;
-  }
-  return sanitizeSessionRunError(outcome.error, SESSION_RUN_ERROR_MAX_CHARS) || undefined;
 }

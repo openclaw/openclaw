@@ -10,22 +10,20 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   type WorkerInferenceErrorReason,
   type WorkerInferenceErrorShape,
   WORKER_INFERENCE_PROTOCOL_FEATURE,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
 
 export function workerProtocolError(
   reason: WorkerProtocolCloseReason,
-  options: {
-    code?: WorkerErrorShape["code"];
-    message?: string;
-    retryable?: boolean;
-    retryAfterMs?: number;
-  } = {},
+  options: Partial<Omit<WorkerErrorShape, "details">> = {},
 ): WorkerErrorShape {
   return {
     code: options.code ?? ErrorCodes.INVALID_REQUEST,
@@ -37,7 +35,9 @@ export function workerProtocolError(
 }
 
 export function workerMaxPayload(identity: WorkerConnectionIdentity): number {
-  return identity.protocolFeatures.includes(WORKER_INFERENCE_PROTOCOL_FEATURE)
+  return identity.protocolFeatures.includes(WORKER_INFERENCE_PROTOCOL_FEATURE) ||
+    identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE) ||
+    identity.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
     ? WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES
     : WORKER_PROTOCOL_MAX_PAYLOAD_BYTES;
 }
@@ -50,6 +50,10 @@ export function buildWorkerHello(identity: WorkerConnectionIdentity): WorkerHell
     ownerEpoch: identity.ownerEpoch,
     rpcSetVersion: identity.rpcSetVersion,
     protocolFeatures: [...identity.protocolFeatures],
+    // protocolFeatures echoes the worker build, not the Gateway's supported review fields.
+    ...(identity.protocolFeatures.includes(WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE)
+      ? { reportExecReviewEnvOrigin: true }
+      : {}),
     credentialExpiresAtMs: identity.credentialExpiresAtMs,
     policy: {
       heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,

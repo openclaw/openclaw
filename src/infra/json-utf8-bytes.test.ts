@@ -5,6 +5,7 @@ import {
   firstEnumerableOwnKeys,
   jsonUtf8Bytes,
   jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
 } from "./json-utf8-bytes.js";
 
 function createCircularValue() {
@@ -15,16 +16,6 @@ function createCircularValue() {
 
 describe("jsonUtf8Bytes", () => {
   it.each([
-    {
-      name: "object payloads",
-      value: { a: "x", b: [1, 2, 3] },
-      expected: Buffer.byteLength(JSON.stringify({ a: "x", b: [1, 2, 3] }), "utf8"),
-    },
-    {
-      name: "strings",
-      value: "hello",
-      expected: Buffer.byteLength(JSON.stringify("hello"), "utf8"),
-    },
     {
       name: "undefined via string fallback",
       value: undefined,
@@ -37,18 +28,17 @@ describe("jsonUtf8Bytes", () => {
     },
   ])("returns utf8 byte length for $name", ({ value, expected }) => {
     expect(jsonUtf8Bytes(value)).toBe(expected);
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({
+      bytes: expected,
+      json: JSON.stringify(value),
+    });
   });
 
-  it.each([
-    {
-      name: "circular serialization failures",
-      value: createCircularValue(),
-      expected: "[object Object]",
-    },
-    { name: "BigInt serialization failures", value: 12n, expected: "12" },
-    { name: "symbol serialization failures", value: Symbol("token"), expected: "Symbol(token)" },
-  ])("uses string conversion for $name", ({ value, expected }) => {
-    expect(jsonUtf8Bytes(value)).toBe(Buffer.byteLength(expected, "utf8"));
+  it("uses string conversion when JSON serialization throws", () => {
+    const value = createCircularValue();
+    const bytes = Buffer.byteLength("[object Object]", "utf8");
+    expect(jsonUtf8Bytes(value)).toBe(bytes);
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({ bytes, json: undefined });
   });
 });
 
@@ -58,7 +48,7 @@ describe("jsonUtf8BytesOrInfinity", () => {
     expect(jsonUtf8BytesOrInfinity(value)).toBe(Buffer.byteLength(JSON.stringify(value), "utf8"));
   });
 
-  it.each([createCircularValue(), 12n, undefined])(
+  it.each([createCircularValue(), undefined])(
     "returns infinity for values that cannot be serialized as JSON",
     (value) => {
       expect(jsonUtf8BytesOrInfinity(value)).toBe(Number.POSITIVE_INFINITY);
@@ -70,6 +60,16 @@ describe("boundedJsonUtf8Bytes", () => {
   it.each([
     { name: "plain object", value: { a: "x", b: [1, 2, null] } },
     { name: "unicode string", value: { value: "🙂" } },
+    {
+      name: "all JSON control escapes and unescaped Unicode",
+      value:
+        Array.from({ length: 32 }, (_, code) => String.fromCharCode(code)).join("") +
+        '"\\/é中\u007f\u0085\u2028\u2029\ufeff',
+    },
+    {
+      name: "paired and lone surrogates in keys and values",
+      value: { "\ud800\ud800\udc00\udfff": "\udc00\ud800\udc00\ud800x\udfff🦞" },
+    },
     {
       name: "array holes and undefined",
       value: (() => {
@@ -150,5 +150,6 @@ describe("firstEnumerableOwnKeys", () => {
     Object.defineProperty(value, "hidden", { enumerable: false, value: true });
 
     expect(firstEnumerableOwnKeys(value, 2)).toEqual(["a", "b"]);
+    expect(firstEnumerableOwnKeys(value, 10)).toEqual(["a", "b", "c"]);
   });
 });

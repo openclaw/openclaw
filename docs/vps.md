@@ -16,6 +16,7 @@ tuning that applies everywhere.
 
 <CardGroup cols={2}>
   <Card title="Azure" href="/install/azure">Linux VM</Card>
+  <Card title="Boat" href="/install/boat">Ubuntu sandbox with private SSH forwarding</Card>
   <Card title="Daytona" href="/install/daytona">Cloud sandbox with preview URLs</Card>
   <Card title="DigitalOcean" href="/install/digitalocean">Simple paid VPS</Card>
   <Card title="exe.dev" href="/install/exe-dev">VM with HTTPS proxy</Card>
@@ -26,7 +27,9 @@ tuning that applies everywhere.
   <Card title="Northflank" href="/install/northflank">One-click, browser setup</Card>
   <Card title="Oracle Cloud" href="/install/oracle">Always Free ARM tier</Card>
   <Card title="Railway" href="/install/railway">One-click, browser setup</Card>
+  <Card title="Render" href="/install/render">Managed web service</Card>
   <Card title="Raspberry Pi" href="/install/raspberry-pi">ARM self-hosted</Card>
+  <Card title="Upstash Box" href="/install/upstash">SSH-managed sandbox box</Card>
 </CardGroup>
 
 **AWS (EC2 / Lightsail / free tier)** also works well.
@@ -83,27 +86,22 @@ Docs: [Nodes](/nodes), [Nodes CLI](/cli/nodes).
 
 ## Startup tuning for small VMs and ARM hosts
 
-If CLI commands feel slow on low-power VMs (or ARM hosts), enable Node's module compile cache:
+If packaged CLI commands feel slow on low-power VMs (or ARM hosts), use Node's
+module compile cache for individual commands, not the Gateway service:
 
 ```bash
-grep -q 'NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache' ~/.bashrc || cat >> ~/.bashrc <<'EOF'
-export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 mkdir -p /var/tmp/openclaw-compile-cache
-export OPENCLAW_NO_RESPAWN=1
-EOF
-source ~/.bashrc
+NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 ```
 
-- `NODE_COMPILE_CACHE` improves repeated command startup times; the first run warms the cache.
-- `OPENCLAW_NO_RESPAWN=1` keeps routine Gateway restarts in-process, which avoids extra process handoffs and keeps PID tracking simple on small hosts.
+- `NODE_COMPILE_CACHE` improves repeated CLI command startup; the first run warms the cache. The managed Gateway's default environment keeps its main thread uncached; see the [Gateway cache policy](/gateway#module-compile-cache).
+- Keep `OPENCLAW_NO_RESPAWN` and `NODE_COMPILE_CACHE` out of a launcher-managed Gateway service. If you copied earlier exports into a shell startup file or service drop-in, remove them and follow the [update recovery steps](/install/updating#startup-tuning-blocks-updates) to clear the service environment, restart, and retry.
 - For Raspberry Pi specifics, see [Raspberry Pi](/install/raspberry-pi).
 
 ### systemd tuning checklist (optional)
 
 For VM hosts using `systemd`, consider:
 
-- Service env for a stable startup path: `OPENCLAW_NO_RESPAWN=1` and
-  `NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache`
 - A longer startup timeout for slow hosts: `TimeoutStartSec=90`.
 - The managed unit owns the generic restart policy: `Restart=always`, `RestartSec=5`.
 - SSD-backed disks for state/cache paths to reduce random-I/O cold-start penalties.
@@ -117,15 +115,13 @@ systemctl --user edit openclaw-gateway.service
 
 ```ini
 [Service]
-Environment=OPENCLAW_NO_RESPAWN=1
-Environment=NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache
 TimeoutStartSec=90
 ```
 
 If you deliberately installed a system unit instead, edit it via
 `sudo systemctl edit openclaw-gateway.service`.
 
-For the canonical managed unit body and its restart policy, see the [Gateway runbook](/gateway).
+For the standard managed unit definition and its restart policy, see the [Gateway runbook](/gateway).
 
 For Linux OOM behavior, child process victim selection, and `exit 137`
 diagnostics, see [Linux memory pressure and OOM kills](/platforms/linux#memory-pressure-and-oom-kills).
@@ -136,3 +132,6 @@ diagnostics, see [Linux memory pressure and OOM kills](/platforms/linux#memory-p
 - [DigitalOcean](/install/digitalocean)
 - [Fly.io](/install/fly)
 - [Hetzner](/install/hetzner)
+- [Ansible](/install/ansible) — automated deployment to remote Debian/Ubuntu servers with Tailscale VPN and firewall isolation
+- [Kubernetes](/install/kubernetes) — a minimal Kustomize starting point when you run the Gateway on a cluster instead of a single VPS
+- [macOS VMs](/install/macos-vm) — a sandboxed macOS VM when you need macOS itself (iMessage) rather than a Linux host

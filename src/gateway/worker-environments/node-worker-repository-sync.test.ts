@@ -3,16 +3,70 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "./node-workspace-transfer.test-support.js";
 import type { WorkerWorkspaceReconcileRequest } from "./tunnel-contract.js";
+import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
+import {
+  parseRemoteWorkspaceManifestEnvelope,
+  type RemoteWorkspaceManifestEnvelope,
+} from "./workspace-hash-memo.js";
+import { useAgedWorkspaceHashClock } from "./workspace-hash-memo.test-support.js";
 import { createWorkerWorkspaceActions } from "./workspace-sync.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+useAgedWorkspaceHashClock();
+afterEach(() => vi.restoreAllMocks());
+
+it.each([
+  { operation: "clone", reason: "clone-failed", stage: "git clone" },
+  { operation: "checkout", reason: "checkout-failed", stage: "git checkout --detach" },
+])("surfaces $reason diagnostics to cloud placement", async ({ operation, reason, stage }) => {
+  const service = createNodeWorkspaceTransferService({
+    temporaryRoot: tempDirs.make("node-repository-failure-"),
+    getOwner: () => undefined,
+  });
+  const actions = createNodeWorkerWorkspaceActions({
+    environmentId: "environment-1",
+    ownerEpoch: 1,
+    sessionId: "session-1",
+    ownerSignal: new AbortController().signal,
+    isOwnerCurrent: () => true,
+    workspaceTransfer: service,
+    runWorkspaceCommand: async ({ argv }) => ({
+      stdout: argv.includes("rev-parse") ? "a".repeat(40) : "",
+      stderr: argv.includes(operation) ? "fatal: Permission denied\n" : "",
+      code: argv.includes(operation) ? 128 : 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+      workspaceDir: "/node/workspace",
+    }),
+  });
+  try {
+    await expect(
+      actions.syncWorkspace({
+        sessionId: "session-1",
+        generation: 1,
+        source: {
+          kind: "repository",
+          url: "https://example.invalid/repository.git",
+          branch: "openclaw/session",
+        },
+      }),
+    ).rejects.toThrow(
+      `Cloud repository preparation failed: ${reason}: ${stage}: exit (exit code 128, signal null): fatal: Permission denied`,
+    );
+  } finally {
+    await service.closeAll();
+  }
+});
 
 it("rejects repository sources on SSH before invoking any remote command", async () => {
   const run = vi.fn();
@@ -51,13 +105,13 @@ it("rejects repository sources on SSH before invoking any remote command", async
   expect(run).not.toHaveBeenCalled();
 });
 
-it.each([
+it.for([
   { publication: "available", filters: false, closeOwner: false },
   { publication: "blocked by filters", filters: true, closeOwner: false },
   { publication: "blocked when the owner closes", filters: true, closeOwner: true },
 ])(
   "preserves repository checkpoints with publication $publication",
-  async ({ filters, closeOwner }) => {
+  async ({ filters, closeOwner }, { signal }) => {
     const root = await fs.realpath(tempDirs.make("node-repository-roundtrip-"));
     const origin = path.join(root, "origin");
     const home = path.join(root, "node-home");
@@ -117,10 +171,27 @@ it.each([
       }),
     });
     const server = await startNodeWorkspaceTransferTestServer(service);
+    const checkpointReceiving = createDeferred();
+    const publicationReceiving = createDeferred();
+    const receiveUpload = service.receiveUpload.bind(service);
+    vi.spyOn(service, "receiveUpload").mockImplementation(async (request) => {
+      if (!filters && request.authorization.route.kind === "reconcile") {
+        const publication =
+          request.authorization.route.baseManifestRef === NODE_WORKSPACE_EMPTY_MANIFEST_REF;
+        (publication ? publicationReceiving : checkpointReceiving).resolve();
+        // Real node transfers must both reach HTTP before either response can finish.
+        await withinTest(
+          Promise.all([checkpointReceiving.promise, publicationReceiving.promise]),
+          signal,
+        );
+      }
+      return await receiveUpload(request);
+    });
     let runtime = new NodeWorkerWorkspaceRuntime({
       root: path.join(home, "node-host"),
       env: { PATH: process.env.PATH, HOME: home },
     });
+    const manifestCaptures: RemoteWorkspaceManifestEnvelope[] = [];
     const createActions = () => {
       const ownerEpoch = epoch;
       const ownerSignal = new AbortController().signal;
@@ -136,7 +207,7 @@ it.each([
             throw new Error("node workspace authority closed");
           }
           try {
-            return await runtime.exec(
+            const result = await runtime.exec(
               {
                 gatewayNamespace: "gateway-1",
                 environmentId: "environment-1",
@@ -148,6 +219,10 @@ it.each([
               ownerSignal,
               { url: server.gatewayUrl },
             );
+            if (command.argv.at(-1) === "memo-v1") {
+              manifestCaptures.push(parseRemoteWorkspaceManifestEnvelope(result.stdout));
+            }
+            return result;
           } catch (error) {
             if (
               closeOwner &&
@@ -194,12 +269,19 @@ it.each([
           >[0]
         | undefined;
       let revision = 0;
-      const capture = async (active = actions, directory = first.remoteWorkspaceDir) => {
+      const capture = async (
+        active = actions,
+        directory = first.remoteWorkspaceDir,
+        beforeAcceptance?: () => Promise<void>,
+      ) => {
+        const firstCapture = manifestCaptures.length;
+        const phases: string[] = [];
         const result = await active.reconcileWorkspace({
           remoteWorkspaceDir: directory,
           baseManifestRef: first.baseManifestRef,
           source: {
             kind: "repository",
+            markPhase: (phase) => phases.push(phase),
             referenceManifestRef: checkpoint?.currentManifestRef ?? first.manifestRef,
             prepareCheckpoint: async (payload) => {
               const stagingRoot = path.join(root, `checkpoint-${++revision}`);
@@ -241,9 +323,17 @@ it.each([
             },
           },
         });
-        await result.verifyStable();
-        await result.verifyLocalStable();
-        await result.publishStagedResult?.();
+        expect(phases).toEqual(["repositoryCheckpointUploads", "repositoryCheckpointStage"]);
+        await beforeAcceptance?.();
+        await verifyReconciledWorkspaceFinal(result, {
+          assertActive: async () => {},
+          resume: async () => {},
+        });
+        const captures = manifestCaptures.slice(firstCapture);
+        expect(captures).toHaveLength(2);
+        expect(captures.slice(1).every(({ metrics }) => metrics.contentHashCount === 0)).toBe(true);
+        expect(captures.slice(1).every(({ metrics }) => metrics.memoHitCount > 0)).toBe(true);
+        return captures;
       };
       if (closeOwner) {
         await expect(capture()).rejects.toThrow();
@@ -252,7 +342,9 @@ it.each([
         return;
       }
       // Startup must accept setup output even when GitHub normalization is unavailable.
-      await capture();
+      const initialCaptures = await capture();
+      // Preparation's persisted memo already covers the unchanged startup tree.
+      expect(initialCaptures[0]!.metrics.memoHitCount).toBeGreaterThan(0);
       expect(revision).toBe(1);
       expect(checkpoint).toBeDefined();
       await gitAt(first.remoteWorkspaceDir, "rm", "--cached", "retained-removal.ignored");
@@ -273,7 +365,10 @@ it.each([
         "published[1].ignored",
       );
       await fs.writeFile(path.join(first.remoteWorkspaceDir, "first.txt"), "turn one\n");
-      await capture();
+      const changedCaptures = await capture();
+      // An edit must change the manifest; an earlier pass may already have hashed it.
+      expect(changedCaptures[0]!.manifestRef).not.toBe(initialCaptures[0]!.manifestRef);
+      expect(changedCaptures[0]!.metrics.memoHitCount).toBeGreaterThan(0);
       await fs.writeFile(path.join(first.remoteWorkspaceDir, "second.txt"), "turn two\n");
       await fs.rm(path.join(first.remoteWorkspaceDir, "tracked.txt"));
       await capture();
@@ -357,6 +452,13 @@ it.each([
           mode: "100644",
           sha: null,
         });
+        const accepted = checkpoint;
+        await expect(
+          capture(replacement, restored.remoteWorkspaceDir, () =>
+            fs.writeFile(path.join(restored.remoteWorkspaceDir, "second.txt"), "late edit\n"),
+          ),
+        ).rejects.toThrow("Repository workspace changed during checkpoint capture");
+        expect(checkpoint).toBe(accepted);
       }
     } finally {
       await server.close();

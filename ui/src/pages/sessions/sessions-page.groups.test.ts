@@ -1,102 +1,70 @@
 /* @vitest-environment jsdom */
-
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { SessionsListResult } from "../../api/types.ts";
-import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { showInputDialog } from "../../components/input-dialog.ts";
-import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { showInputDialog } from "../../components/input-dialog.tsx";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { SessionGroupMutationResult } from "../../lib/sessions/session-capability.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createContext,
   createGateway,
   createRenderedPage,
   createSessions,
+  liveSessions,
 } from "./sessions-page.test-support.ts";
 
-vi.mock("../../components/input-dialog.ts", () => ({ showInputDialog: vi.fn() }));
-
-const SESSION_KEY = "agent:main:move-me";
-const SESSION_ID = "original-session";
+vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
+  showConfirmDialog: vi.fn(),
+}));
+vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/input-dialog.tsx")>()),
+  showInputDialog: vi.fn(),
+}));
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.mocked(showConfirmDialog).mockReset();
   vi.mocked(showInputDialog).mockReset();
   vi.restoreAllMocks();
 });
 
-async function mountGroupsPage(groupsPut: () => Promise<SessionGroupMutationResult>) {
-  const sessions = createSessions({
-    groupsPut: vi.fn(groupsPut),
-    patch: vi.fn(async () => ({ key: SESSION_KEY })),
-  } as unknown as Partial<SessionCapability>);
-  const mutableGateway = createGateway({} as GatewayBrowserClient);
-  mutableGateway.emit({
-    hello: {
-      auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
-      features: { methods: ["sessions.groups.put", "sessions.patch"] },
-    } as ApplicationGatewaySnapshot["hello"],
-  });
-  const page = await createRenderedPage(createContext(mutableGateway.gateway, sessions), {
-    count: 1,
-    sessions: [{ key: SESSION_KEY, sessionId: SESSION_ID, archived: false }],
-  } as SessionsListResult);
-  // The dialog itself is covered by input-dialog.test.ts; here it only stands in
-  // for the operator submitting a name. A recorded message is what keeps the real
-  // dialog open, so the outcome of each submit is captured rather than dropped.
-  const submitMessages: Array<string | null | undefined> = [];
-  vi.mocked(showInputDialog).mockImplementation(async (options) => {
-    submitMessages.push(await options.submit?.("Client work"));
-    return "Client work";
-  });
-  return { mutableGateway, page, sessions, submitMessages };
-}
-
 describe("sessions page new group", () => {
-  it("writes the group catalog before assigning the session", async () => {
-    const { page, sessions } = await mountGroupsPage(async () => "completed");
-
-    await page.requestNewCategory(SESSION_KEY);
-
-    expect(sessions.groupsPut).toHaveBeenCalledWith(["Client work"]);
-    expect(sessions.patch).toHaveBeenCalledOnce();
-    expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(sessions.groupsPut).mock.invocationCallOrder[0]!,
-    );
-    expect(sessions.patch).toHaveBeenCalledWith(
-      SESSION_KEY,
-      { category: "Client work" },
-      { agentId: undefined, expectedSessionId: SESSION_ID },
-    );
-  });
-
-  it("closes the dialog when the operator navigates away from the page", async () => {
-    const { page, sessions } = await mountGroupsPage(async () => "completed");
-    let dialogSignal: AbortSignal | undefined;
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      dialogSignal = options.signal;
-      // Sit open the way a dialog waiting on the operator does.
-      await new Promise<void>((resolve) => {
-        options.signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      return null;
+  const key = "agent:main:move-me";
+  const sessionId = "original-session";
+  const group = "Client work";
+  const row = { key, sessionId, kind: "direct" as const, archived: false };
+  const identity = { agentId: undefined, expectedSessionId: sessionId };
+  const assignment = [key, { category: group }, identity];
+  async function mount(groupsCreate: () => Promise<SessionGroupMutationResult>) {
+    const sessions = createSessions({
+      groupsCreate: vi.fn(groupsCreate),
+      patch: vi.fn(async () => ({ ok: true as const, key, path: "", entry: { sessionId } })),
     });
-
-    const opened = page.requestNewCategory(SESSION_KEY);
-    await vi.waitFor(() => expect(dialogSignal).toBeDefined());
-    expect(dialogSignal?.aborted).toBe(false);
-
-    // The dialog mounts on document.body, so detaching the page has to close it
-    // rather than leave it over wherever the operator landed.
-    page.remove();
-    await opened;
-
-    expect(dialogSignal?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
-  });
+    const connection = createGateway();
+    connection.emit({
+      hello: gatewayHelloForMethods(
+        ["sessions.groups.create", "sessions.patch"],
+        ["operator.read", "operator.write"],
+      ),
+    });
+    const page = await createRenderedPage(
+      createContext(connection.gateway, sessions),
+      sessionsResult([row], 1),
+    );
+    const messages: Array<string | null | undefined> = [];
+    vi.mocked(showInputDialog).mockImplementation(async (options) => {
+      messages.push(await options.submit?.(group));
+      return group;
+    });
+    return { page, sessions, connection, messages };
+  }
 
   it("keeps the live dialog abortable when a second open overlaps it", async () => {
-    const { page, sessions } = await mountGroupsPage(async () => "completed");
+    const { page, sessions } = await mount(async () => "completed");
     const signals: Array<AbortSignal | undefined> = [];
     vi.mocked(showInputDialog).mockImplementation(async (options) => {
       signals.push(options.signal);
@@ -105,178 +73,140 @@ describe("sessions page new group", () => {
       });
       return null;
     });
-
-    const first = page.requestNewCategory(SESSION_KEY);
-    await vi.waitFor(() => expect(signals).toHaveLength(1));
-    // A reentrant open must not install a controller of its own: clearing it on
-    // the way out would strand the dialog that is actually on screen.
-    const second = page.requestNewCategory(SESSION_KEY);
-    await vi.waitFor(() => expect(signals).toHaveLength(2));
-
+    const first = page.requestNewCategory(key);
+    await waitForFast(() => expect(signals).toHaveLength(1));
+    const second = page.requestNewCategory(key);
+    await waitForFast(() => expect(signals).toHaveLength(2));
     page.remove();
     await Promise.all([first, second]);
-
     expect(signals[0]?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
   });
 
-  it("skips the assignment when its catalog write outlived the connection", async () => {
-    let landCatalogWrite!: () => void;
-    const pending = new Promise<SessionGroupMutationResult>((resolve) => {
-      landCatalogWrite = () => resolve("completed");
-    });
-    const { mutableGateway, page, sessions, submitMessages } = await mountGroupsPage(() => pending);
-
-    const created = page.requestNewCategory(SESSION_KEY);
-    await vi.waitFor(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
-
-    // Replacement connection: the catalog entry belongs to the old one, so the
-    // row must not be filed into a group this connection never confirmed.
-    mutableGateway.emit({ client: {} as GatewayBrowserClient });
-    landCatalogWrite();
+  it("rejects a stale catalog write and lets the operator resubmit on the new connection", async () => {
+    const pending = createDeferred<SessionGroupMutationResult>();
+    const groupsCreate = vi
+      .fn<() => Promise<SessionGroupMutationResult>>()
+      .mockResolvedValue("completed")
+      .mockReturnValueOnce(pending.promise);
+    const { connection, page, sessions, messages } = await mount(groupsCreate);
+    const created = page.requestNewCategory(key);
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledOnce());
+    connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
+    pending.resolve("completed");
     await created;
-
     expect(sessions.patch).not.toHaveBeenCalled();
-    // Nothing landed, so the attempt has to stay on screen and retryable rather
-    // than closing on an outcome the operator never got.
-    expect(submitMessages).toEqual([
-      "Gateway connection replaced before the group was saved. Try again.",
-    ]);
+    expect(messages).toEqual(["The connection changed before the group was saved. Try again."]);
+    page.result = sessionsResult([row], 1);
+    await page.requestNewCategory(key);
+    expect(messages[1]).toBeNull();
+    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
   });
 
-  it("lets the operator resubmit the kept name on the replacement connection", async () => {
-    let landCatalogWrite!: () => void;
-    const pending = new Promise<SessionGroupMutationResult>((resolve) => {
-      landCatalogWrite = () => resolve("completed");
-    });
-    let firstWrite = true;
-    const { mutableGateway, page, sessions, submitMessages } = await mountGroupsPage(() => {
-      if (firstWrite) {
-        firstWrite = false;
-        return pending;
+  it("lets the Gateway reject a replaced row using the captured identity", async () => {
+    const pending = createDeferred<SessionGroupMutationResult>();
+    const { page, sessions, messages } = await mount(() => pending.promise);
+    const failure = `Session ${key} changed before patch. Retry.`;
+    vi.mocked(sessions.patch).mockImplementation(async (_key, _patch, options) => {
+      if (options?.expectedSessionId !== "replacement-session") {
+        throw new Error(failure);
       }
-      return Promise.resolve("completed");
+      return { ok: true, key, path: "", entry: { sessionId: "replacement-session" } };
     });
-
-    const created = page.requestNewCategory(SESSION_KEY);
-    await vi.waitFor(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
-    mutableGateway.emit({ client: {} as GatewayBrowserClient });
-    landCatalogWrite();
-    await created;
+    const created = page.requestNewCategory(key);
+    page.result = sessionsResult([{ ...row, sessionId: "replacement-session" }], 2);
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
     expect(sessions.patch).not.toHaveBeenCalled();
-
-    // The replacement connection reloads the list before the operator retries.
-    page.result = {
-      count: 1,
-      sessions: [{ key: SESSION_KEY, sessionId: SESSION_ID, archived: false }],
-    } as SessionsListResult;
-    await page.requestNewCategory(SESSION_KEY);
-
-    expect(submitMessages[1]).toBeNull();
-    expect(sessions.patch).toHaveBeenCalledOnce();
-    expect(sessions.patch).toHaveBeenCalledWith(
-      SESSION_KEY,
-      { category: "Client work" },
-      expect.anything(),
+    pending.resolve("completed");
+    await created;
+    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
+    expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
+      vi.mocked(sessions.groupsCreate).mock.invocationCallOrder[0]!,
     );
+    expect(messages).toEqual([failure]);
   });
 
-  it.each([
-    { change: "paged out", currentId: SESSION_ID, visible: false },
-    { change: "reset with the same identity", currentId: SESSION_ID, visible: true },
-    { change: "deleted", currentId: undefined, visible: false },
-    { change: "replaced", currentId: "replacement-session", visible: true },
-  ])(
-    "lets the Gateway decide a move when the row was $change mid-write",
-    async ({ currentId, visible }) => {
-      let landCatalogWrite!: () => void;
-      const pending = new Promise<SessionGroupMutationResult>((resolve) => {
-        landCatalogWrite = () => resolve("completed");
+  it("keeps both empty groups when two pages create from the same catalog", async () => {
+    let names: string[] = [];
+    const catalog = () => ({ groups: names.map((name, position) => ({ name, position })) });
+    const mountTab = async () => {
+      const { sessions, context } = liveSessions<{ name?: string; names?: string[] }>({
+        "sessions.list": () => sessionsResult([], 1),
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.groups.list": catalog,
+        "sessions.groups.create": (params) => {
+          if (!params?.name) {
+            throw new Error("expected a group name");
+          }
+          names = [...new Set([...names, params.name])];
+          return catalog();
+        },
+        "sessions.groups.put": (params) => {
+          if (!params?.names) {
+            throw new Error("expected a replacement catalog");
+          }
+          names = params.names;
+          return catalog();
+        },
       });
-      const { page, sessions, submitMessages } = await mountGroupsPage(() => pending);
-      const failure = `Session ${SESSION_KEY} changed before patch. Retry.`;
-      let moved = false;
-      vi.mocked(sessions.patch).mockImplementation(async (_key, _patch, options) => {
-        if (options?.expectedSessionId && options.expectedSessionId !== currentId) {
-          throw new Error(failure);
-        }
-        moved = true;
-        return { key: SESSION_KEY } as Awaited<ReturnType<SessionCapability["patch"]>>;
-      });
+      await sessions.groupsLoad();
+      expect(sessions.state.groups).toEqual([]);
+      return createRenderedPage(context, sessionsResult([], 1));
+    };
 
-      const created = page.requestNewCategory(SESSION_KEY);
-      await vi.waitFor(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
+    const [first, second] = await Promise.all([mountTab(), mountTab()]);
+    expect(
+      await Promise.all([first.rememberCustomGroup("Alpha"), second.rememberCustomGroup("Beta")]),
+    ).toEqual(["completed", "completed"]);
+    expect(names.toSorted()).toEqual(["Alpha", "Beta"]);
+  });
 
-      page.result = {
-        count: visible ? 1 : 0,
-        sessions: visible ? [{ key: SESSION_KEY, sessionId: currentId, label: "Updated row" }] : [],
-      } as SessionsListResult;
-      landCatalogWrite();
-      await created;
+  it("creates an empty group without assigning a row", async () => {
+    const { page, sessions, messages } = await mount(async () => "completed");
+    await page.requestNewCategory();
+    expect(sessions.groupsCreate).toHaveBeenCalledWith(group);
+    expect(sessions.patch).not.toHaveBeenCalled();
+    expect(messages).toEqual([null]);
+  });
 
-      expect(sessions.patch).toHaveBeenCalledWith(
-        SESSION_KEY,
-        { category: "Client work" },
-        { agentId: undefined, expectedSessionId: SESSION_ID },
-      );
-      expect(moved).toBe(currentId === SESSION_ID);
-      expect(submitMessages).toEqual([currentId === SESSION_ID ? null : failure]);
+  it("does not assign when the catalog write fails", async () => {
+    const { page, sessions, messages } = await mount(async () => {
+      throw new Error("Group name rejected");
+    });
+    await page.requestNewCategory(key);
+    expect(sessions.patch).not.toHaveBeenCalled();
+    expect(messages).toEqual(["Group name rejected"]);
+    await page.updateComplete;
+    const alert = page.querySelector('[role="alert"]');
+    expect(alert?.classList.contains("sessions-error")).toBe(true);
+    expect(alert?.textContent).toContain("Group name rejected");
+  });
+
+  it.each(["failure", "retirement"])(
+    "does not assign a dropped row after catalog %s",
+    async (outcome) => {
+      const catalog = createDeferred<SessionGroupMutationResult>();
+      const { page, sessions, connection } = await mount(() => catalog.promise);
+      const operation = page.onAssignCategory(key, group);
+      await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
+      if (outcome === "retirement") {
+        connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
+        catalog.resolve("completed");
+      } else {
+        catalog.reject(new Error("Group name rejected"));
+      }
+      await operation;
+      expect(sessions.patch).not.toHaveBeenCalled();
     },
   );
 
-  it("captures the selected identity before the dialog's lazy load", async () => {
-    const { page, sessions } = await mountGroupsPage(async () => "completed");
-    const pending = page.requestNewCategory(SESSION_KEY);
-    page.result = {
-      count: 1,
-      sessions: [{ key: SESSION_KEY, sessionId: "replacement-session" }],
-    } as SessionsListResult;
-    await pending;
-    expect(sessions.patch).toHaveBeenCalledWith(
-      SESSION_KEY,
-      { category: "Client work" },
-      { agentId: undefined, expectedSessionId: SESSION_ID },
-    );
-  });
-
-  it("creates an empty group without a selected row", async () => {
-    const { page, sessions, submitMessages } = await mountGroupsPage(async () => "completed");
-    await page.requestNewCategory();
-    expect(sessions.groupsPut).toHaveBeenCalledWith(["Client work"]);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(submitMessages).toEqual([null]);
-  });
-
-  it("does not assign when creating the catalog entry fails", async () => {
-    const { page, sessions, submitMessages } = await mountGroupsPage(async () => {
-      throw new Error("Group name rejected");
-    });
-    await page.requestNewCategory(SESSION_KEY);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(submitMessages).toEqual(["Group name rejected"]);
-  });
-
-  it("asks for a refresh instead of starting an unbound move", async () => {
-    const { page, sessions } = await mountGroupsPage(async () => "completed");
-    page.result = { count: 1, sessions: [{ key: SESSION_KEY }] } as SessionsListResult;
-    await page.requestNewCategory(SESSION_KEY);
+  it("requires a refresh before starting an unbound move", async () => {
+    const { page, sessions } = await mount(async () => "completed");
+    page.result = sessionsResult([{ key, kind: "direct" }], 1);
+    await page.requestNewCategory(key);
     expect(showInputDialog).not.toHaveBeenCalled();
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(page.error).toBe("Refresh");
-  });
-
-  it("skips the assignment when the catalog itself reports the write stale", async () => {
-    // The capability retires the write on its own connection epoch, which the
-    // page's scope predicate cannot observe; the assignment must still stop.
-    const { page, sessions, submitMessages } = await mountGroupsPage(async () => "stale");
-
-    await page.requestNewCategory(SESSION_KEY);
-
-    expect(sessions.groupsPut).toHaveBeenCalledOnce();
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(submitMessages).toEqual([
-      "Gateway connection replaced before the group was saved. Try again.",
-    ]);
   });
 });

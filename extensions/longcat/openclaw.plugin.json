@@ -1,5 +1,6 @@
 {
   "id": "longcat",
+  "categories": ["models"],
   "name": "LongCat",
   "description": "OpenClaw LongCat provider plugin.",
   "doctorContract": {
@@ -10,6 +11,9 @@
   },
   "enabledByDefault": true,
   "providers": ["longcat"],
+  "providerNames": {
+    "longcat": "LongCat"
+  },
   "providerRequest": {
     "providers": {
       "longcat": {

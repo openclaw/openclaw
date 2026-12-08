@@ -4,7 +4,85 @@ import OpenClawKit
 import OpenClawProtocol
 import OSLog
 
-struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
+struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
+ChatPRReaderTransport {
+    func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
+        guard let route = await self.currentSessionMutationRoute(),
+              let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
+              target.allows(scopes: scopes),
+              await self.gateway.supportsServerMethod(OpenClawChildStopTarget.method, ifCurrentRoute: route) == true
+        else { return nil }
+        return OpenClawChildStopAction(target: target) {
+            try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
+        }
+    }
+
+    func canReadPullRequest(url: String) async -> Bool {
+        let method = URL(string: url)?.host?.lowercased() != "github.com" ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute() else { return false }
+        return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
+    }
+
+    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data? {
+        let scoped = URL(string: url)?.host?.lowercased() != "github.com"
+        let method = scoped ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
+        var params: [String: AnyCodable] = ["url": .init(url), "section": .init("checks")]
+        if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
+            .chatGatewayAgentID { params["agentId"] = .init(agent) }
+        if scoped { params["sessionKey"] = .init(sessionKey) }
+        return try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 12000),
+            ifCurrentRoute: route)
+    }
+
+    func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
+        let scoped = URL(string: url)?.host?.lowercased() != "github.com"
+        let method = scoped ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
+        var params: [String: AnyCodable] = ["url": .init(url), "section": .init("overview")]
+        if refresh { params["refresh"] = .init(true) }
+        if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
+            .chatGatewayAgentID { params["agentId"] = .init(agent) }
+        if scoped { params["sessionKey"] = .init(sessionKey) }
+        let data = try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 12000),
+            ifCurrentRoute: route)
+        // Some readers return the author image only from preview. Keep usable overview data if it isn't available.
+        guard var doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any], doc["url"] as? String == url,
+              doc["imageUrl"] as? String == nil, let author = doc["author"] as? String,
+              !Task.isCancelled else { return data }
+        let preview = scoped ? "github.sessionPreview" : "github.preview"
+        guard await self.gateway.supportsServerMethod(preview, ifCurrentRoute: route) == true else { return data }
+        params.removeValue(forKey: "section")
+        guard let bytes = try? await self.gateway.request(
+            .init(method: preview, params: params, timeoutMs: 8000),
+            ifCurrentRoute: route),
+            let profile = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            profile["url"] as? String == url, profile["author"] as? String == author,
+            let image = profile["imageUrl"] as? String else { return data }
+        doc["imageUrl"] = image
+        return try JSONSerialization.data(withJSONObject: doc)
+    }
+
+    func goalControls() async -> (update: Bool, clear: Bool) {
+        guard let route = await self.currentSessionMutationRoute(),
+              let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
+              scopes.contains("operator.write") || scopes.contains("operator.admin") else { return (false, false) }
+        async let update = self.gateway.supportsServerMethod("sessions.goal.update", ifCurrentRoute: route)
+        async let clear = self.gateway.supportsServerMethod("sessions.goal.clear", ifCurrentRoute: route)
+        return await (update == true, clear == true)
+    }
+
+    func mutateGoal(_ mutation: OpenClawChatGoalMutation) async throws -> Data {
+        guard let route = await self.currentSessionMutationRoute() else {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+        return try await self.requestSessionMutation(mutation.request, ifCurrentRoute: route)
+    }
+
     var chatGatewayAgentID: String? {
         self.globalAgentId
     }
@@ -15,13 +93,23 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
 
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
     let gateway: GatewayNodeSession
+    private let subscriptions: IOSChatMessageSubscriptions
+    private let viewers: IOSChatSessionViewers
+    private let subscriptionOwner = UUID()
     private let widgetGateway: GatewayNodeSession?
-    let globalAgentId: String?
+    private(set) var globalAgentId: String?
     let outboxGatewayID: String?
     private let mediaArtifactLoader: IOSMediaArtifactLoader?
+    private let sourceResourceLoader: IOSSourceResourceLoader?
 
     var outboxRequiresSessionRoutingContract: Bool {
         true
+    }
+
+    func scoped(toAgentID agentID: String) -> (any OpenClawChatTransport)? {
+        var scoped = self
+        scoped.globalAgentId = agentID.trimmedNonEmpty?.lowercased()
+        return scoped
     }
 
     init(
@@ -29,14 +117,32 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         widgetGateway: GatewayNodeSession? = nil,
         globalAgentId: String? = nil,
         outboxGatewayID: String? = nil,
-        mediaArtifactLoader: IOSMediaArtifactLoader? = nil)
+        mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
+        sourceResourceLoader: IOSSourceResourceLoader? = nil,
+        subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
+        viewers: IOSChatSessionViewers = IOSChatSessionViewers())
     {
         self.gateway = gateway
         self.widgetGateway = widgetGateway
-        let normalized = globalAgentId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        self.globalAgentId = normalized?.isEmpty == false ? normalized : nil
+        self.globalAgentId = globalAgentId?.trimmedNonEmpty?.lowercased()
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
+        self.sourceResourceLoader = sourceResourceLoader
+        self.subscriptions = subscriptions
+        self.viewers = viewers
+    }
+
+    func setActiveSessionKey(_ sessionKey: String) async throws {
+        try await self.subscriptions.update(
+            owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
+        await self.viewers.update(owner: owner, target: target, gateway: self.gateway)
+    }
+
+    func releaseActiveSessionSubscription() async {
+        try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -52,54 +158,77 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
                 reason: OpenClawChatTransportUpgradeMessage.routingContract,
                 allowsLiveSend: true)
         }
-        let supportsSettingsCAS = await gateway.supportsServerCapability(
+        let supportsInputCustody = await gateway.supportsServerCapability(
+            .chatInputCustody,
+            ifCurrentRoute: route) == true
+        let gatewaySupportsSettingsCAS = await gateway.supportsServerCapability(
             .sessionSettingsCAS,
             ifCurrentRoute: route) == true
-        let transport = self
-        guard let routingContract = try? await transport.sessionRoutingContract(ifCurrentRoute: route)
+        let supportsSettingsCAS = gatewaySupportsSettingsCAS && !ScreenshotFixtureMode.failsQueuedSendSettings
+        guard let routingContract = try? await self.sessionRoutingContract(ifCurrentRoute: route)
         else { return .unavailable(reason: nil) }
+        let limits = await gateway.currentAttachmentLimits(ifCurrentRoute: route) ?? .legacyClientFallback
+        var prepareVideo: OpenClawChatTransportRouteLease.PrepareVideo?
+        if let loader = self.sourceResourceLoader, limits.maxVideoUploadBytes != nil,
+           await loader.supportsVideoUpload(route)
+        {
+            prepareVideo = { video, index, command in
+                let target = self.sessionTarget(for: command.deliverySessionKey, overrideAgentID: command.agentID)
+                return try await loader.uploadVideo(
+                    video,
+                    index: index,
+                    sessionKey: target.sessionKey,
+                    agentID: target.agentID,
+                    commandID: command.id,
+                    route: route)
+            }
+        }
         return .available(OpenClawChatTransportRouteLease(
-            sendTargetedMessageWithSettings: { key, agent, settings, text, thinking, id, attachments in
-                try await transport.sendMessage(
+            sendTargetedMessage: { key, target, text, thinking, id, attachments in
+                try await self.sendMessage(
                     sessionKey: key,
-                    agentID: agent,
+                    agentID: target.agentID,
                     expectedSessionRoutingContract: routingContract,
-                    expectedSessionSettings: settings,
+                    expectedSessionSettings: target.expectedSessionSettings,
+                    queueMode: target.queueMode,
                     message: text,
                     thinking: thinking,
                     idempotencyKey: id,
                     attachments: attachments,
+                    replyToId: target.replyToId,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
-            requestTargetedHistory: { sessionKey, agentID in
-                try await transport.requestHistory(
+            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+                try await self.outboxHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
-                    ifCurrentRoute: route)
+                    cursor: nil,
+                    inputRunIDs: runIDs,
+                    route: route)
             },
             sessionRoutingContract: routingContract,
-            supportsSessionSettingsCAS: supportsSettingsCAS))
+            supportsSessionSettingsCAS: supportsSettingsCAS,
+            supportsInputCustody: supportsInputCustody,
+            inlineLimit: limits.maxBytes,
+            prepareVideo: prepareVideo))
     }
 
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
         guard let route = await currentSessionMutationRoute() else { return nil }
-        let transport = self
         return OpenClawChatSwarmRouteLease(
             isEnabled: { sessionKey in
-                try await transport.isSwarmEnabled(sessionKey: sessionKey, ifCurrentRoute: route)
+                try await self.isSwarmEnabled(sessionKey: sessionKey, ifCurrentRoute: route)
             },
             listChildSessions: { parentKey in
-                try await transport.listChildSessions(parentKey: parentKey, ifCurrentRoute: route)
+                try await self.listChildSessions(parentKey: parentKey, ifCurrentRoute: route)
             })
     }
 
     func acquireSessionSettingsRouteLease() async -> OpenClawChatSessionSettingsRouteLease? {
-        let route = await currentSessionMutationRoute()
-        guard let route else { return nil }
-        let transport = self
+        guard let route = await currentSessionMutationRoute() else { return nil }
         return OpenClawChatSessionSettingsRouteLease { sessionKey, agentID, patch in
-            try await transport.patchSessionSettings(
+            try await self.patchSessionSettings(
                 sessionKey: sessionKey,
                 agentID: agentID,
                 patch: patch,
@@ -112,28 +241,28 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         let unreadAckContract = await gateway.supportsServerCapability(
             .sessionUnreadAckContract,
             ifCurrentRoute: route)
-        let transport = self
         return OpenClawChatSessionMutationRouteLease(
-            sessionTarget: { transport.sessionTarget(for: $0) },
+            sessionTarget: { self.sessionTarget(for: $0) },
             unreadAckContract: unreadAckContract,
             request: { request in
-                try await transport.requestSessionMutation(request, ifCurrentRoute: route)
+                try await self.requestSessionMutation(request, ifCurrentRoute: route)
             })
     }
 
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease? {
         guard let route = await currentSessionMutationRoute() else { return nil }
-        let transport = self
         let request: @Sendable (OpenClawChatGatewayRequest) async throws -> Data = { request in
-            try await transport.requestSessionMutation(request, ifCurrentRoute: route)
+            try await self.requestSessionMutation(request, ifCurrentRoute: route)
         }
         return OpenClawChatNewSessionRouteLease(
-            listAgents: {
-                let data = try await request(OpenClawChatGatewayRequests.agentsList())
-                return try OpenClawChatGatewayPayloadCodec.decodeAgentsList(data)
+            loadAgents: { onUpdate in
+                try await OpenClawChatAgentsListResponse.load(
+                    request: request,
+                    isCurrent: { await self.gateway.currentRoute() == route },
+                    onUpdate: onUpdate)
             },
             createSession: { key, label, agentID, parentSessionKey, worktree, worktreeBaseRef in
-                let createRequest = transport.createSessionRequest(
+                let createRequest = self.createSessionRequest(
                     key: key,
                     label: label,
                     agentID: agentID,
@@ -243,22 +372,31 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         search: String?,
         archived: Bool) async throws -> OpenClawChatSessionsListResponse
     {
+        try await self.listSessions(limit: limit, search: search, archived: archived, agentID: self.globalAgentId)
+    }
+
+    func listSessions(
+        limit: Int?,
+        search: String?,
+        archived: Bool,
+        agentID: String?) async throws -> OpenClawChatSessionsListResponse
+    {
         let request = OpenClawChatGatewayRequests.sessionsList(
             limit: limit,
             search: search,
             archived: archived,
-            agentID: self.globalAgentId)
+            agentID: agentID)
         let res = try await gateway.request(request)
-        return try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: res)
+        return try OpenClawChatGatewayPayloadCodec.decodeSessionsList(res, agentID: agentID)
     }
 
-    func listChildSessions(parentKey: String) async throws -> [OpenClawChatSessionEntry] {
+    func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult {
         try await self.listChildSessions(parentKey: parentKey, ifCurrentRoute: nil)
     }
 
     private func listChildSessions(
         parentKey: String,
-        ifCurrentRoute route: GatewayNodeSessionRoute?) async throws -> [OpenClawChatSessionEntry]
+        ifCurrentRoute route: GatewayNodeSessionRoute?) async throws -> OpenClawChatChildSessionsResult
     {
         try await OpenClawChatChildSessionPager.collect { offset in
             let request = OpenClawChatGatewayRequests.sessionsList(
@@ -279,6 +417,31 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(response)
     }
 
+    func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true,
+              let agentID = agentID ?? self.globalAgentId
+        else { return nil }
+        let gateway = self.gateway
+        let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route) ?? []
+        async let keyMethod = gateway.supportsServerMethod("models.authSetApiKey", ifCurrentRoute: route)
+        async let probeMethod = gateway.supportsServerMethod("models.probe", ifCurrentRoute: route)
+        async let logoutMethod = gateway.supportsServerMethod("models.authLogout", ifCurrentRoute: route)
+        let (key, probe, logout) = await (keyMethod, probeMethod, logoutMethod)
+        return OpenClawChatModelSignInContext(
+            agentID: agentID,
+            canRemoveSignIn: scopes.contains("operator.admin") && logout == true,
+            canStartSignIn: scopes.contains("operator.admin"),
+            canSetAPIKey: scopes.contains("operator.admin") && key == true,
+            canCheckConnection: scopes.contains("operator.admin") && probe == true,
+            request: { method, params in
+                try await gateway.request(
+                    OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 26 * 60 * 1000),
+                    ifCurrentRoute: route)
+            },
+            isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true })
+    }
+
     func loadModelCatalog(
         sessionKey: String,
         agentID: String?) async throws -> OpenClawChatModelCatalogSnapshot
@@ -286,24 +449,16 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         guard let route = await self.currentSessionMutationRoute() else {
             throw CancellationError()
         }
-        let sessionScoped = await self.gateway.supportsServerCapability(
-            .sessionScopedChatMetadata,
+        guard await self.gateway.supportsServerCapability(
+            .publishedModelCatalog,
             ifCurrentRoute: route) == true
-        let request = if sessionScoped {
-            OpenClawChatGatewayRequests.chatMetadata(
-                sessionKey: sessionKey,
-                fallbackAgentID: agentID ?? self.globalAgentId,
-                includeSessionKey: true)
-        } else {
-            OpenClawChatGatewayRequests.modelsList(agentID: agentID)
+        else {
+            return OpenClawChatModelCatalogSnapshot(choices: [], availabilityIsSessionScoped: false)
         }
+        let request = OpenClawChatGatewayRequests.modelsList(
+            agentID: agentID ?? self.globalAgentId, sessionKey: sessionKey)
         let response = try await self.gateway.request(request, ifCurrentRoute: route)
-        let choices = try sessionScoped
-            ? OpenClawChatGatewayPayloadCodec.decodeChatMetadataModelChoices(response)
-            : OpenClawChatGatewayPayloadCodec.decodeModelChoices(response)
-        return OpenClawChatModelCatalogSnapshot(
-            choices: choices,
-            availabilityIsSessionScoped: sessionScoped)
+        return try OpenClawChatGatewayPayloadCodec.decodeModelCatalog(response)
     }
 
     func isSwarmEnabled(sessionKey: String) async throws -> Bool {
@@ -343,11 +498,7 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         patch: OpenClawChatSessionSettingsPatch,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async throws -> OpenClawChatModelPatchResult?
     {
-        let requiresSettingsContract = patch.expectedSessionID != nil ||
-            patch.permissionMode != nil || patch.toolOverrides != nil
-        let requiresSettingsCAS = patch.expectedPermissionMode != nil ||
-            patch.expectedToolOverrides != nil || patch.permissionMode != nil || patch.toolOverrides != nil
-        let fallbackRoute: GatewayNodeSessionRoute? = if requiresSettingsContract, expectedRoute == nil {
+        let fallbackRoute: GatewayNodeSessionRoute? = if patch.requiresSessionSettingsContract, expectedRoute == nil {
             await self.currentSessionMutationRoute()
         } else {
             nil
@@ -358,25 +509,11 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         } else {
             (settingsContract: false, settingsCAS: false)
         }
-        guard !requiresSettingsContract || settingsSupport.settingsContract else {
-            throw OpenClawChatTransportSendError.notDispatched
-        }
-        guard !requiresSettingsCAS || settingsSupport.settingsCAS else {
-            throw OpenClawChatTransportSendError.notDispatched
-        }
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
-        let request = OpenClawChatGatewayRequests.patchSessionSettings(
+        let request = try OpenClawChatGatewayRequests.patchSessionSettings(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
-            expectedSessionID: patch.expectedSessionID,
-            expectedPermissionMode: patch.expectedPermissionMode,
-            expectedToolOverrides: patch.expectedToolOverrides,
-            model: patch.model,
-            thinkingLevel: patch.thinkingLevel,
-            fastMode: patch.fastMode,
-            verboseLevel: patch.verboseLevel,
-            permissionMode: patch.permissionMode,
-            toolOverrides: patch.toolOverrides,
+            patch: patch,
             supportsSessionSettingsContract: settingsSupport.settingsContract,
             supportsSessionSettingsCAS: settingsSupport.settingsCAS)
         let response = if let settingsRoute {
@@ -418,12 +555,8 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
             unread: unread)
     }
 
-    func forkSession(parentKey: String) async throws -> String {
-        try await self.forkSession(parentKey: parentKey, fromLastCompleted: false)
-    }
-
-    func forkSession(parentKey: String, fromLastCompleted: Bool) async throws -> String {
-        let target = self.sessionTarget(for: parentKey)
+    func forkSession(parentKey: String, fromLastCompleted: Bool, agentID: String?) async throws -> String {
+        let target = self.sessionTarget(for: parentKey, overrideAgentID: agentID)
         let childAgentID = target.agentID ?? OpenClawChatSessionKey.agentID(from: target.sessionKey)
         let request = OpenClawChatGatewayRequests.forkSession(
             parentSessionKey: target.sessionKey,
@@ -446,16 +579,117 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         try await self.requestHistory(sessionKey: sessionKey, agentID: nil, ifCurrentRoute: nil)
     }
 
+    func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
+        try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        let route = cursor == nil ? nil : await self.gateway.currentRoute()
+        if cursor != nil, route == nil { throw CancellationError() }
+        let payload = try await self.outboxHistory(
+            sessionKey: sessionKey,
+            agentID: nil,
+            cursor: cursor,
+            inputRunIDs: inputRunIDs,
+            route: route)
+        if let route, await self.gateway.currentRoute() != route { throw CancellationError() }
+        return payload
+    }
+
+    private func outboxHistory(
+        sessionKey: String,
+        agentID: String?,
+        cursor: String?,
+        inputRunIDs: [String],
+        route: GatewayNodeSessionRoute?) async throws -> OpenClawChatHistoryPayload
+    {
+        do {
+            return try await self.requestHistory(
+                sessionKey: sessionKey,
+                agentID: agentID,
+                inputRunIDs: inputRunIDs,
+                cursor: cursor,
+                ifCurrentRoute: route)
+        } catch where !inputRunIDs.isEmpty && Self.isUnsupportedHistoryInputRunIDsError(error) {
+            return try await self.requestHistory(
+                sessionKey: sessionKey,
+                agentID: agentID,
+                cursor: cursor,
+                ifCurrentRoute: route)
+        }
+    }
+
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route)
     }
 
+    func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
+        let method = "controlUi.sessionPullRequests.subscribe"
+        guard let route = await self.gateway.currentRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
+        else { return nil }
+        // The Gateway keys snapshots by the canonical agent-scoped key, as the Mac's hover cards send it.
+        let keys = sessionKeys.map { key in
+            let target = self.sessionTarget(for: key)
+            guard OpenClawChatSessionKey.agentID(from: target.sessionKey) == nil, let agent = target.agentID
+            else { return target.sessionKey }
+            return "agent:\(agent):\(target.sessionKey)"
+        }
+        let data = try await self.gateway.request(
+            OpenClawChatGatewayRequests.sessionPullRequestsSubscribe(sessionKeys: keys),
+            ifCurrentRoute: route)
+        struct Receipt: Decodable { let subscribed: Bool? }
+        return (try? JSONDecoder().decode(Receipt.self, from: data))?.subscribed ?? true
+    }
+
+    func attachmentLimits() async -> GatewayAttachmentLimits? {
+        guard let route = await self.currentSessionMutationRoute() else { return nil }
+        guard let limits = await self.gateway.currentAttachmentLimits(ifCurrentRoute: route) else { return nil }
+        guard self.sourceResourceLoader != nil, self.outboxGatewayID != nil,
+              await self.sourceResourceLoader?.supportsVideoUpload(route) == true
+        else {
+            return GatewayAttachmentLimits(maxBytes: limits.maxBytes, maxImageBytes: limits.maxImageBytes)
+        }
+        return limits
+    }
+
     func fetchProgressCard(sessionKey: String, agentID: String?) async throws -> ProgressCard? {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
-        let request = OpenClawChatGatewayRequests.progressCardGet(
+        let data = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardGet(
             sessionKey: target.sessionKey,
-            agentID: target.agentID)
+            agentID: target.agentID))
+        return try OpenClawChatGatewayPayloadCodec.decodeProgressCard(
+            data,
+            agentID: OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID)
+    }
+
+    func clearProgressCard(sessionKey: String, agentID: String?, expectedRevision: Int) async throws {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
+        _ = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardClear(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            expectedRevision: expectedRevision))
+    }
+
+    func refreshProgressCard(
+        sessionKey: String,
+        agentID: String?,
+        idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
+    {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
+        let data = try await self.progressCardRequest(OpenClawChatGatewayRequests.progressCardRefresh(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            idempotencyKey: idempotencyKey))
+        return try OpenClawChatGatewayPayloadCodec.decodeProgressCardRefresh(data)
+    }
+
+    private func progressCardRequest(_ request: OpenClawChatGatewayRequest) async throws -> Data {
         guard let route = await self.currentSessionMutationRoute() else { throw CancellationError() }
         if request.params["agentId"] != nil {
             guard let supported = await self.gateway.supportsServerCapability(
@@ -465,10 +699,40 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
                 throw OpenClawChatProgressCardError.ownerScopeUnavailable
             }
         }
-        let data = try await self.gateway.request(request, ifCurrentRoute: route)
-        return try OpenClawChatGatewayPayloadCodec.decodeProgressCard(
-            data,
-            agentID: OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID)
+        return try await self.gateway.request(request, ifCurrentRoute: route)
+    }
+
+    func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
+        guard let route = await self.currentSessionMutationRoute(),
+              let facts = await self.gateway.currentReactionAccess(ifCurrentRoute: route)
+        else { return nil }
+        return self.reactionsRouteLease(
+            routeID: facts.routeID,
+            access: OpenClawChatReactionAccess(
+                role: facts.role,
+                scopes: facts.scopes,
+                sessionCap: facts.sessionCap,
+                methods: facts.methods,
+                userID: facts.userID),
+            isCurrent: { await self.gateway.currentRoute() == route },
+            request: { request in
+                try await self.gateway.request(request, ifCurrentRoute: route)
+            })
+    }
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        guard let route = await self.currentSessionMutationRoute(),
+              let facts = await self.gateway.currentReactionAccess(ifCurrentRoute: route)
+        else { return nil }
+        let gateway = self.gateway
+        return await OpenClawChatCollaborationRouteLease(
+            routeID: facts.routeID,
+            methods: facts.methods,
+            userID: facts.userID,
+            connectionID: facts.connectionID,
+            hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
+            isCurrent: { await gateway.currentRoute() == route },
+            send: { request in try await gateway.request(request, ifCurrentRoute: route) })
     }
 
     func resolveInlineWidgetResource(
@@ -495,12 +759,66 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
             })
     }
 
+    func loadSourceContext() async -> OpenClawChatSourceContext? {
+        guard let route = await currentSessionMutationRoute() else { return nil }
+        return await self.sourceResourceLoader?.loadContext(ifCurrentRoute: route)
+    }
+
+    func loadSourceFavicon(host: String) async -> Data? {
+        guard let route = await currentSessionMutationRoute() else { return nil }
+        return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
+    }
+
+    func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData? {
+        if let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return await self.sourceResourceLoader?.loadInboundImage(
+                source,
+                original: false,
+                compactThumbnail: true,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifCurrentRoute: route)
+        }
+        guard OpenClawChatMediaKind.image.acceptsManagedArtifactID(artifactId), let mediaArtifactLoader,
+              let route = await gateway.currentRoute(),
+              let gatewayID = await gateway.currentGatewayID(ifCurrentRoute: route)
+        else { return nil }
+        let target = self.sessionTarget(for: sessionKey)
+        let request = OpenClawChatGatewayRequests.artifactDownload(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            artifactId: artifactId,
+            previewWidth: IOSMediaArtifactLoader.tilePreviewWidth)
+        let bytes = try await gateway.request(request, ifCurrentRoute: route)
+        let response = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: bytes)
+        guard response.artifact.id == artifactId,
+              await self.gateway.currentRoute() == route else { throw CancellationError() }
+        let data = try await mediaArtifactLoader.tileThumbnail(from: response, expectedGatewayID: gatewayID)
+        guard await self.gateway.currentRoute() == route else { throw CancellationError() }
+        return OpenClawChatMediaData(data: data, mimeType: "image/webp")
+    }
+
     func loadMediaArtifact(
         sessionKey: String,
         artifactId: String,
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
     {
+        // A user's upload is not an artifact; history names it `media://inbound/<id>`. The transcript
+        // reads its thumbnail; `.native` asks for the bytes as uploaded, for the viewer.
+        if kind == .image, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return await self.sourceResourceLoader?.loadInboundImage(
+                source,
+                original: playback == .native,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifCurrentRoute: route)
+                .map(OpenClawChatLoadedMedia.data)
+        }
         guard kind.acceptsManagedArtifactID(artifactId),
               let mediaArtifactLoader,
               let route = await gateway.currentRoute(),
@@ -514,11 +832,12 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         let data = try await gateway.request(request, ifCurrentRoute: route)
         let response = try JSONDecoder().decode(ArtifactsDownloadResult.self, from: data)
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
-        let loaded = try await mediaArtifactLoader.load(
-            response: response,
-            kind: kind,
-            playback: playback,
-            expectedGatewayID: gatewayID)
+        let loaded: OpenClawChatLoadedMedia = if kind == .image, playback == nil {
+            try await mediaArtifactLoader.transcriptImage(from: response, expectedGatewayID: gatewayID)
+        } else {
+            try await mediaArtifactLoader.load(
+                response: response, kind: kind, playback: playback, expectedGatewayID: gatewayID)
+        }
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
         return loaded
     }
@@ -533,13 +852,16 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
         sessionKey: String,
         agentID: String? = nil,
         inputRunIDs: [String]? = nil,
+        cursor: String? = nil,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async throws -> OpenClawChatHistoryPayload
     {
         let target = self.sessionTarget(for: sessionKey, overrideAgentID: agentID)
         let request = OpenClawChatGatewayRequests.history(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
-            inputRunIDs: inputRunIDs)
+            inputRunIDs: inputRunIDs,
+            cursor: cursor,
+            maxBytes: cursor == nil ? nil : 256 * 1024)
         let res = try await gateway.request(
             request,
             ifCurrentRoute: expectedRoute)
@@ -555,10 +877,6 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
               error.code == "INVALID_REQUEST"
         else { return false }
         return error.message == "invalid chat.history params: at root: unexpected property 'inputRunIds'"
-    }
-
-    var supportsSlashCommandCatalog: Bool {
-        true
     }
 
     func waitForRunCompletion(
@@ -582,13 +900,10 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
 
         do {
             let request = OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
-            GatewayDiagnostics.log("agent.wait start runId=\(runId)")
             let res = try await gateway.request(
                 request,
                 ifCurrentRoute: expectedRoute)
-            let observation = try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(res)
-            GatewayDiagnostics.log("agent.wait completed runId=\(runId) observation=\(observation)")
-            return observation
+            return try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(res)
         } catch {
             Self.logger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
             GatewayDiagnostics.log("agent.wait failed runId=\(runId) error=\(error.localizedDescription)")
@@ -597,19 +912,35 @@ struct IOSGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func requestHealth(timeoutMs: Int) async throws -> Bool {
-        let res = try await gateway.request(OpenClawChatGatewayRequests.health(timeoutMs: timeoutMs))
+        // Health probes must not spend their request budget waiting for a reconnect.
+        // The session owns reconnects; a later probe can use its new live route.
+        guard let route = await gateway.currentRoute() else { throw CancellationError() }
+        let res = try await gateway.request(
+            OpenClawChatGatewayRequests.health(timeoutMs: timeoutMs),
+            ifCurrentRoute: route)
         return (try? JSONDecoder().decode(OpenClawGatewayHealthOK.self, from: res))?.ok ?? true
     }
 
     func events() -> AsyncStream<OpenClawChatTransportEvent> {
         AsyncStream { continuation in
             let task = Task {
-                let stream = await self.gateway.subscribeServerEvents()
-                for await evt in stream {
+                let subscription = await self.gateway.makeServerEventSubscription(
+                    matching: { OpenClawChatGatewayPayloadCodec.acceptsEvent($0) })
+                defer {
+                    subscription.cancel()
+                    continuation.finish()
+                }
+                for await evt in subscription.events {
                     if Task.isCancelled {
                         return
                     }
                     if let mapped = OpenClawChatGatewayPayloadCodec.event(from: evt) {
+                        switch mapped {
+                        case .chatMetadataChanged, .modelSelectionChanged, .seqGap, .routeChanged:
+                            await self.sourceResourceLoader?.invalidate()
+                        default:
+                            break
+                        }
                         continuation.yield(mapped)
                     }
                 }

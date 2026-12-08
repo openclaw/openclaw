@@ -1,28 +1,27 @@
 #!/usr/bin/env bash
+# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
+  exec /bin/bash "$0" "$@"
+fi
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SOURCE_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$ROOT_DIR}"
-source "$ROOT_DIR/scripts/lib/docker-build.sh"
-source "$ROOT_DIR/scripts/lib/docker-e2e-container.sh"
-IMAGE_NAME="${OPENCLAW_QR_SMOKE_IMAGE:-openclaw-qr-smoke}"
-DOCKER_BUILD_ARGS=()
+source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
 
-if [[ "${OPENCLAW_QR_SMOKE_FORCE_INSTALL:-0}" == "1" ]]; then
-  INSTALL_CACHE_BUSTER="${GITHUB_SHA:-manual}-${GITHUB_RUN_ID:-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-0}"
-  DOCKER_BUILD_ARGS+=(
-    --build-arg
-    "OPENCLAW_QR_INSTALL_CACHE_BUSTER=${INSTALL_CACHE_BUSTER}"
-  )
-fi
+PACKAGE_TGZ="$(docker_e2e_prepare_package_tgz qr-import)"
+trap 'docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"' EXIT
+IMAGE_NAME="$(docker_e2e_resolve_image openclaw-qr-smoke OPENCLAW_QR_SMOKE_IMAGE)"
+docker_e2e_build_or_reuse "$IMAGE_NAME" qr-import "$ROOT_DIR/scripts/docker/install-sh-smoke/Dockerfile" "$ROOT_DIR/scripts/docker"
 
-echo "Building Docker image..."
-# Bash 3 treats an empty array as unset under nounset.
-docker_build_run qr-import-build \
-  ${DOCKER_BUILD_ARGS[@]+"${DOCKER_BUILD_ARGS[@]}"} \
-  -t "$IMAGE_NAME" \
-  -f "$ROOT_DIR/scripts/e2e/Dockerfile.qr-import" \
-  "$SOURCE_ROOT"
-
-echo "Running qrcode import smoke..."
-run_logged qr-import-run docker_e2e_docker_run_cmd run --rm -t "$IMAGE_NAME" node -e "import('qrcode').then(async (m)=>{const q=m.default??m;process.stdout.write(await q.toString('qr-smoke',{small:true,type:'terminal'}))})"
+run_logged qr-import-run docker_e2e_docker_run_cmd run --rm --user node -e HOME=/home/node --entrypoint bash \
+  -v "$PACKAGE_TGZ:/tmp/openclaw-current.tgz:ro" "$IMAGE_NAME" -ec '
+    cd "$(mktemp -d)"
+    npm install --prefix "$PWD" --omit=dev --no-audit --no-fund /tmp/openclaw-current.tgz
+    node --input-type=module <<"NODE"
+import assert from "node:assert/strict";
+import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
+const qr = await renderQrTerminal("qr-smoke", { small: true });
+assert.match(qr, /[▀▄█]/, "Expected a rendered terminal QR code");
+console.log(qr);
+NODE
+  '

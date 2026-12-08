@@ -1,25 +1,15 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { listAgentIds } from "../agents/agent-scope.js";
 import { type AgentsConfig, getRuntimeConfig as getMockedRuntimeConfig } from "../config/config.js";
-import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
-import { SQLITE_SESSION_WRITER_QUEUES } from "../config/sessions/store-writer-state.js";
-import {
-  disposeOpenClawAgentDatabaseByPath,
-  listOpenClawAgentDatabasesForTest,
-} from "../state/openclaw-agent-db.js";
 import { createGatewayConfigOverrides } from "./test-helpers.config-runtime.js";
 import {
   installGatewayTestHooks,
-  onceMessage,
   prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
-  writeSessionStore,
 } from "./test-helpers.js";
 import { installConnectedControlUiServerSuite } from "./test-with-server.js";
 
@@ -28,70 +18,47 @@ let ws: WebSocket;
 installConnectedControlUiServerSuite((started) => {
   ws = started.ws;
 });
-
-describe("Gateway RPC fixture session writes", () => {
-  test.each(["raw WebSocket", "rpcReq"])("%s preserves queued session writes", async (request) => {
-    const dir = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-rpc-writes-")),
-    );
-    const storePath = path.join(dir, "openclaw-agent.sqlite");
-    testState.sessionStorePath = storePath;
-    const scope = { agentId: "main", sessionKey: "agent:main:main", storePath };
-    const planning = createDeferred();
-    const release = createDeferred();
-    const writes: Promise<unknown>[] = [];
-    let drains: Promise<void>[] = [];
-    try {
-      await writeSessionStore({ entries: { main: { sessionId: "rpc-writes", updatedAt: 1 } } });
-      expect((await rpcReq(ws, "sessions.subscribe", {})).ok).toBe(true);
-      const first = updateSessionEntry(scope, async () => {
-        planning.resolve();
-        await release.promise;
-        return { label: "first" };
-      });
-      writes.push(first);
-      await planning.promise;
-      const second = updateSessionEntry(scope, () => ({ label: "second" }));
-      writes.push(second);
-      // Observe rejection immediately; retain drains even if the faulty helper drops their map.
-      const outcomes = Promise.allSettled(writes);
-      drains = [...SQLITE_SESSION_WRITER_QUEUES.values()].flatMap((queue) =>
-        queue.drainPromise ? [queue.drainPromise] : [],
-      );
-      if (request === "rpcReq") {
-        expect((await rpcReq(ws, "sessions.subscribe", {})).ok).toBe(true);
-      } else {
-        const id = "queued-writes-control";
-        const response = onceMessage(ws, (event) => event.type === "res" && event.id === id);
-        ws.send(JSON.stringify({ type: "req", id, method: "sessions.subscribe", params: {} }));
-        expect((await response).ok).toBe(true);
-      }
-      release.resolve();
-      expect(await outcomes).toEqual([
-        { status: "fulfilled", value: expect.objectContaining({ label: "first" }) },
-        { status: "fulfilled", value: expect.objectContaining({ label: "second" }) },
-      ]);
-      expect(loadSessionEntry(scope)?.label).toBe("second");
-    } finally {
-      release.resolve();
-      await Promise.allSettled([...writes, ...drains]);
-      // This custom store lives outside the Gateway HOME and owns its own disposal.
-      disposeOpenClawAgentDatabaseByPath(storePath);
-      testState.sessionStorePath = undefined;
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-    expect(
-      listOpenClawAgentDatabasesForTest().some((database) => database.path === storePath),
-    ).toBe(false);
-  });
-});
+const listAgents = () =>
+  rpcReq<{ agents: Array<{ id: string; name?: string }> }>(ws, "agents.list", {});
 
 describe("Gateway fixture config publication", () => {
-  test.each(["RPC admission", "reply preparation", "RPC session update"] as const)(
+  async function privateConfigDirectories() {
+    if (process.platform === "win32") {
+      return [];
+    }
+    const directories = new Set([
+      process.env.OPENCLAW_STATE_DIR!,
+      path.dirname(process.env.OPENCLAW_CONFIG_PATH!),
+    ]);
+    return Promise.all(
+      [...directories].map(async (directory) => {
+        // These fixture-owned parents must stay private across atomic publication.
+        await fs.chmod(directory, 0o700);
+        const { dev, ino } = await fs.stat(directory);
+        return { directory, dev, ino };
+      }),
+    );
+  }
+
+  async function expectPrivateConfigDirectories(
+    directories: Awaited<ReturnType<typeof privateConfigDirectories>>,
+  ) {
+    for (const { directory, dev, ino } of directories) {
+      const current = await fs.stat(directory);
+      expect({ dev: current.dev, ino: current.ino, mode: current.mode & 0o777 }).toEqual({
+        dev,
+        ino,
+        mode: 0o700,
+      });
+    }
+  }
+
+  test.each(["reply preparation", "RPC session update"] as const)(
     "%s shares the current fixture with real IO across awaited work",
     async (boundary) => {
       const actual = await vi.importActual<typeof import("../config/io.js")>("../config/io.js");
       const { getRuntimeConfig } = await import("../config/io.js");
+      const directories = await privateConfigDirectories();
       for (const agentId of ["worker", "reviewer", undefined]) {
         testState.agentsConfig = agentId
           ? { ownership: "explicit", entries: { main: {}, [agentId]: {} } }
@@ -101,7 +68,7 @@ describe("Gateway fixture config publication", () => {
         const admission =
           boundary === "reply preparation"
             ? prepareGatewayReplyRuntimeForTest({ force: true })
-            : rpcReq(ws, "agents.list", {});
+            : listAgents();
         // Real maintenance/finalizer callbacks can read config while admission
         // yields for imports or model preparation, before the RPC is sent.
         const duringAdmission = actual.getRuntimeConfig();
@@ -113,9 +80,10 @@ describe("Gateway fixture config publication", () => {
         }
         expect(listAgentIds(actual.getRuntimeConfig())).toEqual(expectedAgents);
         expect(getRuntimeConfig()).toEqual(actual.getRuntimeConfig());
-        const response = await rpcReq<{ agents: Array<{ id: string }> }>(ws, "agents.list", {});
+        const response = await listAgents();
         expect(response.ok, JSON.stringify(response)).toBe(true);
         expect(response.payload?.agents.map((agent) => agent.id)).toEqual(expectedAgents);
+        await expectPrivateConfigDirectories(directories);
       }
     },
   );
@@ -124,6 +92,7 @@ describe("Gateway fixture config publication", () => {
     const actual = await vi.importActual<typeof import("../config/io.js")>("../config/io.js");
     const { writeConfigFile } = createGatewayConfigOverrides(actual);
     const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+    const directories = await privateConfigDirectories();
     const store = path.join(path.dirname(configPath), "agents", "{agentId}", "sessions.json");
     const authoredConfig = {
       agents: {
@@ -134,6 +103,7 @@ describe("Gateway fixture config publication", () => {
       session: { store },
     };
     await writeConfigFile(authoredConfig);
+    await expectPrivateConfigDirectories(directories);
     const workspace = path.join(path.dirname(configPath), "fixture-workspace");
     const secondary = { name: "Fixture secondary", workspace };
     // Publication must not inject main, even after deletion leaves a sole fixture agent.
@@ -145,11 +115,7 @@ describe("Gateway fixture config publication", () => {
       expectedEntries: NonNullable<AgentsConfig["entries"]>,
       timeoutSeconds: number,
     ) => {
-      const request = rpcReq<{ agents: Array<{ id: string; name?: string }> }>(
-        ws,
-        "agents.list",
-        {},
-      );
+      const request = listAgents();
       try {
         const realConfig = actual.getRuntimeConfig();
         expect(realConfig.agents?.entries).toEqual(expectedEntries);

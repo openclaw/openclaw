@@ -4,11 +4,19 @@ import { flattenMarkdownDetails } from "./markdown-details.js";
 // conservative subset of model-produced HTML into channel-friendly text.
 import { stripInternalRuntimeScaffolding } from "./protocol-scaffolding.js";
 
-// Retained for the deprecated plugin-sdk/infra-runtime compatibility barrel.
-export { stripInternalRuntimeScaffolding };
-
-// A tag name ends at whitespace, `/`, or `>`; `<user@example.com>` is prose, not markup.
+// A tag name ends at whitespace, `/`, or `>`; email addresses remain prose.
 const HTML_TAG_RE = /<\/?[a-z][a-z0-9_.:-]*(?=[\s/>])[^>]*>/gi;
+// Bare unknown names can be placeholders or generic arguments, not HTML.
+const ANGLE_PLACEHOLDER_RE = /^<([a-z][a-z0-9_.:-]*)(?:\/[a-z][a-z0-9_.:-]*)?>$/i;
+// Disjoint whitespace/prose branches avoid quadratic backtracking on malformed tags.
+const COMPARISON_PROSE_RE = /^<([a-z][a-z0-9_]*\.?)\s+[^<>=/"'\s][^<>=/"']*>$/i;
+// Alternation avoids Node 26.10's end-anchored character-class failure on astral operands.
+const COMPARISON_LEFT_OPERAND_RE = /(?:\p{L}|\p{N}|_|\p{S})$/u;
+const COMPARISON_CLAUSE_RE = /\b(?:and|or)\s|[.!?;:]\s|且/iu;
+// Standard HTML element names are never comparison operands: retain main's
+// stripping even beside numeric text or prose-like bare attributes.
+const HTML_ELEMENT_NAME_RE =
+  /^(?:a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|details|dfn|dialog|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hgroup|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|picture|pre|progress|q|rp|rt|ruby|s|samp|script|search|section|select|selectedcontent|slot|small|source|span|strong|style|sub|summary|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|wbr)$/i;
 const LABELED_ANGLE_LINK_RE =
   /<(?:https?:\/\/|mailto:)[^<>\s|]+\|([^<>\r\n|]*[^<>\s|][^<>\r\n|]*)>/gi;
 const MAY_CONTAIN_MARKDOWN_CODE_RE = /[`~]|\t| {4}/;
@@ -19,17 +27,86 @@ const CODE_PLACEHOLDER = "\u0000p";
 const CONVERTIBLE_HTML_OPEN_TAG_RE =
   /<(b|strong|i|em|s|strike|del|code|h[1-6]|li|p|div)(?=\s|>)(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
 // br, p, and div own line structure, so they stay outside the inert-tree removal pass.
-const EMPTY_HTML_ELEMENT_RE =
-  /<((?!(?:br|p|div)(?=[\s>]))[a-z][a-z0-9_.:-]*)(?=[\s>])(?:[^"'<>]|"[^"]*"|'[^']*')*>(?:[^\S\r\n\u2028\u2029]|<(?!\/?(?:br|p|div)(?=[\s/>]))\/?[a-z][a-z0-9_.:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)*<\/\1\s*>/gi;
+const INERT_TAG_SOURCE =
+  /<(\/?)((?!(?:br|p|div)(?=[\s/>]))[a-z][a-z0-9_.:-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/
+    .source;
+const INERT_RUN_RE = new RegExp(`(?:[^\\S\\r\\n\\u2028\\u2029]|${INERT_TAG_SOURCE})+`, "gi");
+const INERT_TAG_RE = new RegExp(INERT_TAG_SOURCE, "gi");
+const HTML_OPEN_TAG_RE = /^<[^\s/>]+(?:[\s>])/;
+const HTML_CLOSE_TAG_RE = /^<\/[^\s>]+\s*>$/;
 
-function removeMatchesUntilStable(text: string, pattern: RegExp): string {
+// Within a run of whitespace and inert tags, an opener pairs with the last
+// matching closer, so one scan replaces a regex that rescanned the run per opener.
+// Accepted edge: a tag quoted inside another tag's attribute is no longer removed alone.
+function removeEmptyElementsInRun(run: string): string {
+  const tags = [...run.matchAll(INERT_TAG_RE)].map((match, order) => ({
+    order,
+    start: match.index,
+    end: match.index + match[0].length,
+    name: (match[2] ?? "").toLowerCase(),
+    opens: match[1] === "" && HTML_OPEN_TAG_RE.test(match[0]),
+    closes: HTML_CLOSE_TAG_RE.test(match[0]),
+  }));
+  const lastCloser = new Map<string, (typeof tags)[number]>();
+  for (const tag of tags) {
+    if (tag.closes) {
+      lastCloser.set(tag.name, tag);
+    }
+  }
+  let result = "";
+  let cursor = 0;
+  for (const tag of tags) {
+    const closer = tag.opens ? lastCloser.get(tag.name) : undefined;
+    if (closer && closer.order > tag.order && tag.start >= cursor) {
+      result += run.slice(cursor, tag.start);
+      cursor = closer.end;
+    }
+  }
+  return result + run.slice(cursor);
+}
+
+function removeMatchesUntilStable(
+  input: string,
+  pattern: RegExp,
+  replacement?: (match: string, offset: number, source: string) => string,
+): string {
+  let text = input;
   let previous: string;
-  let current = text;
   do {
-    previous = current;
-    current = current.replace(pattern, "");
-  } while (current !== previous);
-  return current;
+    previous = text;
+    text = replacement ? text.replace(pattern, replacement) : text.replace(pattern, "");
+  } while (text !== previous);
+  return text;
+}
+
+function stripHtmlTagUnlessComparison(
+  tag: string,
+  offset: number,
+  source: string,
+  closingTagNames: ReadonlySet<string>,
+): string {
+  const placeholderName = ANGLE_PLACEHOLDER_RE.exec(tag)?.[1];
+  if (
+    placeholderName !== undefined &&
+    !HTML_ELEMENT_NAME_RE.test(placeholderName) &&
+    !closingTagNames.has(placeholderName.toLowerCase())
+  ) {
+    return tag;
+  }
+  const rightOperand = source.charCodeAt(offset + tag.length);
+  if (
+    !(rightOperand >= 48 && rightOperand <= 57) ||
+    !COMPARISON_LEFT_OPERAND_RE.test(source.slice(Math.max(0, offset - 2), offset))
+  ) {
+    return "";
+  }
+  const comparisonName = COMPARISON_PROSE_RE.exec(tag)?.[1];
+  return comparisonName !== undefined &&
+    !HTML_ELEMENT_NAME_RE.test(comparisonName) &&
+    COMPARISON_CLAUSE_RE.test(tag) &&
+    !closingTagNames.has(comparisonName.toLowerCase())
+    ? tag
+    : "";
 }
 
 function convertHtmlOutsideCode(text: string, options: { style?: "markdown" }): string {
@@ -44,10 +121,10 @@ function convertHtmlOutsideCode(text: string, options: { style?: "markdown" }): 
       .replace(LABELED_ANGLE_LINK_RE, "$1")
       // Normalize attributes once; conversions below only need exact bare tag names.
       .replace(CONVERTIBLE_HTML_OPEN_TAG_RE, "<$1>"),
-    EMPTY_HTML_ELEMENT_RE,
+    INERT_RUN_RE,
+    removeEmptyElementsInRun,
   )
     .replace(/<br\s*\/?>/gi, "\n")
-    // Block elements → newlines
     .replace(/<\/?(p|div)>/gi, "\n")
     .replace(/<(b|strong)>(.*?)<\/\1>/gi, `${boldMarker}$2${boldMarker}`)
     .replace(/<(i|em)>(.*?)<\/\1>/gi, "_$2_")
@@ -56,7 +133,14 @@ function convertHtmlOutsideCode(text: string, options: { style?: "markdown" }): 
     .replace(/<h[1-6]>(.*?)<\/h[1-6]>/gi, `\n${boldMarker}$1${boldMarker}\n`)
     .replace(/<li>(.*?)<\/li>/gi, "• $1\n");
 
-  return removeMatchesUntilStable(converted, HTML_TAG_RE).replace(/\n{3,}/g, "\n\n");
+  // A matching closer is positive markup evidence, even when its content is numeric.
+  const closingTagNames = new Set<string>();
+  for (const tag of converted.matchAll(/<\/[a-z][a-z0-9_.:-]*\s*>/gi)) {
+    closingTagNames.add(tag[0].slice(2, -1).trim().toLowerCase());
+  }
+  return removeMatchesUntilStable(converted, HTML_TAG_RE, (tag, offset, source) =>
+    stripHtmlTagUnlessComparison(tag, offset, source, closingTagNames),
+  ).replace(/\n{3,}/g, "\n\n");
 }
 
 /**
@@ -69,11 +153,10 @@ function convertHtmlOutsideCode(text: string, options: { style?: "markdown" }): 
  */
 export function sanitizeForPlainText(text: string, options: { style?: "markdown" } = {}): string {
   const prepared = flattenMarkdownDetails(stripInternalRuntimeScaffolding(text));
-  const conversionCanChangeCode = prepared.includes("<") || prepared.includes("\n\n\n");
-  const codeRegions =
-    conversionCanChangeCode && MAY_CONTAIN_MARKDOWN_CODE_RE.test(prepared)
-      ? findCodeRegions(prepared)
-      : [];
+  if (!prepared.includes("<") && !prepared.includes("\n\n\n")) {
+    return prepared;
+  }
+  const codeRegions = MAY_CONTAIN_MARKDOWN_CODE_RE.test(prepared) ? findCodeRegions(prepared) : [];
   if (codeRegions.length === 0) {
     return convertHtmlOutsideCode(prepared, options);
   }

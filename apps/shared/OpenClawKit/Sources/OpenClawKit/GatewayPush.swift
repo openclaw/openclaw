@@ -1,13 +1,23 @@
 import OpenClawProtocol
 
 public enum GatewayServerCapability: String, CaseIterable, Sendable {
+    case gatewayHTTPAuthorization = "gateway-http-authorization-v1"
+    case chatInputCustody = "chat-input-custody-v1"
     case chatSendRoutingContract = "chat-send-routing-contract"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
+    case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
+    case skillPluginCatalogNames = "skill-plugin-catalog-names"
+    case publishedModelCatalog = "published-model-catalog"
+    case personalSessionPins = "personal-session-pins"
+    case sessionArchiveUndo = "session-archive-undo-v1"
     case sessionUnreadAckContract = "session-unread-ack-contract"
     case sessionSettingsContract = "session-settings-contract"
     case sessionSettingsCAS = "session-settings-cas-v1"
     case progressCardAgentScope = "progress-card-agent-scope-v1"
     case systemAgentSetupModelRef = "openclaw-setup-model-ref"
+    case nodePermissionErrors = "node-permission-errors"
+    case talkChatSettings = "talk-chat-settings"
+    case talkSessionCloseDisposition = "talk-session-close-disposition"
 }
 
 extension HelloOk {
@@ -37,8 +47,16 @@ extension HelloOk {
 public enum GatewayPush: Sendable {
     /// A full snapshot that arrives on connect (or reconnect).
     case snapshot(HelloOk)
-    /// A server push event frame.
+    /// A server event with live text reconstructed before in-process delivery.
     case event(EventFrame)
     /// A detected sequence gap (`expected...received`) for event frames.
     case seqGap(expected: Int, received: Int)
+
+    public var isTerminalChatEvent: Bool {
+        guard case let .event(frame) = self,
+              frame.event == "chat",
+              let state = frame.payload?.dictionaryValue?["state"]?.stringValue
+        else { return false }
+        return state == "final" || state == "error" || state == "aborted"
+    }
 }

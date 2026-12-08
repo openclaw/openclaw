@@ -106,15 +106,24 @@ export function canonicalizeMainSessionAlias(params: {
     return raw;
   }
 
-  const agentId = normalizeAgentId(params.agentId);
   const mainKey = normalizeMainKey(params.cfg?.session?.mainKey);
+  // Ordinary session keys cannot match a main alias; avoid constructing all four aliases.
+  if (
+    raw !== "main" &&
+    raw !== mainKey &&
+    !raw.endsWith(":main") &&
+    !(raw.endsWith(mainKey) && raw[raw.length - mainKey.length - 1] === ":")
+  ) {
+    return raw;
+  }
+  const agentId = normalizeAgentId(params.agentId);
   const agentMainSessionKey = buildAgentMainSessionKey({ agentId, mainKey });
   const agentMainAliasKey = buildAgentMainSessionKey({ agentId, mainKey: "main" });
 
   // Also recognize legacy keys built with the hardcoded DEFAULT_AGENT_ID ("main")
   // when the configured agent differs. resolveSessionKey() historically used
   // DEFAULT_AGENT_ID="main" for all write paths, producing "agent:main:<mainKey>"
-  // even when the configured agent is e.g. "ops". See #29683.
+  // even when the configured agent is e.g. "ops".
   const legacyMainKey = buildAgentMainSessionKey({ agentId: FALLBACK_DEFAULT_AGENT_ID, mainKey });
   const legacyMainAliasKey = buildAgentMainSessionKey({
     agentId: FALLBACK_DEFAULT_AGENT_ID,

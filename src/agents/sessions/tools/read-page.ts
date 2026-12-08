@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { truncateUtf8Prefix } from "../../../utils/utf8-truncate.js";
 import {
   estimateToolResultTextChars,
@@ -6,6 +8,22 @@ import {
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "./truncate.js";
+
+export type ExactTextFile = {
+  maxBytes: number;
+  snapshot?: { operations: object; path: string; bytes: Buffer };
+};
+
+export type ExactTextRead = {
+  toolCallId: string;
+  file: ExactTextFile;
+  page?: { content: string; continuation?: ReadToolContinuation };
+};
+
+export const exactTextRead = resolveGlobalSingleton(
+  Symbol.for("openclaw.exactTextRead"),
+  () => new AsyncLocalStorage<ExactTextRead>(),
+);
 
 type BoundedReadTextPage = {
   details: Extract<ReadToolDetails, { kind: "text" | "truncated" }>;
@@ -35,9 +53,10 @@ export function formatReadContinuationNotice(
 /** Bound a selected text page once; legacy injected readers reuse this owner decision. */
 export function createBoundedReadTextPage(params: {
   content: string;
+  totalBytes?: number;
   startLine: number;
   endLine: number;
-  totalLines: number;
+  totalLines?: number;
   /** A source page can already be partial before this tighter budget is applied. */
   continuation?: ReadToolContinuation;
   cursor?: number;
@@ -50,13 +69,33 @@ export function createBoundedReadTextPage(params: {
   adaptive?: boolean;
 }): BoundedReadTextPage {
   const maxBytes = params.pageMaxBytes ?? Math.min(DEFAULT_MAX_BYTES, params.maxBytes);
-  const remainingLines = params.totalLines - params.endLine;
+  const nextPage: ReadToolContinuation = params.continuation ?? {
+    kind: "line",
+    offset: params.endLine + 1,
+    limit:
+      params.totalLines === undefined &&
+      params.limit !== undefined &&
+      params.endLine - params.startLine + 1 < params.limit
+        ? params.limit - (params.endLine - params.startLine + 1)
+        : params.limit,
+  };
+  const remainingLines =
+    params.totalLines === undefined ? undefined : params.totalLines - params.endLine;
   const limitNotice = params.continuation
-    ? formatReadContinuationNotice(params.continuation, params.maxBytes)
-    : params.limit !== undefined && remainingLines > 0
-      ? `\n\n[${remainingLines} more line${remainingLines === 1 ? "" : "s"} in file. Use offset=${params.endLine + 1} to continue.]`
-      : "";
+    ? formatReadContinuationNotice(nextPage, params.maxBytes)
+    : remainingLines === undefined
+      ? formatReadContinuationNotice(nextPage, params.maxBytes)
+      : params.limit !== undefined && remainingLines > 0
+        ? `\n\n[${remainingLines} more line${remainingLines === 1 ? "" : "s"} in file. Use offset=${params.endLine + 1} to continue.]`
+        : "";
   const contentBytes = Buffer.byteLength(params.content, "utf8");
+  const totals =
+    params.totalLines === undefined
+      ? {}
+      : {
+          totalLines: params.totalLines,
+          totalBytes: params.totalBytes ?? contentBytes,
+        };
   const resultPrefix = params.prefix ?? "";
   const completeSelectedPage = (content: string): BoundedReadTextPage => ({
     text: `${content}${limitNotice}`,
@@ -66,16 +105,11 @@ export function createBoundedReadTextPage(params: {
       ? {
           kind: "truncated",
           content,
-          continuation: params.continuation ?? {
-            kind: "line",
-            offset: params.endLine + 1,
-            limit: params.limit,
-          },
+          continuation: nextPage,
           truncation: {
             truncated: true,
             truncatedBy: params.continuation?.kind === "cursor" ? "bytes" : "lines",
-            totalLines: params.totalLines,
-            totalBytes: contentBytes,
+            ...totals,
             outputLines:
               params.continuation?.kind === "cursor"
                 ? params.continuation.offset - params.startLine
@@ -97,9 +131,10 @@ export function createBoundedReadTextPage(params: {
     return completeSelectedPage(params.content);
   }
 
-  const range = params.adaptive
-    ? undefined
-    : { startLine: params.startLine, totalLines: params.totalLines };
+  const range =
+    params.adaptive || params.totalLines === undefined
+      ? undefined
+      : { startLine: params.startLine, totalLines: params.totalLines };
   const boundedLimit = params.limit === undefined ? {} : { limit: params.limit };
   const firstLine = params.content.split("\n", 1)[0] ?? "";
   const cursorEstimate: ReadToolContinuation = {
@@ -110,7 +145,7 @@ export function createBoundedReadTextPage(params: {
   };
   const lineEstimate: ReadToolContinuation = {
     kind: "line",
-    offset: params.totalLines + 1,
+    offset: (params.totalLines ?? params.endLine) + 1,
     ...boundedLimit,
   };
   const reservedBytes = Math.max(
@@ -134,8 +169,22 @@ export function createBoundedReadTextPage(params: {
   // Convert the fitted prefix back to a byte allowance for the existing line/cursor owner.
   // The cursor advances only over text that survives both model limits and its real footer.
   const contentBudgetBytes = Buffer.byteLength(prefix, "utf8");
-  const truncation = truncateHead(params.content, { maxBytes: contentBudgetBytes });
-  if (!truncation.truncated) {
+  const truncation = truncateHead(params.content, contentBudgetBytes);
+  // A non-EOF selection omits its last separator. Its final blank line can
+  // therefore look like a terminator to the complete-text truncator.
+  if (
+    !truncation.truncated &&
+    (params.totalLines === undefined || params.endLine < params.totalLines) &&
+    params.endLine - params.startLine >= DEFAULT_MAX_LINES &&
+    params.content.endsWith("\n")
+  ) {
+    truncation.content = truncation.content.slice(0, -1);
+    truncation.truncated = true;
+    truncation.truncatedBy = "lines";
+    truncation.outputLines = DEFAULT_MAX_LINES;
+  }
+  const truncatedBy = truncation.truncatedBy;
+  if (!truncation.truncated || truncatedBy === null) {
     return completeSelectedPage(truncation.content);
   }
 
@@ -156,11 +205,23 @@ export function createBoundedReadTextPage(params: {
       offset: nextOffset,
       ...(params.limit === undefined
         ? {}
-        : { limit: Math.max(1, params.endLine - nextOffset + 1) }),
+        : {
+            limit: Math.max(
+              1,
+              (params.totalLines === undefined
+                ? params.limit
+                : params.endLine - params.startLine + 1) - truncation.outputLines,
+            ),
+          }),
     };
   }
 
-  const { content: _content, ...truncationDetails } = truncation;
+  const {
+    content: _content,
+    totalLines: _totalLines,
+    totalBytes: _totalBytes,
+    ...truncationDetails
+  } = truncation;
   return {
     text: `${content}${formatReadContinuationNotice(continuation, params.maxBytes, range)}`,
     details: {
@@ -168,10 +229,12 @@ export function createBoundedReadTextPage(params: {
       content,
       truncation: {
         ...truncationDetails,
+        truncated: true,
+        truncatedBy,
         outputBytes: Buffer.byteLength(content, "utf8"),
         firstLineExceedsLimit: false,
         lastLinePartial: continuation.kind === "cursor",
-        totalLines: params.totalLines,
+        ...totals,
       },
       continuation,
     },

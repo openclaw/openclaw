@@ -1,26 +1,27 @@
-import type { Context, Model } from "@openclaw/llm-core";
+import type { CacheRetention, Context, Model, ModelRequestHeaders } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
 import type { CodeModeToolSurfaceObservation } from "../provider-options.js";
-import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
-import type { OpenAIToolProjection } from "../providers/openai-tool-projection.js";
 import {
-  findOpenAIStrictToolProjectionDiagnostics,
-  resolveOpenAIProjectedToolsStrictToolFlag,
-} from "../providers/openai-tool-schema.js";
-import { resolveModelRequestTimeoutMs, resolveProviderRequestPolicyConfig } from "./host-policy.js";
+  clampOpenAIPromptCacheKey,
+  resolveOpenAIPromptCacheLifetimeMs,
+} from "../providers/openai-prompt-cache.js";
+import { resolveModelRequestTimeoutMs } from "./host-policy.js";
 import {
   resolveOpenAICompletionsCompat,
   usesNativeOpenAICodexResponsesBackend,
 } from "./openai-completions-compat.js";
 import { resolveOpenAIReasoningEffortMap } from "./openai-reasoning-compat.js";
+import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import type { OpenAIModeModel } from "./openai-transport-shared.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
-import { isCodeModeModelVisibleToolName, sha256Hex } from "./transport-utils.js";
+import { isCodeModeModelVisibleToolName } from "./transport-utils.js";
 
-const MAX_OPENAI_STRICT_TOOL_DOWNGRADE_DIAGNOSTIC_KEYS = 256;
-const loggedOpenAIStrictToolDowngradeDiagnosticKeys = new Set<string>();
+const OPENAI_COMPLETIONS_APIS: ReadonlySet<string> = new Set([
+  "openai-completions",
+  "openclaw-openai-completions-transport",
+]);
 
 function readToolPayloadField(record: Record<string, unknown>, field: string): unknown {
   try {
@@ -239,66 +240,14 @@ export function assertCodeModeResponsesToolSurface(
   );
 }
 
-export function resolveOpenAIStrictToolFlagWithDiagnostics(
-  projection: OpenAIToolProjection,
-  strictSetting: boolean | null | undefined,
-  context: { transport: "responses" | "completions"; model: OpenAIModeModel },
-): boolean | undefined {
-  const strict = resolveOpenAIProjectedToolsStrictToolFlag(projection, strictSetting);
-  if (strictSetting === true && strict === false) {
-    getAiTransportHost().logDebug("openai-transport", () => {
-      const diagnostics = findOpenAIStrictToolProjectionDiagnostics(projection);
-      const key = sha256Hex(
-        JSON.stringify({
-          transport: context.transport,
-          provider: context.model.provider ?? null,
-          model: context.model.id ?? null,
-          diagnostics: diagnostics.map((entry) => ({
-            toolIndex: entry.toolIndex,
-            toolName: entry.toolName ?? null,
-            violations: entry.violations,
-          })),
-        }),
-      );
-      if (loggedOpenAIStrictToolDowngradeDiagnosticKeys.has(key)) {
-        return null;
-      }
-      if (
-        loggedOpenAIStrictToolDowngradeDiagnosticKeys.size >=
-        MAX_OPENAI_STRICT_TOOL_DOWNGRADE_DIAGNOSTIC_KEYS
-      ) {
-        loggedOpenAIStrictToolDowngradeDiagnosticKeys.clear();
-      }
-      loggedOpenAIStrictToolDowngradeDiagnosticKeys.add(key);
-      const sample = diagnostics.slice(0, 5).map((entry) => ({
-        tool: entry.toolName ?? `tool[${entry.toolIndex}]`,
-        violations: entry.violations.slice(0, 8),
-      }));
-      return {
-        message:
-          `OpenAI ${context.transport} tool schema strict mode downgraded to strict=false for ` +
-          `${context.model.provider ?? "unknown"}/${context.model.id ?? "unknown"} ` +
-          `because ${diagnostics.length} tool schema(s) are not strict-compatible`,
-        data: {
-          transport: context.transport,
-          provider: context.model.provider,
-          model: context.model.id,
-          incompatibleToolCount: diagnostics.length,
-          sample,
-        },
-      };
-    });
-  }
-  return strict;
-}
-
 export function buildOpenAIClientHeaders(
   model: Model,
   context: Context,
-  optionHeaders?: Record<string, string>,
-  turnHeaders?: Record<string, string>,
+  optionHeaders?: ModelRequestHeaders,
+  turnHeaders?: ModelRequestHeaders,
   sessionId?: string,
-): Record<string, string> {
+  cacheRetention?: CacheRetention,
+): ModelRequestHeaders {
   const providerHeaders = { ...model.headers };
   if (model.provider === "github-copilot") {
     Object.assign(
@@ -306,25 +255,49 @@ export function buildOpenAIClientHeaders(
       getAiTransportHost().buildCopilotDynamicHeaders(context.messages),
     );
   }
+  if (OPENAI_COMPLETIONS_APIS.has(model.api) && sessionId && cacheRetention !== "none") {
+    const { sessionAffinity } = resolveOpenAICompletionsCompat(model);
+    if (sessionAffinity !== "none") {
+      const affinityValue = clampOpenAIPromptCacheKey(sessionId) ?? sessionId;
+      const affinityHeaders =
+        sessionAffinity === "openrouter"
+          ? ["x-session-id"]
+          : ["session_id", "x-client-request-id", "x-session-affinity"];
+      const configuredHeaders = new Set(
+        Object.keys(providerHeaders).map((key) => key.toLowerCase()),
+      );
+      for (const name of affinityHeaders) {
+        if (!configuredHeaders.has(name)) {
+          providerHeaders[name] = affinityValue;
+        }
+      }
+    }
+  }
   const callerHeaders = { ...optionHeaders, ...turnHeaders };
-  const headers = resolveProviderRequestPolicyConfig(model, {
+  const headers = getAiTransportHost().resolveProviderRequestHeaders({
     provider: model.provider,
     api: model.api,
     baseUrl: model.baseUrl,
-    capability: "llm",
-    transport: "stream",
     providerHeaders,
     callerHeaders: Object.keys(callerHeaders).length > 0 ? callerHeaders : undefined,
     precedence: "caller-wins",
-  }).headers;
+    model,
+  });
   const resolvedHeaders = headers ?? {};
-  // Preserve ChatGPT Responses session affinity; the native backend accepts this spelling.
+  const configuredSessionHeaderPolicy =
+    OPENAI_RESPONSES_APIS.has(model.api) && model.compat && "sendSessionIdHeader" in model.compat
+      ? model.compat?.sendSessionIdHeader
+      : undefined;
+  const sendSessionIdHeader =
+    configuredSessionHeaderPolicy ?? usesNativeOpenAICodexResponsesBackend(model);
+  // Preserve Responses session affinity for native routes and explicitly compatible proxies.
   if (
     sessionId &&
+    cacheRetention !== "none" &&
+    sendSessionIdHeader &&
     !Object.keys(resolvedHeaders).some(
       (key) => normalizeLowercaseStringOrEmpty(key) === "session_id",
-    ) &&
-    usesNativeOpenAICodexResponsesBackend(model)
+    )
   ) {
     // The backend derives its prompt cache key from this header and enforces
     // OpenAI's 64-char limit server-side; long internal session ids
@@ -336,12 +309,8 @@ export function buildOpenAIClientHeaders(
   );
 }
 
-function resolveOpenAISdkTimeoutMs(model: Model, timeoutMs?: number): number | undefined {
-  return resolveModelRequestTimeoutMs(model, timeoutMs);
-}
-
 export function buildOpenAISdkClientOptions(model: Model): { timeout?: number; maxRetries: 0 } {
-  const timeout = resolveOpenAISdkTimeoutMs(model);
+  const timeout = resolveModelRequestTimeoutMs(model);
   return { ...(timeout === undefined ? {} : { timeout }), maxRetries: 0 };
 }
 
@@ -359,7 +328,7 @@ export function buildOpenAISdkRequestOptions(
       headers?: Record<string, string>;
     }
   | undefined {
-  const timeout = resolveOpenAISdkTimeoutMs(model, options?.timeoutMs);
+  const timeout = resolveModelRequestTimeoutMs(model, options?.timeoutMs);
   const headers =
     options?.stream === true && usesNativeOpenAICodexResponsesBackend(model)
       ? { Accept: "text/event-stream" }
@@ -380,11 +349,23 @@ export function getCompat(model: OpenAIModeModel) {
   const compat = model.compat ?? {};
   return {
     ...resolved,
-    cacheControlFormat: resolved.cacheControlFormat,
     reasoningEffortMap: resolveOpenAIReasoningEffortMap(model, {}),
     openRouterRouting: (resolved.openRouterRouting as Record<string, unknown> | undefined) ?? {},
-    vercelGatewayRouting: resolved.vercelGatewayRouting as Record<string, unknown>,
     requiresStringContent: compat.requiresStringContent ?? false,
     strictMessageKeys: compat.strictMessageKeys === true,
   };
+}
+
+/** The documented minimum prompt-cache lifetime of a Responses request on this route, if any. */
+export function resolveOpenAIResponsesPromptCacheLifetimeMs(
+  model: OpenAIModeModel,
+  cacheRetention: CacheRetention,
+  promptCacheTtl?: "30m" | "12h",
+): number | undefined {
+  return resolveOpenAIPromptCacheLifetimeMs(
+    model,
+    cacheRetention,
+    getCompat(model),
+    promptCacheTtl,
+  );
 }

@@ -6,6 +6,14 @@ import {
 import { describe, expect, it } from "vitest";
 
 describe("normalization-core/agent-id", () => {
+  it("normalizes long interior dash runs promptly", () => {
+    const started = performance.now();
+    const result = normalizeAgentId(`a${"-".repeat(100_000)}b`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(result).toBe(`a${"-".repeat(63)}`);
+    expect(normalizeAgentId("Ops team!--")).toBe("ops-team");
+  });
+
   it.each([
     [undefined, "main"],
     ["  OPS  ", "ops"],
@@ -21,6 +29,7 @@ describe("normalization-core/agent-id", () => {
     ["my-research_agent01", true],
     ["", false],
     ["Agent not found: xyz", false],
+    ["../../../etc/passwd", false],
     ["a".repeat(65), false],
   ])("validates %j", (input, expected) => {
     expect(isValidAgentId(input)).toBe(expected);

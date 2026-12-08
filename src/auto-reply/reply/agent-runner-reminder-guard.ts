@@ -1,11 +1,13 @@
-/** Detects reminder commitments that were not backed by scheduled cron jobs. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { loadCronJobsStore, resolveCronJobsStorePath } from "../../cron/store.js";
-import { copyReplyPayloadMetadata } from "../reply-payload.js";
+import { loadCronJobsStore } from "../../cron/store.js";
+import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 
 const UNSCHEDULED_REMINDER_NOTE =
   "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
+
+const NO_REMINDER_CREATED_NOTE =
+  "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
 
 const REMINDER_COMMITMENT_PATTERNS: RegExp[] = [
   /\b(?:i\s*['’]?ll|i will)\s+(?:make sure to\s+)?(?:remind|ping|follow up|follow-up|check (?:back|on)|circle back)\b/i,
@@ -14,58 +16,84 @@ const REMINDER_COMMITMENT_PATTERNS: RegExp[] = [
   /\b(?:i\s*['’]?ll|i will)\s+(?:set|create|schedule)\s+(?:a\s+)?reminder\b/i,
 ];
 
-/** Returns true when text promises a reminder/follow-up without the guard note. */
-export function hasUnbackedReminderCommitment(text: string): boolean {
-  const normalized = normalizeLowercaseStringOrEmpty(text);
-  if (!normalized.trim()) {
-    return false;
+// Match only a standalone confirmation, optionally followed by a simple day/time.
+// Do not strip arbitrary trailing prose: a condition or quotation changes the claim.
+const SIMPLE_REMINDER_TIME =
+  / (?:for|on|at)(?:(?: at)? (?:\d{1,2}(?::\d{2})?(?: ?[ap]m)?|today|tomorrow|tonight|noon|midnight|morning|afternoon|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)){1,3}$/;
+const DIRECT_REMINDER_CONFIRMATIONS = [
+  /^(?:done[!.,]? )?i(?:['’]ve| have)? (?:(?:already|just|now) )?(?:set(?: up)?|created|scheduled|added) (?:a|an|the|your) (?:(?:daily|weekly|monthly|recurring) )?(?:reminder|automation|cron job|scheduled job)s?$/,
+  /^(?:(?:your|the) reminder (?:is|has been) (?:set|scheduled|created)|done[!.,]? (?:(?:your|the) )?reminder (?:is )?set)$/,
+];
+
+function resolveReminderNote(text: string, checkCompletion: boolean): string | undefined {
+  const normalized = normalizeLowercaseStringOrEmpty(text).trim();
+  if (
+    !normalized ||
+    normalized.includes(UNSCHEDULED_REMINDER_NOTE.toLowerCase()) ||
+    normalized.includes(NO_REMINDER_CREATED_NOTE.toLowerCase())
+  ) {
+    return undefined;
   }
-  if (normalized.includes(normalizeLowercaseStringOrEmpty(UNSCHEDULED_REMINDER_NOTE))) {
-    return false;
+  if (REMINDER_COMMITMENT_PATTERNS.some((pattern) => pattern.test(text))) {
+    return UNSCHEDULED_REMINDER_NOTE;
   }
-  return REMINDER_COMMITMENT_PATTERNS.some((pattern) => pattern.test(text));
+  if (checkCompletion) {
+    const claim = normalized.replace(/[.!]$/, "").replace(SIMPLE_REMINDER_TIME, "");
+    if (DIRECT_REMINDER_CONFIRMATIONS.some((pattern) => pattern.test(claim))) {
+      return NO_REMINDER_CREATED_NOTE;
+    }
+  }
+  return undefined;
+}
+
+export function hasUnbackedReminderCommitment(text: string, checkCompletion = false): boolean {
+  return resolveReminderNote(text, checkCompletion) !== undefined;
 }
 
 /**
  * Returns true when the cron store has at least one enabled job that shares the
  * current session key. Used to suppress the "no reminder scheduled" guard note
  * when an existing cron (created in a prior turn) already covers the commitment.
+ * An unknown result leaves the original future-promise policy to the caller.
  */
-export async function hasSessionRelatedCronJobs(params: {
-  cronStorePath?: string;
-  sessionKey?: string;
-}): Promise<boolean> {
+export async function hasSessionRelatedCronJobs(
+  sessionKey: string | undefined,
+): Promise<boolean | undefined> {
+  if (!sessionKey) {
+    return undefined;
+  }
   try {
-    const storePath = resolveCronJobsStorePath(params.cronStorePath);
-    const store = await loadCronJobsStore(storePath);
-    if (store.jobs.length === 0) {
-      return false;
-    }
-    if (params.sessionKey) {
-      return store.jobs.some((job) => job.enabled && job.sessionKey === params.sessionKey);
-    }
-    return false;
+    const store = await loadCronJobsStore();
+    return store.jobs.some((job) => job.enabled && job.sessionKey === sessionKey);
   } catch {
-    // If we cannot read the cron store, do not suppress the note.
-    return false;
+    // An unreadable store is not proof that this session has no saved reminder.
+    return undefined;
   }
 }
 
 /** Appends the unscheduled-reminder note to the first payload that needs it. */
-export function appendUnscheduledReminderNote(payloads: ReplyPayload[]): ReplyPayload[] {
+export function appendUnscheduledReminderNote(
+  payloads: ReplyPayload[],
+  checkCompletion = false,
+): ReplyPayload[] {
   let appended = false;
   return payloads.map((payload) => {
-    if (appended || payload.isError || typeof payload.text !== "string") {
+    if (
+      appended ||
+      payload.isError ||
+      isReplyPayloadStatusNotice(payload) ||
+      payload.text === undefined
+    ) {
       return payload;
     }
-    if (!hasUnbackedReminderCommitment(payload.text)) {
+    const note = resolveReminderNote(payload.text, checkCompletion);
+    if (!note) {
       return payload;
     }
     appended = true;
-    const trimmed = payload.text.trimEnd();
     return copyReplyPayloadMetadata(payload, {
       ...payload,
-      text: `${trimmed}\n\n${UNSCHEDULED_REMINDER_NOTE}`,
+      text: `${payload.text.trimEnd()}\n\n${note}`,
     });
   });
 }

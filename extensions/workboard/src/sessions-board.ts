@@ -1,0 +1,672 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  patchWorkboardSessionsBoardSpec,
+  type WorkboardSessionFacts,
+  type WorkboardSessionsBoard,
+  type WorkboardSessionsBoardMoveResult,
+  type WorkboardSessionsBoardRead,
+  type WorkboardSessionsBoardView,
+  type WorkboardSessionsColumn,
+} from "@openclaw/workboard-contract";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
+import {
+  presentWorkboardBoard,
+  requireReadableSessionReferences,
+  SESSION_REFERENCE_FIELDS,
+  sessionReferenceKeys,
+  type SessionReferenceEdits,
+} from "./sessions-board-references.js";
+import type { WorkboardBoardStore } from "./store-boards.js";
+
+function sessionMatchesColumn(
+  facts: WorkboardSessionFacts,
+  column: WorkboardSessionsColumn,
+): boolean {
+  if (!column.match) {
+    return false;
+  }
+  const rules = Array.isArray(column.match) ? column.match : [column.match];
+  return rules.some(
+    (match) =>
+      (match.health === undefined ||
+        (facts.observerDigest !== undefined &&
+          match.health.includes(facts.observerDigest.health))) &&
+      (match.run === undefined || match.run.includes(facts.run)) &&
+      (match.archived === undefined || match.archived === facts.archived) &&
+      (match.pullRequest === undefined ||
+        (!facts.pullRequestsUnavailable &&
+          (facts.pullRequests.length === 0
+            ? match.pullRequest.includes("none")
+            : facts.pullRequests.some((pr) => match.pullRequest?.includes(pr.state))))),
+  );
+}
+
+function sessionsBoardFallback(board: WorkboardSessionsBoard): WorkboardSessionsColumn {
+  const column = board.sessions.columns.find((entry) => entry.fallback);
+  if (!column) {
+    throw new Error("Sessions board requires a fallback column.");
+  }
+  return column;
+}
+
+type Gateway = Pick<
+  OpenClawPluginApi["runtime"]["gateway"],
+  "readSessionFacts" | "subscribeSessionChanges" | "withSessionFacts"
+>;
+type SessionsBoardServiceParams = {
+  store: WorkboardBoardStore;
+  gateway: Gateway;
+};
+type CallerAuthority = { assertCurrent: () => void };
+type Operations = {
+  read: (
+    boardId: string,
+    view?: WorkboardSessionsBoardView,
+    caller?: CallerAuthority,
+  ) => Promise<WorkboardSessionsBoardRead>;
+  update: (
+    boardId: string,
+    patch: unknown,
+    caller?: CallerAuthority,
+  ) => Promise<WorkboardSessionsBoard>;
+  move: (
+    boardId: string,
+    sessionKey: string,
+    columnId: string,
+    caller?: CallerAuthority,
+  ) => Promise<WorkboardSessionsBoardMoveResult>;
+};
+export type WorkboardSessionsBoardService = OpenClawPluginService &
+  Operations & { stop: () => Promise<void> };
+type Owner = Operations & { cancel: () => void; stop: () => Promise<void> };
+type SourceSnapshot = Parameters<Parameters<Gateway["withSessionFacts"]>[1]>[0];
+type SourceRow = SourceSnapshot["sessions"][number];
+type Placements = Awaited<ReturnType<WorkboardBoardStore["listSessionPlacements"]>>;
+type CachedFacts = {
+  source: SourceRow;
+  facts: WorkboardSessionFacts;
+  stale?: boolean;
+  pin?: Placements[number];
+  row?: WorkboardSessionsBoardRead["sessions"][number];
+};
+type PreparedProjection = {
+  read: Promise<{ snapshot: WorkboardSessionsBoardRead; complete: boolean }>;
+  revision: WorkboardBoardStore["sessionsRevision"];
+  sourceRevision: string;
+  board: WorkboardSessionsBoard;
+  expires: number;
+  retryAt: number;
+  facts?: Map<string, CachedFacts>;
+  placements?: Placements;
+};
+
+function activeState() {
+  return resolveGlobalSingleton<{ owner?: Owner }>(
+    Symbol.for("openclaw.workboard.sessionsBoardService"),
+    () => ({}),
+    (state) => {
+      state.owner?.cancel();
+      state.owner = undefined;
+    },
+  );
+}
+
+function sessionSelection(board: WorkboardSessionsBoard, view?: WorkboardSessionsBoardView) {
+  const scope = board.sessions.scope;
+  return {
+    configuredAgentsOnly: true,
+    includeGlobal: false,
+    includeUnknown: false,
+    excludeDock: true,
+    ...(board.sessions.scope?.includeAutomation ? {} : { excludeCron: true, excludeSystem: true }),
+    // Subagents stay on existing boards unless the scope opts out.
+    ...(board.sessions.scope?.includeSubagents === false ? { excludeSubagents: true } : {}),
+    archived: board.sessions.scope?.includeArchived ? ("all" as const) : false,
+    sortBy: "activity" as const,
+    ...(scope?.includeSessionKeys !== undefined ? { sessionKeys: scope.includeSessionKeys } : {}),
+    ...(scope?.group !== undefined ? { group: scope.group } : {}),
+    ...(scope?.projectId ? { projectId: scope.projectId } : {}),
+    ...(scope?.titleContains ? { titleContains: scope.titleContains } : {}),
+    activeMinutes: Math.max(1, Math.ceil((board.sessions.scope?.maxAgeHours ?? 72) * 60)),
+    ...(board.sessions.scope?.agentIds?.length === 1
+      ? { agentId: board.sessions.scope.agentIds[0] }
+      : {}),
+    ...view,
+  };
+}
+
+function inScope(
+  facts: WorkboardSessionFacts,
+  board: WorkboardSessionsBoard,
+  now: number,
+  view?: WorkboardSessionsBoardView,
+) {
+  const scope = board.sessions.scope;
+  // The board's own agent conversation edits the board; it is not work to place on it.
+  return (
+    facts.key !== board.sessions.agentSessionKey &&
+    (!scope?.agentIds?.length || scope.agentIds.includes(facts.agentId)) &&
+    (!view?.agentId || facts.agentId === view.agentId) &&
+    (scope?.includeArchived === true || !facts.archived) &&
+    facts.lastActivityAt >= now - (scope?.maxAgeHours ?? 72) * 3_600_000
+  );
+}
+
+function createOwner(
+  params: SessionsBoardServiceParams,
+  context: ParametersOfStart,
+  isCurrent: () => boolean,
+): Owner {
+  const readiness = params.store.repairSessionPlacements().then((repaired) => {
+    if (repaired.placements) {
+      context.logger.info(`Sessions board removed ${repaired.placements} non-operator placements.`);
+    }
+    if (repaired.boards) {
+      context.logger.info(`Sessions board updated default rules on ${repaired.boards} boards.`);
+    }
+  });
+  void readiness.catch((error: unknown) => {
+    context.serviceHealth?.reportFailure(error);
+    context.logger.error(`Sessions board initialization failed: ${String(error)}`);
+  });
+  const lastKnown = new Map<string, CachedFacts>();
+  const projections = new Map<string, PreparedProjection>();
+  const boards = new Map<string, Promise<WorkboardSessionsBoard>>();
+  let revision = params.store.sessionsRevision;
+  let stopped = false;
+  let hasRead = false;
+  let factsFailureLogged = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimerAt = Infinity;
+  const scheduleRetryWake = (retryAt: number | undefined) => {
+    if (stopped || !isCurrent() || retryAt === undefined || !Number.isFinite(retryAt)) {
+      return;
+    }
+    const targetAt = Math.max(retryAt, Date.now() + 5_000);
+    if (retryTimer && retryTimerAt <= targetAt) {
+      return;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+    }
+    retryTimerAt = targetAt;
+    retryTimer = setTimeout(
+      () => {
+        retryTimer = undefined;
+        retryTimerAt = Infinity;
+        if (stopped || !isCurrent()) {
+          return;
+        }
+        params.store.invalidateSessionBoards();
+        revision = params.store.sessionsRevision;
+        params.store.announceChangeEpoch();
+      },
+      Math.max(0, targetAt - Date.now()),
+    );
+    retryTimer.unref?.();
+  };
+  const assertCurrent = () => {
+    if (stopped || !isCurrent()) {
+      throw new Error("Sessions board service is no longer active.");
+    }
+  };
+  const interactiveAuthority = (caller?: CallerAuthority) => () => {
+    assertCurrent();
+    caller?.assertCurrent();
+  };
+  const unsubscribe = params.gateway.subscribeSessionChanges(({ factsInvalidated }) => {
+    if (
+      stopped ||
+      !hasRead ||
+      (factsInvalidated === "category" &&
+        ![...projections.values()].some(({ board }) => board.sessions.scope?.group !== undefined))
+    ) {
+      return;
+    }
+    if (revision !== params.store.sessionsRevision) {
+      boards.clear();
+    }
+    params.store.invalidateSessionBoards();
+    revision = params.store.sessionsRevision;
+    if (timer) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!stopped && isCurrent()) {
+        params.store.announceChangeEpoch();
+      }
+    }, 5_000);
+    timer.unref?.();
+  });
+  const project = (
+    board: WorkboardSessionsBoard,
+    source: SourceSnapshot,
+    placements: Map<string, Placements[number]>,
+    view?: WorkboardSessionsBoardView,
+    preparedFacts?: Map<string, CachedFacts>,
+  ) => {
+    for (const key of source.missingSessionKeys ?? []) {
+      lastKnown.delete(key);
+    }
+    const unavailable = new Set<string>();
+    const reasons = new Set<string>();
+    const resolved = new Map<string, CachedFacts>();
+    const hidden = new Set(board.sessions.scope?.hiddenSessionKeys);
+    for (const row of source.sessions) {
+      if (
+        hidden.has(row.key) ||
+        row.key === board.sessions.agentSessionKey ||
+        (row.isMain && !board.sessions.scope?.includeHome)
+      ) {
+        continue;
+      }
+      const previous = preparedFacts?.get(row.key);
+      if (
+        previous?.source === row &&
+        !row.unavailable &&
+        isDeepStrictEqual(previous.pin, placements.get(row.key))
+      ) {
+        resolved.set(row.key, previous);
+        continue;
+      }
+      const { isMain: _isMain, unavailable: failure, pullRequestsStale: _stale, ...facts } = row;
+      const current: CachedFacts = {
+        source: row,
+        facts,
+      };
+      if (failure) {
+        unavailable.add(row.key);
+        reasons.add(failure);
+        const previousFacts = lastKnown.get(row.key);
+        const known = previousFacts?.facts.sessionId === row.sessionId ? previousFacts : undefined;
+        current.facts = known ? known.facts : facts;
+        current.stale = known?.stale;
+      } else {
+        current.stale = row.pullRequestsStale;
+      }
+      resolved.set(row.key, current);
+      // Concurrent reads may leave an older fallback until the next successful refresh.
+      if (!failure) {
+        lastKnown.set(row.key, current);
+      }
+    }
+    const fallback = sessionsBoardFallback(board);
+    const sessions: WorkboardSessionsBoardRead["sessions"] = [];
+    let rateLimitedCount = 0;
+    for (const [key, cached] of resolved) {
+      const { facts, source: row } = cached;
+      if (!inScope(facts, board, Date.now(), view)) {
+        continue;
+      }
+      if (facts.pullRequestsRateLimited) {
+        rateLimitedCount += 1;
+      }
+      if (cached.row) {
+        sessions.push(cached.row);
+        continue;
+      }
+      const known = !row.unavailable || lastKnown.get(key)?.facts.sessionId === row.sessionId;
+      const pin = placements.get(row.key);
+      const pinned =
+        pin?.source === "operator" &&
+        board.sessions.columns.some((column) => column.id === pin.columnId);
+      // Keep availability visible to callers while rules use the last confirmed PR list.
+      const ruleFacts =
+        facts.pullRequestsUnavailable || facts.pullRequestsRateLimited
+          ? { ...facts, pullRequestsUnavailable: !cached.stale }
+          : facts;
+      const match = known
+        ? board.sessions.columns.find((column) => sessionMatchesColumn(ruleFacts, column))
+        : undefined;
+      const placed = {
+        ...facts,
+        columnId: pinned ? pin.columnId : (match ?? fallback).id,
+        source: pinned ? ("operator" as const) : ("state" as const),
+        reason: pinned
+          ? pin.reason
+          : !known || (!match && ruleFacts.pullRequestsUnavailable)
+            ? "facts-unavailable"
+            : match
+              ? "Matched column rules"
+              : "fallback",
+      };
+      sessions.push(placed);
+      resolved.set(key, { ...cached, pin, row: placed });
+    }
+    const warnings: string[] = [];
+    if (unavailable.size) {
+      const warning = `Session facts are unavailable for ${unavailable.size} sessions: ${[...reasons].join("; ")}. Showing the last known placement.`;
+      warnings.push(warning);
+      if (!factsFailureLogged) {
+        context.logger.warn(warning);
+      }
+      factsFailureLogged = true;
+    } else {
+      factsFailureLogged = false;
+    }
+    if (rateLimitedCount > 0) {
+      warnings.push(
+        `GitHub is rate limiting pull request updates for ${rateLimitedCount} ${rateLimitedCount === 1 ? "session" : "sessions"}.`,
+      );
+    }
+    return {
+      complete: unavailable.size === 0 && !source.missingSessionKeys?.length,
+      facts: resolved,
+      snapshot: {
+        board,
+        columns: board.sessions.columns,
+        sessions,
+        ...(source.people !== undefined ? { people: source.people } : {}),
+        ...(warnings.length ? { warning: warnings.join(" ") } : {}),
+      },
+    };
+  };
+  const read = async (
+    id: string,
+    view?: WorkboardSessionsBoardView,
+    caller?: CallerAuthority,
+  ): Promise<WorkboardSessionsBoardRead> => {
+    const assertReadCurrent = interactiveAuthority(caller);
+    await readiness;
+    assertReadCurrent();
+    hasRead = true;
+    if (revision !== params.store.sessionsRevision) {
+      boards.clear();
+      revision = params.store.sessionsRevision;
+    }
+    const admittedRevision = revision;
+    let boardRead = boards.get(id);
+    if (!boardRead) {
+      boardRead = params.store.getSessionsBoard(id);
+      if (boards.size >= 64) {
+        boards.delete(boards.keys().next().value!);
+      }
+      boards.set(id, boardRead);
+      void boardRead.catch(() => {
+        boards.delete(id);
+      });
+    }
+    const board = await boardRead;
+    assertReadCurrent();
+    return params.gateway.withSessionFacts(sessionSelection(board, view), async (source) => {
+      assertReadCurrent();
+      scheduleRetryWake(source.retryAt);
+      const key = JSON.stringify([id, view, source.scope ?? source.revision]);
+      const admittedAt = Date.now();
+      const previous = projections.get(key);
+      let projection = previous;
+      if (
+        projection &&
+        (projection.revision !== admittedRevision ||
+          projection.sourceRevision !== source.revision ||
+          projection.expires < admittedAt ||
+          projection.retryAt <= admittedAt)
+      ) {
+        projection = undefined;
+      }
+      if (!projection) {
+        const prepared: PreparedProjection = {
+          revision: admittedRevision,
+          sourceRevision: source.revision,
+          board,
+          expires: source.activityExpiresAt ?? Infinity,
+          retryAt: source.retryAt ?? Infinity,
+          read: Promise.resolve().then(async () => {
+            const placements =
+              (previous?.board === board ? previous.placements : undefined) ??
+              (await params.store.listSessionPlacements(id));
+            prepared.placements = placements;
+            const {
+              snapshot: result,
+              complete,
+              facts,
+            } = project(
+              board,
+              source,
+              new Map(placements.map((pin) => [pin.sessionKey, pin])),
+              view,
+              isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
+                ? previous?.facts
+                : undefined,
+            );
+            const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
+            prepared.expires = result.sessions.reduce(
+              (deadline, row) => Math.min(deadline, row.lastActivityAt + maxAge),
+              prepared.expires,
+            );
+            prepared.facts = complete ? facts : undefined;
+            const snapshot = {
+              ...result,
+              revision: { ...admittedRevision, boardId: id, scope: randomUUID() },
+            };
+            return { snapshot, complete };
+          }),
+        };
+        if (projections.size >= 64) {
+          projections.delete(projections.keys().next().value!);
+        }
+        projections.set(key, prepared);
+        projection = prepared;
+      }
+      try {
+        const { snapshot, complete } = await projection.read;
+        assertReadCurrent();
+        if (!complete || params.store.sessionsRevision !== admittedRevision) {
+          projections.delete(key);
+        }
+        return snapshot;
+      } catch (error) {
+        projections.delete(key);
+        assertReadCurrent();
+        throw error;
+      }
+    });
+  };
+  const cancel = () => {
+    stopped = true;
+    unsubscribe();
+    if (timer) {
+      clearTimeout(timer);
+    }
+    timer = undefined;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+    }
+    retryTimer = undefined;
+    retryTimerAt = Infinity;
+    lastKnown.clear();
+    projections.clear();
+    boards.clear();
+  };
+  return {
+    read,
+    cancel,
+    async stop() {
+      cancel();
+      await readiness.catch(() => {});
+    },
+    async update(id, patch, caller) {
+      const assertWriteCurrent = interactiveAuthority(caller);
+      await readiness;
+      assertWriteCurrent();
+      let referenceEdits: SessionReferenceEdits | undefined;
+      if (
+        isRecord(patch) &&
+        ("scope" in patch ||
+          (isRecord(patch.scopeChanges) &&
+            ("includeSessionKeys" in patch.scopeChanges || "hideSessionKey" in patch.scopeChanges)))
+      ) {
+        const saved = (await params.store.getSessionsBoard(id)).sessions;
+        const next = patchWorkboardSessionsBoardSpec(saved, patch);
+        const added = new Set<string>();
+        const removed: SessionReferenceEdits["removable"] = {};
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          const before = new Set(saved.scope?.[field]);
+          const after = new Set(next.scope?.[field]);
+          for (const key of after) {
+            if (!before.has(key)) {
+              added.add(key);
+            }
+          }
+          removed[field] = [...before].filter((key) => !after.has(key));
+        }
+        const additions = [...added];
+        await requireReadableSessionReferences(params.gateway, additions);
+
+        // Removals require independent proof of readability or authoritative absence.
+        const keys = [...new Set(Object.values(removed).flat())];
+        const verified = new Set<string>();
+        // The exact facts reader is bounded to 40 keys per acquisition.
+        try {
+          for (let offset = 0; offset < keys.length; offset += 40) {
+            const requested = keys.slice(offset, offset + 40);
+            const { sessions, confirmedAbsentSessionKeys } = await params.gateway.readSessionFacts({
+              sessionKeys: requested,
+              confirmAbsence: true,
+            });
+            for (const { key } of sessions) {
+              verified.add(key);
+            }
+            for (const key of confirmedAbsentSessionKeys ?? []) {
+              verified.add(key);
+            }
+          }
+        } catch {
+          assertWriteCurrent();
+          throw new Error("Could not verify the saved session references. Refresh and retry.");
+        }
+        const removable: SessionReferenceEdits["removable"] = {};
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          removable[field] = removed[field]?.filter((key) => verified.has(key));
+        }
+        referenceEdits = { added: additions, removable };
+      }
+      return await params.store.updateSessionsBoard(id, patch, assertWriteCurrent, referenceEdits);
+    },
+    async move(id, sessionKey, columnId, caller) {
+      const assertWriteCurrent = interactiveAuthority(caller);
+      assertWriteCurrent();
+      const snapshot = await read(id, undefined, caller);
+      const board = snapshot.board;
+      if (!board.sessions.columns.some((column) => column.id === columnId)) {
+        throw new Error("Unknown Sessions board column.");
+      }
+      const visible = snapshot.sessions.find((row) => row.key === sessionKey);
+      if (!visible) {
+        throw new Error("Session is not available in this board's scope.");
+      }
+      const result = await params.gateway.readSessionFacts({ sessionKeys: [sessionKey] });
+      const facts = result.sessions.find(
+        (entry) =>
+          entry.key === sessionKey &&
+          entry.sessionId === visible.sessionId &&
+          inScope(entry, board, Date.now()),
+      );
+      if (!facts) {
+        throw new Error("Session is not available in this board's scope.");
+      }
+      const previous = (await params.store.listSessionPlacements(id)).find(
+        (entry) => entry.sessionKey === sessionKey,
+      );
+      if (
+        !(await params.store.writeSessionPlacement(
+          id,
+          {
+            sessionKey,
+            columnId,
+            source: "operator",
+            reason: "Moved by operator",
+            factsHash: "",
+            updatedAt: Date.now(),
+            expectedUpdatedAt: previous?.updatedAt,
+          },
+          { expectedSpec: board.sessions, assertCurrent: assertWriteCurrent },
+        ))
+      ) {
+        throw new Error("Sessions board changed. Refresh and retry the move.");
+      }
+      const moved = await read(id, undefined, caller);
+      // The key can be reused before this read; only confirm the admitted session instance.
+      const row = moved.sessions.find(
+        (entry) => entry.key === sessionKey && entry.sessionId === facts.sessionId,
+      );
+      if (!row) {
+        return moved;
+      }
+      const { key, sessionId, columnId: placedColumnId, source, reason } = row;
+      return { ...moved, placement: { key, sessionId, columnId: placedColumnId, source, reason } };
+    },
+  };
+}
+
+type ParametersOfStart = Parameters<OpenClawPluginService["start"]>[0];
+
+/** Prepared tool registries delegate to the one running plugin service. */
+export function createWorkboardSessionsBoardService(
+  params: SessionsBoardServiceParams,
+): WorkboardSessionsBoardService {
+  let owned: Owner | undefined;
+  const current = () => {
+    const owner = activeState().owner;
+    if (!owner) {
+      throw new Error("Sessions board service is unavailable.");
+    }
+    return owner;
+  };
+  const present = async <Result extends WorkboardSessionsBoardRead>(
+    result: Result,
+    caller?: CallerAuthority,
+  ) => {
+    const board = await presentWorkboardBoard(params.gateway, result.board);
+    caller?.assertCurrent();
+    const revision = result.revision;
+    if (board === result.board) {
+      return result;
+    }
+    if (!revision || !sessionReferenceKeys(board).length) {
+      return { ...result, board };
+    }
+    // The conditional response must change when reference permissions change independently of rows.
+    const scope = createHash("sha256")
+      .update(JSON.stringify([revision.scope, board.sessions.scope]))
+      .digest("base64url");
+    return { ...result, board, revision: { ...revision, scope } };
+  };
+  return {
+    id: "workboard-sessions-board",
+    async start(context) {
+      const state = activeState();
+      await state.owner?.stop();
+      state.owner = undefined;
+      const owner = createOwner(params, context, () => activeState().owner === owner);
+      owned = state.owner = owner;
+    },
+    async stop() {
+      if (!owned) {
+        return;
+      }
+      const owner = owned;
+      owned = undefined;
+      if (activeState().owner === owner) {
+        activeState().owner = undefined;
+      }
+      await owner.stop();
+    },
+    read: async (id, view, caller) => present(await current().read(id, view, caller), caller),
+    async update(id, patch, caller) {
+      const board = await presentWorkboardBoard(
+        params.gateway,
+        await current().update(id, patch, caller),
+      );
+      caller?.assertCurrent();
+      return board;
+    },
+    move: async (id, key, column, caller) =>
+      present(await current().move(id, key, column, caller), caller),
+  };
+}

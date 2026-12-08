@@ -1,759 +1,856 @@
 /* @vitest-environment jsdom */
 
-import { render } from "lit";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, createSignal, merge } from "solid-js";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import type { UpdateScheduleState } from "../../api/types.ts";
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
+import { projectUpdateSentinel } from "../../app/update-overlay-helpers.ts";
 import { i18n } from "../../i18n/index.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
   createNativeDeviceSettingsSnapshot,
 } from "../../test-helpers/native-device-settings.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
-import { renderUpdates } from "./updates.ts";
+import {
+  createUpdatesViewDom,
+  nativeSettings,
+  createUpdatesViewProps as createProps,
+  type UpdatesViewOverrides,
+} from "./updates.test-support.ts";
 
-type UpdatesViewProps = Parameters<typeof renderUpdates>[0];
-
-let container: HTMLDivElement;
-
-function createProps(overrides: Partial<UpdatesViewProps> = {}): UpdatesViewProps {
-  return {
-    configObject: { update: { channel: "stable", auto: { enabled: false } } },
-    gatewayVersion: "2026.8.1",
-    controlUiCommit: "0123456789abcdef0123456789abcdef01234567",
-    controlUiCommitAt: "1970-01-01T00:00:00.000Z",
-    controlUiBuiltAt: "1970-01-01T00:00:00.000Z",
-    schedule: {
-      channel: "stable",
-      autoEnabled: false,
-      install: { kind: "package" },
-      target: { kind: "package", version: "2026.8.2" },
-    },
-    heldUpdateCampaignId: null,
-    updateAvailable: {
-      currentVersion: "2026.8.1",
-      latestVersion: "2026.8.2",
-      channel: "stable",
-    },
-    statusBanner: null,
-    run: null,
-    connected: true,
-    configBusy: false,
-    canAdmin: true,
-    canUpdate: true,
-    canCheckStatus: true,
-    canHoldUpdate: true,
-    canReport: true,
-    updateBusy: false,
-    reportableUpdateFailureId: null,
-    updateFailureReportBusy: false,
-    updateFailureReportNotice: null,
-    nowMs: 1_000,
-    onChannelChange: vi.fn(),
-    onUpdateChecksChange: vi.fn(),
-    onAutomaticUpdatesChange: vi.fn(),
-    onUpdateNow: vi.fn(),
-    onHoldUpdate: vi.fn(async () => true),
-    onCheckStatus: vi.fn(async () => undefined),
-    onReportFailure: vi.fn(async () => undefined),
-    ...overrides,
-  };
-}
-
-function row(title: string): HTMLElement {
-  const match = [...container.querySelectorAll<HTMLElement>(".settings-row")].find(
-    (candidate) => candidate.querySelector(".settings-row__title")?.textContent?.trim() === title,
-  );
-  if (!match) {
-    throw new Error(`Missing settings row: ${title}`);
-  }
-  return match;
-}
-
-function automaticUpdatesControl(): {
-  row: HTMLElement;
-  toggle: HTMLElement & { checked: boolean };
-} {
-  const automaticRow = row("Automatic updates");
-  const toggle = automaticRow.querySelector<HTMLElement & { checked: boolean }>("wa-switch");
-  if (!toggle) {
-    throw new Error("Missing automatic updates control");
-  }
-  return { row: automaticRow, toggle };
-}
+let container: ReturnType<typeof createUpdatesViewDom>["container"];
+let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
+let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let automaticUpdatesControl: ReturnType<typeof createUpdatesViewDom>["automaticUpdatesControl"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
+let button: ReturnType<typeof createUpdatesViewDom>["button"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  container = document.createElement("div");
+  ({ container, row, automaticUpdatesControl, mountUpdates, now, button } = createUpdatesViewDom());
 });
 
+function renderUpdates(overrides: UpdatesViewOverrides = {}) {
+  mountUpdates(createProps(overrides));
+}
+
+function toggle(title: string) {
+  return row(title).querySelector<HTMLInputElement>('input[role="switch"]')!;
+}
+
+function text(title: string) {
+  return row(title).textContent;
+}
+
+function setToggle(title: string, checked: boolean) {
+  const input = toggle(title);
+  input.checked = checked;
+  input.dispatchEvent(new Event("change"));
+  return input;
+}
+
+function failedRun() {
+  return createUpdateRunFixture({ status: "failed", phase: "finished", reason: "build-failed" });
+}
+
+const checkFailure = {
+  mode: "manual",
+  tone: "warn",
+  text: "Couldn’t check for updates. timeout",
+} as const;
+const restartPending =
+  "Update installed. A Gateway restart is already in progress; status will refresh after it reconnects.";
+const gitSchedule = (git: NonNullable<NonNullable<UpdateScheduleState["install"]>["git"]>) =>
+  ({ channel: "dev", autoEnabled: false, install: { kind: "git", git } }) as const;
+
+function checkProps(gitStatus?: "behind" | "diverged"): UpdatesViewOverrides {
+  return {
+    ...(gitStatus ? { configObject: { update: { channel: "dev", checkOnStart: false } } } : {}),
+    update: {
+      updateSchedule: gitStatus
+        ? gitSchedule(
+            gitStatus === "diverged"
+              ? { status: "diverged", commitsBehind: 3, commitsAhead: 1 }
+              : { status: "behind", commitsBehind: 3 },
+          )
+        : null,
+      updateAvailable: null,
+      updateStatusCheckBanner: checkFailure,
+    },
+  };
+}
+
+function gitUpdate(git: NonNullable<NonNullable<UpdateScheduleState["install"]>["git"]>) {
+  return {
+    updateSchedule: { channel: "dev", autoEnabled: false, install: { kind: "git", git } },
+    updateAvailable: null,
+  } satisfies NonNullable<UpdatesViewOverrides["update"]>;
+}
+
+type Campaign = NonNullable<UpdateScheduleState["campaign"]>;
+function waitingUpdate(campaign: Pick<Campaign, "forceAtMs"> & Partial<Campaign>) {
+  return {
+    updateSchedule: {
+      channel: "dev",
+      autoEnabled: true,
+      install: { kind: "git" },
+      target: {
+        kind: "git",
+        upstreamRef: "origin/main",
+        upstreamSha: "a".repeat(40),
+        commitsBehind: 3,
+      },
+      campaign: {
+        id: "campaign-1",
+        state: "waiting-for-idle",
+        announcedAtMs: 1_000,
+        updatedAtMs: 1_000,
+        ...campaign,
+      },
+    },
+    updateAvailable: null,
+  } satisfies NonNullable<UpdatesViewOverrides["update"]>;
+}
+
 describe("renderUpdates", () => {
+  it.each([
+    ["available", {}, "2026.8.2 is available", "Update and restart"],
+    [
+      "current",
+      {
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "package" } },
+        updateAvailable: null,
+      },
+      "Up to date",
+      "Update anyway",
+    ],
+  ] as const)("names the %s state and its action", (status, update, title, action) => {
+    renderUpdates({ update });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
+    // Up to date still offers a manual update (it may reinstall), just not as the lead action.
+    const lead = button(action, now());
+    expect(lead?.disabled).toBe(false);
+    expect(lead?.classList.contains("primary")).toBe(status === "available");
+    if (status === "current") {
+      expect(now().textContent).toContain("2026.8.1 is the latest Stable release.");
+    }
+  });
+
+  it.each([
+    { canAdmin: false, refreshing: false, title: "Admin access required." },
+    { canAdmin: true, refreshing: true, title: "Checking for updates…" },
+  ])("explains a disabled retry as $title", ({ canAdmin, refreshing, title }) => {
+    renderUpdates({
+      canAdmin,
+      canUpdate: canAdmin,
+      update: { updateRun: failedRun(), updateStatusRefreshing: refreshing },
+    });
+    const retry = button("Retry update")!;
+    expect(retry.disabled).toBe(true);
+    expect(retry.title).toBe(title);
+  });
+
+  it.each(["Update and restart", "Retry update"])(
+    "dispatches %s to the latest handler without replacing the button",
+    (label) => {
+      const initial = vi.fn(async () => undefined);
+      const replacement = vi.fn(async () => undefined);
+      const [handler, setHandler] = createRoot((dispose) => {
+        onTestFinished(dispose);
+        return createSignal<() => Promise<void>>(() => initial);
+      });
+      const update = label === "Retry update" ? { updateRun: failedRun() } : undefined;
+      mountUpdates(
+        merge(createProps({ update }), {
+          get onUpdateNow() {
+            return handler();
+          },
+        }),
+      );
+      const retained = button(label)!;
+
+      setHandler(() => replacement);
+      flush();
+      expect(button(label)).toBe(retained);
+      retained.click();
+
+      expect(initial).not.toHaveBeenCalled();
+      expect(replacement).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    {
+      name: "checking",
+      props: { update: { updateStatusRefreshing: true } },
+      title: "Checking for updates…",
+      update: { disabled: true, title: "Checking for updates…", label: "Update and restart" },
+    },
+    {
+      name: "updating while checking",
+      props: { updateBusy: true, update: { updateStatusRefreshing: true } },
+      title: "2026.8.2 is available",
+      update: { disabled: true, title: "", label: "Updating…" },
+    },
+    {
+      name: "failed check with update",
+      props: { update: { updateStatusCheckBanner: checkFailure } },
+      title: checkFailure.text,
+      update: { disabled: false, title: "", label: "Update and restart" },
+    },
+    ...(["behind", "diverged"] as const).map((status) => ({
+      name: `failed check with ${status} checkout`,
+      props: checkProps(status),
+      title: checkFailure.text,
+      update: { disabled: false, title: "", label: "Update and restart" },
+    })),
+    {
+      name: "failed check without update",
+      props: checkProps(),
+      title: checkFailure.text,
+      update: {
+        disabled: true,
+        title: "Check for updates successfully before starting an update.",
+        label: "Update anyway",
+      },
+    },
+  ])("distinguishes $name", ({ props, title, update: expected }) => {
+    const onCheckStatus = vi.fn(async () => true);
+    renderUpdates({ ...props, onCheckStatus });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
+    const update = button(expected.label, now());
+    expect(update).toMatchObject({ disabled: expected.disabled, title: expected.title });
+    if (props.update?.updateStatusCheckBanner) {
+      expect(now().dataset.tone).toBe("warn");
+      const check = button("Check for updates")!;
+      expect(check.disabled).toBe(false);
+      check.click();
+      expect(onCheckStatus).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("keeps a restart in progress visible while updating", () => {
+    renderUpdates({
+      updateBusy: true,
+      update: { updateStatusBanner: { tone: "info", text: restartPending } },
+    });
+    expect(container.textContent).toContain(restartPending);
+    expect(button("Updating…")?.disabled).toBe(true);
+  });
+
+  it.each([false, true])(
+    "keeps a previous update failure visible during a check (pending: %s)",
+    (statusChecking) => {
+      renderUpdates({
+        update: {
+          updateStatusRefreshing: statusChecking,
+          updateStatusBanner: { tone: "danger", text: "Couldn’t update OpenClaw. build failed" },
+          updateStatusCheckBanner: statusChecking ? null : checkFailure,
+        },
+      });
+      expect(now().textContent).toContain("Couldn’t update OpenClaw. build failed");
+      if (!statusChecking) {
+        expect(now().textContent).toContain(checkFailure.text);
+      }
+    },
+  );
+
   it.each(["ios", "waiting"])(
     "keeps Gateway updates without an advertised device updater: %s",
     (host) => {
-      const nativeDeviceSettings = {
-        snapshot: host === "ios" ? createIosNativeDeviceSettingsSnapshot() : null,
-        subscribe: () => () => undefined,
-        set: vi.fn(),
-        requestPermission: vi.fn(),
-        openSystemSettings: vi.fn(),
-        openPanel: vi.fn(),
-        checkForUpdates: vi.fn(),
-        installChromeExtension: vi.fn(),
-        refresh: vi.fn(),
-        dispose: vi.fn(),
-      } satisfies NativeDeviceSettingsCapability;
+      const nativeDeviceSettings = nativeSettings(
+        host === "ios" ? createIosNativeDeviceSettingsSnapshot() : null,
+      );
       const props = createProps({ nativeDeviceSettings });
-      render(renderUpdates(props), container);
-      expect(container.textContent).not.toContain("This Mac");
-      expect(container.textContent).not.toContain("This iPhone");
-      expect(container.textContent).not.toContain("This device");
-      expect(container.textContent).not.toContain("App version");
-      expect(container.textContent).not.toContain("Check for updates automatically");
-      expect(row("Gateway version").textContent).toContain("2026.8.1");
-      row("Update now").querySelector<HTMLButtonElement>("button")?.click();
+      mountUpdates(props);
+      expect(container.textContent).not.toMatch(
+        /This Mac|This iPhone|This device|App version|Check for updates automatically/,
+      );
+      expect(text("Running")).toContain("OpenClaw 2026.8.1");
+      button("Update and restart")!.click();
       expect(props.onUpdateNow).toHaveBeenCalledOnce();
       expect(nativeDeviceSettings.checkForUpdates).not.toHaveBeenCalled();
     },
   );
 
-  it("keeps Mac updater controls native and available independently of Gateway admin access", () => {
+  it("keeps Mac updater controls native and available independently of Gateway admin access", async () => {
+    const nativeListeners = new Set<Parameters<NativeDeviceSettingsCapability["subscribe"]>[0]>();
+    const snapshot = createNativeDeviceSettingsSnapshot();
     const nativeDeviceSettings = {
-      snapshot: createNativeDeviceSettingsSnapshot(),
-      subscribe: () => () => undefined,
-      set: vi.fn(),
-      requestPermission: vi.fn(),
-      openSystemSettings: vi.fn(),
-      openPanel: vi.fn(),
-      checkForUpdates: vi.fn(),
-      installChromeExtension: vi.fn(),
-      refresh: vi.fn(),
-      dispose: vi.fn(),
+      ...nativeSettings(snapshot),
+      snapshot,
+      subscribe: (listener) => {
+        nativeListeners.add(listener);
+        return () => {
+          nativeListeners.delete(listener);
+        };
+      },
     } satisfies NativeDeviceSettingsCapability;
     const props = createProps({ nativeDeviceSettings, canAdmin: false, configBusy: true });
-    render(renderUpdates(props), container);
+    mountUpdates(props);
     expect(container.textContent).toContain("This Mac");
     expect(row("App version").textContent).toContain("2026.9.3 (build 42)");
-    const automatic = row("Check for updates automatically").querySelector<
-      HTMLElement & { checked: boolean }
-    >("wa-switch")!;
-    expect(automatic.hasAttribute("disabled")).toBe(false);
-    automatic.checked = false;
-    automatic.dispatchEvent(new Event("change"));
-    expect(nativeDeviceSettings.set).toHaveBeenCalledWith("updates.automatic", false);
-    row("Check for Updates…").querySelector("button")?.click();
-    expect(nativeDeviceSettings.checkForUpdates).toHaveBeenCalledOnce();
-    nativeDeviceSettings.snapshot!.updates.available = false;
-    nativeDeviceSettings.snapshot!.updates.unavailableReason = "Updater is not bundled";
-    render(renderUpdates(props), container);
+    expect(toggle("Check for updates automatically").hasAttribute("aria-disabled")).toBe(false);
+    setToggle("Check for updates automatically", false);
+    expect(nativeDeviceSettings.set).toHaveBeenCalledWith(
+      "updates.automatic",
+      false,
+      expect.any(Function),
+    );
+    nativeDeviceSettings.snapshot = {
+      ...nativeDeviceSettings.snapshot,
+      device: { ...nativeDeviceSettings.snapshot.device, appVersion: "2026.9.4", appBuild: "43" },
+      updates: {
+        ...nativeDeviceSettings.snapshot.updates,
+        available: false,
+        unavailableReason: "Updater is not bundled",
+      },
+    };
+    for (const listener of nativeListeners) {
+      listener(nativeDeviceSettings.snapshot);
+    }
+    flush();
+    await waitForSolid(() =>
+      expect(row("App version").textContent).toContain("2026.9.4 (build 43)"),
+    );
     expect(row("App updates unavailable").textContent).toContain("Updater is not bundled");
     expect(container.textContent).not.toContain("Check for updates automatically");
-    render(renderUpdates(createProps()), container);
-    expect(container.textContent).not.toContain("This Mac");
+    renderUpdates();
+    await waitForSolid(() => expect(container.textContent).not.toContain("This Mac"));
   });
 
-  it("renders build facts, policy controls, status, and the shared update action", () => {
-    const onChannelChange = vi.fn();
+  it("shows the running build and retains policy controls across a config refresh", () => {
     const onAutomaticUpdatesChange = vi.fn();
-    const onUpdateNow = vi.fn();
-    render(
-      renderUpdates(createProps({ onChannelChange, onAutomaticUpdatesChange, onUpdateNow })),
-      container,
+    renderUpdates({ onAutomaticUpdatesChange });
+    expect(text("Running")).toContain("OpenClaw 2026.8.1");
+    expect(row("Running").querySelector("code")?.title).toBe(
+      "0123456789abcdef0123456789abcdef01234567",
     );
-
-    expect(row("Gateway version").textContent).toContain("2026.8.1");
-    expect(row("Control UI commit").textContent).toContain("0123456789ab");
-    expect(row("Built").querySelector("time")?.getAttribute("datetime")).toBe(
-      "1970-01-01T00:00:00.000Z",
-    );
-    expect(row("Last commit").querySelector("time")?.getAttribute("datetime")).toBe(
-      "1970-01-01T00:00:00.000Z",
-    );
-    expect(row("Install type").textContent).toContain("Package");
-    expect(
-      [...container.querySelectorAll("wa-radio")].map((option) => option.textContent?.trim()),
-    ).toEqual(["Stable", "Beta", "Dev"]);
-    expect(row("Status").textContent).toContain("Update available v2026.8.2");
-
-    const channel = row("Release channel").querySelector<HTMLElement & { value: string }>(
-      "wa-radio-group",
-    );
-    if (!channel) {
-      throw new Error("Missing release channel control");
-    }
-    channel.value = "beta";
-    channel.dispatchEvent(new Event("change"));
-    expect(onChannelChange).toHaveBeenCalledWith("beta", expect.any(HTMLElement));
-
-    const automatic = row("Automatic updates").querySelector<HTMLElement & { checked: boolean }>(
-      "wa-switch",
-    );
-    if (!automatic) {
-      throw new Error("Missing automatic updates control");
-    }
-    automatic.checked = true;
-    automatic.dispatchEvent(new Event("change"));
+    expect(text("Installed as")).toContain("Package");
+    const beta = row("Release channel").querySelector<HTMLInputElement>('input[value="beta"]')!;
+    const automatic = setToggle("Automatic updates", true);
     expect(onAutomaticUpdatesChange).toHaveBeenCalledWith(true);
-
-    row("Update now").querySelector<HTMLButtonElement>("button")?.click();
-    expect(onUpdateNow).toHaveBeenCalledOnce();
-  });
-
-  it("shows extended stable only for the exact authored value and disables auto-apply", () => {
-    render(
-      renderUpdates(
-        createProps({
-          configObject: {
-            update: { channel: "extended-stable", auto: { enabled: true } },
-          },
-          schedule: { channel: "extended-stable", autoEnabled: true },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
-
-    expect(
-      [...container.querySelectorAll("wa-radio")].map((option) => option.textContent?.trim()),
-    ).toEqual(["Stable", "Beta", "Dev", "Extended stable"]);
-    const automaticRow = row("Automatic updates");
-    expect(automaticRow.textContent).toContain("never installs them automatically");
-    expect(automaticRow.querySelector("wa-switch")?.hasAttribute("disabled")).toBe(true);
-  });
-
-  it("lets an admin resume disabled checks while preserving the automatic-update preference", () => {
-    const onUpdateChecksChange = vi.fn();
-    render(
-      renderUpdates(
-        createProps({
-          configObject: {
-            update: { channel: "stable", checkOnStart: false, auto: { enabled: true } },
-          },
-          schedule: { channel: "stable", autoEnabled: false },
-          onUpdateChecksChange,
-        }),
-      ),
-      container,
-    );
-
-    const checks = row("Check for updates").querySelector<HTMLElement & { checked: boolean }>(
-      "wa-switch",
-    );
-    if (!checks) {
-      throw new Error("Missing update checks control");
-    }
-    expect(checks.checked).toBe(false);
-    expect(checks.hasAttribute("disabled")).toBe(false);
-    const automatic = automaticUpdatesControl().toggle;
+    renderUpdates({
+      configObject: { update: { channel: "beta", auto: { enabled: true } } },
+    });
+    expect(toggle("Automatic updates")).toBe(automatic);
+    expect(row("Release channel").querySelector('input[value="beta"]')).toBe(beta);
     expect(automatic.checked).toBe(true);
-    expect(automatic.hasAttribute("disabled")).toBe(true);
-    expect(row("Automatic updates").textContent).toContain("Check for updates");
-    checks.checked = true;
-    checks.dispatchEvent(new Event("change"));
-    expect(onUpdateChecksChange).toHaveBeenCalledWith(true);
+    expect(beta.checked).toBe(true);
+  });
+
+  it("keeps the current state and policy when the update history read fails, then retries it", async () => {
+    const failing = createDeferred<{ runs: [] }>();
+    const retried = createDeferred<{ runs: [] }>();
+    const request = vi.fn(() => (request.mock.calls.length === 1 ? failing : retried).promise);
+    renderUpdates({ historyClient: { request } as never });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    // Policy stays usable while the history read is pending.
+    expect(toggle("Automatic updates")).toBeDefined();
+    failing.reject(new Error("Request failed"));
+    await waitForSolid(() =>
+      expect(container.textContent).toContain("Couldn’t load recent updates."),
+    );
+    // The typical-update estimate reads the same history; its failure stays in the timeline.
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    expect(toggle("Automatic updates")).toBeDefined();
+    button("Retry")!.click();
+    retried.resolve({ runs: [] });
+    await waitForSolid(() =>
+      expect(container.textContent).not.toContain("Couldn’t load recent updates."),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists the current failed run in the full history", async () => {
+    const run = failedRun();
+    mountUpdates({
+      ...createProps({
+        update: { updateRun: run },
+        historyClient: { request: async () => ({ runs: [run] }) } as never,
+      }),
+      full: true,
+    });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+    );
+    expect(container.textContent).not.toContain("No updates recorded yet.");
   });
 
   it.each([
-    {
-      name: "disables dev package installs",
-      channel: "dev",
-      installKind: "package",
-      disabled: true,
-      description:
-        "Automatic dev updates require a source (git) install. This install is a package install — use stable or beta for automatic updates.",
-    },
-    {
-      name: "allows dev git installs",
-      channel: "dev",
-      installKind: "git",
-      disabled: false,
-      description: undefined,
-    },
-    {
-      name: "allows dev installs with unknown metadata",
-      channel: "dev",
-      installKind: "unknown",
-      disabled: false,
-      description: undefined,
-    },
-    {
-      name: "allows stable package installs",
-      channel: "stable",
-      installKind: "package",
-      disabled: false,
-      description: undefined,
-    },
-    {
-      name: "allows beta package installs",
-      channel: "beta",
-      installKind: "package",
-      disabled: false,
-      description: undefined,
-    },
-  ] as const)("$name", ({ channel, installKind, disabled, description }) => {
-    render(
-      renderUpdates(
-        createProps({
-          configObject: { update: { channel, auto: { enabled: false } } },
-          schedule: {
-            channel,
-            autoEnabled: false,
-            install: { kind: installKind },
+    { full: false, extra: " Then verify the plugin is enabled." },
+    { full: true, extra: "" },
+    { full: true, extra: " Then verify the plugin is enabled." },
+  ])(
+    "keeps a failed run's requested tag and recovery advice ($full, $extra)",
+    async ({ full, extra }) => {
+      const target = "v2026.12.3-rc.7";
+      const nextAction = "Retry Example Plugin from Settings.";
+      const message = nextAction + extra;
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        target: { tag: target },
+        origin: { nextAction },
+        steps: [
+          {
+            step: "plugins",
+            status: "failed",
+            failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
           },
+        ],
+      });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
         }),
-      ),
-      container,
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
+      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      expect.soft(entry.querySelector(".updates-event__title")?.textContent).toContain(target);
+      expect.soft(entry.textContent).toContain(message);
+    },
+  );
+
+  it.each([false, true])(
+    "explains a shared installation blocker in the timeline (full: %s)",
+    async (full) => {
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        reason: "runtime-artifact-publication",
+        origin: { nextAction: "Run openclaw triage to diagnose and repair the failed update." },
+        steps: [
+          {
+            step: "runtime-artifact-publication",
+            status: "failed",
+            detail: "Exit code: 1; Cannot replace [redacted-path]; update-failed",
+            failureFacts: [
+              'Gateway "rescue" still uses this installation.',
+              "Stop that Gateway, retry the update, then start it again.",
+            ].map((message) => ({
+              check: "shared-install-gateway",
+              code: "runtime-artifact-publication",
+              message,
+            })),
+          },
+        ],
+      });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
+        }),
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
+      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const explanation = entry.querySelector(".updates-event__body")!;
+      expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
+      expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
+      expect(explanation.closest("details")).toBeNull();
+      expect(explanation.textContent).not.toContain("runtime-artifact-publication");
+      const primaryText = [...entry.querySelectorAll("p")]
+        .filter((paragraph) => !paragraph.closest("details"))
+        .map((paragraph) => paragraph.textContent)
+        .join(" ");
+      expect(primaryText).not.toContain("openclaw triage");
+      const details = entry.querySelector("details")!;
+      expect(details.textContent).toContain("Cannot replace [redacted-path]");
+      expect(details.open).toBe(false);
+    },
+  );
+
+  it("warns about a follow-up step that failed after core updated", async () => {
+    const run = createUpdateRunFixture({
+      status: "succeeded",
+      phase: "finished",
+      after: { version: "2026.9.2" },
+      origin: { nextAction: "Run openclaw update plugins." },
+      steps: [
+        { step: "requested", status: "completed" },
+        {
+          step: "plugins",
+          status: "failed",
+          detail: "discord: install failed",
+          failureFacts: [
+            {
+              check: "plugins",
+              code: "plugin-maintenance-retry",
+              message: "Run openclaw update plugins.",
+            },
+          ],
+        },
+      ],
+    });
+    renderUpdates({
+      historyClient: { request: async () => ({ runs: [run] }) } as never,
+    });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
     );
+    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`)!;
+    expect(entry.dataset.tone).toBe("warn");
+    expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
+      "Updated to 2026.9.2, but some plugins need attention",
+    );
+    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.textContent!.split("Run openclaw update plugins.")).toHaveLength(2);
+    expect(entry.textContent).toContain("discord: install failed");
+    // One recent attempt: the full history stays one link away.
+    expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
+  });
+
+  it("leads a follow-up with its retry once and never its code", async () => {
+    const retry =
+      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
+    const run = createUpdateRunFixture({
+      status: "succeeded",
+      phase: "finished",
+      after: { version: "2026.9.2" },
+      steps: [
+        { step: "requested", status: "completed" },
+        {
+          step: "plugins",
+          status: "failed",
+          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
+        },
+      ],
+    });
+    renderUpdates({ historyClient: { request: async () => ({ runs: [run] }) } as never });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+    );
+    const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
+    expect(entry.textContent!.split(retry)).toHaveLength(2);
+    expect(entry.textContent).not.toContain("plugin-maintenance-retry");
+    expect(entry.querySelector(".updates-output")).toBeNull();
+  });
+
+  it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
+    renderUpdates({
+      update: {
+        updateRun: createUpdateRunFixture({
+          status: "failed",
+          phase: "finished",
+          reason: "build-failed",
+          verification: { serviceRunning: true, runningVersion: "2026.7.9" },
+        }),
+      },
+    });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    expect(now().textContent).toContain("Last update run failed (build-failed)");
+    expect(button("Update and restart", now())).toBeDefined();
+    expect(container.textContent).not.toContain("Retry update");
+  });
+
+  it("reports a configless extended-stable package install by the Gateway channel and gates auto-apply", () => {
+    // A direct `npm install -g openclaw@extended-stable` never writes update.channel;
+    // the Gateway still resolves and publishes extended-stable as the schedule channel.
+    renderUpdates({
+      configObject: { update: { auto: { enabled: true } } },
+      update: {
+        updateSchedule: {
+          channel: "extended-stable",
+          autoEnabled: true,
+          install: { kind: "package" },
+        },
+        updateAvailable: null,
+      },
+    });
+
+    expect(row("Release channel").querySelector("input:checked")).toMatchObject({
+      value: "extended-stable",
+    });
+    expect(now().textContent).toContain("2026.8.1 is the latest Extended stable release.");
+    const automatic = automaticUpdatesControl().toggle;
+    expect(automatic.checked).toBe(false);
+    expect(automatic.hasAttribute("disabled")).toBe(true);
+    expect(row("Automatic updates").textContent).toContain("never installs them automatically");
+  });
+
+  it("names an immutable install without a Git comparison", () => {
+    renderUpdates({
+      update: {
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "immutable" } },
+        updateAvailable: null,
+      },
+    });
+    expect(text("Installed as")).toContain("Immutable release");
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(
+      "Update status unavailable",
+    );
+  });
+
+  it.each([
+    ["dev", "package", true],
+    ["dev", "git", false],
+    ["stable", "package", false],
+  ] as const)("gates automatic %s updates for %s installs", (channel, installKind, disabled) => {
+    renderUpdates({
+      configObject: { update: { channel, auto: { enabled: false } } },
+      update: {
+        updateSchedule: {
+          channel,
+          autoEnabled: false,
+          install: { kind: installKind },
+        },
+      },
+    });
 
     const automatic = automaticUpdatesControl();
     expect(automatic.toggle.hasAttribute("disabled")).toBe(disabled);
-    if (description) {
-      expect(automatic.row.textContent).toContain(description);
+    if (disabled) {
+      expect(automatic.row.textContent).toContain(
+        "Automatic dev updates require a source (git) install. This install is a package install — use stable or beta for automatic updates.",
+      );
     }
   });
 
-  it("renders the authoritative waiting countdown as a quiet timer", () => {
-    const onHoldUpdate = vi.fn(async () => true);
-    render(
-      renderUpdates(
-        createProps({
-          schedule: {
-            channel: "dev",
-            autoEnabled: true,
-            install: { kind: "git" },
-            target: {
-              kind: "git",
-              upstreamRef: "origin/main",
-              upstreamSha: "a".repeat(40),
-              commitsBehind: 3,
-            },
-            campaign: {
-              id: "campaign-1",
-              state: "waiting-for-idle",
-              announcedAtMs: 1_000,
-              forceAtMs: 762_000,
-              updatedAtMs: 1_000,
-            },
-          },
-          updateAvailable: null,
-          onHoldUpdate,
-        }),
-      ),
-      container,
-    );
+  it("keeps the waiting timer mounted and retries a declined hold", async () => {
+    const holding = createDeferred<boolean>();
+    const onHoldUpdate = vi.fn().mockReturnValueOnce(holding.promise).mockResolvedValue(true);
+    const props = createProps({
+      update: waitingUpdate({ forceAtMs: 762_000 }),
+      onHoldUpdate,
+    });
+    mountUpdates(props);
 
-    const timer = row("Status").querySelector("[role='timer']");
+    const timer = now().querySelector("[role='timer']");
     expect(timer?.getAttribute("aria-live")).toBe("off");
     expect(timer?.textContent).toContain("Waiting for active work · forced update in 12:41");
-    const hold = row("Status").querySelector<HTMLButtonElement>("button");
-    expect(hold?.textContent?.trim()).toBe("Hold 1 h");
-    hold?.click();
+    mountUpdates({ ...props, nowMs: 61_000 });
+    expect(now().querySelector("[role='timer']")).toBe(timer);
+    expect(timer?.textContent).toContain("Waiting for active work · forced update in 11:41");
+    const hold = button("Hold 1 h", now())!;
+    hold.click();
+    await waitForSolid(() => expect(hold.disabled).toBe(true));
+    hold.click();
     expect(onHoldUpdate).toHaveBeenCalledOnce();
+    expect(now().querySelector("[role='timer']")).toBe(timer);
+    holding.resolve(false);
+    await waitForSolid(() => expect(hold.disabled).toBe(false));
+    expect(button("Hold 1 h", now())).toBe(hold);
+    hold.click();
+    expect(onHoldUpdate).toHaveBeenCalledTimes(2);
+    await waitForSolid(() => expect(hold.disabled).toBe(false));
+  });
+
+  it("keeps a replacement campaign usable while a retired hold settles", async () => {
+    const retired = createDeferred<boolean>();
+    const current = createDeferred<boolean>();
+    const onHoldUpdate = vi
+      .fn()
+      .mockReturnValueOnce(retired.promise)
+      .mockReturnValueOnce(current.promise);
+    renderUpdates({ update: waitingUpdate({ forceAtMs: 762_000 }), onHoldUpdate });
+    const hold = button("Hold 1 h", now())!;
+    hold.click();
+    await waitForSolid(() => expect(hold.disabled).toBe(true));
+
+    renderUpdates({
+      update: waitingUpdate({ id: "campaign-2", forceAtMs: 762_000 }),
+      onHoldUpdate,
+    });
+    const replacement = button("Hold 1 h", now())!;
+    expect(replacement.disabled).toBe(false);
+    retired.resolve(false);
+    await retired.promise;
+    await waitForSolid(() => expect(replacement.disabled).toBe(false));
+    replacement.click();
+    expect(onHoldUpdate).toHaveBeenCalledTimes(2);
+    await waitForSolid(() => expect(replacement.disabled).toBe(true));
+    current.resolve(false);
+    await waitForSolid(() => expect(replacement.disabled).toBe(false));
   });
 
   it("shows held campaign timing and hides the one-shot hold action", () => {
-    render(
-      renderUpdates(
-        createProps({
-          schedule: {
-            channel: "dev",
-            autoEnabled: true,
-            install: { kind: "git" },
-            target: {
-              kind: "git",
-              upstreamRef: "origin/main",
-              upstreamSha: "a".repeat(40),
-              commitsBehind: 3,
-            },
-            campaign: {
-              id: "campaign-1",
-              state: "waiting-for-idle",
-              announcedAtMs: 1_000,
-              holdUntilMs: 61_000,
-              forceAtMs: 961_000,
-              updatedAtMs: 1_000,
-            },
-          },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
+    const props = createProps({
+      update: waitingUpdate({ forceAtMs: 961_000, holdUntilMs: 61_000 }),
+    });
+    mountUpdates(props);
 
-    expect(row("Status").textContent).toContain("Update held · resumes in 1:00");
-    expect(row("Status").querySelector("button")).toBeNull();
+    expect(now().textContent).toContain("Update held · resumes in 1:00");
+    expect(button("Hold 1 h")).toBeUndefined();
+    mountUpdates({ ...props, nowMs: 31_000 });
+    expect(now().textContent).toContain("Update held · resumes in 0:30");
+    mountUpdates({ ...props, nowMs: 61_000 });
+    expect(now().textContent).toContain("Waiting for active work · forced update in 15:00");
+    expect(button("Hold 1 h", now())).toBeDefined();
 
-    render(
-      renderUpdates(
-        createProps({
-          heldUpdateCampaignId: "campaign-1",
-          schedule: {
-            channel: "dev",
-            autoEnabled: true,
-            campaign: {
-              id: "campaign-1",
-              state: "waiting-for-idle",
-              announcedAtMs: 1_000,
-              holdUntilMs: 500,
-              forceAtMs: 961_000,
-              updatedAtMs: 1_000,
-            },
-          },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
-    expect(row("Status").querySelector("button")).toBeNull();
-  });
-
-  it("renders bounded dev commit details only when supplied", () => {
-    render(
-      renderUpdates(
-        createProps({
-          schedule: {
-            channel: "dev",
-            autoEnabled: false,
-            install: { kind: "git", git: { status: "behind", commitsBehind: 2 } },
-            target: {
-              kind: "git",
-              upstreamRef: "origin/main",
-              upstreamSha: "b".repeat(40),
-              commitsBehind: 2,
-            },
-          },
-          updateAvailable: {
-            currentVersion: "2026.8.1",
-            latestVersion: "2026.8.1",
-            channel: "dev",
-            currentSha: "a".repeat(40),
-            upstreamRef: "origin/main",
-            upstreamSha: "b".repeat(40),
-            commitsBehind: 2,
-            commits: [
-              { sha: "b123456", subject: "Add held update campaigns" },
-              { sha: "a987654", subject: "Show dev commit details" },
-            ],
-          },
-        }),
-      ),
-      container,
-    );
-
-    expect(row("Commits").querySelectorAll("[role='listitem']")).toHaveLength(2);
-    expect(row("Commits").textContent).toContain("b123456");
-    expect(row("Commits").textContent).toContain("Show dev commit details");
-    expect(row("Status").textContent).toContain("Update available 2 commits behind");
-    expect(row("Status").textContent).not.toContain("Up to date");
-    expect(row("Status").querySelector(".settings-status__dot")).toBeNull();
-
-    render(renderUpdates(createProps()), container);
-    expect(container.querySelector(".updates-commit-list")).toBeNull();
-  });
-
-  it("shows truthful Git build, install, and commit ages", () => {
-    const installedAtMs = Date.parse("2026-08-08T12:00:00Z");
-    const commitAtMs = Date.parse("2026-08-08T10:00:00Z");
-    render(
-      renderUpdates(
-        createProps({
-          configObject: { update: { channel: "dev" } },
-          nowMs: Date.parse("2026-08-08T14:00:00Z"),
-          schedule: {
-            channel: "dev",
-            autoEnabled: false,
-            install: {
-              kind: "git",
-              git: {
-                status: "current",
-                currentSha: "a".repeat(40),
-                commitAtMs,
-                installedAtMs,
-              },
-            },
-          },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
-
-    expect(row("Installed").querySelector("time")?.getAttribute("datetime")).toBe(
-      "2026-08-08T12:00:00.000Z",
-    );
-    expect(row("Installed").textContent).toContain("2h ago");
-    expect(row("Last commit").querySelector("time")?.getAttribute("datetime")).toBe(
-      "2026-08-08T10:00:00.000Z",
-    );
-    expect(row("Last commit").textContent).toContain("4h ago");
-
-    render(
-      renderUpdates(
-        createProps({
-          configObject: { update: { channel: "dev" } },
-          schedule: {
-            channel: "dev",
-            autoEnabled: false,
-            install: { kind: "git", git: { status: "current" } },
-          },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
-    expect(row("Installed").textContent).toContain(
-      "Unknown · recorded after the next successful update",
-    );
+    renderUpdates({
+      update: {
+        ...waitingUpdate({ forceAtMs: 961_000, holdUntilMs: 500 }),
+        heldUpdateCampaignId: "campaign-1",
+      },
+    });
+    expect(button("Hold 1 h")).toBeUndefined();
   });
 
   it.each([
-    {
-      name: "current",
-      git: { status: "current" } as const,
-      label: "Up to date",
-    },
-    {
-      name: "ahead",
-      git: { status: "ahead", commitsAhead: 2 } as const,
-      label: "2 commits ahead of tracked upstream",
-    },
-    {
-      name: "diverged",
-      git: { status: "diverged", commitsAhead: 1, commitsBehind: 3 } as const,
-      label: "Diverged · 1 ahead, 3 behind",
-    },
-    {
-      name: "fetch unavailable",
-      git: { status: "unavailable", reason: "fetch-failed" } as const,
-      label: "Could not fetch the tracked upstream",
-    },
-  ])("renders explicit $name git status without a dot", ({ git, label }) => {
-    render(
-      renderUpdates(
-        createProps({
-          configObject: { update: { channel: "dev" } },
-          schedule: {
-            channel: "dev",
-            autoEnabled: false,
-            install: { kind: "git", git },
-          },
-          updateAvailable: null,
-        }),
-      ),
-      container,
-    );
+    [{ status: "current" }, "Up to date"],
+    [{ status: "behind", commitsBehind: 3 }, "3 new commits on main"],
+    [{ status: "ahead", commitsAhead: 2 }, "2 commits ahead of tracked upstream"],
+    [{ status: "diverged", commitsAhead: 1, commitsBehind: 3 }, "Diverged · 1 ahead, 3 behind"],
+    [
+      { status: "unavailable", reason: "fetch-failed" },
+      "Couldn’t check the update source. Try again.",
+    ],
+  ] as const)("renders %j git status as the current state", (git, title) => {
+    renderUpdates({
+      configObject: { update: { channel: "dev" } },
+      update: gitUpdate(git),
+    });
 
-    expect(row("Status").textContent).toContain(label);
-    expect(row("Status").querySelector(".settings-status__dot")).toBeNull();
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
+    expect(text("Installed as")).toContain("Git checkout on main");
   });
 
-  it("surfaces the latest update failure ahead of passive availability", () => {
-    render(
-      renderUpdates(
-        createProps({
-          statusBanner: {
-            tone: "danger",
-            text: "Update error: build-failed. Fix the build error and retry.",
-          },
-        }),
-      ),
-      container,
-    );
-
-    expect(row("Status").textContent).toContain(
-      "Update error: build-failed. Fix the build error and retry.",
-    );
-    expect(row("Status").querySelector(".settings-status--danger")).not.toBeNull();
-  });
-
-  it.each(["succeeded", "failed", "skipped"] as const)(
-    "renders the durable %s report and only offers recovery for unsuccessful runs",
-    async (status) => {
+  it.each([
+    { status: "succeeded", reason: null, recovery: false, reconciled: false },
+    { status: "failed", reason: "build-failed", recovery: true, reconciled: false },
+    { status: "skipped", reason: "dirty", recovery: true, reconciled: false },
+    {
+      status: "skipped",
+      reason: "external-supervisor-update-required",
+      recovery: false,
+      reconciled: false,
+    },
+    { status: "failed", reason: "abandoned", recovery: false, reconciled: true },
+  ] as const)(
+    "gates durable $status/$reason recovery with reconciled=$reconciled",
+    ({ status, reason, recovery, reconciled }) => {
       const onUpdateNow = vi.fn();
-      const onCheckStatus = vi.fn(async () => undefined);
-      render(
-        renderUpdates(
-          createProps({
-            run: createUpdateRunFixture({
-              phase: "finished",
-              status,
-              finishedAtMs: 10,
-              reason: status === "failed" ? "build-failed" : null,
-              after: { version: "2026.9.2" },
-              steps: [
-                {
-                  step: "build",
-                  status: status === "failed" ? "failed" : "completed",
-                  detail: "Build output",
-                },
-              ],
-            }),
-            onUpdateNow,
-            onCheckStatus,
+      renderUpdates({
+        update: {
+          updateRun: createUpdateRunFixture({
+            phase: "finished",
+            status,
+            finishedAtMs: 10,
+            reason,
+            steps: reconciled ? [{ step: "reconcile:acknowledged", status: "completed" }] : [],
           }),
-        ),
-        container,
-      );
-      document.body.append(container);
-      try {
-        const view = container.querySelector<HTMLElement & { updateComplete: Promise<boolean> }>(
-          "openclaw-update-run-view",
-        )!;
-        await view.updateComplete;
-        expect(view.querySelector(".update-run-view__report")?.textContent).toContain(
-          status === "succeeded" ? "OpenClaw updated to 2026.9.2" : `OpenClaw update ${status}`,
-        );
-        if (status !== "succeeded") {
-          const recovery = row("Recovery");
-          recovery.querySelector<HTMLButtonElement>("button")?.click();
-          recovery.querySelectorAll<HTMLButtonElement>("button")[1]?.click();
-          expect(onCheckStatus).toHaveBeenCalledOnce();
-          expect(onUpdateNow).toHaveBeenCalledOnce();
-          expect(row("CLI fallback").querySelector("code")?.textContent).toBe("openclaw triage");
-        } else {
-          expect(container.textContent).not.toContain("Retry update");
-        }
-      } finally {
-        container.remove();
+        },
+        onUpdateNow,
+      });
+      if (recovery) {
+        expect(now().dataset.tone).toBe("danger");
+        button("Retry update", now())!.click();
+        expect(onUpdateNow).toHaveBeenCalledOnce();
+        expect(now().textContent).toContain("openclaw triage");
+      } else {
+        expect(container.textContent).not.toContain("Retry update");
+        expect(container.textContent).not.toContain("openclaw triage");
       }
     },
   );
 
-  it("keeps retry and report as separate actions for one final failure", () => {
-    const onReportFailure = vi.fn(async () => undefined);
+  it.each([
+    { cause: "plugin-failed", primary: "Ask OpenClaw", text: "The discord plugin didn’t load" },
+    { cause: "network", primary: "Retry update", text: "OpenClaw couldn’t download the update." },
+  ] as const)("leads a $cause failure with $primary", ({ cause, primary, text: sentence }) => {
     const run = createUpdateRunFixture({
-      status: "failed",
+      status: "rolled-back",
       phase: "finished",
-      reason: "build-failed",
+      reason: "post-update-failed",
+      before: { version: "2026.8.1" },
+      origin: { cause },
+      verification: { rollbackOutcome: { status: "succeeded", reason: "restored" } },
+      steps: [
+        { step: "requested", status: "completed", startedAtMs: 0, endedAtMs: 1_000 },
+        { step: "staging", status: "completed", startedAtMs: 1_000, endedAtMs: 20_000 },
+        {
+          step: "validating",
+          status: "failed",
+          startedAtMs: 20_000,
+          endedAtMs: 26_000,
+          failureFacts: [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }],
+        },
+      ],
     });
-    render(
-      renderUpdates(
-        createProps({
-          run,
-          reportableUpdateFailureId: run.runId,
-          onReportFailure,
-        }),
-      ),
-      container,
+    renderUpdates({
+      update: { updateRun: run, diagnosableUpdateFailureId: run.runId },
+    });
+    expect(now().textContent).toContain(sentence);
+    expect(now().textContent).toContain(
+      "OpenClaw went back to 2026.8.1 before restarting. Your chats kept running.",
     );
-
-    const actions = [...row("Recovery").querySelectorAll<HTMLButtonElement>("button")];
-    expect(actions.map((button) => button.textContent?.trim())).toEqual([
-      "Check status",
-      "Retry update",
-      "Report update failure",
-    ]);
-    actions[2]?.click();
-    expect(onReportFailure).toHaveBeenCalledExactlyOnceWith(run.runId);
+    const lead = now().querySelector<HTMLButtonElement>(".updates-actions .btn.primary");
+    expect(lead?.textContent?.trim()).toBe(primary);
+    expect(
+      [...now().querySelectorAll('[data-step][data-status="failed"]')].map(
+        (step) => (step as HTMLElement).dataset.step,
+      ),
+    ).toEqual(["check"]);
   });
 
-  it("renders a prefilled issue without exposing a server-local path", () => {
-    const run = createUpdateRunFixture({
-      status: "failed",
-      phase: "finished",
-      reason: "build-failed",
-    });
-    render(
-      renderUpdates(
-        createProps({
-          run,
-          reportableUpdateFailureId: run.runId,
-          updateFailureReportNotice: {
-            attemptId: run.runId,
-            result: {
-              status: "fallback",
-              fallbackUrl: "https://github.com/openclaw/openclaw/issues/new?title=update",
-              message: "gh is not authenticated",
-            },
-          },
-        }),
-      ),
-      container,
-    );
+  it.each([
+    { reason: "external-supervisor-update-required", recovery: false },
+    { reason: "already-current", recovery: false },
+    { reason: "dirty", recovery: true },
+  ])(
+    "keeps the retained $reason sentinel outcome without false recovery",
+    ({ reason, recovery }) => {
+      const projected = projectUpdateSentinel({
+        kind: "update",
+        status: "skipped",
+        ts: 10,
+        stats: { reason },
+      })!;
+      renderUpdates({
+        update: {
+          updateStatusBanner: projected.banner,
+          recordedUpdateAttempt: projected.attempt,
+        },
+      });
 
-    const report = row("Failure report");
-    expect(report.textContent).toContain("GitHub CLI submission was unavailable");
-    expect(report.textContent).not.toContain("/private/report.md");
-    expect(report.querySelector("a")?.getAttribute("href")).toContain("issues/new");
-  });
+      expect(container.textContent).toContain(reason);
+      expect(container.textContent?.includes("Retry update")).toBe(recovery);
+      expect(container.textContent?.includes("openclaw triage")).toBe(recovery);
+    },
+  );
 
-  it("renders an ambiguous submission as pending without a replay link", () => {
-    const run = createUpdateRunFixture({
-      status: "failed",
-      phase: "finished",
-      reason: "build-failed",
-    });
-    render(
-      renderUpdates(
-        createProps({
-          run,
-          reportableUpdateFailureId: run.runId,
-          updateFailureReportNotice: {
-            attemptId: run.runId,
-            result: {
-              status: "pending",
-              message: "GitHub issue submission may have completed.",
-            },
-          },
-        }),
-      ),
-      container,
-    );
-
-    const report = row("Failure report");
-    expect(report.textContent).toContain("may have completed");
-    expect(report.querySelector("a")).toBeNull();
-  });
-
-  it("renders a definitely unstarted report as retryable rather than ambiguous", () => {
-    const run = createUpdateRunFixture({
-      status: "failed",
-      phase: "finished",
-      reason: "build-failed",
-    });
-    render(
-      renderUpdates(
-        createProps({
-          run,
+  it.each([
+    ["fallback", "Review and submit the prefilled issue in your browser."],
+    ["pending", "may have completed"],
+  ] as const)(
+    "renders a %s issue notice with only the applicable handoff link",
+    (status, message) => {
+      const run = failedRun();
+      renderUpdates({
+        update: {
+          updateRun: run,
           reportableUpdateFailureId: run.runId,
           updateFailureReportNotice: {
             attemptId: run.runId,
-            result: {
-              status: "retryable",
-              message: "No issue submission was started; retry this action later.",
-            },
+            result:
+              status === "fallback"
+                ? {
+                    status,
+                    fallbackUrl: "https://github.com/openclaw/openclaw/issues/new?title=update",
+                    message: "gh is not authenticated",
+                  }
+                : { status, message: "GitHub issue submission may have completed." },
           },
-        }),
-      ),
-      container,
-    );
+        },
+      });
 
-    const report = row("Failure report");
-    expect(report.textContent).toContain("No GitHub issue submission was started");
-    expect(report.textContent).toContain("retry this action later");
-    expect(report.textContent).not.toContain("may have completed");
-    expect(report.querySelector("a")).toBeNull();
-  });
-
-  it("keeps read-only facts visible while locking controls for non-admins", () => {
-    render(
-      renderUpdates(createProps({ canAdmin: false, canUpdate: false, configBusy: true })),
-      container,
-    );
-
-    expect(container.querySelector("[role='note']")?.textContent).toContain(
-      "Administrator access is required",
-    );
-    expect(row("Release channel").querySelector("wa-radio-group")?.hasAttribute("disabled")).toBe(
-      true,
-    );
-    expect(row("Automatic updates").querySelector("wa-switch")?.hasAttribute("disabled")).toBe(
-      true,
-    );
-    expect(row("Check for updates").querySelector("wa-switch")?.hasAttribute("disabled")).toBe(
-      true,
-    );
-    expect(row("Update now").querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
-    expect(row("Status").querySelector("button")).toBeNull();
-    expect(row("Gateway version").textContent).toContain("2026.8.1");
-  });
+      const report = now().querySelector(".updates-report-notice")!;
+      expect(report.textContent).toContain(message);
+      if (status === "fallback") {
+        expect(report.querySelector("a")?.getAttribute("href")).toContain("issues/new");
+      } else {
+        expect(report.querySelector("a")).toBeNull();
+      }
+    },
+  );
 });

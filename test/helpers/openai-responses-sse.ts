@@ -16,7 +16,12 @@ export function writeOpenAiResponsesSse(
 
 export function writeOpenAiResponsesText(
   response: ServerResponse,
-  params: { text: string; messageId: string; responseId: string },
+  params: {
+    text: string;
+    messageId: string;
+    responseId: string;
+    usage?: { input_tokens: number; output_tokens: number; total_tokens: number };
+  },
 ): void {
   const { text } = params;
   const message = {
@@ -53,9 +58,23 @@ export function writeOpenAiResponsesText(
         id: params.responseId,
         status: "completed",
         output: [message],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        usage: params.usage ?? { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
       },
     },
   ];
   writeOpenAiResponsesSse(response, events);
+}
+
+/**
+ * OpenClaw's hidden completion check follows a final reply when a saved plan still has
+ * unfinished steps. A scripted model with nothing left to advance answers it silently
+ * instead of repeating itself.
+ */
+export function isCompletionCheckRequest(body: string): boolean {
+  const parsed: unknown = JSON.parse(body);
+  const input =
+    parsed && typeof parsed === "object" && "input" in parsed && Array.isArray(parsed.input)
+      ? (parsed.input as unknown[])
+      : [];
+  return JSON.stringify(input.at(-1)).includes("saved plan still has unfinished steps");
 }

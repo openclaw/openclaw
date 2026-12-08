@@ -77,14 +77,20 @@ troubleshooting, see the main [FAQ](/help/faq).
     4. Run `openclaw onboard`, choose `Ollama`, then `Local` or `Cloud + Local`
 
     `Cloud + Local` gives you cloud models plus your local Ollama models;
-    cloud models such as `kimi-k2.5:cloud` need no local pull. To switch
+    cloud models such as `kimi-k2.6:cloud` need no local pull. To switch
     manually: `openclaw models list`, then `openclaw models set ollama/<model>`.
+
+    [llmman](/providers/llmman) is the alternative when you want models pulled
+    from OCI registries or Hugging Face, unmodified upstream `llama-server`,
+    `vllm`, or `mlx-lm` engines, or hybrid routing that keeps small requests on
+    a local model such as `qwen3.8` and overflows large ones to a hosted model.
 
     Smaller/heavily quantized models are more vulnerable to prompt injection.
     Use large models for any bot with tool access; if you use small models
     anyway, enable sandboxing and strict tool allowlists.
 
-    Docs: [Ollama](/providers/ollama), [Local models](/gateway/local-models),
+    Docs: [Ollama](/providers/ollama), [llmman](/providers/llmman),
+    [Local models](/gateway/local-models),
     [Model providers](/concepts/model-providers), [Security](/gateway/security),
     [Sandboxing](/gateway/sandboxing).
 
@@ -253,14 +259,14 @@ troubleshooting, see the main [FAQ](/help/faq).
 
     | Alias | Resolves to |
     | --- | --- |
-    | `opus` | `anthropic/claude-opus-5` |
-    | `sonnet` | `anthropic/claude-sonnet-5` |
+    | `opus` | `anthropic/claude-opus-5-5` |
+    | `sonnet` | `anthropic/claude-sonnet-5-5` |
     | `gpt` | `openai/gpt-5.4` |
     | `gpt-mini` | `openai/gpt-5.4-mini` |
     | `gpt-nano` | `openai/gpt-5.4-nano` |
-    | `gemini` | `google/gemini-3.1-pro-preview` |
-    | `gemini-flash` | `google/gemini-3-flash-preview` |
-    | `gemini-flash-lite` | `google/gemini-3.1-flash-lite` |
+    | `gemini` | `google/gemini-4-argon` |
+    | `gemini-flash` | `google/gemini-3.8-flash` |
+    | `gemini-flash-lite` | `google/gemini-3.5-flash-lite` |
 
     Your own alias with the same name overrides the built-in one.
 
@@ -366,11 +372,25 @@ troubleshooting, see the main [FAQ](/help/faq).
     `organization spending limit exceeded`) is treated as `rate_limit`, not a
     long billing disable.
 
-    Context-overflow errors stay off the fallback path entirely — signatures
-    like `request_too_large`, `input exceeds the maximum number of tokens`,
+    OpenClaw can compact the conversation and retry the current model after
+    context-overflow errors such as `request_too_large`,
+    `input exceeds the maximum number of tokens`,
     `input token count exceeds the maximum number of input tokens`, `input is
-    too long for the model`, or `ollama error: context length exceeded` go to
-    compaction/retry instead of advancing model fallback.
+    too long for the model`, and `ollama error: context length exceeded`.
+    If recovery can't make the request fit, a replay-safe turn can continue
+    to the configured fallback chain, preferring candidates with enough context.
+
+    Provider request-size ceilings are different: a single request exceeds
+    the provider's entire tokens-per-minute limit. Inside embedded runs, these
+    remain terminal instead of triggering compaction or model fallback.
+    The `request_too_large` label alone doesn't identify such a ceiling.
+    See [Model failover](/concepts/model-failover#which-errors-advance-fallback)
+    for the full rules, including replay safety and provider request-size exceptions.
+
+    Set `agents.entries.<agentId>.model.fallbacks` to `[]` to disable the
+    agent's default fallback chain. A run can override that setting, for example
+    through a scheduled job or routing plugin. To avoid hosted fallback, keep
+    any fallback override empty or list only local models.
 
     Generic server-error text is narrower than "anything with unknown/error
     in it". Provider-scoped transient shapes that do count as failover

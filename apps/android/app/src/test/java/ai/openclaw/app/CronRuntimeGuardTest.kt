@@ -1,14 +1,14 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.i18n.nativeText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -16,12 +16,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.lang.reflect.Field
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class CronRuntimeGuardTest {
+  private val runtimes = mutableListOf<NodeRuntime>()
+  private var gatewayForCleanup: NodeRuntimeGatewayTestFixture? = null
+
+  @After
+  fun closeRuntimes() {
+    runBlocking { gatewayForCleanup?.close() }
+    runtimes.filterNot { it === gatewayForCleanup?.runtime }.forEach(::closeNodeRuntimeTestFixture)
+  }
+
   @Before
   fun clearPlainPrefs() {
     RuntimeEnvironment
@@ -42,7 +50,7 @@ class CronRuntimeGuardTest {
     assertEquals(
       GatewayCronActionState.Notice(
         id = "job-1",
-        message = "Cron changes require operator.admin access.",
+        message = nativeText("Cron changes require operator.admin access."),
         kind = GatewayCronNoticeKind.Error,
       ),
       runtime.cronActionState.value,
@@ -69,7 +77,7 @@ class CronRuntimeGuardTest {
         assertEquals(
           GatewayCronActionState.Notice(
             id = "job-1",
-            message = "Another cron action is still finishing.",
+            message = nativeText("Another cron action is still finishing."),
             kind = GatewayCronNoticeKind.Warning,
           ),
           runtime.cronActionState.value,
@@ -107,7 +115,7 @@ class CronRuntimeGuardTest {
     val notice =
       GatewayCronActionState.Notice(
         id = "job-a",
-        message = "Automation updated.",
+        message = nativeText("Automation updated."),
         kind = GatewayCronNoticeKind.Success,
       )
     actionState.value = notice
@@ -137,17 +145,16 @@ class CronRuntimeGuardTest {
   @Test
   fun refreshCronJobsLoadsEveryGatewayPage() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
-      val requestedOffsets = mutableListOf<Int>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        when (method) {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { wire ->
+        when (wire.method) {
           "cron.status" -> {
             """{"enabled":true,"jobs":201}"""
           }
 
           "cron.list" -> {
-            val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+            val request = wire.params
             val offset =
               request
                 .getValue("offset")
@@ -161,7 +168,6 @@ class CronRuntimeGuardTest {
                 .toInt(),
             )
             assertEquals("name", request.getValue("sortBy").jsonPrimitive.content)
-            requestedOffsets += offset
             val jobs =
               if (offset == 0) {
                 (0 until 200).joinToString(",") { cronJobSummaryJson(it) }
@@ -174,15 +180,13 @@ class CronRuntimeGuardTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
       runtime.refreshCronJobs()
-      withTimeout(5_000) {
-        while (runtime.cronJobs.value.size != 201 && runtime.cronErrorText.value == null) delay(10)
-      }
+      gateway.await { runtime.cronJobs.value.size == 201 || runtime.cronErrorText.value != null }
 
       assertEquals(null, runtime.cronErrorText.value)
       assertEquals(201, runtime.cronJobs.value.size)
@@ -192,29 +196,27 @@ class CronRuntimeGuardTest {
           .first()
           .id,
       )
-      assertEquals(listOf(0, 200), requestedOffsets)
+      assertEquals(listOf(0, 200), requestedOffsets(gateway))
     }
 
   @Test
   fun refreshCronJobsLoadsLegacyGatewayPagesWithoutSnapshotRevision() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
-      val requestedOffsets = mutableListOf<Int>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        when (method) {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { wire ->
+        when (wire.method) {
           "cron.status" -> {
             """{"enabled":true,"jobs":201}"""
           }
 
           "cron.list" -> {
-            val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+            val request = wire.params
             val offset =
               request
                 .getValue("offset")
                 .jsonPrimitive.content
                 .toInt()
-            requestedOffsets += offset
             val jobs =
               if (offset == 0) {
                 (0 until 200).joinToString(",") { cronJobSummaryJson(it) }
@@ -227,77 +229,62 @@ class CronRuntimeGuardTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
       runtime.refreshCronJobs()
-      withTimeout(5_000) {
-        while (runtime.cronJobs.value.size != 201 && runtime.cronErrorText.value == null) delay(10)
-      }
+      gateway.await { runtime.cronJobs.value.size == 201 || runtime.cronErrorText.value != null }
 
       assertEquals(null, runtime.cronErrorText.value)
       assertEquals(201, runtime.cronJobs.value.size)
-      assertEquals(listOf(0, 200), requestedOffsets)
+      assertEquals(listOf(0, 200), requestedOffsets(gateway))
     }
 
   @Test
-  fun refreshCronJobsRetriesWhenSnapshotRevisionChangesBetweenPages() =
+  fun refreshCronJobsAcceptsChangesBetweenPagesWithoutRetrying() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
-      val requestedOffsets = mutableListOf<Int>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        when (method) {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { wire ->
+        when (wire.method) {
           "cron.status" -> {
             """{"enabled":true,"jobs":201}"""
           }
 
           "cron.list" -> {
-            val request = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+            val request = wire.params
             val offset =
               request
                 .getValue("offset")
                 .jsonPrimitive.content
                 .toInt()
-            val requestIndex = requestedOffsets.size
-            requestedOffsets += offset
-            when (requestIndex) {
+            when (offset) {
               0 -> {
                 val jobs = (0 until 200).joinToString(",") { cronJobSummaryJson(it) }
                 """{"jobs":[$jobs],"snapshotRevision":"rev-1","total":201,"offset":0,"limit":200,"hasMore":true,"nextOffset":200}"""
               }
 
-              1 -> {
-                """{"jobs":[${cronJobSummaryJson(999)}],"snapshotRevision":"rev-2","total":201,"offset":200,"limit":200,"hasMore":false,"nextOffset":null}"""
-              }
-
-              2 -> {
-                val jobs = (0 until 200).joinToString(",") { cronJobSummaryJson(it) }
-                """{"jobs":[$jobs],"snapshotRevision":"rev-2","total":201,"offset":0,"limit":200,"hasMore":true,"nextOffset":200}"""
-              }
-
               else -> {
-                """{"jobs":[${cronJobSummaryJson(200)}],"snapshotRevision":"rev-2","total":201,"offset":200,"limit":200,"hasMore":false,"nextOffset":null}"""
+                """{"jobs":[${cronJobSummaryJson(999)}],"snapshotRevision":"rev-2","total":201,"offset":200,"limit":200,"hasMore":false,"nextOffset":null}"""
               }
             }
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
       runtime.refreshCronJobs()
-      withTimeout(5_000) {
-        while (runtime.cronJobs.value.size != 201 && runtime.cronErrorText.value == null) delay(10)
-      }
+      gateway.await { runtime.cronJobs.value.size == 201 || runtime.cronErrorText.value != null }
 
       assertEquals(null, runtime.cronErrorText.value)
       assertEquals(201, runtime.cronJobs.value.size)
-      assertEquals(listOf(0, 200, 0, 200), requestedOffsets)
+      assertEquals(listOf(0, 200), requestedOffsets(gateway))
+      assertEquals(true, runtime.cronJobs.value.any { it.id == "job-999" })
     }
 
   @Test
@@ -319,6 +306,20 @@ class CronRuntimeGuardTest {
       assertEquals(running, runtime.cronActionState.value)
     }
 
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture =
+    NodeRuntimeGatewayTestFixture(createTestRuntime()).also {
+      gatewayForCleanup = it
+      it.connect(methods = setOf("agents.list", "cron.status", "cron.list"))
+    }
+
+  private fun requestedOffsets(gateway: NodeRuntimeGatewayTestFixture): List<Int> =
+    gateway.requests.filter { it.method == "cron.list" }.map {
+      it.params
+        .getValue("offset")
+        .jsonPrimitive.content
+        .toInt()
+    }
+
   private fun createTestRuntime(): NodeRuntime {
     val app = RuntimeEnvironment.getApplication()
     val securePrefs =
@@ -326,7 +327,7 @@ class CronRuntimeGuardTest {
         "openclaw.node.cron.guard.test.${UUID.randomUUID()}",
         android.content.Context.MODE_PRIVATE,
       )
-    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
+    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs)).also(runtimes::add)
   }
 
   private fun seedConnectedRuntime(runtime: NodeRuntime) {
@@ -344,7 +345,7 @@ class CronRuntimeGuardTest {
     name: String,
     value: Any?,
   ) {
-    findField(target, name).set(target, value)
+    findTestField(target, name).set(target, value)
   }
 
   private fun <T> readField(
@@ -352,22 +353,7 @@ class CronRuntimeGuardTest {
     name: String,
   ): T {
     @Suppress("UNCHECKED_CAST")
-    return findField(target, name).get(target) as T
-  }
-
-  private fun findField(
-    target: Any,
-    name: String,
-  ): Field {
-    var type: Class<*>? = target.javaClass
-    while (type != null) {
-      try {
-        return type.getDeclaredField(name).apply { isAccessible = true }
-      } catch (_: NoSuchFieldException) {
-        type = type.superclass
-      }
-    }
-    error("Field $name not found on ${target.javaClass.name}")
+    return findTestField(target, name).get(target) as T
   }
 
   private fun invokeStringMethod(

@@ -50,7 +50,7 @@ flow:
         - resetTransport: true
         - set: delivery
           value:
-            expr: "transport.buildAgentDelivery({ target: 'group' })"
+            expr: "transport.buildAgentDelivery({ target: 'group:main' })"
         - call: randomUUID
           saveAs: runId
         - set: proofs
@@ -119,13 +119,13 @@ flow:
                   expectedChunks: [{ contentType: "messagePhoto", text: "", entities: [] }]
                 }
               ]
+        - set: startIndex
+          value:
+            expr: "readTelegramMessages().length"
         - forEach:
             items: { ref: fixtures }
             item: fixture
             actions:
-              - set: startIndex
-                value:
-                  expr: "readTelegramMessages().length"
               - call: env.gateway.call
                 saveAs: receipt
                 args:
@@ -141,22 +141,57 @@ flow:
                   expr: "Number.isSafeInteger(Number(receipt.messageId)) && Number(receipt.messageId) > 0"
                   message: the canonical send must return a native Telegram message ID
               - call: waitForCondition
+                saveAs: received
                 args:
                   - lambda:
                       params: []
-                      expr: "readTelegramMessages().slice(startIndex).some((message) => String(message.botApiMessageId) === String(receipt.messageId))"
+                      expr: |
+                        (() => {
+                          const messages = readTelegramMessages().slice(startIndex);
+                          return messages.length >= fixture.expectedChunks.length ? messages : undefined;
+                        })()
                   - 30000
-              - set: received
-                value:
-                  expr: "readTelegramMessages().slice(startIndex)"
               - set: actual
                 value:
                   expr: "received.map(({ contentType, text, entities }) => ({ contentType, text, entities: entities.map(({ offset, length, type }) => ({ offset, length, type: { '@type': type['@type'], ...(type['@type'] === 'textEntityTypeTextUrl' ? { url: type.url } : {}), ...(type['@type'] === 'textEntityTypePreCode' ? { language: type.language } : {}) } })) }))"
               - assert:
-                  expr: "String(received.at(-1)?.botApiMessageId) === String(receipt.messageId) && JSON.stringify(actual) === JSON.stringify(fixture.expectedChunks)"
+                  expr: "actual.length === fixture.expectedChunks.length && actual.every((message, index) => { const expected = fixture.expectedChunks[index]; return message.contentType === expected.contentType && message.text === expected.text && message.entities.length === expected.entities.length && message.entities.every((entity, entityIndex) => { const expectedEntity = expected.entities[entityIndex]; return entity.offset === expectedEntity.offset && entity.length === expectedEntity.length && entity.type['@type'] === expectedEntity.type['@type'] && entity.type.url === expectedEntity.type.url && entity.type.language === expectedEntity.type.language; }); })"
                   message:
                     expr: "JSON.stringify({ case: fixture.id, expected: fixture.expectedChunks, observed: actual.map((message, index) => ({ contentType: message.contentType, text: message.text === fixture.expectedChunks[index]?.text ? message.text : message.text.replace(/\\S/gu, '?'), nonWhitespaceRedacted: message.text !== fixture.expectedChunks[index]?.text, entities: message.entities.map((entity) => ({ offset: entity.offset, length: entity.length, type: entity.type['@type'], expectedTypePayload: JSON.stringify(entity.type) === JSON.stringify(fixture.expectedChunks[index]?.entities.find((expected) => expected.offset === entity.offset && expected.length === entity.length)?.type) })) })) })"
               - set: proofs
                 value:
                   expr: "proofs.concat([{ case: fixture.id, chunks: actual }])"
+              - set: startIndex
+                value:
+                  expr: "startIndex + received.length"
+        # A unique trailing message closes the batch in the observer's own ID sequence.
+        # Basic groups use account-specific IDs for the bot and the observing user.
+        - set: endMarker
+          value:
+            expr: "`QA-FORMAT-END-${runId}`"
+        - call: env.gateway.call
+          args:
+            - send
+            - channel: telegram
+              accountId: { ref: transport.accountId }
+              to: { ref: delivery.to }
+              message: { ref: endMarker }
+              idempotencyKey:
+                expr: "`${runId}:end`"
+            - timeoutMs: 30000
+        - call: waitForCondition
+          saveAs: extraChunks
+          args:
+            - lambda:
+                params: []
+                expr: |
+                  (() => {
+                    const index = readTelegramMessages().slice(startIndex).findIndex(message => message.kind === 'message' && message.text === endMarker);
+                    return index < 0 ? undefined : index;
+                  })()
+            - 30000
+        - assert:
+            expr: "extraChunks === 0"
+            message:
+              expr: "`Observed ${extraChunks} extra Telegram chunks before the end marker`"
       detailsExpr: "JSON.stringify({ transport: 'Telegram Test Server', topology: 'leased group', operation: 'Gateway send', candidateHead, modelInvocation: false, cases: proofs })"

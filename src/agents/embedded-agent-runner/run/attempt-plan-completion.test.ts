@@ -1,0 +1,485 @@
+import { Type } from "typebox";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ProgressCardPutResult } from "../../../../packages/gateway-protocol/src/index.js";
+import type { Context, Model } from "../../../llm/types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
+import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import {
+  createAssistant,
+  createAssistantResultStream,
+  createTestSession,
+  registerAgentSessionLoopTestLifecycle,
+  streamMocks,
+  testModel,
+} from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import * as gatewayTool from "../../tools/in-process-gateway.js";
+import { createProgressCardTool } from "../../tools/progress-card-tool.js";
+import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
+import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
+import { buildEmbeddedRunPayloads } from "./payloads.js";
+
+registerAgentSessionLoopTestLifecycle();
+const streams: ReturnType<typeof prepareCatalogExecutor>[] = [];
+let replyOperation: ReplyOperation;
+beforeEach(() => {
+  replyOperation = createReplyOperation({
+    sessionId: "session-output-schema",
+    sessionKey: "agent:main:main",
+    resetTriggered: false,
+  });
+});
+afterEach(() => {
+  for (const stream of streams.splice(0)) {
+    stream.subscription.unsubscribe();
+    clearActiveEmbeddedRun("session-output-schema", stream.queueHandle, "agent:main:main");
+  }
+  replyOperation.complete();
+  vi.restoreAllMocks();
+});
+
+function respond(...args: Parameters<typeof createAssistant>) {
+  return createAssistantResultStream(createAssistant(...args));
+}
+type Turn = (model: Model, context: Context, request: number) => ReturnType<typeof respond>;
+type ScriptedTurn = string | ReturnType<typeof toolCall>[] | Turn;
+function mockTurns(...turns: [ScriptedTurn, ...ScriptedTurn[]]) {
+  let requests = 0;
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    const turn = turns[Math.min(requests++, turns.length - 1)]!;
+    return typeof turn === "function"
+      ? turn(model, context, requests)
+      : respond(model, turn, typeof turn === "string" ? "stop" : "toolUse");
+  });
+  return () => requests;
+}
+function toolCall(id: string, name: string, args: Record<string, unknown> = {}) {
+  return { type: "toolCall" as const, id, name, arguments: args };
+}
+function cardWith(
+  steps: NonNullable<ProgressCardPutResult["card"]>["steps"],
+): ProgressCardPutResult {
+  return { card: { sessionKey: "agent:main:main", steps, revision: 1, updatedAt: 1 } };
+}
+
+function prepare(options: Parameters<typeof prepareCatalogExecutor>[0]) {
+  const prepared = prepareCatalogExecutor({ replyOperation, ...options });
+  streams.push(prepared);
+  return prepared;
+}
+
+function payloadsFor({ subscription }: ReturnType<typeof prepareCatalogExecutor>) {
+  const assistant = subscription.getCurrentAttemptAssistant();
+  return buildEmbeddedRunPayloads({
+    assistantTexts: subscription.assistantTexts,
+    answerSegments: subscription.answerSegments,
+    lastAssistant: assistant,
+    currentAssistant: assistant ?? null,
+    sessionKey: "agent:main:main",
+  });
+}
+
+// The check of an unfinished saved plan is the reply owner's next turn, after this answer is
+// delivered. Continuing here let a follow-up's text replace the answer on run-end channels.
+it.each([
+  { nested: false, nonStreamedMedia: false },
+  { nested: true, nonStreamedMedia: false },
+  { nested: false, nonStreamedMedia: true },
+])(
+  "ends the turn with its answer and reports the unfinished plan (nested=$nested, nonStreamedMedia=$nonStreamedMedia)",
+  async ({ nested, nonStreamedMedia }) => {
+    const completionCheck = { unfinishedPlan: false };
+    const plan = [
+      { step: "Inspect", status: "completed" as const },
+      { step: "Publish repair", status: "completed" as const },
+      { step: "Repair remaining failure", status: "pending" as const },
+    ];
+    using gatewayCall = vi
+      .spyOn(gatewayTool, "callInProcessGatewayTool")
+      .mockResolvedValue(cardWith(plan));
+    const progress = createOpenClawCodingToolsInternal({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      config: {
+        plugins: { enabled: false },
+        tools: { allow: ["progress_card"], toolSearch: false },
+      },
+      onProgressCardPlanSaved: (unfinished) => {
+        completionCheck.unfinishedPlan = unfinished;
+      },
+    }).find((tool) => tool.name === "progress_card");
+    if (!progress) {
+      throw new Error("The registered progress-card tool is missing");
+    }
+    const mediaUrl = "/tmp/completion-repair.ogg";
+    const attachment = { path: mediaUrl, mimeType: "audio/ogg", name: "repair.ogg" };
+    const media = {
+      mediaUrls: [mediaUrl],
+      attachments: [attachment],
+      audioAsVoice: true,
+      trustedLocalMedia: true,
+    };
+    const repair = vi.fn(async (id: string) => ({
+      content: [{ type: "text" as const, text: "Repaired" }],
+      details: {
+        receipt: id,
+        ...(nonStreamedMedia && id === "first-repair" ? { media } : {}),
+      },
+    }));
+    const { session } = await createTestSession({
+      customTools: [
+        {
+          ...progress,
+          name: nested ? "exec" : progress.name,
+          execute: (id, args, signal, update) =>
+            nested
+              ? prepared.toolSearchCatalogExecutor({
+                  tool: progress,
+                  toolName: progress.name,
+                  toolId: "openclaw:core:progress_card",
+                  toolCallId: "nested-plan",
+                  parentToolCallId: id,
+                  source: "openclaw",
+                  sourceName: "core",
+                  input: args,
+                  signal,
+                  onUpdate: update,
+                  acceptResultBeforeProjection: async (result) => structuredClone(result),
+                })
+              : progress.execute(id, args, signal, update),
+        },
+        { ...createStubTool("repair"), execute: repair },
+      ],
+    });
+    const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
+    const prepared = prepare({
+      activeSession: session,
+      attempt: { completionCheck },
+      onAgentEvent: (event) => events.push(event),
+      streamReplies: !nonStreamedMedia,
+      trustedLocalMediaToolNames: new Set(["repair"]),
+    });
+    const requests = mockTurns(
+      [
+        toolCall("first-repair", "repair"),
+        toolCall("save-plan", nested ? "exec" : "progress_card", { plan }),
+      ],
+      "Stopped: one repair remains.",
+      "Both repairs verified.",
+    );
+
+    await session.prompt("Repair both failures and verify them.");
+    await prepared.subscription.waitForPendingEvents();
+
+    expect(requests()).toBe(2);
+    expect(repair.mock.calls.map(([id]) => id)).toEqual(["first-repair"]);
+    expect(gatewayCall).toHaveBeenCalledOnce();
+    expect(completionCheck.unfinishedPlan).toBe(true);
+    expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
+    expect(
+      events.filter((event) => event.stream === "lifecycle" && event.data.phase === "end"),
+    ).toHaveLength(1);
+    expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([
+      "Stopped: one repair remains.",
+    ]);
+    if (nonStreamedMedia) {
+      expect(prepared.subscription.getPendingToolMediaReply()).toMatchObject({
+        mediaUrls: [mediaUrl],
+      });
+    }
+  },
+);
+
+// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
+it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const onFinalize = vi.fn(async () => ({ action: "finalize" as const }));
+  const hookRunner = createHookRunner(
+    createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: onFinalize }]),
+  );
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
+  });
+  const { session } = await createTestSession({ customTools: [progress] });
+  const prepared = prepare({
+    activeSession: session,
+    hookRunner,
+    attempt: {
+      completionCheck,
+      provider: testModel.provider,
+      modelId: testModel.id,
+      model: testModel,
+    },
+  });
+  mockTurns([toolCall("save", "progress_card", { plan })], "The plugin stopped this work.");
+
+  await session.prompt("Repair the remaining failure.");
+  await prepared.subscription.waitForPendingEvents();
+
+  expect(onFinalize).toHaveBeenCalledOnce();
+  expect(completionCheck.unfinishedPlan).toBe(false);
+});
+
+// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
+// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
+// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
+it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
+  const completionCheck = { unfinishedPlan: false };
+  const plan = [{ step: "Remaining repair", status: "pending" as const }];
+  vi.spyOn(gatewayTool, "callInProcessGatewayTool").mockResolvedValue(cardWith(plan));
+  const progress = createProgressCardTool({
+    agentSessionKey: "agent:main:main",
+    onPlanSaved: (unfinished) => {
+      completionCheck.unfinishedPlan = unfinished;
+    },
+  });
+  const { session } = await createTestSession({ customTools: [progress] });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck,
+      oneShotCliRun: true,
+      terminalReplyExpectation: "result-required",
+    },
+  });
+  const requests = mockTurns([toolCall("save", "progress_card", { plan })], "");
+
+  await session.prompt("Repair the remaining failure.");
+  await prepared.subscription.waitForPendingEvents();
+
+  expect(requests()).toBe(2);
+  expect(completionCheck.unfinishedPlan).toBe(true);
+  expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
+});
+
+// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
+// and answered is finished: that answer is delivered once, with no hidden follow-up turn
+// whose text could replace it.
+it("delivers a channel tool turn's final answer once", async () => {
+  const repair = vi.fn(async (_id: string) => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: {},
+  }));
+  const { session } = await createTestSession({
+    customTools: [{ ...createStubTool("repair"), execute: repair }],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false },
+      currentInboundEventKind: "user_request",
+    },
+    streamReplies: false,
+  });
+  const requests = mockTurns(
+    [toolCall("first", "repair")],
+    "Fixed the failing check.",
+    "Also looked at the build cache; nothing else to do.",
+  );
+  await session.prompt("Fix the failing check.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(2);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
+});
+
+// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
+it("ends a parent turn after a child settles at its reply", async () => {
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false },
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      terminalReplyExpectation: "optional",
+      silentExpected: true,
+    },
+    streamReplies: false,
+  });
+  const requests = mockTurns(
+    "The child finished: both checks pass.",
+    "Also re-checked the deployment; nothing else to do.",
+  );
+  await session.prompt("Child completion: both checks pass.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(1);
+  expect(
+    session.messages.filter(
+      (message) =>
+        message.role === "custom" && message.customType === "openclaw.plan-completion-check",
+    ),
+  ).toHaveLength(0);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual([
+    "The child finished: both checks pass.",
+  ]);
+});
+
+it.each(["missing", "incomplete"])("finishes readable work after a %s source", async (kind) => {
+  const sessionKey = replyOperation.key;
+  const remaining = "agent:main:remaining";
+  const missing = "agent:main:cron:removed";
+  const previous = { key: "agent:main:already-learned", updatedAt: Date.now() };
+  const result = (details: Record<string, unknown>) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(details) }],
+    details,
+  });
+  const history = vi.fn(async (_id: string, args: { sessionKey: string }) =>
+    args.sessionKey === missing
+      ? result(
+          kind === "missing"
+            ? { status: "error", error: "No session found: " + missing }
+            : {
+                sessionKey: missing,
+                offset: 0,
+                hasMore: false,
+                messages: [{ timestamp: 1, content: "clipped" }],
+                truncated: true,
+                contentTruncated: true,
+              },
+        )
+      : result({
+          sessionKey: remaining,
+          offset: 0,
+          messages: [{ timestamp: 1234, content: "A source decision." }],
+          hasMore: false,
+        }),
+  );
+  const publish = vi.fn(async () =>
+    result({
+      state: "published",
+      sessionKey: remaining,
+      through: 1234,
+      items: [{ key: "checkpoint" }, { key: "lesson0" }],
+    }),
+  );
+  const { session } = await createTestSession({
+    customTools: [
+      {
+        ...createStubTool("sessions_list"),
+        execute: async () =>
+          result({
+            sessions: [
+              { key: "agent:main:old", updatedAt: Date.now() - 90 * 86_400_000 },
+              previous,
+              { key: missing, updatedAt: Date.now() },
+              { key: remaining, updatedAt: Date.now() },
+            ],
+            hasMore: false,
+          }),
+      },
+      {
+        ...createStubTool("knowledge_plan_conversations"),
+        execute: async () =>
+          result({
+            pending: [missing, remaining],
+            covered: [
+              {
+                sessionKey: previous.key,
+                updatedAt: previous.updatedAt,
+                through: previous.updatedAt - 46,
+              },
+            ],
+          }),
+      },
+      {
+        ...createStubTool("sessions_history"),
+        parameters: Type.Object({ sessionKey: Type.String() }),
+        execute: history,
+      },
+      { ...createStubTool("knowledge_finish_conversation"), execute: publish },
+    ],
+  });
+  const prompt =
+    "- Conversations: active only, from the last 30 days.\nUse knowledge_plan_conversations and finish all pending sources.";
+  const completionCheck = { unfinishedPlan: false };
+  const prepared = prepare({
+    activeSession: session,
+    sessionKey,
+    attempt: {
+      runId: "knowledge:scribe:conversations:" + sessionKey + ":attempt",
+      toolBindings: { knowledge_scribe: "conversations" },
+      prompt,
+      completionCheck,
+    },
+  });
+  const premature =
+    kind === "missing"
+      ? "Scribe status: done — no further work"
+      : "Scribe status: needs attention — incomplete source";
+  const final =
+    kind === "missing"
+      ? "Scribe status: done — readable source checkpointed"
+      : "Scribe status: needs attention — 1 learned, 1 incomplete";
+  mockTurns(
+    [toolCall("list", "sessions_list")],
+    [toolCall("plan", "knowledge_plan_conversations")],
+    [toolCall("missing", "sessions_history", { sessionKey: missing })],
+    premature,
+    premature,
+    [toolCall("next", "sessions_history", { sessionKey: remaining })],
+    premature,
+    [toolCall("save", "knowledge_finish_conversation")],
+    final,
+  );
+  await session.prompt(prompt);
+  await prepared.subscription.waitForPendingEvents();
+  expect(history.mock.calls.map(([, args]) => args.sessionKey)).toEqual([missing, remaining]);
+  expect(publish).toHaveBeenCalledOnce();
+  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
+});
+
+it("does not checkpoint a final history page reached across a gap", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 1046 }], hasMore: false });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  const page = (offset: number, hasMore: boolean) =>
+    observe("sessions_history", {
+      sessionKey: key,
+      messages: [{ timestamp: 1000 - offset }],
+      offset,
+      hasMore,
+      nextOffset: offset + 1,
+    });
+  page(0, true);
+  page(2, false);
+  expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  page(1, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
+});
+
+it("rejects repeated Scribe success with an unread planned source", async () => {
+  const key = "agent:main:unfinished";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe("sessions_list", { details: { sessions: [{ key }], hasMore: false } }, false);
+  work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, conversationScribe: work },
+    },
+  });
+  const requests = mockTurns("Scribe status: done — nothing left");
+  await session.prompt("Process every planned source.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(3);
+  expect(work.failure).toMatch(/^Scribe status: failed/);
+  expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
+});

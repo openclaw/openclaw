@@ -1,6 +1,47 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+// These backend signatures identify model memory exhaustion, not an arbitrary
+// hosted 500 or OpenClaw's storage-worker memory failure. Allocation failures
+// need model loading/inference context; oMLX prefill guards remain separate.
+const MODEL_MEMORY_SIGNATURE_RE =
+  /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
+const MODEL_EXECUTION_CONTEXT_RE =
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/gi;
+const MODEL_MEMORY_FAILURE_RE =
+  /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
+
+export function isModelLoadMemoryErrorMessage(raw: string): boolean {
+  if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
+    return true;
+  }
+  // A loader banner may match before the model context next to the failure.
+  for (const context of raw.matchAll(MODEL_EXECUTION_CONTEXT_RE)) {
+    const nearby = raw.slice(
+      Math.max(0, context.index - 160),
+      context.index + context[0].length + 160,
+    );
+    if (MODEL_MEMORY_FAILURE_RE.test(nearby)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
+  "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
+  "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",
+  "Codex node execution requires an available approval reviewer.",
+]);
+
+/** Node launch refusals are not provider failures; only known, bounded copy is public. */
+export function resolveExecutionApprovalFailureMessage(
+  raw: string | undefined,
+): string | undefined {
+  const message = raw?.trim().replace(/\s+\|\s+INVALID_REQUEST$/, "");
+  return message && EXECUTION_APPROVAL_FAILURE_MESSAGES.has(message) ? message : undefined;
+}
+
 // Both figures must be denominated in tokens and come from one clause. A message can state an RPM
 // limit and mention TPM elsewhere, and reading the pair on its own would compare a request count
 // against a token budget; requiring the unit to lead the clause keeps the numbers commensurable.
@@ -12,37 +53,66 @@ function readStatedTokenCount(digits: string | undefined): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/**
- * Groq denominates a per-request size ceiling per minute: an oversized single request is refused
- * with a 413 naming TPM that states both `Limit <n>` and `Requested <m>`. A request larger than
- * the whole limit does not fit even an empty bucket, so waiting can never admit it. Ordinary
- * throttling states a requested size within the limit and remains a rate limit.
- *
- * The ceiling belongs to the request and to the refusing provider's quota, not to the model's
- * context window, so compaction budgeted against that window cannot satisfy it either.
- * Embedded recovery surfaces reset guidance without retrying. If a transport-owning harness
- * bypasses that recovery, model failover may advance to a differently provisioned candidate.
- */
-export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+// A request larger than the provider's entire TPM bucket cannot succeed by waiting;
+// a smaller request or a higher limit is needed, not context compaction.
+export function readProviderRequestSizeCeiling(errorMessage?: string) {
   if (!errorMessage) {
-    return false;
+    return undefined;
   }
   const stated = STATED_TOKEN_SIZES_RE.exec(errorMessage);
   const limit = readStatedTokenCount(stated?.[1]);
   const requested = readStatedTokenCount(stated?.[2]);
-  return limit !== undefined && requested !== undefined && requested > limit;
+  return limit !== undefined && requested !== undefined && requested > limit
+    ? { requested, limit }
+    : undefined;
 }
 
-// First-party model transports use these terminal-contract forms when EOF arrives
-// before a response is complete; keep non-model stream lifecycle errors out.
-// The completions transport throws `Stream ended without finish_reason` (no
-// "terminal" wording); Mistral/Google keep the longer form. Plugin lifecycle
-// strings such as `opencode-go stream ended without a terminal event` must not
-// match — those are not assistant-stream contracts.
+export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+  return readProviderRequestSizeCeiling(errorMessage) !== undefined;
+}
+
+// Match model-transport EOF contracts, not plugin lifecycle stream failures.
+// Unresolved calls at EOF differ from an inconsistent completed response.
+// A body cut inside an SSE frame is a disconnect; a malformed whole frame is not a disconnect.
 export const INCOMPLETE_ASSISTANT_STREAM_RE =
-  /^[\w -]*stream ended (?:before (?:message_?stop|(?:a )?terminal (?:finish reason|response event|event))|without (?:a terminal )?finish[_ ]reason)[.!]?$/i;
+  /^(?:[\w -]*stream ended (?:before (?:message_?stop|(?:a )?terminal (?:finish reason|response event|event))|without (?:a terminal )?finish[_ ]reason|with an incomplete frame)|Responses stream ended with unresolved tool calls)[.!]?$/i;
+// The OpenAI SDK uses this exact diagnostic for unreadable SSE event data.
+// Treat the failed response as a provider error, not arbitrary JSON/schema failures.
+export const MALFORMED_SSE_MESSAGE_RE =
+  /^Error reading response: malformed server-sent event JSON\.$/i;
+// Undici ends a stream body with this exact bare transport message. Keep it
+// anchored so unrelated failures that merely contain the word do not match.
+export const TERMINATED_TRANSPORT_MESSAGE_RE = /^terminated$/i;
+// These exact transport diagnostics identify rejection, not whether replay is safe.
+const PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES = new Set([
+  "Provider completed tool call with malformed JSON arguments",
+  "Provider completed stream with an incomplete tool call",
+  "Provider returned an incomplete or malformed tool call",
+  "Mistral completed tool call has invalid JSON arguments",
+  "Responses stream completed tool call with invalid JSON arguments",
+]);
+
+// Anthropic-compatible relay gateways validate tool_use input themselves and,
+// on malformed upstream arguments, fail the response with this diagnostic
+// instead of forwarding the call. Nothing was dispatched. Keep it anchored.
+const GATEWAY_INVALID_TOOL_INPUT_RE =
+  /^Upstream returned invalid tool input for '[^'\r\n]{1,128}'\.?$/;
+
+export function isPreDispatchToolCallRejectionMessage(errorMessage?: string): boolean {
+  if (errorMessage === undefined) {
+    return false;
+  }
+  return (
+    PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES.has(errorMessage) ||
+    errorMessage.startsWith("Provider completed stream with an incomplete tool call: ") ||
+    GATEWAY_INVALID_TOOL_INPUT_RE.test(errorMessage.trim())
+  );
+}
+// Claude Code reports an exhausted subscription window as prose that names
+// the reset time ("You've hit your session limit · resets 3pm", "You've hit
+// your limit · resets 5pm"). The reset hint is what marks it as a usage window.
 const PERIODIC_USAGE_LIMIT_RE =
-  /\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b/i;
+  /\bhit your (?:[\w-]+ ){0,2}limit\b[^\n]{0,40}\bresets?\b|\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b|已达到 Token Plan 用量上限|已达到每[日周月天](?:\/每[日周月天])*使用上限|(?:配额|额度)已用尽/i;
 
 const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   /api[_ ]?key[_ ]?(?:revoked|deactivated|deleted)/i,
@@ -51,6 +121,7 @@ const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   "key has been revoked",
   "account has been deactivated",
   "not allowed for this organization",
+  "organization has disabled claude subscription access",
 ] as const satisfies readonly ErrorPattern[];
 // Providers use both "invalid API key" and "API key is/not valid" word order.
 // Keep them in one matcher so every result/exception classifier agrees on auth failover.
@@ -61,6 +132,11 @@ const AMBIGUOUS_AUTH_ERROR_PATTERNS = [
   /could not (?:authenticate|validate).*(?:api[_ ]?key|credentials)/i,
   "permission_error",
 ] as const satisfies readonly ErrorPattern[];
+
+// Diagnostic counts and identifiers can equal 401/403 without an authentication failure.
+// Require a leading status, HTTP/status context, or a structured status/code field.
+const AUTH_HTTP_STATUS_RE =
+  /^\s*(?:401|403)\b|\b(?:http(?:[ _-]?status)?|status(?:[ _-]?code)?|response(?:[ _-]?code)?|error(?:[ _-]?code)?)\b[\s:=#"'(]{0,6}(?:401|403)\b|["'](?:status|code)["']\s*:\s*["']?(?:401|403)\b/i;
 
 const COMMON_AUTH_ERROR_PATTERNS = [
   "incorrect api key",
@@ -74,10 +150,9 @@ const COMMON_AUTH_ERROR_PATTERNS = [
   "insufficient permissions",
   "insufficient permission",
   /missing scopes?:/i,
-  "expired",
-  "token has expired",
-  /\b401\b/,
-  /\b403\b/,
+  // gRPC DEADLINE_EXCEEDED is "deadline expired", a request timeout rather than a credential.
+  /(?<!deadline )expired/i,
+  AUTH_HTTP_STATUS_RE,
   "no credentials found",
   "no api key found",
   /\bfailed to (?:extract|parse|validate|decode)\b.*\btoken\b/,
@@ -107,11 +182,6 @@ const BILLING_ERROR_HARD_402_RE =
 // standalone status token, HTTP/status context, or a structured status/code shape.
 const RATE_LIMIT_429_RE =
   /^\s*429\b|\b(?:https?|status(?:[ _-]?code)?|response(?:[ _-]?code)?|http(?:[ _-]?status)?)\b[\s:=#"'(]{0,6}429\b|["'](?:status|code)["']\s*:\s*429\b|\b429\b[\s:)\].,-]*(?:rate[_ -]?limit(?:ed|ing)?|too many requests|resource has been exhausted|quota(?:\s+(?:exceeded|exhausted|depleted|reached))?)\b/i;
-const ZAI_AUTH_ERROR_PATTERNS = [
-  // Z.ai: error 1113 = wrong endpoint or invalid credentials (#48988)
-  ZAI_AUTH_CODE_1113_RE,
-] as const satisfies readonly ErrorPattern[];
-
 const ERROR_PATTERNS = {
   rateLimit: [
     /rate[_ ]limit|too many requests/i,
@@ -139,7 +209,6 @@ const ERROR_PATTERNS = {
     "额度已用尽",
   ],
   overloaded: [
-    /overloaded_error|"type"\s*:\s*"overloaded_error"/i,
     "overloaded",
     /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i,
     /\bservice(?:[_ ]temporarily)?[_ ]unavailable\b/i,
@@ -151,6 +220,7 @@ const ERROR_PATTERNS = {
     "访问量过大",
   ],
   serverError: [
+    MALFORMED_SSE_MESSAGE_RE,
     "an error occurred while processing",
     "internal server error",
     "internal_error",
@@ -163,7 +233,6 @@ const ERROR_PATTERNS = {
     // Chinese provider server error messages
     "内部错误",
     "服务器错误",
-    "服务器内部错误",
     "系统错误",
     "系统繁忙",
     "系统异常",
@@ -172,7 +241,7 @@ const ERROR_PATTERNS = {
     "timeout",
     "timed out",
     "deadline exceeded",
-    "context deadline exceeded",
+    "deadline expired",
     /^(?=[\s\S]*\bgot status:\s*internal\b)(?=[\s\S]*\bcode["']?\s*[:=]\s*500\b)/i,
     /^(?=[\s\S]*["']status["']\s*:\s*["']internal["'])(?=[\s\S]*["']code["']\s*:\s*500\b)/i,
     "connection error",
@@ -193,58 +262,28 @@ const ERROR_PATTERNS = {
     "请求超时",
     "连接超时",
     "连接错误",
-    /\beconn(?:refused|reset|aborted)\b/i,
-    /\benetunreach\b/i,
-    /\behostunreach\b/i,
-    /\behostdown\b/i,
-    /\benetreset\b/i,
-    /\betimedout\b/i,
-    /\besockettimedout\b/i,
-    /\bepipe\b/i,
-    /\benotfound\b/i,
-    /\beai_again\b/i,
+    /\b(?:econn(?:refused|reset|aborted)|enet(?:unreach|reset)|ehost(?:unreach|down)|e(?:socket)?timedout|epipe|enotfound|eai_again)\b/i,
     /without sending (?:any )?chunks?/i,
-    // Bare `error` is a provider-completed failure, not a hang — classified as
-    // server_error separately so diagnostics stay accurate while fallback still
-    // runs (#109218). Keep abort / network / malformed as timeout-like transients.
-    /\bstop reason:\s*(?:abort|malformed_response|network_error)\b/i,
+    // Completed `error` reasons are server errors; these reasons describe transport failure.
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
-    /\bunhandled stop reason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // `\breason:` does not match provider payloads like `finish_reason: network_error` (#61281).
+    // `\breason:` does not match provider payloads like `finish_reason: network_error`.
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // AbortError messages from fetch/stream aborts (Ollama NDJSON stream
-    // timeouts, signal aborts, etc.) — without these the flattened message
-    // falls through to reason=unknown (#58315).
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
-    // Undici transport-level failures during CDN/provider outages (Cloudflare
-    // 502 served with an empty body, socket reset mid-response, body-stream
-    // aborted). These arrive as bare strings on the outer error and, without
-    // an explicit match, the fallback chain is never attempted (#69368).
-    /^terminated$/i,
+    // Undici and SDK wrappers sometimes preserve only these transport diagnostics.
+    TERMINATED_TRANSPORT_MESSAGE_RE,
     /^stream_read_error$/i,
     /\bund_err_(?:socket|connect|headers?|body|req_content_length_mismatch|aborted|closed)\b/i,
-    // shared model runtime's openai provider surfaces `Request failed` when the HTTP
-    // response has no body and no status text (typical of Cloudflare 502s
-    // from the upstream Codex service). Treat it as a transport failure so
-    // the configured fallback chain runs instead of surfacing the error.
     /^request failed$/i,
     /\brequest failed after repeated internal retries\b/i,
-    // The generic assistant error text "LLM request failed." is produced by
-    // formatUserFacingAssistantErrorText when the underlying provider error
-    // cannot be formatted into a specific category. For local providers (LM
-    // Studio, Ollama) this wraps connection/availability failures when the
-    // model is not loaded or the endpoint is unreachable. Without this match,
-    // cron retry and payload.fallbacks never engage because the error is not
-    // classified as any transient type (#93931).
-    // Use a strict exact-match regex so variants like
-    // "LLM request failed: provider rejected the request schema or tool payload."
-    // (a format/schema error, not transient) are NOT caught here — they
-    // fall through to their own pattern classifications.
+    // Local-provider availability failures can carry this fallback copy. Keep it
+    // exact so schema rejections beginning with "LLM request failed:" stay terminal.
     /^llm request failed\.$/i,
   ],
   billing: [
     BILLING_ERROR_HARD_402_RE,
+    // Already rendered billing copy re-enters classification; "usage limits" in it must not read as rate_limit.
+    /\breturned a billing error\b/i,
     /\b(?:got|returned|received)\s+(?:a\s+)?402\b(?!\s+records\b)/i,
     "payment required",
     "insufficient credits",
@@ -268,14 +307,12 @@ const ERROR_PATTERNS = {
     /extra usage is required(?: for long context requests)?/i,
     // Chinese provider billing messages
     "余额不足",
-    "账户余额不足",
     "欠费",
-    "账户已欠费",
     // Volcengine Coding Plan entitlement failure. Official Ark error code:
     // HTTP 400 + InvalidSubscription means the plan is missing or expired.
     VOLCENGINE_INVALID_SUBSCRIPTION_RE,
     /\bdoes not have a valid coding\s*plan subscription\b/i,
-    // Z.ai: error 1311 = model not included in current subscription plan (#48988)
+    // Z.ai: error 1311 = model not included in current subscription plan
     ZAI_BILLING_CODE_1311_RE,
     /\bcurrent\s+subscription\s+plan\b.*\b(?:does\s+not|doesn't|not)\b.*\binclude\s+access\b/i,
     /\bmodel\b.*\bnot\s+available\b.*\bcurrent\s+plan\b/i,
@@ -284,26 +321,24 @@ const ERROR_PATTERNS = {
   auth: [
     ...AMBIGUOUS_AUTH_ERROR_PATTERNS,
     ...COMMON_AUTH_ERROR_PATTERNS,
-    ...ZAI_AUTH_ERROR_PATTERNS,
+    ZAI_AUTH_CODE_1113_RE,
     ...CJK_AUTH_ERROR_PATTERNS,
   ],
   format: [
     "string should match pattern",
     "tool_use.id",
     "tool_use_id",
-    "messages.1.content.1.tool_use.id",
     "invalid request format",
     /tool call id was.*must be/i,
     // Prefill-strict models (e.g. claude-opus-4-7) reject requests that end
     // with an assistant turn. The lane must not re-queue these — the same
-    // payload will fail identically on every retry, causing an infinite loop
-    // (#79688).
+    // payload will fail identically on every retry, causing an infinite loop.
     "does not support assistant message prefill",
     "conversation must end with a user message",
     // Agent harness provider mismatch: the harness rejects the model because
     // the provider id is not in its supported set. Retrying the same model
     // will fail identically — classify so the fallback notice is informative
-    // instead of "unknown" (#91710).
+    // instead of "unknown".
     /agent harness .* does not support .*provider is not one of/i,
   ],
 } as const;
@@ -320,14 +355,26 @@ function matchesErrorPatterns(raw: string, patterns: readonly ErrorPattern[]): b
   );
 }
 
-function matchesErrorPatternGroups(
-  raw: string,
-  groups: readonly (readonly ErrorPattern[])[],
-): boolean {
-  return groups.some((patterns) => matchesErrorPatterns(raw, patterns));
-}
 export function matchesFormatErrorPattern(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.format);
+}
+export function isUnsupportedReasoningEffortParameterError(raw: string): boolean {
+  if (/supported values(?: are)?:/i.test(raw)) {
+    return false;
+  }
+  return (
+    /\b(?:unknown|unrecognized|unsupported|unexpected)\s+(?:field|parameter|(?:keyword\s+)?argument)\s*:?\s*["'`\\]*reasoning_effort(?![\w./-])/i.test(
+      raw,
+    ) ||
+    /(?<![\w./-])reasoning_effort["'`\\]*\s+(?:parameter\s+)?(?:is\s+)?(?:not supported|unsupported)\b/i.test(
+      raw,
+    )
+  );
+}
+export function isSessionTranscriptValidationErrorMessage(raw: string): boolean {
+  return /\b(?:invalid session transcript entry|persisted legacy session transcripts require doctor\/import migration)\b/i.test(
+    raw,
+  );
 }
 export function isRateLimitErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.rateLimit);
@@ -336,15 +383,9 @@ export function isTimeoutErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.timeout);
 }
 
-/**
- * Provider stream completed with an explicit error finish/stop reason.
- * These are not request timeouts: the transport finished quickly with a
- * provider-side error. Keep them failover-eligible as server_error (#109218).
- */
+// Provider-completed errors stay failover-eligible without claiming a timeout.
 const PROVIDER_COMPLETED_ERROR_FINISH_REASON_PATTERNS = [
   /\bfinish_reason:\s*error\b/i,
-  /\bstop reason:\s*error\b/i,
-  /\bunhandled stop reason:\s*error\b/i,
   // Symmetric with the timeout stop-reason family; scoped to the word `error`
   // only so `reason: network_error` stays in the timeout lane.
   /\breason:\s*error\b/i,
@@ -371,25 +412,45 @@ export function isBillingErrorMessage(raw: string): boolean {
   if (!BILLING_ERROR_HEAD_RE.test(raw)) {
     return false;
   }
-  return (
-    value.includes("upgrade") ||
-    value.includes("credits") ||
-    value.includes("payment") ||
-    value.includes("purchase") ||
-    value.includes("subscription") ||
-    value.includes("plan")
+  return ["upgrade", "credits", "payment", "purchase", "subscription", "plan"].some((hint) =>
+    value.includes(hint),
   );
 }
 export function isAuthPermanentErrorMessage(raw: string): boolean {
-  return matchesErrorPatternGroups(raw, [HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS]);
+  return matchesErrorPatterns(raw, ERROR_PATTERNS.authPermanent);
+}
+// Auth edges can wrap an upstream auth-service 5xx/429 or concurrency overload inside
+// HTTP 401/403 (e.g. `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`).
+const AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE =
+  /\b(?:authentication\s+failed|failed\s+to\s+authenticate)\s*\(\s*(?:(?:http\s+)?status\s*[:=]\s*)?(429|5\d{2})\s*\)/i;
+const TOO_MANY_CONCURRENT_REQUESTS_RE = /\btoo many concurrent requests\b/i;
+
+export function extractAuthWrappedTransientHttpStatus(raw: string | undefined): number | undefined {
+  if (!raw || isAuthPermanentErrorMessage(raw)) {
+    return undefined;
+  }
+  const match = AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE.exec(raw);
+  if (!match) {
+    return undefined;
+  }
+  const code = Number(match[1]);
+  return Number.isInteger(code) && (code === 429 || (code >= 500 && code <= 599))
+    ? code
+    : undefined;
+}
+
+export function isTooManyConcurrentRequestsErrorMessage(raw: string | undefined): boolean {
+  return Boolean(
+    raw && !isAuthPermanentErrorMessage(raw) && TOO_MANY_CONCURRENT_REQUESTS_RE.test(raw),
+  );
 }
 export function isAuthErrorMessage(raw: string): boolean {
-  return matchesErrorPatternGroups(raw, [
-    AMBIGUOUS_AUTH_ERROR_PATTERNS,
-    COMMON_AUTH_ERROR_PATTERNS,
-    ZAI_AUTH_ERROR_PATTERNS,
-    CJK_AUTH_ERROR_PATTERNS,
-  ]);
+  return (
+    !resolveExecutionApprovalFailureMessage(raw) &&
+    extractAuthWrappedTransientHttpStatus(raw) === undefined &&
+    !isTooManyConcurrentRequestsErrorMessage(raw) &&
+    matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
+  );
 }
 export function isOverloadedErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.overloaded);
@@ -407,4 +468,26 @@ export function isServerErrorMessage(raw: string): boolean {
     return true;
   }
   return matchesErrorPatterns(scrubbed, ERROR_PATTERNS.serverError);
+}
+
+/** `All models failed (3): provider/model: text | provider/model: text` */
+const FAILOVER_AGGREGATE_PREFIX_RE = /^all(?: [\w-]+)? models failed \(\d+\):\s*/i;
+const FAILOVER_AGGREGATE_LEG_SPLIT_RE = /\s\|\s|;\s(?=\S+\/\S+:\s)/;
+/** `anthropic/claude-opus-5: You've hit your session limit` */
+const FAILOVER_LEG_ROUTE_PREFIX_RE = /^\S+\/\S+:\s+/;
+
+/**
+ * A chain summary concatenates every leg, so it outgrows the length guard that keeps
+ * provider text bounded, and a hint the provider did give is thrown away. Read the legs
+ * individually, preferring the first, which is the route the user actually chose.
+ */
+export function splitFailoverAggregateLegs(raw: string): string[] {
+  const withoutPrefix = raw.trim().replace(FAILOVER_AGGREGATE_PREFIX_RE, "");
+  if (withoutPrefix === raw.trim()) {
+    return [];
+  }
+  return withoutPrefix
+    .split(FAILOVER_AGGREGATE_LEG_SPLIT_RE)
+    .map((leg) => leg.trim().replace(FAILOVER_LEG_ROUTE_PREFIX_RE, "").trim())
+    .filter(Boolean);
 }

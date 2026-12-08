@@ -38,6 +38,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - `channels.slack.streaming.chunkMode="newline"` enables paragraph-first splitting
     - file sends use Slack upload APIs and can include thread replies (`thread_ts`)
     - long file captions use the first Slack-safe text chunk as the upload comment and send remaining chunks as follow-up messages
+    - text and context blocks preserve code formatting and literal backslashes across section boundaries
     - outbound media cap follows `channels.slack.mediaMaxMb` when configured; otherwise channel sends use MIME-kind defaults from media pipeline
 
     Native Block Kit sections retain all fields even when their combined accessibility text exceeds the preferred text chunk size. Slack's block limits and the 40,000-character message text hard limit still apply.
@@ -50,7 +51,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - `user:<id>` for DMs
     - `channel:<id>` for channels
 
-    Text/block-only Slack DMs can post directly to user IDs; file uploads and threaded sends open the DM via Slack conversation APIs first because those paths require a concrete conversation ID.
+    Text and block sends can post directly to a user ID. When a file upload or threaded send targets a user ID, OpenClaw resolves it to a DM conversation first. Automatic replies to an incoming DM already have its conversation ID and use it directly, even when the reply was queued.
 
   </Accordion>
 </AccordionGroup>
@@ -58,6 +59,26 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
 ## Attachment media reference
 
 Slack can attach downloaded media to the agent turn when Slack file downloads succeed and size limits permit. Audio clips can be transcribed, image files can pass through the media-understanding path or directly to a vision-capable reply model, and other files remain available as downloadable file context.
+
+### Downloading an attachment by file ID
+
+The `message` tool's `download-file` action requires a Slack `fileId` from a
+message or file placeholder. It uses the current Slack channel unless you provide
+an explicit `channelId`. An explicit `threadId` additionally requires the file to
+be shared in that thread; an ambient conversation thread does not narrow a
+channel-only download.
+
+OpenClaw checks the channel's existing access policy and fresh `files.info` share
+evidence before downloading. It repeats the file-share check if Slack refreshes
+an expired download URL. Verified official npm and ClawHub installations use
+the same provider checks as the bundled Slack plugin.
+
+An allowed download returns the existing local media artifact. Images also
+return image content within the configured image dimension limit. The configured
+read credentials, Slack/GovSlack host restrictions, HTTPS and redirect checks,
+and `channels.slack.mediaMaxMb` size cap continue to apply. For agent downloads,
+a canceled or revoked read cannot return an accepted artifact; cleanup removes
+its own newly created file while preserving preexisting or replaced files.
 
 ### Supported media types
 
@@ -84,8 +105,8 @@ When a Slack message with file attachments arrives:
 
 When a message arrives in a thread (has a `thread_ts` parent):
 
-- If the reply itself has no direct media and the included root message has files, Slack can hydrate the root files as thread-starter context.
-- Root files are hydrated only while seeding a new or reset thread session. Later text-only replies reuse the existing session context and do not reattach root files as fresh media.
+- If the reply itself has no direct media, Slack can hydrate files and forwarded/shared image or file attachments from the included root message as thread-starter context.
+- Root media is hydrated only while seeding a new or reset thread session. Later text-only replies reuse the existing session context and do not reattach root media as fresh uploads.
 - Direct reply attachments take precedence over root-message attachments.
 - A root message that has only files and no text is represented with an attachment placeholder so the fallback can still include its files.
 

@@ -2,20 +2,28 @@
 // Validates the npm tarball Docker E2E lanes install.
 // This is intentionally tarball-only: the check proves Docker lanes consume the
 // prebuilt package artifact with dist inventory, not a source checkout.
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { pathToFileURL } from "node:url";
-import { gte as semverGte, valid as validSemver } from "semver";
-import { extract as extractTar, list as listTar, type ReadEntry } from "tar";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
+import { inspectTarArchive } from "@openclaw/fs-safe/archive";
+import { root as openRoot } from "@openclaw/fs-safe/root";
+import { extractSync as extractTar, Parser, ReadEntry } from "tar/raw";
 import { coerceErrorMessage } from "./lib/error-format.mts";
-import { LOCAL_BUILD_METADATA_DIST_PATHS } from "./lib/local-build-metadata-paths.mts";
 import { collectNpmPackInventory, compareNpmPackInventory } from "./lib/npm-pack-inventory.mts";
+import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
+import { collectBundledDependencyErrors } from "./lib/package-bundled-dependencies.mts";
 import { collectPackageDistImportErrors } from "./lib/package-dist-imports.mjs";
 import {
   comparePackageDistInventory,
+  comparePackageDistContentInventory,
+  parsePackageDistContentInventory,
+  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
+  PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
 } from "./lib/package-dist-inventory-contract.mts";
 import {
@@ -24,6 +32,7 @@ import {
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "./lib/package-lifecycle-marker.mjs";
 import { collectForbiddenPackedPathErrors } from "./lib/packed-cargo-policy.mts";
+import { portableExtractionPathKey } from "./lib/portable-extraction-path.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 import { listPackagedStaticExtensionAssetOutputs } from "./lib/static-extension-assets.mts";
 import { WORKSPACE_TEMPLATE_PACK_PATHS } from "./lib/workspace-bootstrap-smoke.mts";
@@ -60,12 +69,31 @@ function fail(message: string): never {
 
 function parseArgs(argv: string[]) {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
+  if (args[0] === "--extract-only") {
+    const [, workspace, sha256, bytes, tarball, ...extra] = args;
+    if (
+      !workspace ||
+      !tarball ||
+      !/^[a-f0-9]{64}$/u.test(sha256 ?? "") ||
+      !/^[1-9][0-9]*$/u.test(bytes ?? "") ||
+      !Number.isSafeInteger(Number(bytes)) ||
+      extra.length
+    ) {
+      throw new Error("Invalid package extraction arguments");
+    }
+    return {
+      help: false,
+      requireBundledWorkspaceDeps: false,
+      tarball,
+      extraction: { workspace, sha256, bytes: Number(bytes) },
+    };
+  }
   let requireBundledWorkspaceDeps = false;
   let tarball = "";
   for (const rawArg of args) {
     const arg = rawArg?.trim() ?? "";
     if (arg === "--help" || arg === "-h") {
-      return { help: true, requireBundledWorkspaceDeps: false, tarball: "" };
+      return { help: true, requireBundledWorkspaceDeps: false, tarball: "", extraction: undefined };
     }
     if (arg === "--require-bundled-workspace-deps") {
       requireBundledWorkspaceDeps = true;
@@ -82,7 +110,7 @@ function parseArgs(argv: string[]) {
   if (!tarball) {
     throw new Error(usage());
   }
-  return { help: false, requireBundledWorkspaceDeps, tarball };
+  return { help: false, requireBundledWorkspaceDeps, tarball, extraction: undefined };
 }
 
 let cliArgs: ReturnType<typeof parseArgs>;
@@ -107,39 +135,6 @@ const PACKAGE_DEPENDENCY_SECTIONS = [
   "peerDependencies",
   "devDependencies",
 ] as const;
-const REQUIRED_BUNDLED_WORKSPACE_DEPENDENCIES = ["@openclaw/ai"];
-// Strict Docker artifacts bundle this private runtime rather than resolving it
-// from npm. Keep the concrete load-bearing entries explicit instead of
-// reimplementing Node's conditional package-exports resolver here.
-const REQUIRED_BUNDLED_WORKSPACE_RUNTIME_ENTRIES = new Map([
-  [
-    "@openclaw/ai",
-    [
-      { specifier: "@openclaw/ai", entry: "dist/index.mjs" },
-      { specifier: "@openclaw/ai/providers", entry: "dist/providers.mjs" },
-      {
-        specifier: "@openclaw/ai/transports",
-        entry: "dist/transports.mjs",
-        whenExported: "./transports",
-      },
-      {
-        specifier: "@openclaw/ai/internal/openai-responses-payload-policy",
-        entry: "dist/internal/openai-responses-payload-policy.mjs",
-        whenExported: "./internal/openai-responses-payload-policy",
-      },
-      {
-        specifier: "@openclaw/ai/internal/runtime",
-        entry: "dist/internal/runtime.mjs",
-      },
-      {
-        specifier: "@openclaw/ai/internal/tool-schema",
-        entry: "dist/internal/tool-schema.mjs",
-        whenExported: "./internal/tool-schema",
-      },
-    ],
-  ],
-]);
-
 function collectWorkspaceProtocolDependencyErrors(packageJson: unknown, label: string): string[] {
   const errors: string[] = [];
   if (!packageJson || typeof packageJson !== "object") {
@@ -158,173 +153,6 @@ function collectWorkspaceProtocolDependencyErrors(packageJson: unknown, label: s
         errors.push(`${label} ${section}.${name} must not use workspace protocol ${spec}`);
       }
     }
-  }
-
-  return errors;
-}
-
-function listBundleDependencies(packageJson: unknown): string[] {
-  if (!packageJson || typeof packageJson !== "object") {
-    return [];
-  }
-  const packageRecord = packageJson as Record<string, unknown>;
-  if (packageRecord.bundleDependencies === true) {
-    return Object.keys((packageRecord.dependencies ?? {}) as object);
-  }
-  const bundleDependencies = Array.isArray(packageRecord.bundleDependencies)
-    ? packageRecord.bundleDependencies
-    : packageRecord.bundledDependencies;
-  return Array.isArray(bundleDependencies)
-    ? bundleDependencies.filter((name): name is string => typeof name === "string")
-    : [];
-}
-
-function resolveBundledPackageSpecifiers(
-  packageRoot: string,
-  specifiers: string[],
-): Record<string, string> | null {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "--eval",
-      `const resolutions = {};
-for (const specifier of JSON.parse(process.argv[1])) {
-  try {
-    resolutions[specifier] = import.meta.resolve(specifier);
-  } catch {
-    resolutions[specifier] = "";
-  }
-}
-process.stdout.write(JSON.stringify(resolutions));`,
-      JSON.stringify(specifiers),
-    ],
-    { cwd: packageRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  if (result.status !== 0) {
-    return null;
-  }
-  try {
-    return JSON.parse(result.stdout) as Record<string, string>;
-  } catch {
-    return null;
-  }
-}
-
-function collectBundledPackageRuntimeErrors({
-  name,
-  entries,
-  files,
-  packageRoot,
-  readText,
-}: {
-  entries: ReadonlySet<string>;
-  files: string[];
-  name: string;
-  packageRoot: string;
-  readText: (relativePath: string) => string;
-}): string[] {
-  const errors: string[] = [];
-  const packagePrefix = `node_modules/${name}/`;
-  const manifestPath = `${packagePrefix}package.json`;
-  let bundledPackageJson: Record<string, unknown>;
-  try {
-    bundledPackageJson = JSON.parse(readText(manifestPath)) as Record<string, unknown>;
-  } catch (error) {
-    errors.push(`unreadable bundled ${name} package.json: ${coerceErrorMessage(error)}`);
-    return errors;
-  }
-  if (bundledPackageJson.name !== name) {
-    errors.push(`bundled ${name} package.json must name ${name}`);
-  }
-  const packageExports =
-    bundledPackageJson.exports &&
-    typeof bundledPackageJson.exports === "object" &&
-    !Array.isArray(bundledPackageJson.exports)
-      ? (bundledPackageJson.exports as Record<string, unknown>)
-      : {};
-  // Trusted current-main harnesses validate frozen release targets. Require
-  // post-cut runtime subpaths only when the candidate manifest owns them.
-  const runtimeEntries = (REQUIRED_BUNDLED_WORKSPACE_RUNTIME_ENTRIES.get(name) ?? []).filter(
-    ({ whenExported }) => !whenExported || Object.hasOwn(packageExports, whenExported),
-  );
-  const resolutions = resolveBundledPackageSpecifiers(
-    packageRoot,
-    runtimeEntries.map(({ specifier }) => specifier),
-  );
-  if (!resolutions) {
-    errors.push(`bundled ${name} runtime specifier resolution failed`);
-  }
-  for (const { entry, specifier } of runtimeEntries) {
-    if (!entries.has(`${packagePrefix}${entry}`)) {
-      errors.push(`bundled ${name} is missing required runtime entry ${entry}`);
-    }
-    const resolvedUrl = resolutions?.[specifier] ?? "";
-    if (!resolvedUrl) {
-      errors.push(`bundled ${name} runtime specifier ${specifier} is not resolvable`);
-      continue;
-    }
-    const expectedUrl = pathToFileURL(path.join(packageRoot, packagePrefix, entry)).href;
-    if (resolvedUrl !== expectedUrl) {
-      errors.push(
-        `bundled ${name} runtime specifier ${specifier} resolves to ${resolvedUrl} instead of ${expectedUrl}`,
-      );
-    }
-  }
-  const bundledFiles = files
-    .filter((file) => file.startsWith(packagePrefix))
-    .map((file) => file.slice(packagePrefix.length));
-  errors.push(
-    ...collectPackageDistImportErrors({
-      files: bundledFiles,
-      readText: (file: string) => readText(`${packagePrefix}${file}`),
-    }).map((error) => `bundled ${name} ${error}`),
-  );
-  return errors;
-}
-
-function collectRequiredBundledWorkspaceDependencyErrors(
-  packageJson: unknown,
-  entrySet: ReadonlySet<string>,
-  files: string[],
-  packageRoot: string,
-  readText: (relativePath: string) => string,
-): string[] {
-  const errors: string[] = [];
-  if (!packageJson || typeof packageJson !== "object") {
-    return errors;
-  }
-  const packageRecord = packageJson as Record<string, unknown>;
-
-  const dependencies = packageRecord.dependencies;
-  if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) {
-    return errors;
-  }
-  const dependencyRecord = dependencies as Record<string, unknown>;
-
-  const bundledDependencies = new Set(listBundleDependencies(packageJson));
-  for (const name of REQUIRED_BUNDLED_WORKSPACE_DEPENDENCIES) {
-    if (typeof dependencyRecord[name] !== "string") {
-      continue;
-    }
-    if (!bundledDependencies.has(name)) {
-      errors.push(
-        `package.json dependencies.${name} must be listed in bundleDependencies because it is private to the OpenClaw workspace`,
-      );
-    }
-    if (!entrySet.has(`node_modules/${name}/package.json`)) {
-      errors.push(`package.json dependencies.${name} must be bundled in node_modules/${name}`);
-      continue;
-    }
-    errors.push(
-      ...collectBundledPackageRuntimeErrors({
-        name,
-        entries: entrySet,
-        files,
-        packageRoot,
-        readText,
-      }),
-    );
   }
 
   return errors;
@@ -411,6 +239,21 @@ function runPhase<Result>(label: string, action: () => Result): Result {
   }
 }
 
+async function runPhaseAsync<Result>(
+  label: string,
+  action: () => Promise<Result>,
+): Promise<Result> {
+  const startedAt = performance.now();
+  try {
+    return await action();
+  } finally {
+    if (phaseTimingsEnabled) {
+      const durationMs = Math.round(performance.now() - startedAt);
+      console.error(`check-openclaw-package-tarball: ${label} completed in ${durationMs}ms`);
+    }
+  }
+}
+
 type MaterialTarEntry = {
   kind: "directory" | "file";
   path: string;
@@ -461,24 +304,40 @@ function canonicalMaterialPath(entry: ReadEntry, errors: string[]): string | nul
   return parts.join("/");
 }
 
-// tar@7.5.22 winchars.encode applies this mapping before Windows extraction.
-function portableExtractionPathKey(value: string): string {
-  return value
-    .normalize("NFC")
-    .replace(/[|<>?:]/gu, (char) => String.fromCodePoint(0xf000 + char.codePointAt(0)!))
-    .toLowerCase();
+const TAR_CHUNK_SIZE = 64 * 1024;
+const MAX_TARBALL_DECOMPRESSION_RATIO = 1000;
+
+function isGzipArchive(archivePath: string): boolean {
+  const header = Buffer.allocUnsafe(2);
+  const input = fs.openSync(archivePath, "r");
+  let bytesRead = 0;
+  try {
+    bytesRead = fs.readSync(input, header, 0, header.length, 0);
+  } finally {
+    fs.closeSync(input);
+  }
+  return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
 }
 
-function scanTarball(archivePath: string): {
+async function scanTarball(archivePath: string): Promise<{
   entries: string[];
   files: string[];
-} {
+}> {
   const errors: string[] = [];
   const materialEntries: MaterialTarEntry[] = [];
   const inspectEntry = (entry: ReadEntry) => {
     const rawPath = entry.header.path ?? entry.path;
     const isFile = isRegularTarEntry(entry);
-    if ((!isFile && entry.type !== "Directory") || Boolean(entry.linkpath)) {
+    // ReadEntry drops linkpath for non-link types, and tar 8 decodes the ustar
+    // linkname field of a regular file as an empty string, so chain on truthiness:
+    // a ustar linkname survives only on the raw header, PAX linkpath only on the
+    // extended headers.
+    const linkpath =
+      entry.linkpath ||
+      entry.header.linkpath ||
+      entry.extended?.linkpath ||
+      entry.globalExtended?.linkpath;
+    if ((!isFile && entry.type !== "Directory") || Boolean(linkpath)) {
       errors.push(`unsupported tar entry type ${entry.type}: ${rawPath}`);
       return;
     }
@@ -499,32 +358,57 @@ function scanTarball(archivePath: string): {
     });
   };
 
-  runPhase("tar preflight", () => {
-    let parseError: Error | undefined;
-    const parser = listTar({ sync: true, strict: true, onReadEntry: inspectEntry });
-    parser.on("ignoredEntry", inspectEntry);
-    parser.on("error", (error: Error) => {
-      parseError ??= error;
-    });
-    const input = fs.openSync(archivePath, "r");
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    try {
-      let bytesRead = 0;
-      while ((bytesRead = fs.readSync(input, chunk, 0, chunk.length, null)) > 0) {
-        parser.write(chunk.subarray(0, bytesRead));
-        if (parseError) {
-          break;
+  await runPhaseAsync("tar preflight", async () => {
+    // Parser reports ignored entry types too, so unsupported members fail preflight.
+    const parser = new Parser<ReadEntry>(
+      { strict: true },
+      (header, extended, globalExtended) => new ReadEntry(header, extended, globalExtended),
+    );
+    const drain = () => {
+      for (let event = parser.next(); event; event = parser.next()) {
+        if (event.type === "entry") {
+          inspectEntry(event.entry);
         }
       }
-      if (!parseError) {
-        parser.end();
-      }
-    } finally {
-      fs.closeSync(input);
+    };
+    // Stream the snapshot through a bounded window: readFileSync + gunzipSync
+    // would materialize the whole archive (and its decompressed copy).
+    let compressedBytes = 0;
+    let decompressedBytes = 0;
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        try {
+          decompressedBytes += chunk.byteLength;
+          if (
+            compressedBytes > 0 &&
+            decompressedBytes > MAX_TARBALL_DECOMPRESSION_RATIO * compressedBytes
+          ) {
+            throw new Error(
+              `package tarball exceeds the ${MAX_TARBALL_DECOMPRESSION_RATIO}:1 decompression ratio limit`,
+            );
+          }
+          parser.push(chunk);
+          drain();
+          callback();
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error(String(error)));
+        }
+      },
+    });
+    const source = fs.createReadStream(archivePath, { highWaterMark: TAR_CHUNK_SIZE });
+    if (isGzipArchive(archivePath)) {
+      const compressedCounter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          compressedBytes += chunk.byteLength;
+          callback(null, chunk);
+        },
+      });
+      await pipeline(source, compressedCounter, createGunzip(), sink);
+    } else {
+      await pipeline(source, sink);
     }
-    if (parseError) {
-      throw parseError;
-    }
+    parser.end();
+    drain();
   });
 
   const exactPaths = new Map<string, MaterialTarEntry>();
@@ -589,7 +473,10 @@ function scanTarball(archivePath: string): {
   };
 }
 
-const archiveRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-tarball-"));
+// Extract-only workspaces belong to the supervising caller, including failure cleanup.
+const archiveRoot =
+  cliArgs.extraction?.workspace ??
+  fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-tarball-"));
 const archiveSnapshot = path.join(archiveRoot, "candidate.tgz");
 const extractDir = path.join(archiveRoot, "extract");
 let normalized: string[];
@@ -597,10 +484,36 @@ let tarFileEntries: string[];
 try {
   // Both passes consume one private byte snapshot, so path replacement cannot
   // make preflight approve different bytes than extraction materializes.
-  fs.chmodSync(archiveRoot, 0o700);
-  fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
-  fs.chmodSync(archiveSnapshot, 0o400);
-  ({ entries: normalized, files: tarFileEntries } = scanTarball(archiveSnapshot));
+  if (cliArgs.extraction) {
+    await (
+      await openRoot(archiveRoot)
+    ).copyIn("candidate.tgz", path.resolve(tarball), {
+      overwrite: false,
+      durable: false,
+      mode: 0o400,
+      maxBytes: 1024 ** 3,
+    });
+    const hash = createHash("sha256");
+    for await (const chunk of fs.createReadStream(archiveSnapshot)) {
+      hash.update(chunk);
+    }
+    if (
+      fs.statSync(archiveSnapshot).size !== cliArgs.extraction.bytes ||
+      hash.digest("hex") !== cliArgs.extraction.sha256
+    ) {
+      throw new Error("Portable package snapshot digest/size mismatch");
+    }
+    await inspectTarArchive({
+      archivePath: archiveSnapshot,
+      timeoutMs: 120_000,
+      limits: { maxEntries: 150_000, maxExtractedBytes: 2 * 1024 ** 3, maxArchiveBytes: 1024 ** 3 },
+    });
+  } else {
+    fs.chmodSync(archiveRoot, 0o700);
+    fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(archiveSnapshot, 0o400);
+  }
+  ({ entries: normalized, files: tarFileEntries } = await scanTarball(archiveSnapshot));
   fs.mkdirSync(extractDir);
   runPhase("tar extract", () =>
     extractTar({
@@ -608,54 +521,33 @@ try {
       file: archiveSnapshot,
       preserveOwner: false,
       strict: true,
-      sync: true,
+      ...(cliArgs.extraction ? { noChmod: false, umask: 0, dmode: 0o755 } : {}),
+      onReadEntry(entry) {
+        if (cliArgs.extraction) {
+          entry.mode =
+            entry.type === "Directory" || ((entry.mode ?? 0) & 0o100) !== 0 ? 0o755 : 0o644;
+        }
+      },
     }),
   );
 } catch (error) {
-  fs.rmSync(archiveRoot, { recursive: true, force: true });
+  if (!cliArgs.extraction) {
+    fs.rmSync(archiveRoot, { recursive: true, force: true });
+  }
   fail(`OpenClaw package tarball preflight failed:\n${coerceErrorMessage(error)}`);
+}
+if (cliArgs.extraction) {
+  process.exit(0);
 }
 const entrySet = new Set(normalized);
 const errors: string[] = [];
 const warnings: string[] = [];
-const CODE_MODE_WORKER_PATH = "dist/agents/code-mode.worker.js";
-const FIRST_CODE_MODE_WORKER_VERSION = "2026.5.14-beta.2";
+const LEGACY_CODE_MODE_WORKER_PATH = "dist/agents/code-mode.worker.js";
+const CODE_MODE_WORKER_PATH = "dist/agents/code-mode-node.worker.js";
 const REQUIRED_TARBALL_ENTRIES = ["dist/control-ui/index.html", ...WORKSPACE_TEMPLATE_PACK_PATHS];
 const REQUIRED_TARBALL_ENTRY_PREFIXES = ["dist/control-ui/assets/"];
-const LEGACY_PACKAGE_ACCEPTANCE_COMPAT_MAX = { year: 2026, month: 4, day: 25 };
-const LEGACY_LOCAL_BUILD_METADATA_COMPAT_MAX = { year: 2026, month: 4, day: 26 };
 // 2026.8.1 shipped the old dist guard. Historical inspection must still accept it.
 const LEGACY_LIFECYCLE_MARKER_COMPAT_MAX = { year: 2026, month: 8, day: 1 };
-const FORBIDDEN_LOCAL_BUILD_METADATA_FILES = new Set<string>(LOCAL_BUILD_METADATA_DIST_PATHS);
-
-const LEGACY_OMITTED_PRIVATE_QA_INVENTORY_PREFIXES = [
-  "dist/extensions/qa-channel/",
-  "dist/extensions/qa-lab/",
-  "dist/extensions/qa-matrix/",
-  "dist/plugin-sdk/extensions/qa-channel/",
-  "dist/plugin-sdk/extensions/qa-lab/",
-];
-const LEGACY_OMITTED_PRIVATE_QA_INVENTORY_FILES = new Set([
-  "dist/plugin-sdk/qa-channel.d.ts",
-  "dist/plugin-sdk/qa-channel.js",
-  "dist/plugin-sdk/qa-channel-protocol.d.ts",
-  "dist/plugin-sdk/qa-channel-protocol.js",
-  "dist/plugin-sdk/qa-lab.d.ts",
-  "dist/plugin-sdk/qa-lab.js",
-  "dist/plugin-sdk/qa-runtime.d.ts",
-  "dist/plugin-sdk/qa-runtime.js",
-  "dist/plugin-sdk/src/plugin-sdk/qa-channel.d.ts",
-  "dist/plugin-sdk/src/plugin-sdk/qa-channel-protocol.d.ts",
-  "dist/plugin-sdk/src/plugin-sdk/qa-lab.d.ts",
-  "dist/plugin-sdk/src/plugin-sdk/qa-runtime.d.ts",
-]);
-
-function isLegacyOmittedPrivateQaInventoryEntry(relativePath: string): boolean {
-  return (
-    LEGACY_OMITTED_PRIVATE_QA_INVENTORY_FILES.has(relativePath) ||
-    LEGACY_OMITTED_PRIVATE_QA_INVENTORY_PREFIXES.some((prefix) => relativePath.startsWith(prefix))
-  );
-}
 
 function parseCalver(version: string): Calver | null {
   const match = /^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:[-+].*)?$/u.exec(version);
@@ -678,43 +570,18 @@ function compareCalver(left: Calver, right: Calver): number {
   return 0;
 }
 
-function isLegacyPackageAcceptanceCompatVersion(version: string): boolean {
-  const parsed = parseCalver(version);
-  return parsed ? compareCalver(parsed, LEGACY_PACKAGE_ACCEPTANCE_COMPAT_MAX) <= 0 : false;
-}
-
-function isLegacyLocalBuildMetadataCompatVersion(version: string): boolean {
-  const parsed = parseCalver(version);
-  return parsed ? compareCalver(parsed, LEGACY_LOCAL_BUILD_METADATA_COMPAT_MAX) <= 0 : false;
-}
-
 function isLegacyLifecycleMarkerCompatVersion(version: string): boolean {
   const parsed = parseCalver(version);
   return parsed ? compareCalver(parsed, LEGACY_LIFECYCLE_MARKER_COMPAT_MAX) <= 0 : false;
 }
 
 function readTarEntry(entryPath: string): string {
-  const candidates = [
-    path.join(extractDir, entryPath),
-    path.join(extractDir, "package", entryPath),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return fs.readFileSync(candidate, "utf8");
-    }
-  }
-  return "";
+  const filePath = path.join(extractDir, "package", entryPath);
+  return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
 }
 
-const extractedPackageRoot = fs.realpathSync(
-  fs.existsSync(path.join(extractDir, "package", "package.json"))
-    ? path.join(extractDir, "package")
-    : extractDir,
-);
+const extractedPackageRoot = fs.realpathSync(path.join(extractDir, "package"));
 
-if (!entrySet.has("package.json")) {
-  errors.push("missing package.json");
-}
 if (!normalized.some((entry) => entry.startsWith("dist/"))) {
   errors.push("missing dist/ entries");
 }
@@ -728,27 +595,24 @@ for (const requiredPrefix of REQUIRED_TARBALL_ENTRY_PREFIXES) {
     errors.push(`missing required tar entries under ${requiredPrefix}`);
   }
 }
-let packageVersion = "";
+let packageVersion: string;
 let packageJson: PackageManifest | null = null;
-if (entrySet.has("package.json")) {
-  try {
-    packageJson = JSON.parse(readTarEntry("package.json")) as PackageManifest;
-    packageVersion = typeof packageJson.version === "string" ? packageJson.version : "";
-    errors.push(...collectWorkspaceProtocolDependencyErrors(packageJson, "package.json"));
-    if (cliArgs.requireBundledWorkspaceDeps) {
-      errors.push(
-        ...collectRequiredBundledWorkspaceDependencyErrors(
-          packageJson,
-          entrySet,
-          normalized,
-          extractedPackageRoot,
-          readTarEntry,
-        ),
-      );
-    }
-  } catch {
-    packageVersion = "";
-  }
+try {
+  packageJson = JSON.parse(readTarEntry("package.json")) as PackageManifest;
+  packageVersion = typeof packageJson.version === "string" ? packageJson.version : "";
+  errors.push(...collectWorkspaceProtocolDependencyErrors(packageJson, "package.json"));
+  errors.push(
+    ...collectBundledDependencyErrors({
+      packageJson,
+      entries: entrySet,
+      files: normalized,
+      packageRoot: extractedPackageRoot,
+      readText: readTarEntry,
+      requireBundledWorkspaceDeps: cliArgs.requireBundledWorkspaceDeps,
+    }),
+  );
+} catch {
+  packageVersion = "";
 }
 if (packageJson) {
   errors.push(...collectMissingDeclaredPackageFileErrors(packageJson, new Set(tarFileEntries)));
@@ -765,19 +629,15 @@ if (packageJson) {
     errors.push(`unreadable packaged extension asset metadata: ${coerceErrorMessage(error)}`);
   }
 }
-const allowsLegacyLocalBuildMetadata = isLegacyLocalBuildMetadataCompatVersion(packageVersion);
-errors.push(
-  ...collectForbiddenPackedPathErrors(
-    allowsLegacyLocalBuildMetadata
-      ? normalized.filter((entry) => !FORBIDDEN_LOCAL_BUILD_METADATA_FILES.has(entry))
-      : normalized,
-  ),
-);
-const validPackageVersion = validSemver(packageVersion);
-const requiresCodeModeWorker =
-  validPackageVersion !== null && semverGte(validPackageVersion, FIRST_CODE_MODE_WORKER_VERSION);
-if (requiresCodeModeWorker && !entrySet.has(CODE_MODE_WORKER_PATH)) {
-  errors.push(`missing required tar entry ${CODE_MODE_WORKER_PATH}`);
+errors.push(...collectForbiddenPackedPathErrors(normalized));
+// Published packages before executor plugins retain the original QuickJS worker.
+const codeModeWorkerPath =
+  isRecord(packageJson?.exports) &&
+  Object.hasOwn(packageJson.exports, "./plugin-sdk/code-mode-executor-runtime")
+    ? CODE_MODE_WORKER_PATH
+    : LEGACY_CODE_MODE_WORKER_PATH;
+if (!entrySet.has(codeModeWorkerPath)) {
+  errors.push(`missing required tar entry ${codeModeWorkerPath}`);
 }
 const hasShrinkwrap = entrySet.has("npm-shrinkwrap.json");
 const declaresShrinkwrap =
@@ -789,6 +649,7 @@ if (hasShrinkwrap && !declaresShrinkwrap) {
 if (hasShrinkwrap && declaresShrinkwrap) {
   try {
     const shrinkwrap = JSON.parse(readTarEntry("npm-shrinkwrap.json")) as ShrinkwrapManifest;
+    assertNpmShrinkwrapDependencies(packageJson, shrinkwrap);
     const rootPackage = shrinkwrap.packages?.[""];
     if (shrinkwrap.name !== "openclaw") {
       errors.push("npm-shrinkwrap.json root name must be openclaw");
@@ -874,31 +735,40 @@ if (
 ) {
   errors.push(`forbidden legacy tar entry ${LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH}`);
 }
-if (allowsLegacyLocalBuildMetadata) {
-  for (const forbiddenEntry of FORBIDDEN_LOCAL_BUILD_METADATA_FILES) {
-    if (entrySet.has(forbiddenEntry)) {
-      warnings.push(`legacy package includes local build metadata tar entry ${forbiddenEntry}`);
-    }
-  }
-}
 if (!entrySet.has(PACKAGE_DIST_INVENTORY_RELATIVE_PATH)) {
   errors.push(`missing ${PACKAGE_DIST_INVENTORY_RELATIVE_PATH}`);
 }
 if (entrySet.has(PACKAGE_DIST_INVENTORY_RELATIVE_PATH)) {
   try {
-    const allowLegacyPrivateQaInventoryOmissions =
-      isLegacyPackageAcceptanceCompatVersion(packageVersion);
     const inventory = JSON.parse(readTarEntry(PACKAGE_DIST_INVENTORY_RELATIVE_PATH));
     if (!Array.isArray(inventory) || inventory.some((entry) => typeof entry !== "string")) {
       errors.push(`invalid ${PACKAGE_DIST_INVENTORY_RELATIVE_PATH}`);
     } else {
       const inventoryEntries = inventory as string[];
+      if (entrySet.has(PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH)) {
+        const expected = parsePackageDistContentInventory(
+          JSON.parse(readTarEntry(PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH)),
+        );
+        const actual = inventoryEntries
+          .filter((entry) => entry !== PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH)
+          .map((entry) => {
+            if (!entrySet.has(entry) || !entry.startsWith("dist/")) {
+              throw new Error(`Inventory references absent tar entry ${entry}`);
+            }
+            const file = path.join(extractedPackageRoot, entry);
+            const bytes = fs.readFileSync(file);
+            return {
+              path: entry,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+              size: bytes.length,
+              mode: fs.statSync(file).mode & 0o7777,
+            };
+          });
+        errors.push(...comparePackageDistContentInventory(expected, actual, warnings));
+      }
+
       const parity = comparePackageDistInventory({
-        files: normalized.filter(
-          (entry) =>
-            entry.startsWith("dist/") &&
-            fs.statSync(path.join(extractedPackageRoot, entry)).isFile(),
-        ),
+        files: tarFileEntries.filter((entry) => entry.startsWith("dist/")),
         inventory: inventoryEntries,
       });
       if (typeof packageJson?.scripts?.postinstall === "string") {
@@ -907,18 +777,36 @@ if (entrySet.has(PACKAGE_DIST_INVENTORY_RELATIVE_PATH)) {
         }
       }
       for (const missingEntry of parity.inventoryEntriesMissingFromPackage) {
-        if (
-          allowLegacyPrivateQaInventoryOmissions &&
-          isLegacyOmittedPrivateQaInventoryEntry(missingEntry)
-        ) {
-          warnings.push(`legacy inventory references omitted private QA tar entry ${missingEntry}`);
-          continue;
-        }
         errors.push(`inventory references missing tar entry ${missingEntry}`);
       }
     }
   } catch (error) {
     errors.push(`unreadable ${PACKAGE_DIST_INVENTORY_RELATIVE_PATH}: ${coerceErrorMessage(error)}`);
+  }
+}
+
+// Updaters repair a staged release from this list, so every entry must be packed as listed.
+if (entrySet.has(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH)) {
+  try {
+    const bundled: { path: string; sha256: string }[] = JSON.parse(
+      readTarEntry(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
+    );
+    for (const file of bundled) {
+      if (
+        !entrySet.has(file.path) ||
+        createHash("sha256")
+          .update(fs.readFileSync(path.join(extractedPackageRoot, file.path)))
+          .digest("hex") !== file.sha256
+      ) {
+        errors.push(
+          `${PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH} does not match packed ${file.path}`,
+        );
+      }
+    }
+  } catch (error) {
+    errors.push(
+      `unreadable ${PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH}: ${coerceErrorMessage(error)}`,
+    );
   }
 }
 

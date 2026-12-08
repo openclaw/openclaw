@@ -1,4 +1,3 @@
-// Plugin skill loaders discover and normalize skills exposed by plugin packages.
 import fs from "node:fs";
 import path from "node:path";
 import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
@@ -6,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import {
   pluginCacheExistsSync,
   pluginCacheLstatSync,
@@ -14,24 +14,29 @@ import {
 } from "../../plugins/plugin-cache-files.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../../plugins/plugin-metadata-lifecycle.js";
-import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
+import { resolvePluginMetadataSnapshotRequiredRuntime } from "../../plugins/plugin-metadata-snapshot-required.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { iteratePluginRootContributions } from "../../plugins/plugin-root-contributions.js";
 import { isPathInside } from "../../security/scan-paths.js";
-import { CONFIG_DIR } from "../../utils.js";
+import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
+import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
+import { resolvePluginSkillsDir } from "./skill-paths.js";
+import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 const log = createSubsystemLogger("skills");
 
-type PluginSkillLinkType = "dir" | "junction";
-
-export type PluginSkillRoot = {
-  dir: string;
-  rejectHardlinks: boolean;
-};
+/** Serializable active contributions; filesystem validation remains with the skill owner. */
+export type PluginSkillContribution = Pick<
+  PluginManifestRecord,
+  "id" | "origin" | "rootDir" | "bundleFormat"
+> & { roots: string[] };
 
 // This tracks the generated SDK links we last published, not plugin metadata.
 // Config and ACP availability can change the desired links without changing package files.
-let lastDefaultPluginSkillsPublication: ReadonlyMap<string, string> | null = null;
+let lastDefaultPluginSkillsPublication: {
+  directory: string;
+  targets: ReadonlyMap<string, string>;
+} | null = null;
 
 registerPluginMetadataProcessMemoLifecycleClear(() => {
   lastDefaultPluginSkillsPublication = null;
@@ -40,17 +45,17 @@ registerPluginMetadataProcessMemoLifecycleClear(() => {
 export function resolvePluginSkillRoots(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   /** Override the plugin skills directory for testing. */
   pluginSkillsDir?: string;
-}): PluginSkillRoot[] {
+  acpRuntimeAvailable?: boolean;
+}): ResolvedPluginSkillRoot[] {
   const workspaceDir = (params.workspaceDir ?? "").trim();
-  if (!workspaceDir) {
-    publishPluginSkills([], {
-      pluginSkillsDir: params.pluginSkillsDir,
-    });
+  if (!workspaceDir || params.config?.plugins?.enabled === false) {
+    publishPluginSkills([], params.pluginSkillsDir);
     return [];
   }
-  const metadataSnapshot = resolvePluginMetadataSnapshot({
+  const metadataSnapshot = resolvePluginMetadataSnapshotRequiredRuntime({
     workspaceDir,
     config: params.config,
     env: process.env,
@@ -61,9 +66,11 @@ export function resolvePluginSkillRoots(params: {
 export function resolvePluginSkillRootsFromMetadata(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   pluginSkillsDir?: string;
   metadataSnapshot: PluginMetadataSnapshot;
-}): PluginSkillRoot[] {
+  acpRuntimeAvailable?: boolean;
+}): ResolvedPluginSkillRoot[] {
   return withPluginCache(getPluginMetadataSnapshotCache(params.metadataSnapshot), () =>
     resolvePluginSkillRootsInOwner(params),
   );
@@ -71,68 +78,109 @@ export function resolvePluginSkillRootsFromMetadata(params: {
 
 function resolvePluginSkillRootsInOwner(
   params: Parameters<typeof resolvePluginSkillRootsFromMetadata>[0],
-): PluginSkillRoot[] {
+): ResolvedPluginSkillRoot[] {
   const workspaceDir = (params.workspaceDir ?? "").trim();
   if (!workspaceDir) {
-    publishPluginSkills([], { pluginSkillsDir: params.pluginSkillsDir });
+    publishPluginSkills([], params.pluginSkillsDir);
     return [];
   }
-  const config = params.config ?? {};
-  const metadataSnapshot = params.metadataSnapshot;
-  const registry = metadataSnapshot.manifestRegistry;
-  if (registry.plugins.length === 0) {
-    publishPluginSkills([], {
-      pluginSkillsDir: params.pluginSkillsDir,
-    });
-    return [];
-  }
-  const acpRuntimeAvailable = isAcpRuntimeSpawnAvailable({ config });
-  const seen = new Set<string>();
-  const resolved: PluginSkillRoot[] = [];
+  return resolvePluginSkillRootsFromContributions({
+    contributions: capturePluginSkillContributions(params),
+    pluginSkillsDir: params.pluginSkillsDir,
+    agentSkillContainers: params.agentSkillContainers,
+  });
+}
 
-  for (const { record, roots } of iteratePluginRootContributions({
-    metadataSnapshot,
-    config,
-    contribution: "skills",
-    // ACP router skills should not be attached unless ACP can actually spawn.
-    isAvailable: (candidate) => acpRuntimeAvailable || candidate.id !== "acpx",
-  })) {
-    const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
-      origin: record.origin,
-      rootDir: record.rootDir,
-    });
-    for (const raw of roots) {
-      const trimmed = raw.trim();
-      if (!trimmed) {
-        continue;
+/** Select activation and ACP policy without reading plugin directories. */
+export function capturePluginSkillContributions(params: {
+  config?: OpenClawConfig;
+  metadataSnapshot: PluginMetadataSnapshot;
+  acpRuntimeAvailable?: boolean;
+}): PluginSkillContribution[] {
+  const config = params.config ?? {};
+  const acpRuntimeAvailable = params.acpRuntimeAvailable ?? isAcpRuntimeSpawnAvailable({ config });
+  return [
+    ...iteratePluginRootContributions({
+      metadataSnapshot: params.metadataSnapshot,
+      config,
+      contribution: "skills",
+      isAvailable: (candidate) => acpRuntimeAvailable || candidate.id !== "acpx",
+    }),
+  ].map(({ record, roots }) => ({
+    id: record.id,
+    origin: record.origin,
+    rootDir: record.rootDir,
+    bundleFormat: record.bundleFormat,
+    roots,
+  }));
+}
+
+/** Folder names of active plugins' per-agent learned skills; each agent's state folder anchors them. */
+export function capturePluginAgentSkillsDirs(params: {
+  config?: OpenClawConfig;
+  metadataSnapshot: PluginMetadataSnapshot;
+}): string[] {
+  const contributions = iteratePluginRootContributions({
+    metadataSnapshot: params.metadataSnapshot,
+    config: params.config ?? {},
+    contribution: "agentSkillsDir",
+  });
+  return [...new Set([...contributions].flatMap(({ roots }) => roots))];
+}
+
+export function resolvePluginAgentSkillsDirs(params: {
+  workspaceDir: string | undefined;
+  config?: OpenClawConfig;
+}): string[] {
+  const workspaceDir = (params.workspaceDir ?? "").trim();
+  if (!workspaceDir || params.config?.plugins?.enabled === false) {
+    return [];
+  }
+  return capturePluginAgentSkillsDirs({
+    config: params.config,
+    metadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
+      workspaceDir,
+      config: params.config,
+      env: process.env,
+    }),
+  });
+}
+
+/** Validate and publish selected roots on the filesystem-owning thread. */
+export function resolvePluginSkillRootsFromContributions(params: {
+  contributions: readonly PluginSkillContribution[];
+  pluginSkillsDir?: string;
+  agentSkillContainers?: Set<string>;
+}): ResolvedPluginSkillRoot[] {
+  const seen = new Set<string>();
+  const resolved: ResolvedPluginSkillRoot[] = [];
+
+  for (const record of params.contributions) {
+    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+      if (record.bundleFormat === "agent") {
+        params.agentSkillContainers?.add(root.dir);
       }
-      const candidate = path.resolve(record.rootDir, trimmed);
-      if (!pluginCacheExistsSync(candidate)) {
-        log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
-        continue;
-      }
-      if (!isPluginSkillPathInside(record.rootDir, candidate)) {
-        log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
-        continue;
-      }
-      const candidates =
-        record.bundleFormat === "agent" ? collectAgentSkillTargets(candidate) : [candidate];
-      for (const resolvedCandidate of candidates) {
-        if (seen.has(resolvedCandidate)) {
-          continue;
+      // Publish every valid immediate child. Inspection has a separate traversal budget.
+      const targets: ResolvedPluginSkillRoot[] =
+        record.bundleFormat === "agent"
+          ? listSkillChildDirectories(root.dir)
+              .filter((child) => isAgentPluginSkillChild(root.dir, child.path))
+              .map((child) => ({
+                dir: child.path,
+                rejectHardlinks: root.rejectHardlinks,
+                terminal: true,
+              }))
+          : [root];
+      for (const target of targets) {
+        if (!seen.has(target.dir)) {
+          seen.add(target.dir);
+          resolved.push(target);
         }
-        seen.add(resolvedCandidate);
-        resolved.push({ dir: resolvedCandidate, rejectHardlinks });
       }
     }
   }
 
-  publishPluginSkills(
-    resolved.map((root) => root.dir),
-    {
-      pluginSkillsDir: params.pluginSkillsDir,
-    },
-  );
+  publishPluginSkills(resolved, params.pluginSkillsDir);
 
   return resolved;
 }
@@ -148,6 +196,99 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
   );
 }
 
+function* resolveDeclaredPluginSkillRoots(
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
+  roots: readonly string[],
+): Generator<PluginSkillRoot> {
+  const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
+  for (const raw of roots) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const candidate = path.resolve(record.rootDir, trimmed);
+    if (!pluginCacheExistsSync(candidate)) {
+      log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
+      continue;
+    }
+    if (!isPluginSkillPathInside(record.rootDir, candidate)) {
+      log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
+      continue;
+    }
+    yield { dir: candidate, rejectHardlinks };
+  }
+}
+
+type PluginSkillManifest = Pick<
+  PluginManifestRecord,
+  "id" | "origin" | "rootDir" | "skills" | "bundleFormat"
+>;
+
+/** Inspect installed skills independently of activation and model-facing load limits. */
+function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
+  const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
+  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
+    for (const loaded of loadSkillRootRecords({
+      ...root,
+      source: record.origin === "bundled" ? "bundled" : "plugin",
+      mode: "audit",
+      ...(record.bundleFormat === "agent"
+        ? { config, acceptDirectChild: isAgentPluginSkillChild }
+        : {}),
+    })) {
+      records.set(loaded.skill.filePath, loaded);
+    }
+  }
+  return [...records.values()];
+}
+
+export function resolvePluginSkillDetails(
+  record: PluginSkillManifest,
+  config?: OpenClawConfig,
+): Array<{ name: string; description?: string }> {
+  return [
+    ...new Map(
+      resolvePluginSkillRecords(record, config).map(({ skill }) => [
+        skill.name,
+        {
+          name: skill.name,
+          ...(skill.description ? { description: skill.description } : {}),
+        },
+      ]),
+    ).values(),
+  ].toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+export async function readPluginSkill(
+  record: PluginSkillManifest & Pick<PluginManifestRecord, "version">,
+  name: string,
+  selection?: { path?: string; version?: string; config?: OpenClawConfig },
+) {
+  if (selection?.version !== undefined && selection.version !== record.version) {
+    throw new Error("Installed plugin version changed. Reopen the skill preview.");
+  }
+  const matches = resolvePluginSkillRecords(record, selection?.config).filter(
+    ({ skill }) => skill.name === name,
+  );
+  if (matches.length !== 1) {
+    throw new Error(matches.length ? "Plugin skill name is ambiguous." : "Plugin skill not found.");
+  }
+  // Audit discovery returns real paths; relativize against the same root identity.
+  const pluginRoot = pluginCacheRealpathSync(record.rootDir);
+  if (!pluginRoot) {
+    throw new Error("Installed plugin root not found.");
+  }
+  const { readPluginSkillBundle } = await import("./plugin-skill-bundle.js");
+  const result = await readPluginSkillBundle({
+    pluginRoot,
+    rootPath: path.relative(pluginRoot, matches[0]!.skill.baseDir).split(path.sep).join("/") || ".",
+    name,
+    rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
+    path: selection?.path,
+  });
+  return { ...result, ...(record.version ? { version: record.version } : {}) };
+}
+
 function listSkillChildDirectories(dir: string): Array<{ name: string; path: string }> {
   try {
     return readPluginCacheDirectory(dir)
@@ -158,63 +299,34 @@ function listSkillChildDirectories(dir: string): Array<{ name: string; path: str
   }
 }
 
-function collectAgentSkillTargets(skillsRoot: string): string[] {
-  const targets: string[] = [];
-  for (const entry of listSkillChildDirectories(skillsRoot)) {
-    if (hasPublishableSkillFile({ skillDir: entry.path, rootDir: skillsRoot })) {
-      targets.push(entry.path);
-      continue;
-    }
-    log.warn(`agent plugin skill skipped because SKILL.md is missing or invalid: ${entry.path}`);
+function isAgentPluginSkillChild(rootDir: string, skillDir: string): boolean {
+  if (hasPublishableSkillFile({ skillDir, rootDir })) {
+    return true;
   }
-  return targets;
+  log.warn(`agent plugin skill skipped because SKILL.md is missing or invalid: ${skillDir}`);
+  return false;
 }
 
-function resolveDefaultPluginSkillsDir(): string {
-  return path.join(CONFIG_DIR, "plugin-skills");
-}
-
-function resolvePluginSkillLinkType(
-  platform: NodeJS.Platform = process.platform,
-): PluginSkillLinkType {
-  return platform === "win32" ? "junction" : "dir";
-}
-
-/**
- * Collect skill dir targets from a resolved directory.
- * If the directory contains a direct SKILL.md it is published as-is.
- * Otherwise child subdirectories that contain SKILL.md are expanded.
- */
-function collectSkillTargets(dir: string, targets: Map<string, string>): void {
-  if (hasPublishableSkillFile({ skillDir: dir, rootDir: dir })) {
-    const basename = path.basename(dir);
-    const existing = targets.get(basename);
-    if (existing) {
-      log.warn(
-        `plugin skill name collision: "${basename}" resolves to both ${existing} and ${dir}; ` +
-          `only the first will be published`,
+function collectSkillTargets(root: ResolvedPluginSkillRoot, targets: Map<string, string>): void {
+  const dir = root.dir;
+  const candidates = hasPublishableSkillFile({ skillDir: dir, rootDir: dir })
+    ? [{ name: path.basename(dir), path: dir }]
+    : listSkillChildDirectories(dir).filter((entry) =>
+        hasPublishableSkillFile({ skillDir: entry.path, rootDir: dir }),
       );
-      return;
-    }
-    targets.set(basename, dir);
-    return;
-  }
-
-  for (const entry of listSkillChildDirectories(dir)) {
-    const childPath = entry.path;
-    if (!hasPublishableSkillFile({ skillDir: childPath, rootDir: dir })) {
+  for (const entry of candidates) {
+    const existing = targets.get(entry.name);
+    if (existing) {
+      if (!isArtifactPreservingStateRead()) {
+        log.warn(
+          `plugin skill name collision: "${entry.name}" resolves to both ${existing} and ${entry.path}; ` +
+            `only the first will be published`,
+        );
+      }
       continue;
     }
-    const basename = entry.name;
-    const existing = targets.get(basename);
-    if (existing) {
-      log.warn(
-        `plugin skill name collision: "${basename}" resolves to both ${existing} and ${childPath}; ` +
-          `only the first will be published`,
-      );
-      continue;
-    }
-    targets.set(basename, childPath);
+    targets.set(entry.name, entry.path);
+    (root.linkTargets ??= []).push(entry.path);
   }
 }
 
@@ -243,23 +355,25 @@ function hasPublishableSkillFile(params: { skillDir: string; rootDir: string }):
  * The plugin-skills directory is fully owned by OpenClaw — every entry is
  * a generated symlink. Cleanup of stale links is therefore safe.
  */
-function publishPluginSkills(skillDirs: string[], opts?: { pluginSkillsDir?: string }): void {
-  const pluginSkillsDir = opts?.pluginSkillsDir ?? resolveDefaultPluginSkillsDir();
+function publishPluginSkills(skillRoots: ResolvedPluginSkillRoot[], directory?: string): void {
+  const pluginSkillsDir = directory ?? resolvePluginSkillsDir();
   const managedTargets = new Map<string, string>();
 
-  // Collect basename → target mappings, reporting collisions.
-  // Directories that contain SKILL.md are published as-is.
-  // Parent containers (e.g. ./skills/) are expanded to their child
-  // directories that each contain a SKILL.md.
-  for (const dir of skillDirs) {
-    collectSkillTargets(dir, managedTargets);
+  for (const root of skillRoots) {
+    collectSkillTargets(root, managedTargets);
+  }
+
+  // Inspection needs the producing roots, but must leave SDK links untouched.
+  if (isArtifactPreservingStateRead()) {
+    return;
   }
 
   if (
-    opts?.pluginSkillsDir === undefined &&
-    lastDefaultPluginSkillsPublication?.size === managedTargets.size &&
+    directory === undefined &&
+    lastDefaultPluginSkillsPublication?.directory === pluginSkillsDir &&
+    lastDefaultPluginSkillsPublication.targets.size === managedTargets.size &&
     [...managedTargets].every(
-      ([name, target]) => lastDefaultPluginSkillsPublication?.get(name) === target,
+      ([name, target]) => lastDefaultPluginSkillsPublication?.targets.get(name) === target,
     )
   ) {
     return;
@@ -295,15 +409,12 @@ function publishPluginSkills(skillDirs: string[], opts?: { pluginSkillsDir?: str
       }
     }
     try {
-      fs.symlinkSync(target, linkPath, resolvePluginSkillLinkType());
+      fs.symlinkSync(target, linkPath, process.platform === "win32" ? "junction" : "dir");
     } catch (err) {
       log.warn(`failed to create plugin skill symlink "${linkPath}" → "${target}": ${String(err)}`);
     }
   }
 
-  // Clean up stale symlinks for plugin skills that are no longer active.
-  // The plugin-skills directory is fully owned by OpenClaw: every entry is a
-  // generated symlink, so stale-link removal is safe without extra proof.
   let existingEntries: fs.Dirent[];
   try {
     existingEntries = fs.readdirSync(pluginSkillsDir, { withFileTypes: true });
@@ -320,8 +431,8 @@ function publishPluginSkills(skillDirs: string[], opts?: { pluginSkillsDir?: str
     const linkPath = path.join(pluginSkillsDir, entry.name);
     removeGeneratedPluginSkillEntry(linkPath);
   }
-  if (opts?.pluginSkillsDir === undefined) {
-    lastDefaultPluginSkillsPublication = managedTargets;
+  if (directory === undefined) {
+    lastDefaultPluginSkillsPublication = { directory: pluginSkillsDir, targets: managedTargets };
   }
 }
 

@@ -1,59 +1,32 @@
-// Media Generation Core tests cover catalog behavior.
 import { describe, expect, it } from "vitest";
-import {
-  listMediaGenerationProviderModels,
-  synthesizeMediaGenerationCatalogEntries,
-} from "./catalog.js";
+import { synthesizeMediaGenerationCatalogEntries } from "./catalog.js";
 
 describe("media-generation catalog", () => {
-  it("synthesizes stable static rows from provider defaults and models", () => {
-    const capabilities = {
-      generate: { enabled: true },
-      edit: { enabled: true, maxInputImages: 2 },
-    };
+  it("synthesizes unique static rows with a trimmed default model", () => {
+    const capabilities = { generate: { enabled: true } };
 
     const rows = synthesizeMediaGenerationCatalogEntries({
       kind: "image_generation",
       provider: {
         id: "example",
         label: "Example",
-        defaultModel: "default-image",
-        models: ["default-image", "alternate-image", "  ", "alternate-image"],
+        defaultModel: " default-image ",
+        models: [" alternate-image ", "default-image", "alternate-image", "  "],
         capabilities,
       },
-      modes: ["generate", "edit"],
     });
 
+    const metadata = {
+      kind: "image_generation",
+      provider: "example",
+      label: "Example",
+      source: "static",
+      capabilities,
+    };
     expect(rows).toEqual([
-      {
-        kind: "image_generation",
-        provider: "example",
-        model: "default-image",
-        label: "Example",
-        source: "static",
-        default: true,
-        capabilities,
-        modes: ["generate", "edit"],
-      },
-      {
-        kind: "image_generation",
-        provider: "example",
-        model: "alternate-image",
-        label: "Example",
-        source: "static",
-        capabilities,
-        modes: ["generate", "edit"],
-      },
+      { ...metadata, model: "default-image", default: true },
+      { ...metadata, model: "alternate-image" },
     ]);
-  });
-
-  it("lists unique provider models in display order", () => {
-    expect(
-      listMediaGenerationProviderModels({
-        defaultModel: "video-default",
-        models: ["video-default", "video-pro"],
-      }),
-    ).toEqual(["video-default", "video-pro"]);
   });
 
   it("uses per-model capabilities and modes when provided", () => {
@@ -99,26 +72,46 @@ describe("media-generation catalog", () => {
     ]);
   });
 
-  it("marks a trimmed default model as the catalog default", () => {
-    expect(
-      synthesizeMediaGenerationCatalogEntries({
-        kind: "video_generation",
-        provider: {
-          id: "example",
-          defaultModel: " video-default ",
-          models: ["video-default"],
-          capabilities: {},
+  it("synthesizes per-model capabilities from capabilitiesByModel with catalogByModel precedence", () => {
+    type ImageCapabilities = {
+      generate: { maxCount: number; supportsSize?: boolean };
+      edit: { enabled: boolean; maxInputImages?: number };
+    };
+    const defaultCaps: ImageCapabilities = {
+      generate: { maxCount: 9, supportsSize: false },
+      edit: { enabled: true, maxInputImages: 1 },
+    };
+    const h3Caps: ImageCapabilities = {
+      generate: { maxCount: 10, supportsSize: true },
+      edit: { enabled: true, maxInputImages: 16 },
+    };
+    const catalogCaps: ImageCapabilities = {
+      generate: { maxCount: 4, supportsSize: true },
+      edit: { enabled: true, maxInputImages: 4 },
+    };
+
+    const rows = synthesizeMediaGenerationCatalogEntries({
+      kind: "image_generation",
+      provider: {
+        id: "minimax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image", "catalog-override"],
+        capabilities: defaultCaps,
+        capabilitiesByModel: {
+          "MiniMax-H3-Image": h3Caps,
+          "catalog-override": h3Caps,
         },
-      }),
-    ).toEqual([
-      {
-        kind: "video_generation",
-        provider: "example",
-        model: "video-default",
-        source: "static",
-        default: true,
-        capabilities: {},
+        catalogByModel: {
+          "catalog-override": { capabilities: catalogCaps },
+        },
       },
+      modes: ["generate", "edit"],
+    });
+
+    expect(rows).toEqual([
+      expect.objectContaining({ model: "image-01", capabilities: defaultCaps }),
+      expect.objectContaining({ model: "MiniMax-H3-Image", capabilities: h3Caps }),
+      expect.objectContaining({ model: "catalog-override", capabilities: catalogCaps }),
     ]);
   });
 });

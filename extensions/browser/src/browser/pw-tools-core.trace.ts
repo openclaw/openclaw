@@ -1,13 +1,11 @@
-/**
- * Playwright trace lifecycle helpers for Browser plugin diagnostics.
- */
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_TRACE_DIR } from "./paths.js";
 import { ensureContextState, getPageForTargetId } from "./pw-session.js";
 
-/** Starts Playwright tracing for the target page context. */
 export async function traceStartViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   screenshots?: boolean;
   snapshots?: boolean;
@@ -27,9 +25,9 @@ export async function traceStartViaPlaywright(opts: {
   ctxState.traceActive = true;
 }
 
-/** Stops Playwright tracing and returns the committed trace zip path. */
 export async function traceStopViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   path: string;
 }): Promise<string> {

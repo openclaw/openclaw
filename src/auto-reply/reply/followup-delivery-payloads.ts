@@ -1,37 +1,84 @@
-import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { stripHeartbeatToken } from "../heartbeat.js";
-import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
-import type { ReplyPayload } from "../types.js";
+import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
+import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
-import { applyReplyTagsToPayload, isRenderablePayload } from "./reply-payloads-base.js";
-import { filterMessagingToolReplyPayload } from "./reply-payloads.js";
+import {
+  resolveFollowupReplyAnchor,
+  resolveFollowupSourceMessageId,
+} from "./queue/delivery-context.js";
+import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
+import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
   createReplyDeliveryContext,
   createReplyToModeFilterForChannel,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
-/** Strips empty/heartbeat payloads, applies threading, and dedupes message-tool sends. */
-export function resolveFollowupDeliveryPayloads(params: {
+type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
-  payloads: ReplyPayload[];
+  currentMessageId?: string;
+  implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
   originatingChannel?: string;
   originatingChatType?: string | null;
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
+};
+
+type FollowupDeliveryOptions = {
   reasoningPayloadsEnabled?: boolean;
   commentaryPayloadsEnabled?: boolean;
   sentMediaUrls?: string[];
   sentTargets?: MessagingToolSend[];
   sentTexts?: string[];
-}): ReplyPayload[] {
+  onDeliveredTerminalDuplicate?: () => void;
+};
+
+export function resolveFollowupImplicitReply(
+  run: AdmittedFollowupTurn["queued"],
+  sourceId: string | undefined,
+) {
+  const reply = run.queuedOriginReply;
+  return reply &&
+    reply.replyToId === sourceId &&
+    run.originatingReplyThreading?.implicitCurrentMessage !== "deny"
+    ? reply
+    : undefined;
+}
+
+export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
+  return {
+    cfg: turn.config,
+    currentMessageId,
+    // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
+    implicitReplyToId:
+      !turn.queued.originatingReplyToId && currentMessageId
+        ? resolveFollowupReplyAnchor(turn.queued)
+        : undefined,
+    messageProvider: turn.queued.run.messageProvider,
+    originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
+    originatingChannel: turn.queued.originatingChannel,
+    originatingChatType: turn.queued.originatingChatType,
+    originatingReplyToMode: turn.queued.originatingReplyToMode,
+    originatingReplyThreading: turn.queued.originatingReplyThreading,
+    originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
+    originatingThreadId: turn.queued.originatingThreadId,
+  };
+}
+
+/** One threading budget for every deliverable batch of a queued answer. */
+export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
   const replyMessageProvider = resolveOriginMessageProvider({
     originatingChannel: params.originatingChannel,
     provider: params.messageProvider,
@@ -53,47 +100,59 @@ export function resolveFollowupDeliveryPayloads(params: {
         ...(accountId ? { accountId } : {}),
       }
     : undefined;
-  const deliverablePayloads = params.payloads.filter(
-    (payload) =>
-      !(payload.isReasoning === true && params.reasoningPayloadsEnabled !== true) &&
-      !(payload.isCommentary === true && params.commentaryPayloadsEnabled !== true),
-  );
-  const sanitizedPayloads: ReplyPayload[] = [];
-  for (const payload of deliverablePayloads) {
-    const text = payload.text;
-    const sanitized =
-      text?.includes("HEARTBEAT_OK") === true
-        ? copyReplyPayloadMetadata(payload, {
-            ...payload,
-            text: stripHeartbeatToken(text, { mode: "message" }).text,
-          })
-        : payload;
-    // Normalize before callers decide whether the run was empty. Otherwise a
-    // whitespace-only model payload can suppress the interactive fallback.
-    if (hasOutboundReplyContent(sanitized, { trimText: true })) {
-      sanitizedPayloads.push(sanitized);
-    }
-  }
-  const originatingTo = params.originatingTo;
   const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  return sanitizedPayloads.flatMap((payload) =>
-    filterMessagingToolReplyPayload({
-      payload: applyReplyToMode.preview(
-        setReplyPayloadMetadata(applyReplyTagsToPayload(payload), {
-          replyDelivery,
-          ...(replyDeliverySource ? { replyDeliverySource } : {}),
-        }),
-      ),
-      config: params.cfg,
-      messageProvider: replyMessageProvider,
-      messagingToolSentTargets: params.sentTargets,
-      originatingTo,
-      originatingThreadId: params.originatingThreadId,
-      accountId,
-      sentMediaUrls: params.sentMediaUrls,
-      sentTexts: params.sentTexts,
-    })
-      .filter(isRenderablePayload)
-      .map(applyReplyToMode),
-  );
+  return (payloads: ReplyPayload[], options: FollowupDeliveryOptions = {}): ReplyPayload[] => {
+    const sanitizedPayloads = payloads.flatMap((payload) =>
+      (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
+      (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
+        ? []
+        : (normalizeReplyPayload(payload, {
+            applyChannelTransforms: false,
+            providerNotice: { cfg: params.cfg },
+          }) ?? []),
+    );
+    return sanitizedPayloads.flatMap((payload) =>
+      filterMessagingToolReplyPayload({
+        payload: applyReplyToMode.preview(
+          setReplyPayloadMetadata(
+            applyReplyTagsToPayload({
+              payload,
+              replyToMode,
+              currentMessageId: params.currentMessageId,
+              implicitReplyToId: params.implicitReplyToId,
+              // Slack threads the first eligible direct or group DM reply, even in batched mode.
+              replyThreading:
+                params.originatingReplyThreading ??
+                (replyToChannel === "slack" &&
+                (params.originatingChatType === "direct" || params.originatingChatType === "group")
+                  ? { implicitCurrentMessage: "allow" }
+                  : undefined),
+            }),
+            {
+              replyDelivery,
+              ...(replyDeliverySource ? { replyDeliverySource } : {}),
+            },
+          ),
+        ),
+        config: params.cfg,
+        messageProvider: replyMessageProvider,
+        messagingToolSentTargets: options.sentTargets,
+        originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
+        originatingThreadId: params.originatingThreadId,
+        accountId,
+        sentMediaUrls: options.sentMediaUrls,
+        sentTexts: options.sentTexts,
+        onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
+      })
+        .filter(isRenderablePayload)
+        .map(applyReplyToMode),
+    );
+  };
+}
+
+export function resolveFollowupDeliveryPayloads(
+  params: FollowupDeliveryRoute & FollowupDeliveryOptions & { payloads: ReplyPayload[] },
+): ReplyPayload[] {
+  return createFollowupPayloadPreparer(params)(params.payloads, params);
 }

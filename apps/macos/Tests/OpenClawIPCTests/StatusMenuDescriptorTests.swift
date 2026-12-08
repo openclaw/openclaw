@@ -36,6 +36,20 @@ struct StatusMenuDescriptorTests {
         ])
     }
 
+    @Test func `local credential help is a native action next to the issue`() {
+        let warning = ControlChannel.storedGatewayTokenMessage
+        let withIssue = StatusMenuDescriptor.build(from: .init(
+            connection: .connecting,
+            showsTokenHelp: ControlChannel.protectedTokenFailure(.connecting, in: .local, healthSummary: warning) != nil))
+        let withoutIssue = StatusMenuDescriptor.build(from: .init(
+            connection: .connecting, showsTokenHelp: ControlChannel.protectedTokenFailure(.connecting, in: .local) != nil))
+
+        #expect(Self.entries(in: "header", descriptor: withIssue).map(\.id) == [
+            "header", "action.localGatewayCredentialHelp",
+        ])
+        #expect(Self.entries(in: "header", descriptor: withoutIssue).map(\.id) == ["header"])
+    }
+
     @Test func `connection states replace sessions with visible explanations`() {
         let states: [(StatusMenuDescriptor.Connection, String)] = [
             (.unconfigured, "Gateway not configured"),
@@ -63,7 +77,6 @@ struct StatusMenuDescriptorTests {
     @Test func `paused menu preserves cached sessions and available actions`() {
         let descriptor = StatusMenuDescriptor.build(from: StatusMenuDescriptor.Snapshot(
             isPaused: true,
-            voiceWakeSupported: false,
             sessions: [Self.session("main")],
             now: Self.referenceDate))
 
@@ -124,13 +137,26 @@ struct StatusMenuDescriptorTests {
             now: Self.referenceDate))
 
         #expect(Self.entries(in: "sessions", descriptor: descriptor).map(\.id) == [
-            "approval.orphan",
-            "approval.global",
-            "approval.first",
+            "approval.b3JwaGFu",
+            "approval.Z2xvYmFs",
+            "approval.Zmlyc3Q=",
             "session.main",
-            "approval.second",
+            "approval.c2Vjb25k",
             "session.other",
         ])
+    }
+
+    @Test func `Unicode-equivalent approval IDs keep distinct menu identities`() {
+        let descriptor = StatusMenuDescriptor.build(from: .init(approvals: [
+            Self.approval("\u{E9}", sessionKey: nil),
+            Self.approval("e\u{301}", sessionKey: nil),
+        ]))
+        let entries = Self.entries(in: "sessions", descriptor: descriptor).filter {
+            if case .approval = $0.kind { return true }
+            return false
+        }
+        #expect(entries.count == 2)
+        #expect(Set(entries.map(\.id)).count == 2)
     }
 
     @Test func `disconnected approvals remain actionable above the gateway explanation`() {
@@ -139,7 +165,7 @@ struct StatusMenuDescriptorTests {
             approvals: [Self.approval("pending", sessionKey: "main")]))
 
         #expect(Self.entries(in: "sessions", descriptor: descriptor).map(\.id) == [
-            "approval.pending",
+            "approval.cGVuZGluZw==",
             "placeholder",
         ])
     }
@@ -171,7 +197,7 @@ struct StatusMenuDescriptorTests {
             now: Self.referenceDate))
 
         #expect(Self.entries(in: "sessions", descriptor: descriptor).map(\.id) == [
-            "approval.hidden",
+            "approval.aGlkZGVu",
             "session.session-1",
             "session.session-2",
             "session.session-3",
@@ -254,10 +280,16 @@ struct StatusMenuDescriptorTests {
     }
 
     private static func approval(_ id: String, sessionKey: String?) -> ExecApprovalQueueItem {
-        ExecApprovalQueueItem(
-            id: id,
-            request: ExecApprovalPromptRequest(command: "echo ready", sessionKey: sessionKey),
-            createdAtMs: 1,
-            expiresAtMs: 2)
+        let payload: [String: Any] = [
+            "id": id,
+            "request": [
+                "command": "echo ready",
+                "sessionKey": sessionKey.map { $0 as Any } ?? NSNull(),
+            ] as [String: Any],
+            "createdAtMs": 1,
+            "expiresAtMs": 2,
+        ]
+        return try! JSONDecoder().decode(
+            ExecApprovalQueueItem.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 }

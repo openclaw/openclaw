@@ -116,6 +116,7 @@ enum GatewayOnboardingReset {
         }
 
         if let gatewayStableID {
+            IOSShareSuggestion.forget(gateway: gatewayStableID)
             let authenticationOwnerID = GatewaySettingsStore.authenticationOwnerID(
                 routeStableID: gatewayStableID)
             // Bootstrap replacement invalidates only the target. Other paired gateways remain
@@ -145,22 +146,26 @@ enum GatewayOnboardingReset {
         }
 
         if gatewayStableID == nil {
-            GatewaySettingsStore.clearGatewayRegistry(defaults: defaults)
+            appModel.focusChatSession(nil)
+            for entry in GatewaySettingsStore.loadGatewayRegistry().entries {
+                IOSShareSuggestion.forget(gateway: entry.stableID)
+                GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: entry.stableID, sessionKey: nil)
+            }
+            GatewaySettingsStore.clearGatewayRegistry()
         }
-        GatewaySettingsStore.clearPreferredGatewayStableID(defaults: defaults)
-        GatewaySettingsStore.clearLastDiscoveredGatewayStableID(defaults: defaults)
+        GatewaySettingsStore.clearGatewaySelectors(defaults: defaults)
         defaults.set(false, forKey: "gateway.autoconnect")
         return true
     }
 
     private static func clearOnboardingState(defaults: UserDefaults) {
         OnboardingStateStore.reset(defaults: defaults)
+        ChatEndPullShortcut.resetPreview(defaults: defaults)
 
         defaults.set(false, forKey: "gateway.onboardingComplete")
         defaults.set(false, forKey: "gateway.hasConnectedOnce")
         defaults.set(false, forKey: "gateway.manual.enabled")
         defaults.set("", forKey: "gateway.manual.host")
-        defaults.set("", forKey: "gateway.setupCode")
         defaults.set(defaults.integer(forKey: "onboarding.requestID") + 1, forKey: "onboarding.requestID")
     }
 }

@@ -1,16 +1,23 @@
-import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
-import { createCodeModeTools } from "./code-mode.js";
+import { createCodeModeHarness } from "./code-mode.test-support.js";
+import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
+import * as modelProfiles from "./model-profiles/built-in.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { clearToolSearchCatalog } from "./tool-search-catalog.js";
 import {
   createToolSearchCatalogRef,
-  clearToolSearchCatalog,
-  TOOL_SEARCH_RAW_TOOL_NAME,
+  createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "./tool-search.js";
-import { applyAgentToolSurfaceCatalog, resolveAgentToolSurfacePlan } from "./tool-surface-plan.js";
+import {
+  prepareAgentToolSurfacePresentation,
+  resolveAgentToolSurfacePlan,
+} from "./tool-surface-model-plan.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
 // Params type stays module-local in production; derive it so the test cannot
 // keep a public export alive that no production caller needs.
@@ -27,6 +34,97 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it("reuses the attempt profile and keeps native host-tool defaults without another selection", () => {
+    const modelProfile = modelProfiles.resolveBuiltInModelProfile({
+      runtime: "codex",
+      task: "chat",
+      providerId: "native-provider",
+      canonicalModelId: "native-model",
+    });
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      for (const profile of [modelProfile, undefined]) {
+        const result = resolveAgentToolSurfacePlan({
+          ...basePlanParams,
+          config: {},
+          runtimePlan: { modelProfile: profile },
+        });
+        expect(result.toolSearchConfig).toMatchObject({
+          enabled: true,
+          mode: "tools",
+          searchDefaultLimit: 8,
+          maxSearchLimit: 20,
+        });
+      }
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+  it.each(
+    (["tools", "directory", "code"] as const).flatMap((mode) =>
+      [false, true].map((prepared) => ({ mode, prepared })),
+    ),
+  )(
+    "keeps memory persistence direct in $mode with prepared presentation=$prepared",
+    ({ mode, prepared }) => {
+      const config: OpenClawConfig = {
+        tools: {
+          codeMode: mode === "code",
+          toolSearch: { enabled: true, mode: mode === "directory" ? "directory" : "tools" },
+        },
+      };
+      const params = {
+        config,
+        modelToolsEnabled: true,
+        trigger: "memory" as const,
+        presentation: prepared
+          ? prepareAgentToolSurfacePresentation({
+              ...basePlanParams,
+              config,
+              trigger: "user",
+            })
+          : undefined,
+      };
+      const memory = createAgentHarnessToolSurfaceRuntimeCore(params);
+      const foreground = createAgentHarnessToolSurfaceRuntimeCore({ ...params, trigger: "user" });
+      try {
+        const result = memory.compactTools(["read", "write"].map(createStubTool));
+        expect(result.tools.map((tool) => tool.name)).toEqual(["read", "write"]);
+        expect(result.catalog.catalogRegistered).toBe(false);
+        expect(foreground.codeModeControlsEnabled || foreground.toolSearchControlsEnabled).toBe(
+          true,
+        );
+        expect(config.tools?.toolSearch).toEqual({
+          enabled: true,
+          mode: mode === "directory" ? "directory" : "tools",
+        });
+      } finally {
+        memory.cleanup();
+        foreground.cleanup();
+      }
+    },
+  );
+  it.each(["tools", "directory"] as const)(
+    "keeps invocation-restricted tools direct with configured %s search",
+    (mode) => {
+      const config: OpenClawConfig = { tools: { toolSearch: { enabled: true, mode } } };
+      const params = { ...basePlanParams, config, codeModeOverride: false as const };
+      const plan = resolveAgentToolSurfacePlan({ ...params, disableToolSearch: true });
+      const tools = ["read", "sessions_history", "sessions_search"].map(createStubTool);
+      const result = applyAgentToolSurfaceCatalog({
+        tools,
+        config,
+        ...plan,
+        catalogRef: createToolSearchCatalogRef(),
+      });
+      expect(plan.toolSearchControlsEnabled).toBe(false);
+      expect(result.catalogRegistered).toBe(false);
+      expect(result.tools).toEqual(tools);
+      expect(resolveAgentToolSurfacePlan(params).toolSearchControlsEnabled).toBe(true);
+      expect(config.tools?.toolSearch).toEqual({ enabled: true, mode });
+    },
+  );
   it.each([
     { toolSearch: undefined, expected: true, expectedMode: "tools" },
     { toolSearch: false, expected: false, expectedMode: undefined },
@@ -61,7 +159,74 @@ describe("resolveAgentToolSurfacePlan", () => {
     },
   );
 
-  it("reevaluates derived Tool Search for sibling agents and fallback models without changing config", () => {
+  it("keeps profile defaults below the compact model and authored Tool Search branches", () => {
+    const config: OpenClawConfig = {};
+    const params = {
+      ...basePlanParams,
+      config,
+      modelProvider: "synthetic",
+      modelId: "model",
+      model: { id: "scoped/Model" },
+    };
+    const baseline = resolveAgentToolSurfacePlan(params);
+    expect(baseline.toolSearchConfig).toMatchObject({ searchDefaultLimit: 8, maxSearchLimit: 20 });
+    expect(baseline.toolSearchOrigins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: "openclaw/base",
+    });
+    expect(baseline.toolSearchRuntimeConfig).toBe(config);
+    expect(baseline.toolSearchLimitAdjustments).toEqual([]);
+
+    const model = { ...params.model, toolSearchMode: "tools" as const };
+    const compact = resolveAgentToolSurfacePlan({ ...params, model });
+    expect(compact.toolSearchConfig).toMatchObject({ searchDefaultLimit: 5, maxSearchLimit: 10 });
+    expect(compact.toolSearchOrigins.searchDefaultLimit).toEqual({ kind: "model-default" });
+
+    const authored = { tools: { toolSearch: {} } };
+    const disabled = resolveAgentToolSurfacePlan({ ...params, config: authored, model });
+    expect(disabled.toolSearchControlsEnabled).toBe(false);
+    expect(disabled.toolSearchOrigins.enabled).toEqual({ kind: "configuration" });
+    expect(disabled.toolSearchOrigins.searchDefaultLimit?.kind).toBe("base");
+    expect(disabled.toolSearchRuntimeConfig).toBe(authored);
+
+    const memory = resolveAgentToolSurfacePlan({ ...params, model, trigger: "memory" });
+    expect(memory.toolSearchControlsEnabled).toBe(false);
+    expect(memory.toolSearchOrigins.enabled).toEqual({ kind: "runtime-override" });
+  });
+
+  it("explains why the configured maximum lowers the default from the base profile", () => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config: { tools: { toolSearch: { maxSearchLimit: 2 } } },
+    });
+
+    expect(plan.toolSearchConfig).toMatchObject({ searchDefaultLimit: 2, maxSearchLimit: 2 });
+    expect(plan.toolSearchOrigins.searchDefaultLimit).toMatchObject({
+      kind: "base",
+      profileId: "openclaw/base",
+    });
+    expect(plan.toolSearchOrigins.maxSearchLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchLimitAdjustments).toEqual([
+      { field: "searchDefaultLimit", requested: 8, effective: 2, reason: "max-search-limit" },
+    ]);
+  });
+
+  it("records the protocol cap and its effect on an explicitly requested default", () => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config: { tools: { toolSearch: { searchDefaultLimit: 90, maxSearchLimit: 100 } } },
+    });
+
+    expect(plan.toolSearchConfig).toMatchObject({ searchDefaultLimit: 50, maxSearchLimit: 50 });
+    expect(plan.toolSearchOrigins.searchDefaultLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchOrigins.maxSearchLimit).toEqual({ kind: "configuration" });
+    expect(plan.toolSearchLimitAdjustments).toEqual([
+      { field: "maxSearchLimit", requested: 100, effective: 50, reason: "protocol-cap" },
+      { field: "searchDefaultLimit", requested: 90, effective: 50, reason: "max-search-limit" },
+    ]);
+  });
+
+  it("keeps structured search across sibling agents and fallback models without changing config", () => {
     const config: OpenClawConfig = {
       agents: { ownership: "explicit", entries: { local: {}, hosted: {} } },
     };
@@ -73,11 +238,11 @@ describe("resolveAgentToolSurfacePlan", () => {
     expect(
       resolveAgentToolSurfacePlan({ ...params, model: { toolSearchMode: false } })
         .toolSearchControlsEnabled,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       resolveAgentToolSurfacePlan({ ...params, agentId: "hosted", model: {} })
         .toolSearchControlsEnabled,
-    ).toBe(false);
+    ).toBe(true);
     expect(config.tools).toBeUndefined();
     expect(config.agents?.defaults).toBeUndefined();
   });
@@ -100,9 +265,8 @@ describe("resolveAgentToolSurfacePlan", () => {
     },
   );
 
-  it("uses the selected model policy before transport aliases and reevaluates fallbacks", () => {
+  it("uses automatic activation by default while honoring model policy and fallback capability", () => {
     const config: OpenClawConfig = {
-      tools: { codeMode: "auto" },
       agents: { defaults: { models: { "test/family": { codeMode: false } } } },
     };
     const model = { id: "family-current", provider: "test", compat: { codeMode: "preferred" } };
@@ -113,6 +277,16 @@ describe("resolveAgentToolSurfacePlan", () => {
     expect(
       resolveAgentToolSurfacePlan({ ...params, modelId: "fallback" }).codeModeControlsEnabled,
     ).toBe(true);
+    for (const compat of [{ codeMode: "capable" }, {}]) {
+      const plan = resolveAgentToolSurfacePlan({
+        ...params,
+        modelId: "fallback",
+        model: { ...model, compat },
+      });
+      expect(plan.codeModeControlsEnabled).toBe(false);
+      expect(plan.toolSearchControlsEnabled).toBe(true);
+    }
+    expect(config.tools).toBeUndefined();
   });
 
   it.each([
@@ -138,47 +312,6 @@ describe("resolveAgentToolSurfacePlan", () => {
 
   it.each([
     {
-      name: "code mode wins when engaged",
-      config: { tools: { codeMode: true, toolSearch: true } },
-      expected: { codeMode: true, toolSearch: false },
-    },
-    {
-      name: "tool search engages when code mode does not",
-      config: { tools: { codeMode: false, toolSearch: true } },
-      expected: { codeMode: false, toolSearch: true },
-    },
-  ] satisfies Array<{
-    name: string;
-    config: OpenClawConfig;
-    expected: { codeMode: boolean; toolSearch: boolean };
-  }>)("keeps controls mutually exclusive: $name", ({ config, expected }) => {
-    const plan = resolveAgentToolSurfacePlan({ ...basePlanParams, config });
-
-    expect(plan.codeModeControlsEnabled).toBe(expected.codeMode);
-    expect(plan.toolSearchControlsEnabled).toBe(expected.toolSearch);
-    expect(plan.codeModeControlsEnabled && plan.toolSearchControlsEnabled).toBe(false);
-  });
-
-  it("preserves Code Mode controls for a checkpoint-proven restart recovery", () => {
-    const config: OpenClawConfig = {
-      tools: { codeMode: false, toolSearch: true },
-    };
-    const plan = resolveAgentToolSurfacePlan({
-      ...basePlanParams,
-      config,
-      forceCodeModeControls: true,
-    });
-
-    expect(plan.codeModeControlsEnabled).toBe(true);
-    expect(plan.toolSearchControlsEnabled).toBe(false);
-  });
-
-  it.each([
-    {
-      name: "Code Mode",
-      config: { tools: { codeMode: true, toolSearch: true } },
-    },
-    {
       name: "Code Mode with a normalized message allowlist",
       config: { tools: { codeMode: true, toolSearch: true } },
       toolsAllow: [" MESSAGE "],
@@ -186,11 +319,6 @@ describe("resolveAgentToolSurfacePlan", () => {
     {
       name: "Tool Search",
       config: { tools: { codeMode: false, toolSearch: true } },
-    },
-    {
-      name: "checkpoint-proven Code Mode recovery",
-      config: { tools: { codeMode: false, toolSearch: true } },
-      forceCodeModeControls: true,
     },
     {
       name: "automatic model Tool Search",
@@ -201,7 +329,6 @@ describe("resolveAgentToolSurfacePlan", () => {
     name: string;
     config: OpenClawConfig;
     toolsAllow?: string[];
-    forceCodeModeControls?: boolean;
     model?: { toolSearchMode: "tools" };
   }>)("does not add $name controls to a completion-private message-only run", (run) => {
     const plan = resolveAgentToolSurfacePlan({
@@ -209,7 +336,6 @@ describe("resolveAgentToolSurfacePlan", () => {
       config: run.config,
       forceDirectMessageTool: true,
       toolsAllow: run.toolsAllow ?? ["message"],
-      forceCodeModeControls: run.forceCodeModeControls,
       model: run.model,
     });
     const result = applyAgentToolSurfaceCatalog({
@@ -218,7 +344,6 @@ describe("resolveAgentToolSurfacePlan", () => {
       toolSearchRuntimeConfig: plan.toolSearchRuntimeConfig,
       codeModeControlsEnabled: plan.codeModeControlsEnabled,
       toolSearchConfig: plan.toolSearchConfig,
-      forceDirectMessageTool: true,
       catalogRef: createToolSearchCatalogRef(),
     });
 
@@ -230,8 +355,6 @@ describe("resolveAgentToolSurfacePlan", () => {
   it.each([
     { name: "no runtime allowlist", toolsAllow: undefined },
     { name: "a wildcard runtime allowlist", toolsAllow: ["*"] },
-    { name: "a wildcard alongside an explicit message", toolsAllow: ["message", "*"] },
-    { name: "an ordinary finite runtime allowlist", toolsAllow: ["read", "write"] },
     { name: "a message alongside another allowed tool", toolsAllow: ["message", "read"] },
   ])("preserves normal Code Mode message turns with $name", ({ toolsAllow }) => {
     const plan = resolveAgentToolSurfacePlan({
@@ -251,12 +374,6 @@ describe("resolveAgentToolSurfacePlan", () => {
       expected: { codeMode: false, toolSearch: true },
     },
     {
-      name: "checkpoint-proven Code Mode recovery",
-      config: { tools: { codeMode: false, toolSearch: true } },
-      forceCodeModeControls: true,
-      expected: { codeMode: true, toolSearch: false },
-    },
-    {
       name: "a message-only run without a forced direct reply",
       config: { tools: { codeMode: true, toolSearch: true } },
       toolsAllow: ["message"],
@@ -266,14 +383,12 @@ describe("resolveAgentToolSurfacePlan", () => {
     name: string;
     config: OpenClawConfig;
     toolsAllow?: string[];
-    forceCodeModeControls?: boolean;
     expected: { codeMode: boolean; toolSearch: boolean };
   }>)("preserves $name for ordinary finite allowlists", (run) => {
     const plan = resolveAgentToolSurfacePlan({
       ...basePlanParams,
       config: run.config,
       toolsAllow: run.toolsAllow ?? ["read", "write"],
-      forceCodeModeControls: run.forceCodeModeControls,
     });
 
     expect(plan.codeModeControlsEnabled).toBe(run.expected.codeMode);
@@ -284,68 +399,142 @@ describe("resolveAgentToolSurfacePlan", () => {
 describe("applyAgentToolSurfaceCatalog", () => {
   const executeTool: ToolSearchCatalogToolExecutor = async () => ({ content: [], details: {} });
 
-  it("uses the code-mode catalog when code-mode controls are enabled", () => {
-    const config: OpenClawConfig = {
-      tools: { codeMode: true, toolSearch: { enabled: true, mode: "directory" } },
-    };
-    const plan = resolveAgentToolSurfacePlan({ ...basePlanParams, config });
-    const catalogRef = createToolSearchCatalogRef();
-    const result = applyAgentToolSurfaceCatalog({
-      tools: [
-        ...createCodeModeTools({ config, catalogRef, executeTool }),
-        createStubTool("hidden_target"),
-      ],
-      config,
-      toolSearchRuntimeConfig: plan.toolSearchRuntimeConfig,
-      codeModeControlsEnabled: plan.codeModeControlsEnabled,
-      toolSearchConfig: plan.toolSearchConfig,
-      forceDirectMessageTool: false,
-      catalogRef,
-    });
+  it.each(["code", "tools", "directory"] as const)(
+    "keeps the %s provider tool prefix across source reply delivery modes",
+    (mode) => {
+      const config: OpenClawConfig = {
+        tools: {
+          codeMode: mode === "code",
+          toolSearch: { enabled: true, mode: mode === "directory" ? "directory" : "tools" },
+        },
+      };
+      const surfaces = [false, true, false].map((forceMessageTool) => {
+        const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+          config,
+          modelToolsEnabled: true,
+          sessionKey: "agent:main:reply-mode-stability",
+          forceMessageTool,
+          executeTool,
+        });
+        try {
+          const result = runtime.compactTools(
+            ["message", "read", "hidden_target"].map(createStubTool),
+          );
+          expect(result.tools.some((tool) => tool.name === "message")).toBe(true);
+          const descriptors = result.tools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          }));
+          expect(
+            runtime
+              .compactTools([createStubTool("read")])
+              .tools.some((tool) => tool.name === "message"),
+          ).toBe(false);
+          return descriptors;
+        } finally {
+          runtime.cleanup();
+        }
+      });
+      expect(surfaces[1]).toEqual(surfaces[0]);
+      expect(surfaces[2]).toEqual(surfaces[0]);
+    },
+  );
 
-    expect(result.tools.map((tool) => tool.name)).toEqual(["exec", "wait"]);
-    expect(result.catalogToolCount).toBe(1);
-  });
-
-  it("keeps checkpoint-proven recovery executable after Code Mode is disabled", async () => {
-    const config: OpenClawConfig = {
-      tools: { codeMode: false, toolSearch: { enabled: true, mode: "directory" } },
-    };
+  it("compacts an unconfigured hosted run behind structured controls", () => {
+    const config: OpenClawConfig = {};
     const plan = resolveAgentToolSurfacePlan({
       ...basePlanParams,
       config,
-      forceCodeModeControls: true,
+      codeModeOverride: false,
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    const progressCard = createProgressCardTool();
+    const result = applyAgentToolSurfaceCatalog({
+      tools: [
+        ...createToolSearchTools({ config, catalogRef, executeTool }),
+        progressCard,
+        createStubTool("hidden_target"),
+      ],
+      config,
+      ...plan,
+      catalogRef,
+    });
+
+    expect(plan.toolSearchControlsEnabled).toBe(true);
+    expect(plan.toolSearchConfig.mode).toBe("tools");
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+      "progress_card",
+    ]);
+    expect(result.tools.find((tool) => tool.name === "progress_card")?.parameters).toEqual(
+      progressCard.parameters,
+    );
+    expect(result.catalogToolCount).toBe(2);
+    expect(config.tools).toBeUndefined();
+  });
+
+  it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
+    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
+      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
+      return tool;
+    };
+    const config: OpenClawConfig = {};
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config,
+      codeModeOverride: false,
     });
     const catalogRef = createToolSearchCatalogRef();
     const result = applyAgentToolSurfaceCatalog({
       tools: [
-        ...createCodeModeTools({ config, catalogRef, executeTool }),
-        createStubTool("hidden_target"),
+        ...createToolSearchTools({ config, catalogRef, executeTool }),
+        pluginTool("zeta", "zeta_second", 500, 1),
+        pluginTool("zeta", "zeta_first", 500, 0),
+        pluginTool("alpha", "alpha_third", 5_000, 2),
+        pluginTool("alpha", "alpha_second", 2_600, 1),
+        pluginTool("alpha", "alpha_first", 6_500, 0),
+        pluginTool("beta", "beta_big", 6_200),
+        createStubTool("plugin_default"),
       ],
       config,
-      toolSearchRuntimeConfig: plan.toolSearchRuntimeConfig,
-      codeModeControlsEnabled: plan.codeModeControlsEnabled,
-      toolSearchConfig: plan.toolSearchConfig,
-      forceDirectMessageTool: false,
+      ...plan,
       catalogRef,
     });
 
-    expect(result.tools.map((tool) => tool.name)).toEqual(["exec", "wait"]);
-    expect(result.catalogToolCount).toBe(1);
-    try {
-      const exec = expectDefined(
-        result.tools.find((tool) => tool.name === "exec"),
-        "recovered exec control",
-      );
-      expect(
-        (await exec.execute("recovered-exec", { code: 'return "recovered";' })).details,
-      ).toMatchObject({
-        status: "completed",
-        value: "recovered",
-      });
-    } finally {
-      clearToolSearchCatalog({ catalogRef });
-    }
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+      "zeta_second",
+      "zeta_first",
+      "alpha_second",
+      "alpha_first",
+    ]);
+    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
+    );
+  });
+
+  it("keeps progress_card inside Code Mode so work cells can update the card", () => {
+    const harness = createCodeModeHarness();
+    const progressCard = createProgressCardTool();
+    const result = applyAgentToolSurfaceCatalog({
+      ...harness.ctx,
+      tools: [...harness.tools, progressCard, createStubTool("message")],
+      toolSearchRuntimeConfig: harness.ctx.config,
+      codeModeControlsEnabled: true,
+      toolSearchConfig: resolveAgentToolSurfacePlan(basePlanParams).toolSearchConfig,
+    });
+    onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+
+    expect(result.tools.map((tool) => tool.name)).toEqual(["exec", "wait", "message"]);
+    expect(harness.catalogRef.current?.entries.map((entry) => entry.name)).toContain(
+      "progress_card",
+    );
   });
 
   it("uses the schema-directory catalog in directory mode", () => {
@@ -359,7 +548,6 @@ describe("applyAgentToolSurfaceCatalog", () => {
       toolSearchRuntimeConfig: plan.toolSearchRuntimeConfig,
       codeModeControlsEnabled: plan.codeModeControlsEnabled,
       toolSearchConfig: plan.toolSearchConfig,
-      forceDirectMessageTool: false,
       catalogRef: createToolSearchCatalogRef(),
     });
 
@@ -367,24 +555,5 @@ describe("applyAgentToolSurfaceCatalog", () => {
       "uncataloged_without_directory_controls",
     ]);
     expect(result.compacted).toBe(false);
-  });
-
-  it("uses the tool-search catalog outside directory mode", () => {
-    const config: OpenClawConfig = {
-      tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
-    };
-    const plan = resolveAgentToolSurfacePlan({ ...basePlanParams, config });
-    const result = applyAgentToolSurfaceCatalog({
-      tools: [createStubTool(TOOL_SEARCH_RAW_TOOL_NAME), createStubTool("hidden_target")],
-      config,
-      toolSearchRuntimeConfig: plan.toolSearchRuntimeConfig,
-      codeModeControlsEnabled: plan.codeModeControlsEnabled,
-      toolSearchConfig: plan.toolSearchConfig,
-      forceDirectMessageTool: false,
-      catalogRef: createToolSearchCatalogRef(),
-    });
-
-    expect(result.tools.map((tool) => tool.name)).toEqual([TOOL_SEARCH_RAW_TOOL_NAME]);
-    expect(result.catalogToolCount).toBe(1);
   });
 });

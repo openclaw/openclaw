@@ -1,23 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
-import { Value } from "typebox/value";
-import { WebSocket, type RawData } from "ws";
+import { toStructuredErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { RawData } from "ws";
 import { GatewayWebSocketTlsPinError } from "../../packages/gateway-client/src/websocket-transport.js";
-import {
-  type WorkerAdmissionResponseFrame,
-  WorkerAdmissionResponseFrameSchema,
-  type WorkerConnectParams,
-  type WorkerConnectRequestFrame,
-  type WorkerHelloOk,
-  type WorkerProtocolCloseReason,
-  WorkerProtocolCloseReasonSchema,
+import { WebSocket } from "../../packages/gateway-client/src/websocket.js";
+import type {
+  WorkerConnectParams,
+  WorkerConnectRequestFrame,
+  WorkerHelloOk,
+  WorkerProtocolCloseReason,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
 import {
+  validateWorkerAdmissionResponseFrame as validateAdmissionResponse,
+  validateWorkerProtocolCloseReason as validateCloseReason,
+} from "../../packages/gateway-protocol/src/worker-response-validators.js";
+import {
   WorkerAdmissionError,
   WorkerConnectionInterruptedError,
-  toWorkerConnectionError,
   type WorkerConnectionOptions,
 } from "./worker-connection-contract.js";
 import {
@@ -25,11 +26,7 @@ import {
   WorkerConnectionEndpointError,
 } from "./worker-connection-endpoint.js";
 import { closeInvalidWorkerFrame } from "./worker-connection-frames.js";
-
-const RETRYABLE_CLOSE_REASONS = new Set<WorkerProtocolCloseReason>([
-  "gateway-shutdown",
-  "gateway-unavailable",
-]);
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 type WorkerConnectionAttemptOptions = {
   attemptTimeoutMs: number;
@@ -54,7 +51,7 @@ function parseFrame(data: RawData): { ok: true; frame: unknown } | { ok: false }
 
 function parseCloseReason(data: Buffer): WorkerProtocolCloseReason | undefined {
   const reason = rawDataToString(data);
-  return Value.Check(WorkerProtocolCloseReasonSchema, reason) ? reason : undefined;
+  return validateCloseReason(reason) ? reason : undefined;
 }
 
 function matchesAdmission(connectParams: WorkerConnectParams, hello: WorkerHelloOk): boolean {
@@ -70,7 +67,7 @@ function matchesAdmission(connectParams: WorkerConnectParams, hello: WorkerHello
 }
 
 export function isRetryableWorkerCloseReason(reason: WorkerProtocolCloseReason): boolean {
-  return RETRYABLE_CLOSE_REASONS.has(reason);
+  return reason === "gateway-shutdown" || reason === "gateway-unavailable";
 }
 
 export function connectWorkerConnectionAttempt(
@@ -82,6 +79,7 @@ export function connectWorkerConnectionAttempt(
     ...target.options,
     maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   };
+  logWorkerStartupPhase("connect-start");
   const socket = connectionOptions.createSocket
     ? connectionOptions.createSocket(target.url, socketOptions)
     : new WebSocket(target.url, socketOptions);
@@ -125,12 +123,13 @@ export function connectWorkerConnectionAttempt(
           error instanceof GatewayWebSocketTlsPinError
             ? new WorkerConnectionEndpointError(error.message)
             : new WorkerConnectionInterruptedError(
-                `${kind}: ${toWorkerConnectionError(error).message}`,
+                `${kind}: ${toStructuredErrorObject(error).message}`,
               ),
         );
       }
     });
     socket.on("open", () => {
+      logWorkerStartupPhase("socket-open");
       if (!isActive()) {
         socket.close();
         return;
@@ -153,13 +152,24 @@ export function connectWorkerConnectionAttempt(
             new WorkerConnectionInterruptedError(`admission send failed: ${error.message}`),
           );
           socket.terminate();
+        } else if (isActive()) {
+          connectionOptions.onHelloSent?.();
         }
       });
+      logWorkerStartupPhase("hello-sent");
     });
     socket.on("message", (data: RawData) => {
       // Closing sockets can still deliver buffered frames after local stop or invalid input.
       if (!isActive()) {
         return;
+      }
+      if (admission === "pending") {
+        logWorkerStartupPhase(
+          "hello-frame-received",
+          Array.isArray(data)
+            ? data.reduce((total, part) => total + part.byteLength, 0)
+            : data.byteLength,
+        );
       }
       const parsed = parseFrame(data);
       if (!parsed.ok) {
@@ -168,38 +178,35 @@ export function connectWorkerConnectionAttempt(
       }
       const frame = parsed.frame;
       if (admission === "pending") {
-        if (
-          !Value.Check(WorkerAdmissionResponseFrameSchema, frame) ||
-          (frame as WorkerAdmissionResponseFrame).id !== admissionId
-        ) {
+        if (!validateAdmissionResponse(frame) || frame.id !== admissionId) {
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
-        const response = frame as WorkerAdmissionResponseFrame;
-        if (!response.ok) {
-          const reason = response.error.details.reason;
+        if (!frame.ok) {
+          const reason = frame.error.details.reason;
           rejectAttempt(
             new WorkerAdmissionError(
               reason,
-              response.error.retryable === true && isRetryableWorkerCloseReason(reason),
+              frame.error.retryable === true && isRetryableWorkerCloseReason(reason),
             ),
           );
           socket.terminate();
           return;
         }
-        if (!matchesAdmission(connectionOptions.connectParams, response.payload)) {
+        if (!matchesAdmission(connectionOptions.connectParams, frame.payload)) {
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
+        logWorkerStartupPhase("hello-ok-received");
         admission = "accepted";
         if (attemptTimeout) {
           clearTimeout(attemptTimeout);
           attemptTimeout = undefined;
         }
-        options.onReady(response.payload);
-        resolve(response.payload);
+        options.onReady(frame.payload);
+        resolve(frame.payload);
         return;
       }
       options.onReadyFrame(frame, socket);

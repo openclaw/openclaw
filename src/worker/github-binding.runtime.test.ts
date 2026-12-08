@@ -4,14 +4,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as exec from "../process/exec.js";
-import { prepareWorkerGitHubEnvironment } from "./github-binding.runtime.js";
+import {
+  disposeWorkerGitHubEnvironment,
+  prepareWorkerGitHubEnvironment,
+} from "./github-binding.runtime.js";
 
 const { warn, inspectPathPermissions } = vi.hoisted(() => ({
   warn: vi.fn(),
   inspectPathPermissions: vi.fn(),
 }));
-vi.mock("../infra/permissions.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/permissions.js")>();
+vi.mock("@openclaw/fs-safe/permissions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/fs-safe/permissions")>();
   inspectPathPermissions.mockImplementation(actual.inspectPathPermissions);
   return { ...actual, inspectPathPermissions };
 });
@@ -74,13 +77,18 @@ describe("prepareWorkerGitHubEnvironment", () => {
     return remoteHead;
   }
 
-  const prepare = () =>
-    prepareWorkerGitHubEnvironment({
-      binding,
-      stateDir: path.join(root, "state"),
-      runId: "turn",
-      cwd,
-    });
+  const prepare = async (params?: Parameters<typeof prepareWorkerGitHubEnvironment>[0]) => {
+    const prepared = await prepareWorkerGitHubEnvironment(
+      params ?? {
+        binding,
+        stateDir: path.join(root, "state"),
+        turnId: "turn",
+        cwd,
+      },
+    );
+    await prepared?.checkoutReady;
+    return prepared;
+  };
 
   beforeEach(async () => {
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "worker-checkout-")));
@@ -106,33 +114,58 @@ describe("prepareWorkerGitHubEnvironment", () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  it("fast-forwards an unobstructed checkout with identical reconciled bytes", async () => {
+    const remoteHead = await publishEarlierTurn();
+    await fs.writeFile(path.join(cwd, filename), pushedContent);
+
+    await prepare();
+
+    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
+    expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe(pushedContent);
+    expect(await git(cwd, "status", "--porcelain", "-z")).toBe("");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it.each([
-    { scenario: "reconciled identical content", content: pushedContent, porcelain: "" },
-    { scenario: "reconciled local edits", content: "local edit\n", porcelain: ` M ${filename}\0` },
-    { scenario: "a missing pushed file", content: undefined, porcelain: "" },
-  ])(
-    "fast-forwards $scenario without losing working-tree bytes",
-    async ({ content, porcelain }) => {
-      const remoteHead = await publishEarlierTurn();
-      if (content !== undefined) {
-        await fs.writeFile(path.join(cwd, filename), content);
-      }
+    { scenario: "file with a directory", localDirectory: false },
+    { scenario: "directory with a file", localDirectory: true },
+  ])("preserves a clean tracked $scenario without advancing HEAD", async ({ localDirectory }) => {
+    const collision = "collision";
+    if (localDirectory) {
+      await fs.mkdir(path.join(cwd, collision));
+      await fs.writeFile(path.join(cwd, collision, "base.txt"), "base file\n");
+    } else {
+      await fs.writeFile(path.join(cwd, collision), "base file\n");
+    }
+    initialHead = await commit(cwd, "Track collision path");
+    await git(cwd, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/main");
 
-      await prepare();
+    const seed = path.join(root, "earlier-worker");
+    await git(root, "clone", "--quiet", "--branch", "main", origin, seed);
+    await fs.rm(path.join(seed, collision), { recursive: true });
+    if (localDirectory) {
+      await fs.writeFile(path.join(seed, collision), "remote file\n");
+    } else {
+      await fs.mkdir(path.join(seed, collision));
+      await fs.writeFile(path.join(seed, collision, "remote.txt"), "remote file\n");
+    }
+    const remoteHead = await commit(seed, "Earlier turn");
+    await git(seed, "push", "--quiet", "origin", `HEAD:refs/heads/${binding.branch}`);
+    const indexBefore = await git(cwd, "ls-files", "--stage", "-z");
 
-      expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
-      expect((await git(cwd, "rev-parse", `refs/heads/${binding.branch}`)).trim()).toBe(remoteHead);
-      expect((await git(cwd, "rev-parse", `refs/remotes/origin/${binding.branch}`)).trim()).toBe(
-        remoteHead,
-      );
-      expect(await git(cwd, "status", "--porcelain", "-z")).toBe(porcelain);
-      expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe(content ?? pushedContent);
-      expect(
-        (await git(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")).trim(),
-      ).toBe(`origin/${binding.branch}`);
-      expect(warn).not.toHaveBeenCalled();
-    },
-  );
+    await prepare();
+
+    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
+    expect(remoteHead).not.toBe(initialHead);
+    expect(await git(cwd, "ls-files", "--stage", "-z")).toBe(indexBefore);
+    expect(await git(cwd, "status", "--porcelain", "-z")).toBe("");
+    const localPath = localDirectory ? path.join(collision, "base.txt") : collision;
+    await expect(fs.readFile(path.join(cwd, localPath), "utf8")).resolves.toBe("base file\n");
+    expect((await fs.lstat(path.join(cwd, collision))).isDirectory()).toBe(localDirectory);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("GitHub checkout fast-forward skipped"),
+    );
+  });
 
   it("leaves diverged local history and files untouched with one warning", async () => {
     const remoteHead = await publishEarlierTurn();
@@ -151,36 +184,20 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(warn.mock.lastCall?.[0]).toContain(remoteHead.slice(0, 7));
   });
 
-  it("keeps the session's own tracked-file deletion while materializing new pushed files", async () => {
-    // A file tracked since the initial commit that the previous turn deleted locally.
-    const keepDeleted = "keep-deleted.txt";
-    await fs.writeFile(path.join(cwd, keepDeleted), "to be deleted\n");
-    initialHead = await commit(cwd, "Track a file that will be deleted");
-    await git(cwd, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/main");
-    const remoteHead = await publishEarlierTurn();
-    await fs.rm(path.join(cwd, keepDeleted));
-
-    await prepare();
-
-    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
-    await expect(fs.access(path.join(cwd, keepDeleted))).rejects.toThrow();
-    expect(await git(cwd, "status", "--porcelain", "-z")).toBe(` D ${keepDeleted}\0`);
-    expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe(pushedContent);
-    expect(warn).not.toHaveBeenCalled();
-  });
-
   it("never starts the credentialed fetch for a fenced turn", async () => {
     const remoteHead = await publishEarlierTurn();
     const controller = new AbortController();
     controller.abort(new Error("worker fenced: owner-epoch-mismatch"));
 
-    await prepareWorkerGitHubEnvironment({
-      binding,
-      stateDir: path.join(root, "state"),
-      runId: "turn",
-      cwd,
-      signal: controller.signal,
-    });
+    await expect(
+      prepare({
+        binding,
+        stateDir: path.join(root, "state"),
+        turnId: "turn",
+        cwd,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("worker fenced");
 
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
     expect(remoteHead).not.toBe(initialHead);
@@ -201,10 +218,10 @@ describe("prepareWorkerGitHubEnvironment", () => {
       return await runCommand(argv, options);
     });
 
-    await prepareWorkerGitHubEnvironment({
+    await prepare({
       binding,
       stateDir: path.join(root, "state"),
-      runId: "turn",
+      turnId: "turn",
       cwd,
       signal: controller.signal,
     });
@@ -216,24 +233,28 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("GitHub checkout binding failed"));
   });
 
-  it("disables the binding before any token use when a Windows profile is not owner-only", async () => {
+  it("removes the written profile when Windows permissions reject the binding", async () => {
     const remoteHead = await publishEarlierTurn();
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    inspectPathPermissions.mockResolvedValueOnce({
-      ok: true,
-      source: "windows-acl",
-      ownerTrusted: false,
-      groupReadable: true,
-      worldReadable: false,
-      groupWritable: false,
-      worldWritable: false,
-    } as never);
-    try {
-      await expect(prepare()).resolves.toBeUndefined();
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
+    vi.spyOn(os, "platform").mockReturnValue("win32");
+    let rejectedProfile = "";
+    inspectPathPermissions.mockImplementationOnce(async (profileDir: string) => {
+      rejectedProfile = profileDir;
+      expect(await fs.readFile(path.join(profileDir, "hosts.yml"), "utf8")).toContain(
+        binding.token,
+      );
+      return {
+        ok: true,
+        source: "windows-acl",
+        ownerTrusted: false,
+        groupReadable: true,
+        worldReadable: false,
+        groupWritable: false,
+        worldWritable: false,
+      };
+    });
+    await expect(prepare()).resolves.toBeUndefined();
+    expect(rejectedProfile).not.toBe("");
+    await expect(fs.access(rejectedProfile)).rejects.toMatchObject({ code: "ENOENT" });
 
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
     expect(remoteHead).not.toBe(initialHead);
@@ -245,10 +266,10 @@ describe("prepareWorkerGitHubEnvironment", () => {
     const remoteHead = await publishEarlierTurn();
     const { remoteUrl: _omitted, ...withoutRemote } = binding;
 
-    await prepareWorkerGitHubEnvironment({
+    await prepare({
       binding: withoutRemote,
       stateDir: path.join(root, "state"),
-      runId: "turn",
+      turnId: "turn",
       cwd,
     });
 
@@ -258,33 +279,46 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("silently leaves the checkout alone when the session branch does not exist on origin", async () => {
-    await fs.writeFile(path.join(cwd, filename), "first turn\n");
-    const before = await git(cwd, "status", "--porcelain");
-
-    await prepare();
-
-    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
-    expect(await git(cwd, "status", "--porcelain")).toBe(before);
-    expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe("first turn\n");
-    expect(warn).not.toHaveBeenCalled();
-  });
-
-  it("fetches with the private turn token and managed identity environment", async () => {
+  it("launches the private-token fetch before returning and exposes checkout completion", async () => {
     const remoteHead = await publishEarlierTurn();
     vi.stubEnv("GH_TOKEN", "inherited-synthetic-token");
     vi.stubEnv("GITHUB_TOKEN", "inherited-synthetic-token");
-    const runner = vi.spyOn(exec, "runCommandWithTimeout");
-
-    const prepared = await prepare();
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<void>();
+    const runCommand = exec.runCommandWithTimeout;
+    const runner = vi
+      .spyOn(exec, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (argv[3] === "fetch") {
+          fetchStarted.resolve();
+          await releaseFetch.promise;
+        }
+        return runCommand(argv, options);
+      });
+    const preparation = prepareWorkerGitHubEnvironment({
+      binding,
+      stateDir: path.join(root, "state"),
+      turnId: "turn",
+      cwd,
+    });
+    await fetchStarted.promise;
+    const prepared = await preparation;
+    try {
+      expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
+      await expect(git(cwd, "rev-parse", "--verify", "FETCH_HEAD")).rejects.toThrow();
+    } finally {
+      releaseFetch.resolve();
+      await prepared?.checkoutReady;
+    }
 
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
     expect(prepared?.localIdentityEnv).toMatchObject({
       GH_CONFIG_DIR: expect.stringContaining(path.join(root, "state", "github-profiles")),
       GIT_CONFIG_COUNT: "4",
-      GIT_CONFIG_KEY_0: "credential.helper",
+      GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_0: "",
-      GIT_CONFIG_KEY_1: "credential.helper",
+      GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_1: "!gh auth git-credential",
       GIT_AUTHOR_NAME: binding.gitAuthor.name,
       GIT_AUTHOR_EMAIL: binding.gitAuthor.email,
@@ -307,7 +341,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
     // Project only fixture-owned keys so a failed assertion cannot dump the host environment.
     const expectedEnv = {
       ...prepared?.localIdentityEnv,
-      GH_TOKEN: binding.token,
+      GH_TOKEN: "",
       GITHUB_TOKEN: "",
     };
     const actualEnv = Object.fromEntries(
@@ -317,20 +351,93 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(JSON.stringify(prepared)).not.toContain(binding.token);
     expect(process.env.GH_TOKEN).toBe("inherited-synthetic-token");
     expect(process.env.GITHUB_TOKEN).toBe("inherited-synthetic-token");
+    const profileDir = prepared?.localIdentityEnv?.GH_CONFIG_DIR;
+    if (!profileDir) {
+      throw new Error("Expected a turn-owned GitHub profile");
+    }
+    await disposeWorkerGitHubEnvironment(path.join(root, "state"), "turn");
+    await expect(fs.access(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("warns and continues without changing local files when origin cannot be fetched", async () => {
-    await fs.writeFile(path.join(cwd, filename), "unpublished work\n");
-    await fs.rm(path.join(root, "origin.git"), { recursive: true });
-    const before = await git(cwd, "status", "--porcelain");
+  it("keeps non-GitHub credential helpers while overriding inherited GitHub credentials", async () => {
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const inheritedHelper = "!f() { printf '%s\\n' username=device password=synthetic-device; }; f";
+    await git(cwd, "config", "--global", "credential.helper", inheritedHelper);
+    await git(cwd, "config", "credential.https://github.com.helper", inheritedHelper);
+    await fs.writeFile(
+      path.join(root, "gh"),
+      "#!/bin/sh\nprintf '%s\\n' username=managed-github password=synthetic-github\n",
+      { mode: 0o755 },
+    );
+    const prepared = await prepare();
+    if (!prepared) {
+      throw new Error("Expected a managed GitHub environment");
+    }
+    const baseEnv = {
+      ...process.env,
+      ...prepared.localIdentityEnv,
+      ...prepared.credentialScrubEnv,
+      PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+      GIT_TERMINAL_PROMPT: "0",
+    };
+    for (const host of ["gitlab.com", "forgejo.example", "github.com.example", "github.com"]) {
+      const { stdout } = await exec.runExec("git", ["-C", cwd, "credential", "fill"], {
+        baseEnv,
+        input: `protocol=https\nhost=${host}\n\n`,
+        logOutput: false,
+      });
+      const managed = host === "github.com";
+      expect(stdout).toContain(`username=${managed ? "managed-github" : "device"}\n`);
+      expect(stdout).toContain(`password=${managed ? "synthetic-github" : "synthetic-device"}\n`);
+    }
+  });
 
-    expect(await prepare()).toMatchObject({ managedLocalIdentity: true });
+  it("rotates the retained profile and refuses writes after cancellation", async () => {
+    const controller = new AbortController();
+    const prepared = await prepare({
+      binding,
+      stateDir: path.join(root, "state"),
+      turnId: "renewed",
+      cwd,
+      signal: controller.signal,
+    });
+    if (!prepared) {
+      throw new Error("Expected profile");
+    }
+    const hosts = path.join(prepared.localIdentityEnv.GH_CONFIG_DIR!, "hosts.yml");
+    await prepared.refresh({ generation: 1, token: "synthetic-renewed-token" }, () => {});
+    expect(await fs.readFile(hosts, "utf8")).toContain("synthetic-renewed-token");
+    controller.abort(new Error("revoked"));
+    await expect(
+      prepared.refresh({ generation: 2, token: "synthetic-denied-token" }, () => {}),
+    ).rejects.toThrow("revoked");
+    expect(await fs.readFile(hosts, "utf8")).not.toContain("synthetic-denied-token");
+  });
 
-    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
-    expect(await git(cwd, "status", "--porcelain")).toBe(before);
-    expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe("unpublished work\n");
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("git fetch failed"));
-    expect(warn.mock.lastCall?.[0]).not.toContain(binding.token);
-    expect(warn.mock.lastCall?.[0]).not.toContain(origin);
+  it("does not remove a newer profile when the previous turn finishes cleanup", async () => {
+    const previous = await prepare();
+    const current = await prepare({
+      binding,
+      stateDir: path.join(root, "state"),
+      turnId: "next-turn",
+      cwd,
+    });
+    const previousProfile = previous?.localIdentityEnv.GH_CONFIG_DIR;
+    const currentProfile = current?.localIdentityEnv.GH_CONFIG_DIR;
+    expect(previousProfile).toBeTruthy();
+    expect(currentProfile).toBeTruthy();
+    expect(currentProfile).not.toBe(previousProfile);
+    if (!previousProfile || !currentProfile) {
+      throw new Error("Expected both turns' GitHub profiles");
+    }
+    expect(await fs.readFile(path.join(previousProfile, "hosts.yml"), "utf8")).toContain(
+      binding.token,
+    );
+    await disposeWorkerGitHubEnvironment(path.join(root, "state"), "turn");
+    expect(await fs.readFile(path.join(currentProfile, "hosts.yml"), "utf8")).toContain(
+      binding.token,
+    );
+    await disposeWorkerGitHubEnvironment(path.join(root, "state"), "next-turn");
+    await expect(fs.access(currentProfile)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

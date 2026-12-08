@@ -1,10 +1,17 @@
+import "../src/test-utils/prepare-compiled-subprocesses.js";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
+import { resolveNodeCompilerArgs } from "../scripts/lib/vitest-node-args.mts";
+import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 describe("cli json stdout contract", () => {
+  // Command-level suites own the individual validation branches. Keep one
+  // built-process proof per agent command family and output finalizer here.
   it.each([
     {
       name: "add without an interactive terminal in human mode",
@@ -20,99 +27,6 @@ describe("cli json stdout contract", () => {
         "Agent creation needs an interactive TTY. Use `openclaw agents add <id> --non-interactive --workspace <dir>` for automation.",
     },
     {
-      name: "add without a workspace in human mode",
-      args: ["agents", "add", "work", "--non-interactive"],
-      message:
-        "Non-interactive agent creation requires --workspace. Re-run openclaw agents add <id> --workspace <path> or omit flags to use the wizard.",
-      human: true,
-    },
-    {
-      name: "add without a workspace in explicit non-interactive mode",
-      args: ["agents", "add", "work", "--non-interactive", "--json"],
-      message:
-        "Non-interactive agent creation requires --workspace. Re-run openclaw agents add <id> --workspace <path> or omit flags to use the wizard.",
-    },
-    {
-      name: "add without a workspace when a model selects automation",
-      args: ["agents", "add", "work", "--model", "openai/gpt-5.6-luna", "--json"],
-      message:
-        "Non-interactive agent creation requires --workspace. Re-run openclaw agents add <id> --workspace <path> or omit flags to use the wizard.",
-    },
-    {
-      name: "add without a workspace before its missing name",
-      args: ["agents", "add", "--non-interactive", "--json"],
-      message:
-        "Non-interactive agent creation requires --workspace. Re-run openclaw agents add <id> --workspace <path> or omit flags to use the wizard.",
-    },
-    {
-      name: "add without a name after a valid workspace",
-      args: ["agents", "add", "--workspace", "$WORKSPACE", "--json"],
-      message:
-        "Agent name is required in non-interactive mode. Run openclaw agents add <id> --workspace <path>.",
-    },
-    {
-      name: "add with an invalid agent id",
-      args: ["agents", "add", "агент✨", "--workspace", "$WORKSPACE", "--json"],
-      message:
-        'Agent name "агент✨" has no valid id characters. Use at least one letter a-z or digit.',
-    },
-    ...["openclaw", "crestodian"].map((agentId) => ({
-      name: `add with reserved system-agent id ${agentId}`,
-      args: ["agents", "add", agentId, "--workspace", "$WORKSPACE", "--json"],
-      message: `"${agentId}" is reserved. Choose another name, or run openclaw agents list to inspect configured agents.`,
-    })),
-    {
-      name: "add with an already-configured agent",
-      args: ["agents", "add", "main", "--workspace", "$WORKSPACE", "--json"],
-      message: 'Agent "main" already exists.',
-    },
-    {
-      name: "add with a malformed binding",
-      args: ["agents", "add", "work", "--workspace", "$WORKSPACE", "--bind", "telegram:", "--json"],
-      message:
-        'Invalid binding "telegram:". Account id is empty. Use <channel>:<account>, for example telegram:default.',
-    },
-    {
-      name: "add with multiple malformed bindings in input order",
-      args: [
-        "agents",
-        "add",
-        "work",
-        "--workspace",
-        "$WORKSPACE",
-        "--bind",
-        "telegram:",
-        "--bind",
-        "telegram:work:extra",
-        "--json",
-      ],
-      message: [
-        'Invalid binding "telegram:". Account id is empty. Use <channel>:<account>, for example telegram:default.',
-        'Invalid binding "telegram:work:extra". Account id cannot contain ":". Use <channel>:<account>, for example telegram:default.',
-      ].join("\n"),
-    },
-    {
-      name: "add with an unknown binding channel",
-      args: [
-        "agents",
-        "add",
-        "work",
-        "--workspace",
-        "$WORKSPACE",
-        "--bind",
-        "definitely-not-a-channel",
-        "--json",
-      ],
-      message:
-        'Unknown channel "definitely-not-a-channel". Run `openclaw channels list --all` to see configured and installable channels.',
-    },
-    {
-      name: "add with a normalized id before a malformed binding",
-      args: ["agents", "add", "Work", "--workspace", "$WORKSPACE", "--bind", "telegram:", "--json"],
-      message:
-        'Invalid binding "telegram:". Account id is empty. Use <channel>:<account>, for example telegram:default.',
-    },
-    {
       name: "add without a workspace through dual-TTY finalization",
       args: ["agents", "add", "work", "--non-interactive", "--json"],
       message:
@@ -120,76 +34,9 @@ describe("cli json stdout contract", () => {
       tty: true,
     },
     {
-      name: "add with a malformed binding through dual-TTY finalization",
-      args: ["agents", "add", "work", "--workspace", "$WORKSPACE", "--bind", "telegram:", "--json"],
-      message:
-        'Invalid binding "telegram:". Account id is empty. Use <channel>:<account>, for example telegram:default.',
-      tty: true,
-    },
-    {
-      name: "bindings with an invalid agent",
-      args: ["agents", "bindings", "--agent", "агент✨", "--json"],
-      message: 'Agent "агент✨" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
-      name: "bindings with an unknown agent",
-      args: ["agents", "bindings", "--json", "--agent", "ghost"],
-      message: 'Agent "ghost" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
-      name: "bind with an invalid agent",
-      args: ["agents", "bind", "--agent", "агент✨", "--bind", "telegram", "--json"],
-      message: 'Agent "агент✨" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
-      name: "bind with an unknown agent before missing bindings",
-      args: ["agents", "bind", "--json", "--agent", "ghost"],
-      message: 'Agent "ghost" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
       name: "bind without bindings",
       args: ["agents", "bind", "--json"],
       message: "Provide at least one --bind <channel[:accountId]>.",
-    },
-    {
-      name: "bind with only a blank binding",
-      args: ["agents", "bind", "--bind", "  ", "--json"],
-      message: "Provide at least one --bind <channel[:accountId]>.",
-    },
-    {
-      name: "bind with multiple malformed bindings in input order",
-      args: ["agents", "bind", "--bind", "telegram:", "--bind", "telegram:work:extra", "--json"],
-      message: [
-        'Invalid binding "telegram:". Account id is empty. Use <channel>:<account>, for example telegram:default.',
-        'Invalid binding "telegram:work:extra". Account id cannot contain ":". Use <channel>:<account>, for example telegram:default.',
-      ].join("\n"),
-    },
-    {
-      name: "bind with an unknown channel",
-      args: ["agents", "bind", "--json", "--bind", "definitely-not-a-channel"],
-      message:
-        'Unknown channel "definitely-not-a-channel". Run `openclaw channels list --all` to see configured and installable channels.',
-    },
-    {
-      name: "unbind with an invalid agent",
-      args: ["agents", "unbind", "--agent", "агент✨", "--all", "--json"],
-      message: 'Agent "агент✨" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
-      name: "unbind with an unknown agent before incompatible options",
-      args: ["agents", "unbind", "--agent", "ghost", "--all", "--bind", "telegram", "--json"],
-      message: 'Agent "ghost" not found. Run openclaw agents list to see configured agents.',
-    },
-    {
-      name: "unbind without bindings",
-      args: ["agents", "unbind", "--json"],
-      message: "Provide at least one --bind <channel[:accountId]> or use --all.",
-    },
-    {
-      name: "unbind with a malformed binding",
-      args: ["agents", "unbind", "--bind", "telegram:work:extra", "--json"],
-      message:
-        'Invalid binding "telegram:work:extra". Account id cannot contain ":". Use <channel>:<account>, for example telegram:default.',
     },
     {
       name: "unbind with incompatible options in human mode",
@@ -198,63 +45,9 @@ describe("cli json stdout contract", () => {
       human: true,
     },
     {
-      name: "unbind with incompatible options in JSON mode",
-      args: ["agents", "unbind", "--all", "--bind", "telegram", "--json"],
-      message: "Use either --all or --bind, not both.",
-    },
-    {
-      name: "bind without bindings through dual-TTY finalization",
-      args: ["agents", "bind", "--json"],
-      message: "Provide at least one --bind <channel[:accountId]>.",
-      tty: true,
-    },
-    {
-      name: "set-identity with an unknown agent in human mode",
-      args: ["agents", "set-identity", "--agent", "ghost", "--name", "Ghost"],
-      message: 'Agent "ghost" not found. Create it with `openclaw agents add`.',
-      human: true,
-    },
-    {
       name: "set-identity with an unknown agent in JSON mode",
       args: ["agents", "set-identity", "--agent", "ghost", "--name", "Ghost", "--json"],
       message: 'Agent "ghost" not found. Create it with `openclaw agents add`.',
-    },
-    {
-      name: "set-identity with an invalid agent before identity-file resolution",
-      args: ["agents", "set-identity", "--agent", "агент✨", "--from-identity", "--json"],
-      message: 'Agent "агент✨" not found. Create it with `openclaw agents add`.',
-    },
-    {
-      name: "set-identity with an unmatched workspace",
-      args: ["agents", "set-identity", "--workspace", "$WORKSPACE", "--name", "Ghost", "--json"],
-      message: "No agent workspace matches ~/workspace. Pass --agent to target a specific agent.",
-    },
-    {
-      name: "set-identity with a missing workspace identity file",
-      args: [
-        "agents",
-        "set-identity",
-        "--agent",
-        "main",
-        "--workspace",
-        "$WORKSPACE",
-        "--from-identity",
-        "--json",
-      ],
-      message: "No identity data found in ~/workspace/IDENTITY.md.",
-    },
-    {
-      name: "set-identity with a missing explicit identity file",
-      args: [
-        "agents",
-        "set-identity",
-        "--agent",
-        "main",
-        "--identity-file",
-        "$WORKSPACE",
-        "--json",
-      ],
-      message: "No identity data found in ~/workspace.",
     },
     {
       name: "set-identity with an unknown agent through dual-TTY finalization",
@@ -273,17 +66,23 @@ describe("cli json stdout contract", () => {
         const args = testCase.args.map((argument) =>
           argument === "$WORKSPACE" ? workspace : argument,
         );
-        const result = runBuiltCli(tempHome, args, {
-          OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
-          OPENCLAW_CONFIG_PATH: configPath,
-          ...("tty" in testCase ? { NODE_OPTIONS: `--import=${preload}`, FORCE_COLOR: "1" } : {}),
-        });
+        const result = runBuiltCli(
+          tempHome,
+          args,
+          {
+            OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+            OPENCLAW_CONFIG_PATH: configPath,
+            ...("tty" in testCase ? { FORCE_COLOR: "1" } : {}),
+          },
+          { execArgv: "tty" in testCase ? [`--import=${preload}`] : [] },
+        );
 
         expect(result.status, result.stderr).toBe(1);
         if ("human" in testCase) {
           expect(result.stdout).toBe("");
         } else {
-          expect(result.stdout, result.stderr).not.toMatch(/[\u001B\u0007]/u);
+          expect(result.stdout, result.stderr).not.toContain("\u001B");
+          expect(result.stdout, result.stderr).not.toContain("\u0007");
           expect(JSON.parse(result.stdout)).toEqual({
             ok: false,
             error: { type: "cli_error", message: testCase.message },
@@ -299,6 +98,45 @@ describe("cli json stdout contract", () => {
       },
       { prefix: "openclaw-agent-management-json-failure-e2e-" },
     );
+  });
+
+  it("prints the new agent ID after a delayed worker shutdown acknowledgement", async () => {
+    await withTempHome(async (home) => {
+      const preload = fileURLToPath(
+        new URL("./fixtures/cli/delay-hosted-worker-stop.cjs", import.meta.url),
+      );
+      const workspace = path.join(home, "desk");
+      await fs.mkdir(workspace);
+      const result = spawnSync(
+        resolveTestNodeExecPath(),
+        [
+          ...resolveNodeCompilerArgs(),
+          path.resolve("openclaw.mjs"),
+          "agents",
+          "add",
+          "desk",
+          "--workspace",
+          workspace,
+          "--non-interactive",
+          "--json",
+        ],
+        {
+          cwd: home,
+          env: {
+            PATH: process.env.PATH,
+            HOME: home,
+            USERPROFILE: home,
+            TMPDIR: home,
+            NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+          },
+          encoding: "utf8",
+          timeout: 60_000,
+        },
+      );
+      expect(result.stderr).toContain("delayed hosted worker stop");
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).agentId).toBe("desk");
+    });
   });
 
   it("leaves existing config and IDENTITY.md untouched when set-identity rejects an agent", async () => {
@@ -392,10 +230,10 @@ describe("cli json stdout contract", () => {
         const existingConfig = `${JSON.stringify({
           agents: {
             ownership: "explicit",
-            list: [
-              { id: "main", workspace: path.join(tempHome, "main") },
-              { id: "ops", workspace: path.join(tempHome, "ops") },
-            ],
+            entries: {
+              main: { workspace: path.join(tempHome, "main") },
+              ops: { workspace: path.join(tempHome, "ops") },
+            },
           },
           bindings: [
             { type: "route", agentId: "ops", match: { channel: "telegram", accountId: "work" } },
@@ -414,7 +252,7 @@ describe("cli json stdout contract", () => {
         expect(result.stdout, result.stderr).not.toBe("");
         expect(JSON.parse(result.stdout)).toEqual(testCase.payload);
         if ("writesConfig" in testCase) {
-          await expect(fs.access(configPath)).resolves.toBeUndefined();
+          await fs.access(configPath);
         } else if ("conflict" in testCase) {
           await expect(fs.readFile(configPath, "utf8")).resolves.toBe(existingConfig);
         } else {

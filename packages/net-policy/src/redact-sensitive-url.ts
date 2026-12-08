@@ -50,8 +50,13 @@ const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d{6,}(?::|%3[aA])[A-Za-z0-9_-]{20,}(?=
 const MAX_NESTED_URL_REDACTION_DEPTH = 8;
 const URL_SCHEME_RE = /(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]{0,31}:/iu;
 const SPECIAL_SCHEME_AUTHORITY_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\\/?#\s]*/giu;
-const SPECIAL_SCHEME_SPILLED_USERINFO_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\s]*@[^\\/?#\s]*/giu;
+// A scheme with no `@` left in its word matches the rest of that word, which is kept as is: no
+// later scheme there has an `@` either, and trying each of them would rescan the same tail.
+const SPECIAL_SCHEME_SPILLED_USERINFO_RE =
+  /\b(?:https?|wss?|ftp):(?:[\\/]{0,2}[^\s]*@[^\\/?#\s]*|[^\s]*)/giu;
 const PROTOCOL_RELATIVE_AUTHORITY_RE = /[\\/]{2,}[^\\/?#\s]*/gu;
+// The dot is the first one past the leading character, so a failed host is not retried per dot.
+const DOTTED_HOST_PREFIX_RE = /^[^/?#\s][^/?#\s.]*\.[^/?#\s]+(?:[/?#]|$)/u;
 
 type UrlRedactionResult = { value: string; parsedWholeUrl: boolean };
 
@@ -69,10 +74,7 @@ function normalizeUrlQueryParamName(name: string): {
     try {
       decoded = decodeURIComponent(current).replace(URL_QUERY_NAME_SEPARATOR_RE, "");
     } catch {
-      return {
-        value: normalizeLowercaseStringOrEmpty(current).replaceAll("-", "_"),
-        unresolvedEncoding: current.includes("%"),
-      };
+      break;
     }
     if (decoded === current) {
       return {
@@ -92,14 +94,7 @@ function looksLikeNestedUrlValue(value: string): boolean {
   if (URL_SCHEME_RE.test(value)) {
     return true;
   }
-  const forwardAuthorityIndex = value.indexOf("//");
-  const backwardAuthorityIndex = value.indexOf("\\\\");
-  const authorityIndex =
-    forwardAuthorityIndex < 0
-      ? backwardAuthorityIndex
-      : backwardAuthorityIndex < 0
-        ? forwardAuthorityIndex
-        : Math.min(forwardAuthorityIndex, backwardAuthorityIndex);
+  const authorityIndex = value.search(/\/\/|\\\\/u);
   if (authorityIndex >= 0 && value.includes("@", authorityIndex + 2)) {
     return true;
   }
@@ -126,21 +121,23 @@ export function isSensitiveUrlQueryParamName(name: string): boolean {
 
 /** True for config paths whose URL values may contain credentials or secret query params. */
 export function isSensitiveUrlConfigPath(path: string): boolean {
-  if (path.endsWith(".baseUrl") || path.endsWith(".httpUrl")) {
-    return true;
-  }
-  if (path.endsWith(".cdpUrl")) {
-    return true;
-  }
-  if (path.endsWith(".request.proxy.url")) {
-    return true;
-  }
-  return /^(?:nodeHost\.)?mcp\.servers\.(?:\*|[^.]+)\.url$/.test(path);
+  return (
+    path.endsWith(".baseUrl") ||
+    path.endsWith(".httpUrl") ||
+    path.endsWith(".cdpUrl") ||
+    path.endsWith(".request.proxy.url") ||
+    /^(?:nodeHost\.)?mcp\.servers\.(?:\*|[^.]+)\.url$/.test(path)
+  );
 }
 
 /** True when a config UI hint explicitly marks a URL-like value as secret-bearing. */
 export function hasSensitiveUrlHintTag(hint: ConfigUiHintTags | undefined): boolean {
-  return hint?.tags?.includes(SENSITIVE_URL_HINT_TAG) === true;
+  // Security recognition must not depend on presentation metadata rewriting
+  // an author's tag spelling before redaction and restoration consume it.
+  return (
+    hint?.tags?.some((tag) => normalizeLowercaseStringOrEmpty(tag) === SENSITIVE_URL_HINT_TAG) ===
+    true
+  );
 }
 
 function redactDirectSensitiveUrl(value: string): string {
@@ -157,11 +154,26 @@ function redactDirectSensitiveUrl(value: string): string {
       parsed.password = parsed.password ? "***" : "";
       mutated = true;
     }
-    for (const key of Array.from(parsed.searchParams.keys())) {
-      if (isSensitiveUrlQueryParamName(key)) {
-        parsed.searchParams.set(key, "***");
-        mutated = true;
-      }
+    // Build the query once: `searchParams.set` per key reserializes the whole query each time.
+    const seenSensitiveKeys = new Set<string>();
+    let redactedQuery = false;
+    const entries = Array.from(parsed.searchParams).flatMap(
+      ([key, entryValue]): Array<[string, string]> => {
+        if (!isSensitiveUrlQueryParamName(key)) {
+          return [[key, entryValue]];
+        }
+        redactedQuery = true;
+        // Like `searchParams.set`: the first pair keeps its place, later pairs are removed.
+        if (seenSensitiveKeys.has(key)) {
+          return [];
+        }
+        seenSensitiveKeys.add(key);
+        return [[key, "***"]];
+      },
+    );
+    if (redactedQuery) {
+      parsed.search = new URLSearchParams(entries).toString();
+      mutated = true;
     }
     return mutated ? parsed.toString() : value;
   } catch {
@@ -171,12 +183,11 @@ function redactDirectSensitiveUrl(value: string): string {
 
 function redactQueryString(value: string, depth: number): string {
   const params = new URLSearchParams(value);
-  const entries = Array.from(params.entries());
   const redactedEntries: Array<[string, string]> = [];
   const seenSensitiveKeys = new Set<string>();
   let mutated = false;
 
-  for (const [key, entryValue] of entries) {
+  for (const [key, entryValue] of params) {
     if (isSensitiveUrlQueryParamName(key)) {
       mutated = true;
       if (!seenSensitiveKeys.has(key)) {
@@ -197,18 +208,15 @@ function redactQueryString(value: string, depth: number): string {
   if (!mutated) {
     return value;
   }
-  const redactedParams = new URLSearchParams();
-  for (const [key, entryValue] of redactedEntries) {
-    redactedParams.append(key, entryValue);
-  }
-  return redactedParams.toString();
+  return new URLSearchParams(redactedEntries).toString();
 }
 
 function redactUrlLikeFallback(value: string): string {
+  // A key with no `=` matches too and is kept as is, so no `?` inside it rescans the same key.
   const redactedFallback = redactEmbeddedUrlUserInfo(value).replace(
-    /([?&])([^=&]+)=([^&]*)/g,
-    (match, prefix: string, key: string) =>
-      isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=***` : match,
+    /([?&])([^=&]+)(=[^&]*)?/g,
+    (match, prefix: string, key: string, assignment?: string) =>
+      assignment !== undefined && isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=***` : match,
   );
   return redactSensitiveUrlPath(redactedFallback);
 }
@@ -222,26 +230,24 @@ function redactAuthorityUserInfo(candidate: string, authorityStart: number): str
   return `${candidate.slice(0, authorityStart)}***:***@${authority.slice(userInfoEnd + 1)}`;
 }
 
+function skipAuthoritySeparators(candidate: string, start: number): number {
+  let cursor = start;
+  while (candidate[cursor] === "/" || candidate[cursor] === "\\") {
+    cursor += 1;
+  }
+  return cursor;
+}
+
 function redactEmbeddedUrlUserInfo(value: string): string {
   return value
-    .replace(SPECIAL_SCHEME_AUTHORITY_RE, (candidate) => {
-      let authorityStart = candidate.indexOf(":") + 1;
-      while (
-        authorityStart < candidate.length &&
-        (candidate[authorityStart] === "/" || candidate[authorityStart] === "\\")
-      ) {
-        authorityStart += 1;
-      }
-      return redactAuthorityUserInfo(candidate, authorityStart);
-    })
+    .replace(SPECIAL_SCHEME_AUTHORITY_RE, (candidate) =>
+      redactAuthorityUserInfo(
+        candidate,
+        skipAuthoritySeparators(candidate, candidate.indexOf(":") + 1),
+      ),
+    )
     .replace(SPECIAL_SCHEME_SPILLED_USERINFO_RE, (candidate) => {
-      let authorityStart = candidate.indexOf(":") + 1;
-      while (
-        authorityStart < candidate.length &&
-        (candidate[authorityStart] === "/" || candidate[authorityStart] === "\\")
-      ) {
-        authorityStart += 1;
-      }
+      const authorityStart = skipAuthoritySeparators(candidate, candidate.indexOf(":") + 1);
       const userInfoEnd = candidate.lastIndexOf("@");
       const firstReservedDelimiter = candidate.slice(authorityStart).search(/[\\/?#]/u);
       if (userInfoEnd < 0 || firstReservedDelimiter < 0) {
@@ -263,33 +269,54 @@ function redactEmbeddedUrlUserInfo(value: string): string {
       }
       return `${candidate.slice(0, authorityStart)}***:***@${candidate.slice(userInfoEnd + 1)}`;
     })
-    .replace(PROTOCOL_RELATIVE_AUTHORITY_RE, (candidate) => {
-      let authorityStart = 0;
-      while (
-        authorityStart < candidate.length &&
-        (candidate[authorityStart] === "/" || candidate[authorityStart] === "\\")
-      ) {
-        authorityStart += 1;
-      }
-      return redactAuthorityUserInfo(candidate, authorityStart);
-    });
+    .replace(PROTOCOL_RELATIVE_AUTHORITY_RE, (candidate) =>
+      redactAuthorityUserInfo(candidate, skipAuthoritySeparators(candidate, 0)),
+    );
+}
+
+// Returns the first `pattern` match at or after `start`, or -1. Callers only move `start` forward,
+// so a match stays the answer until they pass it and the text is scanned once overall.
+function createForwardSearch(value: string, pattern: RegExp): (start: number) => number {
+  let found: number | undefined;
+  return (start) => {
+    if (found === undefined || (found >= 0 && found < start)) {
+      pattern.lastIndex = start;
+      found = pattern.exec(value)?.index ?? -1;
+    }
+    return found;
+  };
 }
 
 function hasUnresolvedEmbeddedUrlUserInfo(value: string): boolean {
+  // Candidates share the text that follows them, so each lookup resumes from the previous one.
+  const findUserInfoEnd = createForwardSearch(value, /(?<!\*\*\*:\*\*\*)@/gu);
+  const findAuthorityEnd = createForwardSearch(value, /[\\/?#]/gu);
+  const findColon = createForwardSearch(value, /:/gu);
+  let hostStart = -1;
+  let hostIsDotted = false;
   for (const match of value.matchAll(/(?:\b(?:https?|wss?|ftp):[\\/]{0,2}|[\\/]{2,})/giu)) {
-    const remainder = value.slice((match.index ?? 0) + match[0].length);
-    const userInfoEnd = remainder.search(/(?<!\*\*\*:\*\*\*)@/u);
-    const authorityEnd = remainder.search(/[\\/?#]/u);
+    const start = (match.index ?? 0) + match[0].length;
+    const userInfoEnd = findUserInfoEnd(start);
+    if (userInfoEnd < 0) {
+      return false;
+    }
+    const authorityEnd = findAuthorityEnd(start);
+    if (authorityEnd < 0 || userInfoEnd <= authorityEnd) {
+      return true;
+    }
     // After the authority, only path text shaped like spilled userinfo remains ambiguous.
-    const pathBeforeAt = remainder.slice(authorityEnd + 1, userInfoEnd);
-    if (
-      userInfoEnd >= 0 &&
-      (authorityEnd < 0 ||
-        userInfoEnd <= authorityEnd ||
-        (remainder[authorityEnd] === "/" &&
-          (pathBeforeAt.includes(":") ||
-            /^[^/?#\s]+\.[^/?#\s]+(?:[/?#]|$)/u.test(remainder.slice(userInfoEnd + 1)))))
-    ) {
+    if (value[authorityEnd] !== "/") {
+      continue;
+    }
+    const pathColon = findColon(authorityEnd + 1);
+    if (pathColon >= 0 && pathColon < userInfoEnd) {
+      return true;
+    }
+    if (hostStart !== userInfoEnd + 1) {
+      hostStart = userInfoEnd + 1;
+      hostIsDotted = DOTTED_HOST_PREFIX_RE.test(value.slice(hostStart));
+    }
+    if (hostIsDotted) {
       return true;
     }
   }
@@ -321,24 +348,23 @@ function redactFragment(value: string, depth: number): string {
     return redactUrlLikeFallback(wholeUrl.value);
   }
 
-  const candidate = value;
   // Query-only fragments do not have a leading `?`, so the URL-like fallback cannot see them.
-  const firstQueryDelimiter = candidate.search(/[?&]/u);
-  const firstEquals = candidate.indexOf("=");
+  const firstQueryDelimiter = value.search(/[?&]/u);
+  const firstEquals = value.indexOf("=");
   if (firstEquals >= 0 && (firstQueryDelimiter < 0 || firstEquals < firstQueryDelimiter)) {
-    return redactQueryString(candidate, depth);
+    return redactQueryString(value, depth);
   }
 
-  const hashRouterQueryIndex = candidate.indexOf("?");
+  const hashRouterQueryIndex = value.indexOf("?");
   if (hashRouterQueryIndex >= 0) {
-    const query = candidate.slice(hashRouterQueryIndex + 1);
+    const query = value.slice(hashRouterQueryIndex + 1);
     const redactedQuery = redactQueryString(query, depth);
-    const prefix = candidate.slice(0, hashRouterQueryIndex + 1);
+    const prefix = value.slice(0, hashRouterQueryIndex + 1);
     const redactedPrefix = redactEncodedUrlLikeString(redactUrlLikeFallback(prefix), depth + 1);
     return `${redactedPrefix}${redactedQuery}`;
   }
 
-  const fallback = redactUrlLikeFallback(candidate);
+  const fallback = redactUrlLikeFallback(value);
   if (!looksLikeNestedUrlValue(fallback)) {
     return fallback;
   }

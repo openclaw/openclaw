@@ -1,30 +1,30 @@
 import { safeParseJson, stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 
-export const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
+const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
 const TRACKED_DEV_TARGET_PREFIX = "openclaw-dev-target:v1:";
 const MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH = 4096;
 
+/** Position in the original implicit window; explicit pins never acquire a cursor. */
+export type HistoricalDevCursor = { tip: string; at: string; replayFrom?: string };
+export type HistoricalDevTarget = { sha: string; cursor?: HistoricalDevCursor };
 export type DevUpdateTarget =
-  | { mode: "detached"; ref: string }
+  | { mode: "detached"; ref: string; cursor?: HistoricalDevCursor }
   | { mode: "tracked"; upstreamRef: string; upstreamSha: string };
 
 export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" }>;
 
-type DevUpdateTargetEnvParseResult =
-  | { status: "absent" }
-  | { status: "valid"; target: DevUpdateTarget }
-  | { status: "invalid" };
+export function isFullGitObjectId(value: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(value);
+}
 
 function isValidTargetPart(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
     !/\s/u.test(value) &&
-    Array.from(value).every((char) => {
-      const code = char.charCodeAt(0);
-      return code >= 0x20 && code !== 0x7f;
-    })
+    !containsAsciiControlCharacter(value)
   );
 }
 
@@ -74,7 +74,9 @@ export function devUpdateTargetFromGitTarget(
   };
 }
 
-export function parseDevUpdateTargetEnv(env: NodeJS.ProcessEnv): DevUpdateTargetEnvParseResult {
+function parseDevUpdateTargetEnv(
+  env: NodeJS.ProcessEnv,
+): { status: "absent" } | { status: "valid"; target: DevUpdateTarget } | { status: "invalid" } {
   const value = env[UPDATE_DEV_TARGET_REF_ENV]?.trim();
   if (!value) {
     return { status: "absent" };
@@ -89,6 +91,16 @@ export function parseDevUpdateTargetEnv(env: NodeJS.ProcessEnv): DevUpdateTarget
   return isValidTargetPart(value)
     ? { status: "valid", target: { mode: "detached", ref: value } }
     : { status: "invalid" };
+}
+
+export function readDevUpdateTarget(): DevUpdateTarget | undefined {
+  const parsed = parseDevUpdateTargetEnv(process.env);
+  if (parsed.status === "invalid") {
+    throw new Error(
+      `Invalid internal ${UPDATE_DEV_TARGET_REF_ENV} contract; expected a plain Git ref or a supported tracked-target encoding.`,
+    );
+  }
+  return parsed.status === "valid" ? parsed.target : undefined;
 }
 
 export function applyDevUpdateTargetEnv(

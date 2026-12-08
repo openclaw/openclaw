@@ -1,4 +1,3 @@
-// Zalo plugin module implements channel behavior.
 import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
@@ -11,6 +10,7 @@ import {
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
 import {
   buildChannelConfigSchema,
+  buildChannelOutboundSessionRoute,
   createChatChannelPlugin,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
@@ -39,15 +39,22 @@ import {
   listResolvedDirectoryUserEntriesFromAllowFrom,
 } from "openclaw/plugin-sdk/directory-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  convertMarkdownTables,
+  resolveMarkdownTableMode,
+} from "openclaw/plugin-sdk/markdown-table-runtime";
 import { sendPayloadWithChunkedTextAndMedia } from "openclaw/plugin-sdk/reply-payload";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
+  resolveEnabledConfiguredAccountId,
+  standardDmPolicyOpenIssue,
 } from "openclaw/plugin-sdk/status-helpers";
 import {
   chunkTextForOutbound,
   sanitizeAssistantVisibleText,
 } from "openclaw/plugin-sdk/text-chunking";
+import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import {
   inspectZaloAccount,
   isZaloAccountConfigured,
@@ -56,14 +63,12 @@ import {
   resolveZaloAccount,
   type ResolvedZaloAccount,
 } from "./accounts.js";
-import { zaloMessageActions } from "./actions.js";
 import { zaloApprovalAuth } from "./approval-auth.js";
 import { ZaloConfigSchema } from "./config-schema.js";
 import type { ZaloProbeResult } from "./probe.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
-import { resolveZaloOutboundSessionRoute } from "./session-route.js";
 import { createZaloSetupWizardProxy, zaloSetupContract } from "./setup-core.js";
-import { collectZaloStatusIssues } from "./status-issues.js";
+import { formatZaloTarget, parseZaloTarget } from "./target.js";
 
 const meta = {
   id: "zalo",
@@ -78,16 +83,8 @@ const meta = {
 };
 
 function normalizeZaloMessagingTarget(raw: string): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed.replace(/^(zalo|zl):/i, "").trim();
-}
-
-function looksLikeZaloChatId(raw: string, normalized?: string): boolean {
-  const target = normalizeZaloMessagingTarget(normalized ?? raw);
-  return Boolean(target);
+  const target = parseZaloTarget(raw);
+  return target ? formatZaloTarget(target.kind, target.chatId, target.explicitKind) : undefined;
 }
 
 const loadZaloChannelRuntime = createLazyRuntimeModule(() => import("./channel.runtime.js"));
@@ -102,20 +99,16 @@ async function sendZaloDelivery(ctx: {
   text: string;
   accountId?: string | null;
   mediaUrl?: string;
+  assertDirectAdapterHandoff?: () => void;
 }): Promise<{ messageId: string; receipt: MessageReceipt }> {
-  const result = await (
+  return await (
     await loadZaloChannelRuntime()
-  ).sendZaloText({
-    to: ctx.to,
-    text: ctx.text,
+  ).sendMessageZalo(ctx.to, ctx.text, {
     accountId: ctx.accountId ?? undefined,
     mediaUrl: ctx.mediaUrl,
     cfg: ctx.cfg,
+    assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
   });
-  if (!result.ok) {
-    throw new Error(result.error ?? `Failed to send Zalo ${ctx.mediaUrl ? "media" : "message"}`);
-  }
-  return { messageId: result.messageId ?? "", receipt: result.receipt };
 }
 
 const zaloSendResultAdapter = createAttachedChannelResultAdapter({
@@ -195,7 +188,7 @@ const collectZaloSecurityWarnings = createOpenProviderGroupPolicyWarningCollecto
 const collectZaloOpenGroupFindings = createConditionalWarningCollector.findings({
   collectWarnings: collectZaloSecurityWarnings,
   checkId: "channels.zalo.groups.open",
-  severity: "critical",
+  severity: "warn",
   title: "Zalo security warning",
 });
 
@@ -240,17 +233,44 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
       groups: {
         resolveRequireMention: () => true,
       },
-      actions: zaloMessageActions,
+      actions: {
+        describeMessageTool: ({ cfg, accountId }) => {
+          const accounts = accountId
+            ? [inspectZaloAccount({ cfg, accountId })]
+            : listZaloAccountIds(cfg).map((listedAccountId) =>
+                inspectZaloAccount({ cfg, accountId: listedAccountId }),
+              );
+          return accounts.some((account) => account.enabled && account.tokenStatus === "available")
+            ? { actions: ["send"], capabilities: [] }
+            : null;
+        },
+        supportsAction: ({ action }) => action === "send",
+        extractToolSend: ({ args }) => extractToolSend(args, "sendMessage"),
+      },
       messaging: {
         targetPrefixes: ["zalo", "zl"],
         normalizeTarget: normalizeZaloMessagingTarget,
-        inferTargetChatType: ({ to }) => {
-          const target = normalizeZaloMessagingTarget(to);
-          return target ? (/^group:/i.test(target) ? "group" : "direct") : undefined;
+        inferTargetChatType: ({ to }) => parseZaloTarget(to)?.kind,
+        resolveOutboundSessionRoute: (params) => {
+          const target = parseZaloTarget(params.target);
+          if (!target) {
+            return null;
+          }
+          const address = formatZaloTarget(target.kind, target.chatId);
+          return buildChannelOutboundSessionRoute({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            channel: "zalo",
+            accountId: params.accountId,
+            recipientSessionExact: target.explicitKind,
+            peer: { kind: target.kind, id: target.chatId },
+            chatType: target.kind,
+            from: address,
+            to: address,
+          });
         },
-        resolveOutboundSessionRoute: (params) => resolveZaloOutboundSessionRoute(params),
         targetResolver: {
-          looksLikeId: looksLikeZaloChatId,
+          looksLikeId: (raw, normalized) => Boolean(parseZaloTarget(normalized ?? raw)),
           hint: "<chatId>",
         },
       },
@@ -266,7 +286,20 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
       }),
       status: createComputedAccountStatusAdapter<ResolvedZaloAccount, ZaloProbeResult>({
         defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
-        collectStatusIssues: collectZaloStatusIssues,
+        collectStatusIssues: (accounts) =>
+          accounts.flatMap((account) => {
+            const accountId = resolveEnabledConfiguredAccountId(account);
+            return accountId && account.dmPolicy === "open"
+              ? [
+                  standardDmPolicyOpenIssue({
+                    channel: "zalo",
+                    accountId,
+                    channelLabel: "Zalo",
+                    configPath: "channels.zalo",
+                  }),
+                ]
+              : [];
+          }),
         buildChannelSummary: ({ snapshot }) => buildTokenChannelStatusSummary(snapshot),
         probeAccount: async ({ account, timeoutMs }) =>
           await (await loadZaloChannelRuntime()).probeZaloAccount({ account, timeoutMs }),
@@ -316,7 +349,11 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
       textChunkLimit: zaloTextChunkLimit,
       // Core strips only conservative runtime markers. This delivery profile also
       // removes model/tool XML and failed-tool traces before Zalo chunking.
-      sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
+      sanitizeText: ({ text, cfg, accountId }) =>
+        convertMarkdownTables(
+          sanitizeAssistantVisibleText(text),
+          resolveMarkdownTableMode({ cfg, channel: "zalo", accountId }),
+        ),
       sendPayload: async (ctx) =>
         await sendPayloadWithChunkedTextAndMedia({
           ctx,

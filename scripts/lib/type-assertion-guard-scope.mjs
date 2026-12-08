@@ -32,7 +32,7 @@ const TYPE_ASSERTION_TEST_PATH_MARKERS = [
   "/mocks/",
 ];
 
-// Burn-down ledger for chained assertions — shrink only; see PR #124060/#124073/#124079/#124082.
+// Burn-down ledger for chained assertions — shrink only.
 export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts", // duplicate SDK installs make the Anthropic client class nominal
   "extensions/anthropic-vertex/stream-runtime.ts", // Undici and DOM fetch return types use distinct body namespaces
@@ -81,7 +81,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/reef/protocol/envelope.ts", // signed version fields authenticate before unsupported versions are rejected
   "extensions/signal/src/approval-native.ts", // approval runtime dynamically implements the public channel adapter seam
   "extensions/slack/src/approval-native.ts", // approval runtime dynamically implements the public channel adapter seam
-  "extensions/slack/src/monitor/events/agent.ts", // Slack app typings omit the agent event registrar
   "extensions/slack/src/monitor/events/assistant.ts", // Slack app typings omit the assistant event registrar
   "extensions/slack/src/monitor/events/messages.ts", // app mentions adapt into the shared Slack message pipeline
   "extensions/slack/src/monitor/slash.ts", // Slack action and options overloads omit runtime middleware fields
@@ -93,7 +92,7 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/telegram/src/approval-native.ts", // approval runtime dynamically implements the public channel adapter seam
   "extensions/telegram/src/client-fetch.ts", // Telegram and DOM fetch signatures use distinct body namespaces
   "extensions/telegram/src/doctor-contract.ts", // legacy doctor migration normalizes retired untyped config shapes
-  "extensions/telegram/src/fetch.ts", // Node DNS and Undici fetch overloads bridge DOM-compatible runtime calls
+  "extensions/telegram/src/fetch-transport.ts", // Node DNS and Undici fetch overloads bridge DOM-compatible runtime calls
   "extensions/telegram/src/outbound-media.ts", // Telegram API operation selection crosses overloaded method signatures
   "extensions/telegram/src/telegram-ingress-supersede-auth.ts", // Telegraf message input narrows into the ingress message contract
   "extensions/voice-call/src/webhook.ts", // voice runtime layers a core config subset into the full config contract
@@ -111,7 +110,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "packages/ai/src/transports/openai-responses-websocket.ts", // dual SDK ESM declarations split one client across nominal private fields
   "src/acp/client.ts", // Node and Web ReadableStream types live in separate namespaces.
   "src/acp/server.ts", // Node and Web ReadableStream types live in separate namespaces.
-  "src/agents/agent-hooks/compaction-safeguard.ts", // AgentMessage custom roles exceed the Copilot header message contract.
   "src/agents/agent-model-discovery.ts", // Persisted registry rows need a fully resolved model parser owner.
   "src/agents/embedded-agent-helpers/images.ts", // Assistant blocks cross the tool-image sanitizer's narrower block namespace.
   "src/agents/embedded-agent-runner/run/attempt-stream.ts", // Synthetic yield stream metadata is wider than the provider model contract.
@@ -124,7 +122,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "src/channels/plugins/config-schema.ts", // Public SDK Zod generics preserve caller schema identity.
   "src/commands/channel-test-registry.ts", // Test support.
   "src/commands/doctor/cron/legacy-repair.ts", // Partially validated legacy rows cross the canonical cron store type.
-  "src/commands/doctor/cron/legacy-store-migration.ts", // Legacy loader carries partial rows in the canonical store envelope.
   "src/commands/doctor/cron/warnings.ts", // Doctor inspects partially parsed cron rows.
   "src/config/schema.hints.ts", // Zod pipe internals cross its public type namespace.
   "src/config/sessions/store-entry-shape.ts", // Legacy projection accepts partially validated session records.
@@ -132,7 +129,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "src/gateway/mcp-app-standalone-host.ts", // Generated standalone browser code bridges the DOM namespace.
   "src/gateway/server-methods/chat-transcript-inject.ts", // Gateway media blocks exceed the canonical message content union.
   "src/gateway/test-http-response.ts", // Test support.
-  "src/infra/backup-volatile-stat-cache.ts", // node-tar's cache expects full Stats for a synthetic sentinel.
   "src/infra/diagnostic-trace-propagation.ts", // Global symbol registry crosses module copies.
   "src/infra/net/runtime-fetch.ts", // Undici and DOM fetch types live in separate namespaces.
   "src/infra/state-migrations.meeting-transcripts-files.ts", // Legacy summary validation does not prove element types.

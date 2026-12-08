@@ -9,7 +9,7 @@ import {
 } from "./push-web-preferences.js";
 
 describe("Web Push notification preferences", () => {
-  it("keeps new attention categories opt-in while preserving approval notifications", () => {
+  it("keeps new attention categories opt-in while preserving approval and security notifications", () => {
     const preferences = normalizeWebPushNotificationPreferences(undefined);
     expect(preferences.categories).toEqual({
       approvalRequested: true,
@@ -17,8 +17,13 @@ describe("Web Push notification preferences", () => {
       agentQuestion: false,
       humanMentioned: false,
       scheduledTaskFailed: false,
-      backgroundTaskFailed: false,
+      accountSecurity: true,
     });
+    // Preferences saved before the category existed still receive security alerts.
+    expect(
+      normalizeWebPushNotificationPreferences({ categories: { approvalRequested: false } })
+        .categories.accountSecurity,
+    ).toBe(true);
   });
 
   it("applies per-device overrides without changing user defaults", () => {
@@ -36,14 +41,14 @@ describe("Web Push notification preferences", () => {
       device: {
         enabled: true,
         label: "Slot 1",
-        categories: { agentQuestion: false, backgroundTaskFailed: true, humanMentioned: true },
+        categories: { agentQuestion: false, scheduledTaskFailed: true, humanMentioned: true },
       },
     });
 
     expect(effective.label).toBe("Slot 1");
     expect(effective.detailLevel).toBe("identified");
     expect(webPushCategoryEnabled(effective, "agent-question")).toBe(false);
-    expect(webPushCategoryEnabled(effective, "background-task-failed")).toBe(true);
+    expect(webPushCategoryEnabled(effective, "scheduled-task-failed")).toBe(true);
     expect(webPushCategoryEnabled(effective, "human-mentioned")).toBe(true);
     expect(user.categories.agentQuestion).toBe(true);
     expect(user.categories.humanMentioned).toBe(false);

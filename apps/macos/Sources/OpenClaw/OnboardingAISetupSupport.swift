@@ -16,28 +16,43 @@ extension OnboardingAISetupModel {
         case startSetup
     }
 
+    enum ModelTarget: String, Decodable {
+        case utility
+    }
+
+    struct ProviderAuthReconciliation {
+        let modelTarget: ModelTarget?
+    }
+
     enum ActivationRequest {
-        case candidate(kind: String, modelRef: String, label: String)
+        case candidate(kind: String, modelRef: String, label: String, modelTarget: ModelTarget? = nil)
         case manual(key: String, provider: ManualProvider)
 
         var kind: String {
             switch self {
-            case let .candidate(kind, _, _): kind
+            case let .candidate(kind, _, _, _): kind
             case .manual: "api-key"
             }
         }
 
         var modelRef: String? {
             switch self {
-            case let .candidate(_, modelRef, _): modelRef
+            case let .candidate(_, modelRef, _, _): modelRef
             case .manual: nil
             }
         }
 
         var label: String {
             switch self {
-            case let .candidate(_, _, label): label
+            case let .candidate(_, _, label, _): label
             case let .manual(_, provider): provider.label
+            }
+        }
+
+        var modelTarget: ModelTarget? {
+            switch self {
+            case let .candidate(_, _, _, modelTarget): modelTarget
+            case let .manual(_, provider): provider.modelTarget
             }
         }
 
@@ -52,13 +67,22 @@ extension OnboardingAISetupModel {
         @MainActor
         func params(supportsExactModel: Bool) -> [String: AnyCodable] {
             switch self {
-            case let .candidate(kind, modelRef, _):
-                OnboardingAISetupModel.activationParams(
+            case let .candidate(kind, modelRef, _, modelTarget):
+                return OnboardingAISetupModel.activationParams(
                     kind: kind,
                     modelRef: modelRef,
-                    supportsExactModel: supportsExactModel)
+                    supportsExactModel: supportsExactModel,
+                    modelTarget: modelTarget)
             case let .manual(key, provider):
-                ["kind": AnyCodable("api-key"), "authChoice": AnyCodable(provider.id), "apiKey": AnyCodable(key)]
+                var params = [
+                    "kind": AnyCodable("api-key"),
+                    "authChoice": AnyCodable(provider.id),
+                    "apiKey": AnyCodable(key),
+                ]
+                if let modelTarget = provider.modelTarget {
+                    params["modelTarget"] = AnyCodable(modelTarget.rawValue)
+                }
+                return params
             }
         }
     }
@@ -66,6 +90,7 @@ extension OnboardingAISetupModel {
     struct PersistedActivationState: Equatable {
         let setupComplete: Bool
         let configuredModel: String?
+        let utilityModel: String?
     }
 
     struct AttemptContext: Equatable {
@@ -107,43 +132,50 @@ extension OnboardingAISetupModel {
     }
 
     struct DetectResult: Decodable {
-        struct DetectedCandidate: Decodable {
-            let brandId: String?
-            let icon: String?
-            let website: String?
-            let kind: String
-            let label: String
-            let detail: String
-            let modelRef: String
-            let credentials: Bool?
-        }
-
-        let candidates: [DetectedCandidate]
+        let candidates: [Candidate]
         let unavailableCandidates: [UnavailableCandidate]?
         let manualProviders: [ManualProvider]?
         let authOptions: [AuthOption]?
         let prepareOptions: [PrepareOption]?
         let recommendedInstalls: [RecommendedInstall]?
-        let nativeSessionCatalogs: [NativeSessionCatalog]?
-        let nativeSessionCatalogPreferenceRequired: Bool?
         let configuredModel: String?
+        let utilityModel: String?
+        let setupModel: String?
         let setupComplete: Bool?
 
         var persistedActivationState: PersistedActivationState? {
             self.setupComplete.map {
                 PersistedActivationState(
                     setupComplete: $0,
-                    configuredModel: self.configuredModel)
+                    configuredModel: self.configuredModel,
+                    utilityModel: self.utilityModel ?? self.setupModel)
             }
         }
     }
 
     struct ActivateResult: Decodable {
+        var activationRecovery: String?
         let ok: Bool
         let modelRef: String?
         let status: String?
         let error: String?
         let gatewayRestartRequired: Bool?
+        let modelTarget: ModelTarget?
+
+        func handoff(for kind: String) -> OnboardingDashboardHandoff {
+            kind == "existing-model" && self.modelTarget != .utility
+                ? .dashboard : OnboardingAISetupModel.activationHandoff(modelTarget: self.modelTarget)
+        }
+
+        func verifies(modelRef: String?, modelTarget: ModelTarget?) -> Bool {
+            self.ok && self.modelRef?.isEmpty == false &&
+                (modelRef == nil || self.modelRef == modelRef) && self.modelTarget == modelTarget
+        }
+    }
+
+    /// Only a primary model can run the agent; a utility model opens OpenClaw help instead.
+    nonisolated static func activationHandoff(modelTarget: ModelTarget?) -> OnboardingDashboardHandoff {
+        modelTarget == .utility ? .custodianOnboarding : .chat
     }
 
     static func activationWizardResult(
@@ -152,18 +184,29 @@ extension OnboardingAISetupModel {
         error: String?,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]?,
-        activationRejection: [String: AnyCodable]?) -> Result<ActivateResult, Error>
+        activationRejection: [String: AnyCodable]?,
+        activationRecovery: String? = nil) -> Result<ActivateResult, Error>
     {
         if status == "done", activationRejection == nil,
            let modelRef = modelActivation?["modelRef"]?.value as? String,
            !modelRef.isEmpty
         {
+            let modelTarget: ModelTarget?
+            if let value = modelActivation?["modelTarget"] {
+                guard let rawValue = value.value as? String,
+                      let target = ModelTarget(rawValue: rawValue)
+                else { return .failure(OnboardingAISetupError.activationOutcomeUnavailable) }
+                modelTarget = target
+            } else {
+                modelTarget = nil
+            }
             return .success(ActivateResult(
                 ok: true,
                 modelRef: modelRef,
                 status: nil,
                 error: nil,
-                gatewayRestartRequired: modelActivation?["gatewayRestartRequired"]?.value as? Bool))
+                gatewayRestartRequired: modelActivation?["gatewayRestartRequired"]?.value as? Bool,
+                modelTarget: modelTarget))
         }
         if status == "cancelled", modelActivation == nil, activationRejection == nil {
             return .failure(OnboardingAISetupError.activationCancelled)
@@ -176,29 +219,28 @@ extension OnboardingAISetupModel {
            let failureStatus = rejection["status"]?.value as? String,
            ["auth", "rate_limit", "billing", "timeout", "format", "unavailable", "unknown"].contains(failureStatus)
         {
-            return .failure(OnboardingAISetupError.activationRejected(status: failureStatus, error: error))
+            return .failure(OnboardingAISetupError.activationRejected(
+                status: failureStatus, error: error, recovery: activationRecovery))
         }
         return .failure(status == "error"
             ? OnboardingAISetupError.activationFailed(error ?? "AI setup failed.")
             : OnboardingAISetupError.activationOutcomeUnavailable)
     }
 
-    struct Candidate: Identifiable, Equatable {
+    struct Candidate: Identifiable, Equatable, Decodable {
+        let brandId: String?
+        let icon: String?
+        let website: String?
         let kind: String
         let label: String
         let detail: String
         let modelRef: String
         let credentials: Bool?
+        let modelTarget: ModelTarget?
 
         var id: String {
             self.kind
         }
-    }
-
-    struct CandidatePresentation: Equatable {
-        let brandId: String?
-        let icon: String?
-        let website: String?
     }
 
     struct UnavailableCandidate: Identifiable, Equatable, Decodable {
@@ -217,6 +259,8 @@ extension OnboardingAISetupModel {
     struct Failure: Equatable {
         let summary: String
         let detail: String?
+        /// Claude Code failed authentication during the test; recover with its own login command.
+        var claudeCodeSignIn = false
 
         var copyText: String {
             self.detail ?? self.summary
@@ -245,6 +289,7 @@ extension OnboardingAISetupModel {
         let hint: String?
         let icon: String?
         let website: String?
+        let modelTarget: ModelTarget?
     }
 
     struct AuthOption: Identifiable, Equatable, Decodable {
@@ -257,6 +302,8 @@ extension OnboardingAISetupModel {
         let website: String?
         let kind: String
         let featured: Bool
+        let modelTarget: ModelTarget?
+        var actionLabel: String?
     }
 
     struct RecommendedInstall: Identifiable, Equatable, Decodable {
@@ -268,16 +315,6 @@ extension OnboardingAISetupModel {
         let brandId: String?
     }
 
-    struct NativeSessionCatalog: Identifiable, Equatable, Decodable {
-        let pluginId: String
-        let label: String
-        let detail: String?
-
-        var id: String {
-            self.pluginId
-        }
-    }
-
     struct PrepareOption: Identifiable, Equatable, Decodable {
         let id: String
         let label: String
@@ -286,6 +323,7 @@ extension OnboardingAISetupModel {
         let brandId: String?
         let icon: String?
         let website: String?
+        let modelTarget: ModelTarget?
     }
 
     /// Unconfirmed requests still carry cancellation intent when admission replies late.
@@ -295,27 +333,27 @@ extension OnboardingAISetupModel {
     }
 
     func activationAuthOption(for request: ActivationRequest) -> AuthOption {
-        let id: String
-        let presentation: CandidatePresentation?
+        let id: String, brandId: String?, icon: String?, website: String?
         switch request {
-        case let .candidate(kind, _, _):
+        case let .candidate(kind, _, _, _):
             id = kind
-            presentation = self.candidatePresentation[kind]
+            let candidate = self.candidates.first { $0.kind == kind }
+            (brandId, icon, website) = (candidate?.brandId, candidate?.icon, candidate?.website)
         case let .manual(_, provider):
             id = provider.id
-            presentation = CandidatePresentation(
-                brandId: provider.brandId, icon: provider.icon, website: provider.website)
+            (brandId, icon, website) = (provider.brandId, provider.icon, provider.website)
         }
         return AuthOption(
             id: id,
-            brandId: presentation?.brandId,
+            brandId: brandId,
             label: request.label,
             hint: nil,
             groupLabel: nil,
-            icon: presentation?.icon,
-            website: presentation?.website,
+            icon: icon,
+            website: website,
             kind: "activation",
-            featured: false)
+            featured: false,
+            modelTarget: request.modelTarget)
     }
 
     enum ProviderWizardKind: Equatable {
@@ -332,8 +370,9 @@ extension OnboardingAISetupModel {
         }
     }
 
-    var selectedManualProvider: ManualProvider? {
-        self.manualProviders.first { $0.id == self.manualProviderID }
+    func manualProvider(id: String? = nil) -> ManualProvider? {
+        let providerID = id ?? self.manualProviderID
+        return self.manualProviders.first { $0.id == providerID }
     }
 
     var prepareOptions: [PrepareOption] {
@@ -362,10 +401,6 @@ extension OnboardingAISetupModel {
         return false
     }
 
-    var nativeSessionCatalogSummary: String {
-        self.nativeSessionCatalogs.map(\.label).formatted(.list(type: .and))
-    }
-
     var busyReason: String? {
         // Every connection attempt must make quitting mid-setup confirmable.
         if self.phase == .testing || self.manualTesting ||
@@ -386,24 +421,27 @@ extension OnboardingAISetupModel {
             self.pendingActivationVerification
     }
 
+    /// A choice the person started while discovery ran; late results must not replace it.
+    var hasSetupAttemptInFlight: Bool {
+        self.phase == .testing || self.manualTesting || self.activeAuthOption != nil ||
+            self.pendingActivationVerification
+    }
+
     func canSelectCandidate(kind: String) -> Bool {
         guard !self.connected, self.activeAuthOption == nil else { return false }
         return !self.isBusy || (self.phase == .testing && self.selectedKind != kind)
     }
 
-    func startProviderAuth(_ option: AuthOption) {
-        self.startProviderWizard(option, kind: .auth)
-    }
-
-    func continueProviderAuth() {
-        guard let step = authStep, wizardStepExecutor(step) != "gateway" else { return }
+    @discardableResult
+    func continueProviderAuth() -> Task<Void, Never>? {
+        guard let step = authStep, wizardStepExecutor(step) != "gateway" else { return nil }
         let value: AnyCodable? = switch wizardStepType(step) {
         case "text": AnyCodable(self.authText)
         case "select": self.selectedAuthWizardOption?.value
         case "confirm": AnyCodable(self.authConfirmation)
         default: nil
         }
-        self.advanceProviderAuth(stepID: step.id, value: value)
+        return self.advanceProviderAuth(stepID: step.id, value: value)
     }
 
     func startProviderPrepare(_ option: PrepareOption) {
@@ -417,21 +455,15 @@ extension OnboardingAISetupModel {
                 icon: option.icon,
                 website: option.website,
                 kind: "prepare",
-                featured: false),
+                featured: false,
+                modelTarget: option.modelTarget),
             kind: .prepare)
-    }
-
-    /// True when setup live-verified an already-configured route instead of
-    /// activating a new one. The custodian first-run handoff belongs only to
-    /// fresh activations; verified reopens land on the normal dashboard.
-    var verifiedExistingInference: Bool {
-        self.phase == .connected(.dashboard)
     }
 
     /// Once setup starts changing inference, its successful result belongs to
     /// OpenClaw rather than the existing-Gateway onboarding bypass.
     var ownsInferenceTransition: Bool {
-        (self.phase == .detecting && self.configuredGatewayBlocker == nil) ||
+        (self.phase == .detecting && self.configuredGatewayBlocker == nil) || self.discovering ||
             self.phase == .testing || self.manualTesting || self.authBusy || self.connected ||
             self.pendingActivationVerification
     }
@@ -443,40 +475,41 @@ extension OnboardingAISetupModel {
         // Released Gateways do not send prepareOptions. Preserve their two
         // existing rows until the connected Gateway advertises provider-owned choices.
         let legacyOptions = [
+            ("ollama", "Ollama", "Download a tools-capable model from your Ollama server"),
+            (
+                "llama-cpp",
+                "Local model (llama.cpp)",
+                "Download an approximately 5.0 GB local model; requires 16 GB RAM"),
+        ].map { id, label, hint in
             PrepareOption(
-                id: "ollama",
-                label: "Ollama",
-                hint: "Download a tools-capable model from your Ollama server",
+                id: id,
+                label: label,
+                hint: hint,
                 actionLabel: nil,
-                brandId: "ollama",
+                brandId: id,
                 icon: nil,
-                website: nil),
-            PrepareOption(
-                id: "llama-cpp",
-                label: "Local model (llama.cpp)",
-                hint: "Download an approximately 5.0 GB local model; requires 16 GB RAM",
-                actionLabel: nil,
-                brandId: "llama-cpp",
-                icon: nil,
-                website: nil),
-        ]
+                website: nil,
+                modelTarget: nil)
+        }
         return (advertisedOptions ?? legacyOptions).filter { choice in
             let providerKind = self.providerAutoSetupKind(choiceID: choice.id)
-            guard !candidates.contains(where: {
+            return !candidates.contains(where: {
                 $0.credentials != false &&
                     ($0.kind == providerKind ||
                         $0.modelRef.hasPrefix("\(choice.brandId ?? choice.id)/"))
-            }) else { return false }
-            return true
+            })
         }
     }
 
     static func canAcceptProviderAuthReconciliation(
-        pending: Bool,
-        setupComplete: Bool,
-        configuredModel: String?) -> Bool
+        pending: ProviderAuthReconciliation?,
+        state: PersistedActivationState?) -> Bool
     {
-        pending && setupComplete && configuredModel?.isEmpty == false
+        guard let pending, let state else { return false }
+        if pending.modelTarget == .utility {
+            return state.utilityModel?.isEmpty == false
+        }
+        return state.setupComplete && state.configuredModel?.isEmpty == false
     }
 
     /// Transport/protocol failures deserve plain language, not RPC codes.
@@ -508,12 +541,12 @@ extension OnboardingAISetupModel {
             : 150_000
     }
 
-    static func activationFailure(_ error: Error, label: String) -> Failure {
+    static func activationFailure(_ error: Error, label: String, kind: String? = nil) -> Failure {
         switch error {
         case OnboardingAISetupError.activationCancelled:
             Failure(summary: error.localizedDescription, detail: nil)
-        case let OnboardingAISetupError.activationRejected(status, detail):
-            self.failure(label: label, status: status, error: detail)
+        case let OnboardingAISetupError.activationRejected(status, detail, recovery):
+            self.failure(label: label, status: status, error: detail, kind: kind, recovery: recovery)
         default:
             self.transportFailure(error.localizedDescription)
         }
@@ -556,11 +589,15 @@ extension OnboardingAISetupModel {
     static func activationParams(
         kind: String,
         modelRef: String,
-        supportsExactModel: Bool) -> [String: AnyCodable]
+        supportsExactModel: Bool,
+        modelTarget: ModelTarget? = nil) -> [String: AnyCodable]
     {
         var params = ["kind": AnyCodable(kind)]
         if supportsExactModel {
             params["modelRef"] = AnyCodable(modelRef)
+        }
+        if let modelTarget {
+            params["modelTarget"] = AnyCodable(modelTarget.rawValue)
         }
         return params
     }
@@ -578,10 +615,16 @@ extension OnboardingAISetupModel {
 
     /// Keep the exact Gateway-sanitized error available behind the friendly
     /// summary so users can copy it into support or diagnostics.
-    static func failure(label: String, status: String?, error: String?) -> Failure {
+    static func failure(
+        label: String, status: String?, error: String?, kind: String? = nil, recovery: String? = nil) -> Failure
+    {
         let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "claude-cli", status == "auth", let detail, !detail.isEmpty {
+            // Keep the key or helper error visible. Only the Gateway can recommend subscription sign-in.
+            return Failure(summary: detail, detail: nil, claudeCodeSignIn: recovery == "claude-code-sign-in")
+        }
         return Failure(
-            summary: self.friendlyFailure(label: label, status: status, error: detail),
+            summary: self.friendlyFailure(label: label, status: status, error: detail, kind: kind),
             detail: detail?.isEmpty == false ? detail : nil)
     }
 
@@ -599,9 +642,11 @@ extension OnboardingAISetupModel {
     }
 
     /// One friendly sentence per failure bucket.
-    static func friendlyFailure(label: String, status: String?, error: String?) -> String {
+    static func friendlyFailure(label: String, status: String?, error: String?, kind: String?) -> String {
         let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch status {
+        case "auth" where kind == "api-key":
+            return "The provider rejected this API key. Check that you pasted the full key, then try again."
         case "auth":
             return "\(label) is installed, but the login didn’t work. Sign in again, then retry."
         case "billing":
@@ -610,10 +655,6 @@ extension OnboardingAISetupModel {
             return "\(label) is temporarily rate-limited. Try again in a moment."
         case "timeout":
             return "\(label) didn’t answer in time."
-        case "format", "unavailable":
-            return detail.isEmpty
-                ? "\(label) couldn’t complete the test."
-                : "\(label) couldn’t complete the test. Show details to inspect or copy the error."
         default:
             return detail.isEmpty
                 ? "\(label) couldn’t complete the test."
@@ -623,10 +664,14 @@ extension OnboardingAISetupModel {
 
     static func activationTransitionWasPersisted(
         expectedModel: String,
+        modelTarget: ModelTarget? = nil,
         before: PersistedActivationState?,
         after: PersistedActivationState?) -> Bool
     {
         guard let before, let after else { return false }
+        if modelTarget == .utility {
+            return before.utilityModel != expectedModel && after.utilityModel == expectedModel
+        }
         let wasAlreadyPersisted = before.setupComplete && before.configuredModel == expectedModel
         return !wasAlreadyPersisted && after.setupComplete && after.configuredModel == expectedModel
     }
@@ -647,7 +692,7 @@ enum OnboardingAISetupError: LocalizedError {
     case activationCancelled
     case activationOutcomeUnavailable
     case activationFailed(String)
-    case activationRejected(status: String, error: String?)
+    case activationRejected(status: String, error: String?, recovery: String? = nil)
 
     var errorDescription: String? {
         switch self {
@@ -657,7 +702,7 @@ enum OnboardingAISetupError: LocalizedError {
             "AI setup ended before its result was received. OpenClaw will verify the Gateway before trying again."
         case let .activationFailed(message):
             message
-        case let .activationRejected(_, error):
+        case let .activationRejected(_, error, _):
             error ?? "AI setup failed."
         case .providerCatalogUnavailable:
             "The Gateway is running an older OpenClaw version that doesn’t provide the " +

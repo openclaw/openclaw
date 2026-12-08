@@ -25,9 +25,11 @@ public struct OpenClawMascotView: View {
     private let accessory: OpenClawMascotAccessory
     private let interactive: Bool
     private let minimumFrameInterval: TimeInterval
+    private let paused: Bool
+    private let eyeGlow: Bool
 
     private var staticPose: OpenClawMascotPose {
-        var pose = OpenClawMascotPose.staticPose(for: self.mood)
+        var pose = self.withEyeGlowSetting(OpenClawMascotPose.staticPose(for: self.mood))
         // One hat at a time: the working static pose already wears the hard
         // hat, so a requested accessory stays off (mirrors the animator).
         if self.accessory != .none, pose.hardHat == 0 {
@@ -46,18 +48,25 @@ public struct OpenClawMascotView: View {
     ///     a click). Off by default so the mascot never swallows taps meant
     ///     for an enclosing control.
     ///   - minimumFrameInterval: minimum redraw interval for animated poses.
+    ///   - eyeGlow: draws the teal highlight in each eye. Off leaves plain dark eyes.
+    ///   - paused: stops redrawing while the mascot is mounted but not shown,
+    ///     such as in a hidden sidebar; SwiftUI cannot detect that on its own.
     public init(
         floats: Bool = true,
         mood: OpenClawMascotMood = .idle,
         accessory: OpenClawMascotAccessory = .none,
         interactive: Bool = false,
-        minimumFrameInterval: TimeInterval = 1.0 / 30.0)
+        minimumFrameInterval: TimeInterval = 1.0 / 30.0,
+        paused: Bool = false,
+        eyeGlow: Bool = true)
     {
         self.floats = floats
         self.mood = mood
         self.accessory = accessory
         self.interactive = interactive
         self.minimumFrameInterval = minimumFrameInterval
+        self.paused = paused
+        self.eyeGlow = eyeGlow
         self._animator = State(initialValue: OpenClawMascotAnimator(allowsAutoSleep: interactive))
     }
 
@@ -72,8 +81,12 @@ public struct OpenClawMascotView: View {
 
     @ViewBuilder
     private func animatedMascot(palette: OpenClawMascotPalette) -> some View {
-        let core = TimelineView(.animation(minimumInterval: self.minimumFrameInterval)) { timeline in
-            let pose = self.animator.pose(at: timeline.date.timeIntervalSinceReferenceDate)
+        let core = TimelineView(.animation(
+            minimumInterval: self.minimumFrameInterval,
+            paused: self.paused))
+        { timeline in
+            let pose = self.withEyeGlowSetting(
+                self.animator.pose(at: timeline.date.timeIntervalSinceReferenceDate))
             // Float translates the whole canvas like the site floats the hero
             // container; drawing the offset inside the canvas would clip the
             // antennae (art starts at y~5 of 120) at the float/hop peak.
@@ -108,6 +121,13 @@ public struct OpenClawMascotView: View {
         } else {
             core
         }
+    }
+
+    private func withEyeGlowSetting(_ pose: OpenClawMascotPose) -> OpenClawMascotPose {
+        guard !self.eyeGlow else { return pose }
+        var dimmed = pose
+        dimmed.eyeGlowOpacity = 0
+        return dimmed
     }
 
     private func now() -> TimeInterval {
@@ -285,10 +305,16 @@ struct OpenClawMascotPose: Equatable {
 struct OpenClawMascotCanvas: View {
     let pose: OpenClawMascotPose
     let palette: OpenClawMascotPalette
+    @ScaledMetric(relativeTo: .caption2) var sleepMarkScale: CGFloat = 1
 
     var body: some View {
         Canvas { context, size in
-            Self.draw(context: &context, size: size, pose: self.pose, palette: self.palette)
+            Self.draw(
+                context: &context,
+                size: size,
+                pose: self.pose,
+                palette: self.palette,
+                sleepMarkScale: self.sleepMarkScale)
         }
         .accessibilityHidden(true)
     }
@@ -359,11 +385,19 @@ struct OpenClawMascotCanvas: View {
         return path
     }()
 
+    private static let sleepMarkPath = Path { path in
+        path.addLines([
+            CGPoint(x: -2, y: -2), CGPoint(x: 2, y: -2),
+            CGPoint(x: -2, y: 2), CGPoint(x: 2, y: 2),
+        ])
+    }
+
     private static func draw(
         context: inout GraphicsContext,
         size: CGSize,
         pose: OpenClawMascotPose,
-        palette: OpenClawMascotPalette)
+        palette: OpenClawMascotPalette,
+        sleepMarkScale: CGFloat)
     {
         let scale = min(size.width, size.height) / 120
         context.scaleBy(x: scale, y: scale)
@@ -422,7 +456,7 @@ struct OpenClawMascotCanvas: View {
         self.drawEye(context: context, center: self.leftEyeCenter, openness: pose.leftEyeOpenness, pose: pose)
         self.drawEye(context: context, center: self.rightEyeCenter, openness: pose.rightEyeOpenness, pose: pose)
         self.drawMouth(context: context, pose: pose)
-        self.drawEffect(context: context, pose: pose, palette: palette)
+        self.drawEffect(context: context, pose: pose, palette: palette, sleepMarkScale: sleepMarkScale)
     }
 
     private static func drawEye(
@@ -541,7 +575,8 @@ struct OpenClawMascotCanvas: View {
     private static func drawEffect(
         context: GraphicsContext,
         pose: OpenClawMascotPose,
-        palette: OpenClawMascotPalette)
+        palette: OpenClawMascotPalette,
+        sleepMarkScale: CGFloat)
     {
         switch pose.effect {
         case .none:
@@ -585,19 +620,15 @@ struct OpenClawMascotCanvas: View {
                     .truncatingRemainder(dividingBy: 1)
                 let alpha = phase < 0.2 ? phase / 0.2 : 1 - (phase - 0.2) / 0.8
                 guard alpha > 0.05 else { continue }
-                let position = CGPoint(
-                    x: 86 + 14 * phase + 2 * sin(phase * 4 * .pi),
-                    y: 24 - 20 * phase)
-                var text = context.resolve(
-                    Text("z")
-                        .font(OpenClawChatTypography.display(
-                            size: 6 + 4 * phase,
-                            weight: .bold,
-                            relativeTo: .caption2)))
-                text.shading = .color(self.eyeGlowColor)
+                let scale = (0.6 + 0.4 * phase) * sleepMarkScale
                 var zContext = context
                 zContext.opacity = Double(alpha * 0.9)
-                zContext.draw(text, at: position)
+                zContext.translateBy(x: 86 + 14 * phase + 2 * sin(phase * 4 * .pi), y: 24 - 20 * phase)
+                zContext.scaleBy(x: scale, y: scale)
+                zContext.stroke(
+                    self.sleepMarkPath,
+                    with: .color(self.eyeGlowColor),
+                    style: StrokeStyle(lineWidth: 1, lineJoin: .bevel))
             }
         case .sparks:
             for index in 0..<5 {

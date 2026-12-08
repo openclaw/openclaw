@@ -37,9 +37,11 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
 - Re-open or repair a browser anytime: `openclaw dashboard`. It copies/opens a single-use pairing link
   that grants administrator access to that exact signed browser, including recovery from a previously
   limited credential, without granting blanket remote auto-approval.
-- If clipboard and browser delivery both fail, `openclaw dashboard` either gives a safe manual-token
-  hint or tells you to run `openclaw dashboard --json` and open its short-lived `browserUrl`; it never
-  prints the shared token value in interactive logs.
+- If clipboard and browser delivery both fail, run `openclaw dashboard --json` on the Gateway host
+  and open its short-lived `browserUrl` within ten minutes. Treat the URL and JSON output as credentials;
+  do not share them in logs or support requests. Interactive logs print only the clean dashboard URL.
+- A clean URL or SSH tunnel gives network access, not browser pairing or Gateway authentication.
+  The one-time `browserUrl` carries the owner pairing handoff; shared-secret entry is a separate auth path.
 - If the UI prompts for shared-secret auth, paste the configured token or type the password into **Gateway secret** on the login screen or in **Settings → Gateway**.
 
 ## Auth basics (local vs remote)
@@ -51,8 +53,9 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
   Gateway URL, not localStorage.
 - **Host-authorized browser handoff**: `openclaw dashboard` issues a short-lived, single-use bootstrap
   instead of putting the shared Gateway token in the browser launch URL. The bootstrap is bound to
-  that browser's signed device identity and exchanged for a durable administrator credential. A
-  different browser profile cannot redeem the same handoff or inherit the resulting access.
+  that browser's signed device identity and exchanged for a durable administrator credential. The
+  dashboard reconnects with that credential before it is ready to use; no page reload is needed.
+  A different browser profile cannot redeem the same handoff or inherit the resulting access.
 - **Missing-config runtime token**: if startup says it generated a runtime token, that token is ephemeral and cannot be recovered. Loopback still requires auth. Run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show` in an interactive terminal and paste the output into Control UI settings.
 - If `gateway.auth.token` is SecretRef-managed, the interactive dashboard handoff still works because
   it carries only the short-lived browser bootstrap; the external shared token is not placed in
@@ -88,13 +91,16 @@ the host declines the request, the existing login instructions remain available.
 
 ## Open in Telegram
 
-Telegram bots can open the dashboard as a Telegram Mini App with `/dashboard`.
+Telegram bots can open the Control UI as a Telegram Mini App with `/controlui`.
+The separate `/dashboard` chat command creates or updates a session dashboard.
+If you used `/dashboard` for the Mini App in an earlier release, see the
+[migration guidance](/channels/telegram/mini-app#upgrading-from-dashboard).
 
 Requirements:
 
-- `gateway.tailscale.mode: "serve"` or `"funnel"` so Telegram gets an HTTPS Mini App URL.
+- An HTTPS `gateway.publicOrigin` admitted by the Control UI origin allowlist, or `gateway.tailscale.mode: "serve"` or `"funnel"`, so Telegram gets an HTTPS Mini App URL. See [publishing the Mini App](/channels/telegram/mini-app#publish-the-mini-app) for origin precedence.
 - The Telegram sender must be the bot owner: a numeric Telegram user ID in `commands.ownerAllowFrom` or the selected account's effective `channels.telegram.allowFrom`.
-- Run `/dashboard` in a DM with the bot. Group invocations only tell you to open the command in DM and do not include a button.
+- Run `/controlui` in a DM with the bot. Group invocations only tell you to open the command in DM and do not include a button.
 - Docker installs: Serve/Funnel modes require the gateway to bind loopback next to `tailscaled`, which bridge networking with published ports cannot satisfy. Run the gateway container with `network_mode: host` and mount the host `tailscaled` socket (`/var/run/tailscale`) plus the `tailscale` CLI into the container.
 
 The Mini App performs a bounded one-time dashboard handoff and redirects to Control UI with a
@@ -104,7 +110,6 @@ receive the administrator grant reserved for handoffs issued directly by the Gat
 Non-goals for v1:
 
 - Telegram Web iframe is unsupported.
-- Tailscale Serve/Funnel is the only supported published URL path.
 
 <a id="if-you-see-unauthorized-1008"></a>
 
@@ -129,3 +134,4 @@ Non-goals for v1:
 
 - [Control UI](/web/control-ui)
 - [WebChat](/web/webchat)
+- [`openclaw dashboard`](/cli/dashboard) — securely open the Control UI from the CLI

@@ -3,6 +3,19 @@ import OpenClawProtocol
 import Testing
 
 struct GatewayModelsCompatibilityTests {
+    @Test(arguments: [false, true])
+    func `plugin catalog channel ownership decodes old and current payloads`(hasOwnership: Bool) throws {
+        let ownership = hasOwnership ? #","channelIds":["agent-system-github"]"# : ""
+        let entry = try JSONDecoder().decode(
+            PluginCatalogEntry.self,
+            from: Data(
+                #"{"id":"agent-system","name":"Agent System","installed":true,"enabled":true,"state":"enabled"\#(ownership)}"#
+                    .utf8))
+
+        #expect(entry.id == "agent-system")
+        #expect(entry.channelids == (hasOwnership ? ["agent-system-github"] : nil))
+    }
+
     @Test(arguments: ["allowed", "denied", "expired", "cancelled"])
     func `terminal approval sources remain generic dictionaries`(_ status: String) throws {
         let expectedSource = ["agentId": "main", "sessionKey": "agent:main:approval"]
@@ -184,34 +197,6 @@ struct GatewayModelsCompatibilityTests {
     }
 
     @Test
-    func `session compaction checkpoint preserves canonical token version casing`() throws {
-        let checkpoint = SessionCompactionCheckpoint(
-            checkpointid: "checkpoint-1",
-            sessionkey: "main",
-            sessionid: "session-1",
-            createdat: 1,
-            reason: AnyCodable("manual"),
-            tokensVersion: 1,
-            precompaction: [:],
-            postcompaction: [:])
-
-        #expect(checkpoint.tokensVersion == 1)
-
-        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(checkpoint))
-        let encodedJSON = try #require(encoded as? [String: Any])
-        #expect(encodedJSON.keys.contains("tokensVersion"))
-        #expect(!encodedJSON.keys.contains("tokensversion"))
-
-        let decoded = try JSONDecoder().decode(
-            SessionCompactionCheckpoint.self,
-            from: Data(
-                #"{"checkpointId":"checkpoint-2","sessionKey":"main","sessionId":"session-2","createdAt":2,"reason":"manual","tokensVersion":1,"preCompaction":{},"postCompaction":{}}"#
-                    .utf8))
-
-        #expect(decoded.tokensVersion == 1)
-    }
-
-    @Test
     func `request frames round trip current payloads`() throws {
         let frame = try self.roundTripGatewayFrame(
             #"{"type":"req","id":"req-1","method":"sessions.list","params":{"limit":20}}"#)
@@ -230,7 +215,11 @@ struct GatewayModelsCompatibilityTests {
     @Test
     func `response frames round trip current payloads`() throws {
         let frame = try self.roundTripGatewayFrame(
-            #"{"type":"res","id":"req-1","ok":true,"payload":{"sessions":[]}}"#)
+            """
+            {"type":"res","id":"req-1","ok":true,"payload":{"values":[
+              true,1,false,0,"1",null,-42,0.25,9007199254740993,18446744073709551615
+            ],"nextOffset":null}}
+            """)
 
         guard case let .res(response) = frame else {
             Issue.record("Expected a response frame")
@@ -240,7 +229,13 @@ struct GatewayModelsCompatibilityTests {
 
         #expect(response.id == "req-1")
         #expect(response.ok)
-        #expect(payload["sessions"] == AnyCodable([Any]()))
+        let values = try #require(payload["values"]?.value as? [AnyCodable])
+        #expect(values == [
+            AnyCodable(true), AnyCodable(1), AnyCodable(false), AnyCodable(0), AnyCodable("1"), AnyCodable(NSNull()),
+            AnyCodable(-42), AnyCodable(0.25), AnyCodable(Int64(9_007_199_254_740_993)), AnyCodable(UInt64.max),
+        ])
+        #expect(payload["nextOffset"]?.value is NSNull)
+        #expect(payload["offset"] == nil)
     }
 
     @Test

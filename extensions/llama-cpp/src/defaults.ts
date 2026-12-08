@@ -4,19 +4,15 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { resolveManagedResourceStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const LLAMA_CPP_PROVIDER_ID = "llama-cpp";
 export const LLAMA_CPP_PROVIDER_LABEL = "llama.cpp";
-const LLAMA_CPP_LOCAL_AUTH_MARKER = "llama-cpp-local";
+export const LLAMA_CPP_LOCAL_AUTH_MARKER = "llama-cpp-local";
 export const LLAMA_CPP_DEFAULT_PORT = 19_432;
 const LLAMA_CPP_READY_TIMEOUT_MS = 30_000;
 const LLAMA_CPP_IDLE_STOP_MS = 10 * 60_000;
-
-export function resolveLlamaCppSyntheticApiKey(): string {
-  return LLAMA_CPP_LOCAL_AUTH_MARKER;
-}
 
 export const DEFAULT_LLAMA_CPP_MODEL_ID = "gemma-4-e4b-it-q4_k_m";
 export const DEFAULT_LLAMA_CPP_MODEL_URI =
@@ -33,29 +29,53 @@ export const DEFAULT_LLAMA_CPP_MODEL_SHA256 =
 export const DEFAULT_LLAMA_CPP_CONTEXT_SIZE = 65536;
 
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL =
-  "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf";
+  "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION =
-  "66f974f8cd48cc3b9c41c516b95508e75b4bee64";
+  "6ea3e3a309d12a4779cfda98b8c19800d2d5da71";
+// Stable router slot, also used for custom GGUFs. Keep the shipped name so existing
+// preset overrides survive model upgrades; the index identity uses the model URI.
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID = "embeddinggemma-300m-qat-q8_0";
-export const DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE =
-  "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf";
-export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 328_577_056;
+export const DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE = 2048;
+export const DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE = "hf_ggml-org_embeddinggemma-2-Q8_0.gguf";
+export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 309_855_456;
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 =
-  "6fa0c02a9c302be6f977521d399b4de3a46310a4f2621ee0063747881b673f67";
+  "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135";
+
+// Explicitly selected 300M models retain their verified artifact and index identity.
+// Never alias these vectors to EmbeddingGemma 2, despite the identical dimensions.
+export const LEGACY_LLAMA_CPP_EMBEDDING_MODEL = {
+  source: "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
+  cacheFile: "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf",
+  revision: "66f974f8cd48cc3b9c41c516b95508e75b4bee64",
+  sizeBytes: 328_577_056,
+  sha256: "6fa0c02a9c302be6f977521d399b4de3a46310a4f2621ee0063747881b673f67",
+} as const;
 
 export function resolveLlamaCppDataDir(): string {
-  return path.join(resolveStateDir(), "tools", "llama.cpp");
+  return path.join(resolveManagedResourceStateDir(), "tools", "llama.cpp");
 }
 
 export function resolveLlamaCppModelCacheDir(provider?: ModelProviderConfig): string {
   const configured = provider?.params?.modelCacheDir;
   return typeof configured === "string" && configured.trim()
     ? resolveHomePath(configured.trim())
-    : path.join(resolveStateDir(), "models", "llama.cpp");
+    : path.join(resolveManagedResourceStateDir(), "models", "llama.cpp");
 }
 
 export function resolveLegacyLlamaCppModelCacheDir(): string {
   return path.join(os.homedir(), ".node-llama-cpp", "models");
+}
+
+export function resolveLlamaCppPresetPath(
+  service: ModelProviderConfig["localService"],
+): string | undefined {
+  const args = service?.args ?? [];
+  const inline = args.find((arg) => arg.startsWith("--models-preset="));
+  return (
+    inline?.slice("--models-preset=".length) ??
+    args.find((_, index) => args[index - 1] === "--models-preset") ??
+    service?.env?.LLAMA_ARG_MODELS_PRESET
+  );
 }
 
 export function resolveLlamaCppEmbeddingModel(
@@ -66,14 +86,24 @@ export function resolveLlamaCppEmbeddingModel(
   const resolvedPath = /^(?:hf:|https?:\/\/)/iu.test(source)
     ? undefined
     : path.resolve(cacheDir, source);
+  const recipe = [
+    {
+      source: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+      cacheFile: DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
+    },
+    LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  ].find(
+    (candidate) =>
+      source === candidate.source ||
+      resolvedPath === path.resolve(cacheDir, candidate.cacheFile) ||
+      resolvedPath === path.resolve(resolveLegacyLlamaCppModelCacheDir(), candidate.cacheFile),
+  );
   return {
     source,
     cacheDir,
-    isDefault:
-      source === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL ||
-      resolvedPath === path.resolve(cacheDir, DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE) ||
-      resolvedPath ===
-        path.resolve(resolveLegacyLlamaCppModelCacheDir(), DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE),
+    canonicalSource: recipe?.source ?? source,
+    cacheFile: recipe?.cacheFile,
+    isDefault: recipe?.source === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   };
 }
 
@@ -115,19 +145,25 @@ export function resolveCachedLlamaCppModelPath(params: {
   return path.isAbsolute(source) ? source : path.resolve(cacheDir, source);
 }
 
-function buildDefaultLlamaCppModel(): ModelDefinitionConfig {
+export function buildLlamaCppModel(
+  model: Pick<ModelDefinitionConfig, "id" | "name"> & {
+    source: string;
+    reasoning?: boolean;
+    maxTokens?: number;
+  },
+): ModelDefinitionConfig {
   return {
-    id: DEFAULT_LLAMA_CPP_MODEL_ID,
-    name: "Gemma 4 E4B (Q4_K_M)",
+    id: model.id,
+    name: model.name,
     api: "openai-completions",
-    reasoning: false,
+    reasoning: model.reasoning ?? false,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
     contextTokens: DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
-    maxTokens: 2048,
+    maxTokens: model.maxTokens ?? 2048,
     params: {
-      modelPath: DEFAULT_LLAMA_CPP_MODEL_URI,
+      modelPath: model.source,
       contextSize: DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
     },
     compat: {
@@ -151,7 +187,11 @@ export function buildLlamaCppProviderConfig(
   } = {},
 ): ModelProviderConfig {
   const { existing, managed, modelInventory } = params;
-  const defaultModel = buildDefaultLlamaCppModel();
+  const defaultModel = buildLlamaCppModel({
+    id: DEFAULT_LLAMA_CPP_MODEL_ID,
+    name: "Gemma 4 E4B (Q4_K_M)",
+    source: DEFAULT_LLAMA_CPP_MODEL_URI,
+  });
   const configuredModels = existing?.models ?? [];
   const models =
     modelInventory ??
@@ -162,20 +202,29 @@ export function buildLlamaCppProviderConfig(
     ...existing,
     baseUrl:
       managed?.baseUrl ?? existing?.baseUrl ?? `http://127.0.0.1:${LLAMA_CPP_DEFAULT_PORT}/v1`,
-    apiKey: existing?.apiKey ?? resolveLlamaCppSyntheticApiKey(),
     api: "openai-completions",
     timeoutSeconds: existing?.timeoutSeconds ?? 600,
     ...(managed
       ? {
           localService: {
+            ...existing?.localService,
             command: managed.command,
             args: managed.args,
             healthUrl: managed.healthUrl,
-            readyTimeoutMs: LLAMA_CPP_READY_TIMEOUT_MS,
-            idleStopMs: LLAMA_CPP_IDLE_STOP_MS,
+            readyTimeoutMs: existing?.localService?.readyTimeoutMs ?? LLAMA_CPP_READY_TIMEOUT_MS,
+            idleStopMs: existing?.localService?.idleStopMs ?? LLAMA_CPP_IDLE_STOP_MS,
           },
         }
       : {}),
-    models,
+    // Every setup mode can move the managed router. Retain independent endpoints,
+    // but move model rows that explicitly used the previous provider endpoint.
+    models:
+      managed && existing?.localService
+        ? models.map((model) =>
+            model.baseUrl === existing.baseUrl
+              ? Object.assign({}, model, { baseUrl: managed.baseUrl })
+              : model,
+          )
+        : models,
   };
 }

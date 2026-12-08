@@ -4,49 +4,46 @@ import type { WorkerInferenceContext } from "../../packages/gateway-protocol/src
 import { WORKER_INFERENCE_MAX_CONTEXT_MESSAGES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionWriteSettlementRunner } from "../agents/sessions/agent-session.js";
-import type { Context, Message } from "../llm/types.js";
+import { readAgentAssistantSource } from "../infra/agent-events.js";
+import {
+  hasRuntimeContextMarker,
+  isRuntimeContextMessage,
+  readRuntimeContextMetadata,
+  type Context,
+  type Message,
+  type AssistantMessageEventStreamLike,
+} from "../llm/types.js";
+import { projectWorkerTextOrImageContent } from "./assistant-message-projection.js";
 import {
   windowWorkerReplayMessages,
   type WorkerReplayMessageWindowUnavailable,
 } from "./replay-message-window.js";
 import {
-  cloneImageContent,
-  cloneTextContent,
   isWorkerTranscriptMessageFrameSafe,
   toWorkerTranscriptMessage,
   type WorkerMessageProjection,
   type WorkerProviderReplayUnavailable,
 } from "./transcript-message.js";
 
-export function toAgentMessage(message: WorkerTranscriptMessage): Message {
-  if (message.role === "user") {
-    return {
-      role: "user",
-      content: message.content.map((part) =>
-        part.type === "text" ? cloneTextContent(part) : cloneImageContent(part),
-      ),
-      timestamp: message.timestamp,
-    };
-  }
-  if (message.role === "toolResult") {
-    return {
-      role: "toolResult",
-      toolCallId: message.toolCallId,
-      toolName: message.toolName,
-      content: message.content.map((part) =>
-        part.type === "text" ? cloneTextContent(part) : cloneImageContent(part),
-      ),
-      ...(message.details === undefined ? {} : { details: structuredClone(message.details) }),
-      isError: message.isError,
-      timestamp: message.timestamp,
-    };
-  }
-  return structuredClone(message);
-}
-
 function toWorkerInferenceMessage(
   message: Message,
 ): WorkerMessageProjection<WorkerInferenceContext["messages"][number]> {
+  if (hasRuntimeContextMarker(message) && !isRuntimeContextMessage(message)) {
+    throw new Error(
+      "Cloud worker cannot preserve runtime context with media. Stop or reclaim the cloud worker, then retry locally.",
+    );
+  }
+  if (isRuntimeContextMessage(message)) {
+    return {
+      kind: "complete",
+      message: {
+        role: "user",
+        content: message.content,
+        timestamp: message.timestamp,
+        runtimeContext: readRuntimeContextMetadata(message),
+      },
+    };
+  }
   if (message.role === "user") {
     return {
       kind: "complete",
@@ -55,11 +52,9 @@ function toWorkerInferenceMessage(
         content:
           typeof message.content === "string"
             ? message.content
-            : message.content.map((part) =>
-                part.type === "text" ? cloneTextContent(part) : cloneImageContent(part),
-              ),
+            : message.content.map(projectWorkerTextOrImageContent),
         timestamp: message.timestamp,
-        ...(message.runtimeContextCarrier ? { runtimeContextCarrier: true } : {}),
+        ...(message.operatorMessage ? { operatorMessage: message.operatorMessage } : {}),
       },
     };
   }
@@ -103,7 +98,7 @@ export function toWorkerInferenceContext(context: Context): WorkerInferenceConte
             tools: context.tools.map((tool) => ({
               name: tool.name,
               description: tool.description,
-              parameters: structuredClone(tool.parameters),
+              parameters: tool.parameters,
             })),
           }
         : {}),
@@ -111,19 +106,17 @@ export function toWorkerInferenceContext(context: Context): WorkerInferenceConte
   };
 }
 
-type WorkerTranscriptClient = {
-  commit: (messages: WorkerTranscriptMessage[]) => Promise<void>;
-};
-
-type WorkerTranscriptRuntime = {
-  onMessagePersisted: (message: AgentMessage) => void;
-  withSessionWriteSettlement: AgentSessionWriteSettlementRunner;
+export type WorkerTranscriptClient = {
+  commit: (messages: WorkerTranscriptMessage[], onSubmitted?: () => void) => Promise<unknown>;
 };
 
 export function createWorkerTranscriptRuntime(
   client: WorkerTranscriptClient,
-): WorkerTranscriptRuntime {
+  signal?: AbortSignal,
+) {
+  let pipeliningInput = false;
   const pendingTranscriptMessages: WorkerTranscriptMessage[] = [];
+  let failedCommit: { error: unknown } | undefined;
   const onMessagePersisted = (message: AgentMessage) => {
     const projected = toWorkerTranscriptMessage(message, "transcript");
     if (!projected) {
@@ -134,15 +127,36 @@ export function createWorkerTranscriptRuntime(
         `Worker transcript cannot persist authoritative provider replay: ${projected.details.reason}.`,
       );
     }
+    const itemId = readAgentAssistantSource(message)?.itemId;
+    if (projected.message.role === "assistant" && itemId) {
+      projected.message.itemId = itemId;
+    }
     if (!isWorkerTranscriptMessageFrameSafe(projected.message)) {
       throw new Error("Worker transcript message exceeds the protocol payload limit.");
     }
     pendingTranscriptMessages.push(projected.message);
   };
-  const flushTranscript = async () => {
+  const flushTranscript = async (onSubmitted?: () => void) => {
     while (pendingTranscriptMessages.length > 0) {
+      if (signal?.aborted) {
+        // Unsubmitted output can stop; a submitted commit still needs a known outcome.
+        if (failedCommit) {
+          throw failedCommit.error;
+        }
+        return;
+      }
       const batch = pendingTranscriptMessages.slice(0, WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES);
-      await client.commit(batch);
+      try {
+        if (onSubmitted && batch.length === pendingTranscriptMessages.length) {
+          await client.commit(batch, onSubmitted);
+        } else {
+          await client.commit(batch);
+        }
+      } catch (error) {
+        failedCommit = { error };
+        throw error;
+      }
+      failedCommit = undefined;
       pendingTranscriptMessages.splice(0, batch.length);
     }
   };
@@ -152,7 +166,9 @@ export function createWorkerTranscriptRuntime(
   ): Promise<T> => {
     const result = sessionWriteQueue.then(async () => {
       const value = await operation();
-      await flushTranscript();
+      if (!pipeliningInput) {
+        await flushTranscript();
+      }
       return value;
     });
     sessionWriteQueue = result.then(
@@ -161,5 +177,47 @@ export function createWorkerTranscriptRuntime(
     );
     return result;
   };
-  return { onMessagePersisted, withSessionWriteSettlement };
+  // Only the initial input may overlap its ACK with inference. Later writes
+  // retain settlement before tools, continuations, and terminal publication.
+  const withPipelinedInput = async (operation: () => Promise<void>) => {
+    pipeliningInput = true;
+    try {
+      await operation();
+    } finally {
+      pipeliningInput = false;
+    }
+  };
+  const startInference = async (
+    start: (signal: AbortSignal | undefined) => AssistantMessageEventStreamLike,
+    inferenceSignal?: AbortSignal,
+  ): Promise<AssistantMessageEventStreamLike> => {
+    pipeliningInput = false;
+    if (pendingTranscriptMessages.length === 0) {
+      return start(inferenceSignal);
+    }
+    const controller = new AbortController();
+    const combinedSignal = inferenceSignal
+      ? AbortSignal.any([inferenceSignal, controller.signal])
+      : controller.signal;
+    let stream: Promise<AssistantMessageEventStreamLike> | undefined;
+    const submit = () => {
+      if (!stream) {
+        stream = Promise.resolve().then(() => start(combinedSignal));
+        // Observe preparation failure while the submitted commit is settling.
+        void stream.catch(() => {});
+      }
+    };
+    try {
+      // The socket FIFO settles the submitted commit before dispatching inference.
+      // Hold model events locally until the commit ACK confirms success.
+      await flushTranscript(submit);
+      submit();
+      return await stream!;
+    } catch (error) {
+      controller.abort(error);
+      await stream?.then((active) => active.result()).catch(() => undefined);
+      throw error;
+    }
+  };
+  return { onMessagePersisted, withSessionWriteSettlement, withPipelinedInput, startInference };
 }

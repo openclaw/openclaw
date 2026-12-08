@@ -1,115 +1,132 @@
 /** Compact current-turn snapshots; instructions belong in the stable system prompt. */
-import path from "node:path";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadExecApprovals, resolveExecApprovalsFromFile } from "../infra/exec-approvals.js";
-import { listActiveProcessSessionReferences } from "./bash-process-references.js";
-import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
-import type { RuntimeContextFragment } from "./internal-runtime-context.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
+import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
 import {
-  buildActiveImageGenerationTaskPromptContextForSession,
-  buildActiveMusicGenerationTaskPromptContextForSession,
-  buildActiveVideoGenerationTaskPromptContextForSession,
+  getOpenClawSystemUpdateKind,
+  readRuntimeContextFragments,
+  type RuntimeContextFragment,
+} from "./internal-runtime-context.js";
+import {
+  buildMediaTaskRuntimeContext,
+  MEDIA_TASKS_HEADING,
 } from "./media-generation-task-status.js";
-import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
-import { buildActiveSubagentRuntimeContext } from "./subagents/registry/subagent-active-context.js";
+import type { AgentRunSessionTarget } from "./run-session-target.types.js";
+import {
+  APPROVED_EXECUTABLES_HEADING,
+  buildExecutionHostRuntimeFacts,
+  EXEC_SESSIONS_HEADING,
+  type ExecutionHostRuntimeFactsParams,
+} from "./runtime-execution-facts.js";
+import {
+  buildActiveSubagentRuntimeContext,
+  SUBAGENT_SNAPSHOT_HEADINGS,
+} from "./subagents/registry/subagent-active-context.js";
+import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-directory.js";
+import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
-type RuntimeFactsParams = {
-  capabilityToolNames: ReadonlySet<string>;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId: string;
-  cfg: OpenClawConfig;
+type Snapshot = {
+  kind: RuntimeContextFragment["kind"];
+  headings: readonly string[];
+  /** What a conversation that carries no copy already knows; undefined sends the snapshot. */
+  absent?: string;
 };
+const data = (...headings: string[]): Snapshot => ({ kind: "conversation-data", headings });
+// One entry per snapshot; a snapshot's first line is one of its entry's headings.
+const SNAPSHOTS: readonly Snapshot[] = [
+  data(APPROVED_EXECUTABLES_HEADING),
+  data(EXEC_SESSIONS_HEADING),
+  data(...SUBAGENT_SNAPSHOT_HEADINGS),
+  data(MEDIA_TASKS_HEADING),
+  data(TEMPORAL_CONTEXT_HEADING),
+  data(WATCHED_SESSIONS_HEADING),
+  // No copy means no grant, so only a new grant or a revocation is sent.
+  {
+    kind: "runtime-instruction",
+    headings: [RUN_GRANTED_TOOLS_HEADING],
+    absent: NO_RUN_GRANTED_TOOLS,
+  },
+];
 
-/** Shared by embedded carriers and CLI current-turn context. */
-export function buildMediaTaskRuntimeContext(
-  params: Pick<RuntimeFactsParams, "capabilityToolNames" | "sessionKey" | "agentId">,
-): string | undefined {
-  const sections = [
-    ["image_generate", buildActiveImageGenerationTaskPromptContextForSession],
-    ["music_generate", buildActiveMusicGenerationTaskPromptContextForSession],
-    ["video_generate", buildActiveVideoGenerationTaskPromptContextForSession],
-  ] as const;
-  const facts = sections
-    .filter(([tool]) => params.capabilityToolNames.has(tool))
-    .map(([tool, build]) => build(params.sessionKey, params.agentId) ?? `- tool=${tool}; none`);
-  return facts.length ? ["## Media Generation Tasks", ...facts].join("\n") : undefined;
+function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
+  const heading = text.split("\n", 1)[0]!;
+  return SNAPSHOTS.findIndex(
+    (snapshot) => snapshot.kind === kind && snapshot.headings.includes(heading),
+  );
 }
 
-function buildApprovedExecutablesRuntimeContext(agentId: string): string {
-  const header = "## Approved executables";
-  try {
-    const { allowlist } = resolveExecApprovalsFromFile({ file: loadExecApprovals(), agentId });
-    const hints = allowlist
-      .flatMap((entry) => {
-        const pattern = entry.pattern.trim();
-        if (pattern.startsWith("=command:") || !/[\\/~]/.test(pattern)) {
-          return [];
-        }
-        // Keep absolute approval tokens exact; a basename can resolve to another binary.
-        const name = path.win32.isAbsolute(pattern)
-          ? pattern
-          : path.win32.basename(pattern).replace(/\.exe$/i, "");
-        // Omit hints that cannot be displayed faithfully within the prompt budget.
-        if (!name || name.length > 256 || sanitizeForPromptLiteral(name) !== name) {
-          return [];
-        }
-        return [`  ${name} ${entry.argPattern ? "(restricted args)" : "(any arguments)"}`];
-      })
-      .toSorted()
-      .slice(0, 10);
-    return [
-      header,
-      ...(hints.length
-        ? [
-            "Pre-approved executables (exact arguments are enforced at runtime; no approval prompt needed when args match):",
-            ...hints,
-          ]
-        : ["none"]),
-    ].join("\n");
-  } catch {
-    // Hints are advisory; approval loading must not block prompt preparation.
-    return `${header}\nunavailable`;
+/**
+ * Returns a filter that drops each snapshot identical to the latest copy `sentHistory`, the
+ * earlier carriers this request sends, already holds. A snapshot the request does not carry (new
+ * session or compacted away) is sent in full, its empty form included,
+ * unless its entry says what the missing copy means.
+ */
+export function omitCarriedSnapshots(
+  sentHistory: readonly unknown[],
+): (fragments: readonly RuntimeContextFragment[]) => RuntimeContextFragment[] {
+  const sent = new Map<number, string>();
+  for (const message of sentHistory.toReversed()) {
+    // Shipped turn-scoped system updates can be cleared by later user-role input.
+    if (
+      getOpenClawSystemUpdateKind(message) === "runtime-context" &&
+      asOptionalRecord(asOptionalRecord(message)?.details)?.turnScoped === true
+    ) {
+      continue;
+    }
+    for (const fragment of readRuntimeContextFragments(message)) {
+      const slot = snapshotSlot(fragment);
+      if (slot >= 0 && !sent.has(slot)) {
+        sent.set(slot, fragment.text);
+      }
+    }
   }
+  return (fragments) =>
+    fragments.filter((fragment) => {
+      const slot = snapshotSlot(fragment);
+      return slot < 0 || (sent.get(slot) ?? SNAPSHOTS[slot]!.absent) !== fragment.text;
+    });
 }
 
-export function buildRuntimeFactsContext(params: RuntimeFactsParams): RuntimeContextFragment[] {
-  const sections: string[] = [];
-  if (process.platform === "win32" && params.capabilityToolNames.has("exec")) {
-    sections.push(buildApprovedExecutablesRuntimeContext(params.agentId));
+/** Builds this turn's state snapshots; the caller drops copies the request already carries. */
+export async function buildRuntimeFactsContext(
+  params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {
+    cfg: OpenClawConfig;
+    executionHost?: boolean;
+    userMessage?: PersistedUserTurnMessage;
+    sessionTarget?: AgentRunSessionTarget;
+    runId?: string;
+  },
+): Promise<RuntimeContextFragment[]> {
+  const facts =
+    params.executionHost === false
+      ? []
+      : await buildExecutionHostRuntimeFacts({ ...params, includeEmptySnapshots: true });
+  const canSpawn = params.capabilityToolNames.has("sessions_spawn");
+  const subagentContext = await buildActiveSubagentRuntimeContext({
+    cfg: params.cfg,
+    controllerSessionKey: params.sessionKey,
+    controllerAgentId: params.agentId,
+    runId: params.runId,
+    includeSpawnContext: canSpawn,
+  });
+  if (subagentContext || canSpawn) {
+    facts.push({
+      kind: "conversation-data",
+      text: subagentContext ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\nnone`,
+    });
   }
-  if (params.capabilityToolNames.has("process")) {
-    const sessions = listActiveProcessSessionReferences({
-      scopeKey: resolveProcessToolScopeKey(params),
-    }).toSorted((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
-    sections.push(
-      [
-        "Active exec sessions:",
-        ...(sessions.length
-          ? sessions.map((session) => {
-              const pid = typeof session.pid === "number" ? ` pid=${session.pid}` : "";
-              const cwd = session.cwd
-                ? ` cwd=${truncateUtf16Safe(sanitizeForPromptLiteral(session.cwd), 256)}`
-                : "";
-              return `- ${session.sessionId} ${session.status}${pid}${cwd} :: ${sanitizeForPromptLiteral(session.name)}`;
-            })
-          : ["none"]),
-      ].join("\n"),
-    );
-  }
-  if (params.capabilityToolNames.has("sessions_spawn")) {
-    sections.push(
-      buildActiveSubagentRuntimeContext({
-        cfg: params.cfg,
-        controllerSessionKey: params.sessionKey,
-        controllerAgentId: params.agentId,
-      }) ?? "## Active Subagents\nnone",
-    );
-  }
-  const media = buildMediaTaskRuntimeContext(params);
+  const media = await buildMediaTaskRuntimeContext({ ...params, includeEmptySnapshots: true });
   if (media) {
-    sections.push(media);
+    facts.push({ kind: "conversation-data", text: media });
   }
-  return sections.map((text) => ({ kind: "conversation-data", text }));
+  facts.push({
+    kind: "conversation-data",
+    text: buildTemporalContextText({
+      userMessage: params.userMessage,
+      configuredTimezone: params.cfg.agents?.defaults?.userTimezone,
+      sessionStatusAvailable: params.capabilityToolNames.has("session_status"),
+    }),
+  });
+  return facts;
 }

@@ -7,14 +7,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 import { fixtureCapabilityConsentArgs } from "../package-compat.mjs";
 import { readPluginInstallIndex } from "../plugin-index-sqlite.mjs";
 import { packFutureUpdateFixture } from "../update-first-hop-package-fixtures.mjs";
+import { settlePluginUpdate } from "./activation.mjs";
 import { observePostCoreCommand } from "./process-observer.mjs";
 
 // Without a core tarball, run only the plugin reinstall boundary against the supplied CLI.
-export async function runConsentScenario(entry, coreTarball) {
+export async function runConsentScenario(entry, coreTarball, options = {}) {
   assert(entry, "expected CLI entry");
+  const packageRoot = path.dirname(entry);
   let coreTarballSha256;
   if (coreTarball) {
     const coreHash = createHash("sha256");
@@ -60,6 +63,11 @@ export async function runConsentScenario(entry, coreTarball) {
   }
 
   async function cli(label, args, { allowFailure = false } = {}) {
+    // Full package replacement shares the 900s budget of the corrupt-plugin and
+    // channel-switch update lanes, rather than the ordinary 300s CLI budget.
+    const timeout =
+      process.env.OPENCLAW_E2E_COMMAND_TIMEOUT ||
+      (args[0] === "update" && args.includes("--tag") ? "900s" : "300s");
     const stdout = path.join(root, `${label}.stdout`);
     const stderr = path.join(root, `${label}.stderr`);
     const out = fs.openSync(stdout, "w");
@@ -75,7 +83,10 @@ export async function runConsentScenario(entry, coreTarball) {
         entry,
         ...args,
       ],
-      { stdio: ["ignore", out, err] },
+      {
+        env: { ...process.env, OPENCLAW_E2E_COMMAND_TIMEOUT: timeout },
+        stdio: ["ignore", out, err],
+      },
     );
     let code;
     let children;
@@ -87,16 +98,7 @@ export async function runConsentScenario(entry, coreTarball) {
     }
     const output = fs.readFileSync(stdout, "utf8");
     const diagnostic = fs.readFileSync(stderr, "utf8");
-    if (!allowFailure) {
-      assert.equal(code, 0, `${label} failed: ${output}\n${diagnostic}`);
-    }
-    let result;
-    if (args[0] === "update" && args.includes("--json")) {
-      assert.doesNotThrow(() => {
-        result = JSON.parse(output);
-      }, `${label} did not return JSON: ${output}\n${diagnostic}`);
-    }
-    runs.push({
+    const run = {
       label,
       args,
       code,
@@ -105,10 +107,24 @@ export async function runConsentScenario(entry, coreTarball) {
       children: children.filter(
         (descendant) => descendant.argv.includes("update") || descendant.postCore,
       ),
-      ...(result ? { result } : {}),
-    });
-    fs.writeFileSync(path.join(root, "runs.json"), JSON.stringify(runs, null, 2));
-    console.log(JSON.stringify({ event: "consent-command", ...runs.at(-1) }));
+    };
+    runs.push(run);
+    const ledger = path.join(root, "runs.json");
+    fs.writeFileSync(ledger, JSON.stringify(runs, null, 2));
+    assert(
+      code !== 124 && code !== 137,
+      `${label} timed out after ${timeout} (exit ${code}); stdout: ${stdout}; stderr: ${stderr}; ledger: ${ledger}\n${output}\n${diagnostic}`,
+    );
+    if (!allowFailure) {
+      assert.equal(code, 0, `${label} failed: ${output}\n${diagnostic}`);
+    }
+    if (args[0] === "update" && args.includes("--json")) {
+      assert.doesNotThrow(() => {
+        run.result = JSON.parse(output);
+      }, `${label} did not return JSON (exit ${code}): ${output}\n${diagnostic}`);
+      fs.writeFileSync(ledger, JSON.stringify(runs, null, 2));
+    }
+    console.log(JSON.stringify({ event: "consent-command", ...run }));
     return { code, output, diagnostic, children };
   }
 
@@ -190,13 +206,39 @@ export async function runConsentScenario(entry, coreTarball) {
     return { record, bytes };
   }
 
-  function assertConsentBlocked(command, result, expectedReason) {
-    assert.equal(command.code, 1, `${command.output}\n${command.diagnostic}`);
-    assert.equal(result.status, "error");
-    if (expectedReason) {
-      assert.equal(result.reason, expectedReason);
-    }
-    assert.equal(result.postUpdate?.plugins?.status, "error");
+  // Shipped extended-stable updaters refuse explicit --tag targets on their
+  // inferred channel, so a tag update first selects stable as an operator would.
+  function tagUpdateChannelArgs() {
+    const { version } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+    const parsed = parseReleaseVersion(version);
+    return parsed && classifyReleaseTrain(parsed) === "extended-stable"
+      ? ["--channel", "stable"]
+      : [];
+  }
+
+  // A consent-only plugin step carries one approval line and no repeated failure text.
+  function assertConsentAdvice(pluginStep, message) {
+    assert.deepEqual(
+      pluginStep.failureFacts?.map((fact) => fact.message),
+      [
+        `${pluginId} wants new permissions: run \`openclaw plugins update ${pluginId}\` to review and approve.`,
+      ],
+      message,
+    );
+    assert.equal(pluginStep.detail, undefined, message);
+  }
+
+  function assertConsentBlocked(command, result, expectedStatus) {
+    // A blocked plugin is an explicit warning, not a failed core update or repair.
+    assert.equal(command.code, 0, `${command.output}\n${command.diagnostic}`);
+    assert.equal(result.status, expectedStatus);
+    assert.equal(result.reason, undefined);
+    assert.equal(result.postUpdate?.plugins?.status, "warning");
+    assert.match(
+      result.postUpdate?.plugins?.warnings?.find((warning) => warning.pluginId === pluginId)
+        ?.reason ?? "",
+      /requires capability consent/,
+    );
     assert.equal(
       result.postUpdate?.plugins?.npm?.outcomes?.find(
         (outcome) => outcome.pluginId === pluginId && outcome.status === "error",
@@ -276,10 +318,27 @@ export async function runConsentScenario(entry, coreTarball) {
         "accepted forced reinstall replaces package and acceptance while remaining disabled",
         "explicit enable activates the reviewed replacement",
       ];
-      if (!coreTarball) {
+      if (!coreTarball || options.coreUpdateConsent === false) {
         console.log(
           JSON.stringify(
-            { status: "passed", root, assertions: reinstallAssertions, runs, snapshots },
+            {
+              status: "passed",
+              root,
+              assertions: reinstallAssertions,
+              ...(coreTarball && options.coreUpdateConsent === false
+                ? {
+                    omissions: [
+                      {
+                        scenario: "core-update-consent",
+                        reason:
+                          "selected frozen target predates the recorded update compatibility contract",
+                      },
+                    ],
+                  }
+                : {}),
+              runs,
+              snapshots,
+            },
             null,
             2,
           ),
@@ -309,21 +368,35 @@ export async function runConsentScenario(entry, coreTarball) {
       await serve(2);
       const denied = await cli(
         "update-denied",
-        ["update", "--tag", deniedCoreTarball, "--yes", "--json"],
+        ["update", ...tagUpdateChannelArgs(), "--tag", deniedCoreTarball, "--yes", "--json"],
         { allowFailure: true },
       );
       const deniedResult = JSON.parse(denied.output);
-      assertConsentBlocked(denied, deniedResult, "post-update-plugins");
       assert(
         !denied.children.some(
           (child) => child.argv.includes("gateway") && child.argv.includes("restart"),
         ),
         "denied update attempted a Gateway restart",
       );
-      assert(
-        denied.children.some((child) => child.postCore),
-        "denied update did not hand off",
-      );
+      if (deniedResult.phase !== undefined) {
+        assert.equal(denied.code, 0, denied.diagnostic);
+        assert.equal(deniedResult.status, "running", "denied update must not activate on its own");
+        const { pluginStep } = await settlePluginUpdate(
+          entry,
+          deniedResult,
+          coreUpdateFixtures[0].targetVersion,
+          path.join(root, "denied-terminal.json"),
+        );
+        assert.equal(pluginStep.status, "failed");
+        assertConsentAdvice(pluginStep, "same-run denial must name the plugin and its approval");
+      } else {
+        assertConsentBlocked(denied, deniedResult, "ok");
+        assert.equal(deniedResult.after?.version, coreUpdateFixtures[0].targetVersion);
+        assert(
+          denied.children.some((child) => child.postCore),
+          "denied update did not hand off",
+        );
+      }
       assert.deepEqual(await snapshot("after-denial", 1), initial);
       await cli("repair-accepted", [
         "update",
@@ -339,10 +412,11 @@ export async function runConsentScenario(entry, coreTarball) {
         ["update", "repair", "--yes", "--json"],
         { allowFailure: true },
       );
-      assertConsentBlocked(laterDenied, JSON.parse(laterDenied.output));
+      assertConsentBlocked(laterDenied, JSON.parse(laterDenied.output), "warning");
       assert.deepEqual(await snapshot("no-future-permission", 2), repaired);
       const accepted = await cli("update-accepted", [
         "update",
+        ...tagUpdateChannelArgs(),
         "--tag",
         acceptedCoreTarball,
         "--accept-capabilities",
@@ -351,16 +425,40 @@ export async function runConsentScenario(entry, coreTarball) {
         "--json",
       ]);
       const acceptedResult = JSON.parse(accepted.output);
-      assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
-      const installedPackage = JSON.parse(
-        fs.readFileSync(path.resolve(path.dirname(entry), "..", "package.json"), "utf8"),
-      );
-      assert.equal(installedPackage.version, coreUpdateFixtures[1].targetVersion);
-      assert(
-        accepted.children.some((child) => child.postCore),
-        "accepted update did not hand off to a fresh post-core process",
-      );
-      const final = await snapshot("fresh-process-accepted", 3);
+      if (acceptedResult.phase !== undefined) {
+        assert.equal(
+          acceptedResult.status,
+          "running",
+          "--no-restart must leave activation pending",
+        );
+        const { pluginStep } = await settlePluginUpdate(
+          entry,
+          acceptedResult,
+          coreUpdateFixtures[1].targetVersion,
+          path.join(root, "accepted-terminal.json"),
+        );
+        assert.equal(pluginStep.status, "failed", pluginStep.detail);
+        assertConsentAdvice(pluginStep, "boot maintenance must decline inherited consent");
+        assert.deepEqual(await snapshot("boot-denied-preserved", 2), repaired);
+        // Boot maintenance is unattended; consent belongs to the explicit plugin command.
+        await cli("plugins-update-accepted", [
+          "plugins",
+          "update",
+          pluginId,
+          "--accept-capabilities",
+        ]);
+      } else {
+        assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
+        const installedPackage = JSON.parse(
+          fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"),
+        );
+        assert.equal(installedPackage.version, coreUpdateFixtures[1].targetVersion);
+        assert(
+          accepted.children.some((child) => child.postCore),
+          "accepted update did not hand off to a fresh post-core process",
+        );
+      }
+      const final = await snapshot("final-accepted", 3);
       const payload = path.join(final.record.installPath, "index.js");
       assert(
         final.record.installPath.startsWith(process.env.OPENCLAW_STATE_DIR + path.sep),
@@ -392,7 +490,9 @@ export async function runConsentScenario(entry, coreTarball) {
               "no-consent preserves old payload and record",
               "repair accepts exact surface and integrity",
               "acceptance grants no future widening",
-              "fresh-process update receives consent",
+              acceptedResult.phase !== undefined
+                ? "boot declines inherited consent; explicit plugin update accepts reviewed capabilities"
+                : "fresh-process update receives consent",
               "runtime exposes precisely reviewed tools",
               "missing payload requires consent before repair",
             ],

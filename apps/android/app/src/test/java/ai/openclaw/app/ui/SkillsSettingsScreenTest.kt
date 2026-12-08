@@ -4,19 +4,35 @@ import ai.openclaw.app.GatewayClawHubSkillSearchState
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +41,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -37,20 +55,20 @@ class SkillsSettingsScreenTest {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val originalRuntime = app.peekRuntime()
     val prefs = SecurePrefs(app, app.getSharedPreferences("skills-settings-${UUID.randomUUID()}", Context.MODE_PRIVATE))
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     val runtimeField = NodeApp::class.java.getDeclaredField("runtimeInstance").apply { isAccessible = true }
-    runtimeField.set(app, runtime)
-    val viewModel = MainViewModel(app, prefs, SavedStateHandle())
-    val viewModels = ViewModelStore().apply { put("skills", viewModel) }
-
-    @Suppress("UNCHECKED_CAST")
-    val state =
-      NodeRuntime::class.java
-        .getDeclaredField("_clawHubSkillSearchState")
-        .apply { isAccessible = true }
-        .get(runtime) as MutableStateFlow<GatewayClawHubSkillSearchState>
-
+    val viewModels = ViewModelStore()
+    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     try {
+      runtimeField.set(app, runtime)
+      val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
+
+      @Suppress("UNCHECKED_CAST")
+      val state =
+        NodeRuntime::class.java
+          .getDeclaredField("_clawHubSkillSearchState")
+          .apply { isAccessible = true }
+          .get(runtime) as MutableStateFlow<GatewayClawHubSkillSearchState>
+
       viewModel.refreshSkills()
       composeRule.setContent {
         ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
@@ -76,9 +94,120 @@ class SkillsSettingsScreenTest {
         composeRule.onNodeWithText(message).assertDoesNotExist()
       }
     } finally {
-      viewModels.clear()
-      runtimeField.set(app, originalRuntime)
-      closeNodeRuntimeTestFixture(runtime)
+      try {
+        viewModels.clear()
+      } finally {
+        try {
+          closeNodeRuntimeTestFixture(runtime)
+        } finally {
+          runtimeField.set(app, originalRuntime)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun enableFailureIsVisibleInDetailAndSuccessfulRetryClearsIt() {
+    assertDetailMutationFailure(initiallyEnabled = false)
+  }
+
+  @Test
+  fun disableFailureIsVisibleInDetailAndSuccessfulRetryClearsIt() {
+    assertDetailMutationFailure(initiallyEnabled = true)
+  }
+
+  private fun assertDetailMutationFailure(initiallyEnabled: Boolean) {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val originalRuntime = app.peekRuntime()
+    val prefs = SecurePrefs(app, app.getSharedPreferences("skill-detail-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val viewModels = ViewModelStore()
+    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.Live)
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
+    val mounted = mutableStateOf(true)
+    val enabled = AtomicBoolean(initiallyEnabled)
+    val updates = ConcurrentLinkedQueue<JsonObject>()
+    val rejectFirstUpdate = CompletableDeferred<Unit>()
+    val errorText = if (initiallyEnabled) "Could not disable skill." else "Could not enable skill."
+    try {
+      bindNodeRuntimeTestFixture(app, runtime)
+      gateway.respond = { wire ->
+        when (wire.method) {
+          "skills.status" -> {
+            """{"skills":[{"skillKey":"fixture-skill","name":"Fixture skill","source":"openclaw-managed","disabled":${!enabled.get()},"eligible":true}]}"""
+          }
+
+          "skills.update" -> {
+            val request = wire.params
+            updates.add(request)
+            if (updates.size == 1) {
+              rejectFirstUpdate.await()
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Synthetic rejected skill update"))
+            }
+            enabled.set(
+              request
+                .getValue("enabled")
+                .jsonPrimitive.boolean,
+            )
+            "{}"
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status", "skills.update")) }
+      val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
+      viewModel.refreshSkills()
+      composeRule.setContent {
+        if (mounted.value) {
+          ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
+        }
+      }
+      composeRule.waitUntil {
+        runtime.skillsState.value.summary
+          ?.size == 1 && runtime.operatorAdminScopeAvailable.value
+      }
+      composeRule.onNodeWithText("Fixture skill").performScrollTo().performClick()
+      val toggle = composeRule.onNode(isToggleable())
+      toggle.performScrollTo().assertIsEnabled()
+      if (initiallyEnabled) toggle.assertIsOn() else toggle.assertIsOff()
+      composeRule.onNodeWithText(errorText).assertDoesNotExist()
+      toggle.performClick()
+      composeRule.waitUntil { updates.size == 1 && "fixture-skill" in runtime.skillMutationKeys.value }
+      toggle.assertIsNotEnabled()
+      composeRule.onNodeWithText(errorText).assertDoesNotExist()
+      rejectFirstUpdate.complete(Unit)
+      composeRule.waitUntil { runtime.skillsState.value.errorText != null && runtime.skillMutationKeys.value.isEmpty() }
+
+      // Stay on the real detail screen: the list already renders this runtime-owned error.
+      composeRule.onNodeWithText(errorText).performScrollTo().assertIsDisplayed()
+      toggle.performScrollTo().assertIsEnabled()
+      if (initiallyEnabled) toggle.assertIsOn() else toggle.assertIsOff()
+      toggle.performClick()
+      composeRule.waitUntil {
+        updates.size == 2 &&
+          runtime.skillMutationKeys.value.isEmpty() &&
+          runtime.skillsState.value.summary
+            ?.singleOrNull()
+            ?.disabled == initiallyEnabled
+      }
+      composeRule.onNodeWithText(errorText).assertDoesNotExist()
+      if (initiallyEnabled) toggle.assertIsOff() else toggle.assertIsOn()
+      val expected = Json.parseToJsonElement("""{"skillKey":"fixture-skill","enabled":${!initiallyEnabled}}""")
+      assertEquals(listOf(expected, expected), updates.toList())
+    } finally {
+      rejectFirstUpdate.cancel()
+      try {
+        composeRule.runOnIdle { mounted.value = false }
+        viewModels.clear()
+      } finally {
+        try {
+          runBlocking { gateway.close() }
+        } finally {
+          bindNodeRuntimeTestFixture(app, originalRuntime)
+        }
+      }
     }
   }
 

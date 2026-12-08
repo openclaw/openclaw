@@ -1,4 +1,3 @@
-// Openai API module exposes the plugin public contract.
 export {
   applyOpenAIConfig,
   applyOpenAIProviderConfig,
@@ -14,5 +13,6 @@ export { openaiMediaUnderstandingProvider } from "./media-understanding-provider
 export { loginOpenAICodexOAuth } from "./openai-chatgpt-oauth.runtime.js";
 export { refreshOpenAICodexToken } from "./openai-chatgpt-provider.runtime.js";
 export { buildOpenAIProvider } from "./openai-provider.js";
+export { buildOpenAISpeechProvider } from "./speech-provider.js";
 export { buildOpenAIRealtimeTranscriptionProvider } from "./realtime-transcription-provider.js";
 export { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider.js";

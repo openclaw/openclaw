@@ -4,7 +4,18 @@ const SCENARIO_KEYS = new Set(["actions", "health"]);
 const HEALTH_KEYS = new Set(["intervalMs", "timeoutMs"]);
 const RECORDER_READY_KEYS = new Set(["schemaVersion", "startedAtUnixMs", "chatId"]);
 const ACTION_KEYS = {
-  send: new Set(["type", "atMs", "text"]),
+  send: new Set([
+    "type",
+    "atMs",
+    "text",
+    "forumTopicId",
+    "photo",
+    "photos",
+    "replyToPrevious",
+    "replyToSut",
+    "awaitReply",
+  ]),
+  forwardBurst: new Set(["type", "atMs", "text", "photo"]),
   click: new Set(["type", "atMs", "messageText", "buttonText", "timeoutMs"]),
   restartGateway: new Set(["type", "atMs", "graceMs"]),
   patchConfig: new Set(["type", "atMs", "patch"]),
@@ -12,12 +23,33 @@ const ACTION_KEYS = {
   cron: new Set(["type", "atMs", "message", "bestEffort"]),
   command: new Set(["type", "atMs", "argv", "cwd", "timeoutMs"]),
   telegramApiHold: new Set(["type", "atMs", "method", "skip"]),
+  telegramApiReject: new Set([
+    "type",
+    "atMs",
+    "method",
+    "skip",
+    "bodyIncludes",
+    "times",
+    "retryAfter",
+    "reset",
+    "description",
+  ]),
   telegramApiWaitHeld: new Set(["type", "atMs", "method", "timeoutMs"]),
   telegramApiRelease: new Set(["type", "atMs"]),
   followupDrainHold: new Set(["type", "atMs", "sessionKey", "timeoutMs"]),
   followupDrainWaitHeld: new Set(["type", "atMs", "timeoutMs"]),
   followupDrainRelease: new Set(["type", "atMs", "timeoutMs"]),
 };
+
+function resetMode(action, label) {
+  if (!["before-forward", "after-forward", "hang"].includes(action.reset)) {
+    throw new Error(`${label}.reset must be "before-forward", "after-forward", or "hang".`);
+  }
+  if (action.retryAfter !== undefined) {
+    throw new Error(`${label} cannot combine reset and retryAfter.`);
+  }
+  return action.reset;
+}
 
 function assertObject(value, label) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -73,8 +105,115 @@ export function parseScenario(value) {
     }
     assertKnownKeys(action, allowed, label);
     const atMs = nonNegativeInteger(action.atMs, `${label}.atMs`, 0);
+    if (action.type === "forwardBurst") {
+      return {
+        type: action.type,
+        atMs,
+        text: nonEmptyString(action.text, `${label}.text`),
+        photo: nonEmptyString(action.photo, `${label}.photo`),
+      };
+    }
     if (action.type === "send" || action.type === "systemEvent") {
-      return { type: action.type, atMs, text: nonEmptyString(action.text, `${label}.text`) };
+      // A photo or album send may carry an empty caption; every other send needs text.
+      const photo =
+        action.type === "send" && action.photo !== undefined
+          ? nonEmptyString(action.photo, `${label}.photo`)
+          : undefined;
+      let photos;
+      if (action.type === "send" && action.photos !== undefined) {
+        if (photo !== undefined) {
+          throw new Error(`${label} must use photo or photos, not both.`);
+        }
+        // Telegram albums hold 2-10 items; one photo is a plain photo send.
+        if (
+          !Array.isArray(action.photos) ||
+          action.photos.length < 2 ||
+          action.photos.length > 10
+        ) {
+          throw new Error(`${label}.photos must be an array of 2-10 photo paths.`);
+        }
+        photos = action.photos.map((value, photoIndex) =>
+          nonEmptyString(value, `${label}.photos[${photoIndex}]`),
+        );
+      }
+      const text =
+        (photo !== undefined || photos !== undefined) && action.text === undefined
+          ? ""
+          : nonEmptyString(action.text, `${label}.text`);
+      if (action.type === "send" && action.replyToPrevious !== undefined) {
+        if (action.replyToPrevious !== true) {
+          throw new Error(`${label}.replyToPrevious must be true when present.`);
+        }
+      }
+      let replyToSut;
+      if (action.type === "send" && action.replyToSut !== undefined) {
+        if (action.replyToPrevious !== undefined) {
+          throw new Error(`${label} must use replyToPrevious or replyToSut, not both.`);
+        }
+        if (action.photo !== undefined || action.photos !== undefined) {
+          throw new Error(`${label}.replyToSut supports text sends only.`);
+        }
+        assertObject(action.replyToSut, `${label}.replyToSut`);
+        assertKnownKeys(
+          action.replyToSut,
+          new Set(["text", "quote", "quoteBold"]),
+          `${label}.replyToSut`,
+        );
+        const { quoteBold } = action.replyToSut;
+        if (
+          quoteBold !== undefined &&
+          (action.replyToSut.quote === undefined || !Array.isArray(quoteBold))
+        ) {
+          throw new Error(`${label}.replyToSut.quoteBold must be an array and needs quote.`);
+        }
+        replyToSut = {
+          text: nonEmptyString(action.replyToSut.text, `${label}.replyToSut.text`),
+          ...(action.replyToSut.quote !== undefined
+            ? { quote: nonEmptyString(action.replyToSut.quote, `${label}.replyToSut.quote`) }
+            : {}),
+          ...(quoteBold !== undefined
+            ? {
+                quoteBold: quoteBold.map((span, spanIndex) =>
+                  nonEmptyString(span, `${label}.replyToSut.quoteBold[${spanIndex}]`),
+                ),
+              }
+            : {}),
+        };
+      }
+      let awaitReply;
+      if (action.type === "send" && action.awaitReply !== undefined) {
+        assertObject(action.awaitReply, `${label}.awaitReply`);
+        assertKnownKeys(
+          action.awaitReply,
+          new Set(["text", "requireQuote"]),
+          `${label}.awaitReply`,
+        );
+        if (
+          action.awaitReply.requireQuote !== undefined &&
+          action.awaitReply.requireQuote !== true
+        ) {
+          throw new Error(`${label}.awaitReply.requireQuote must be true when present.`);
+        }
+        awaitReply = {
+          text: nonEmptyString(action.awaitReply.text, `${label}.awaitReply.text`),
+          ...(action.awaitReply.requireQuote ? { requireQuote: true } : {}),
+        };
+      }
+      return {
+        type: action.type,
+        atMs,
+        text,
+        ...(action.type === "send" && action.forumTopicId !== undefined
+          ? { forumTopicId: positiveInteger(action.forumTopicId, `${label}.forumTopicId`) }
+          : {}),
+        ...(photo !== undefined ? { photo } : {}),
+        ...(photos !== undefined ? { photos } : {}),
+        ...(awaitReply ? { awaitReply } : {}),
+        ...(action.type === "send" && action.replyToPrevious === true
+          ? { replyToPrevious: true }
+          : {}),
+        ...(replyToSut ? { replyToSut } : {}),
+      };
     }
     if (action.type === "cron") {
       if (action.bestEffort !== undefined && typeof action.bestEffort !== "boolean") {
@@ -106,12 +245,27 @@ export function parseScenario(value) {
         timeoutMs: positiveInteger(action.timeoutMs, `${label}.timeoutMs`, 60_000),
       };
     }
-    if (action.type === "telegramApiHold") {
+    if (action.type === "telegramApiHold" || action.type === "telegramApiReject") {
       return {
         type: action.type,
         atMs,
         method: nonEmptyString(action.method, `${label}.method`),
         skip: nonNegativeInteger(action.skip, `${label}.skip`, 0),
+        ...(action.type === "telegramApiReject" && action.bodyIncludes !== undefined
+          ? { bodyIncludes: nonEmptyString(action.bodyIncludes, `${label}.bodyIncludes`) }
+          : {}),
+        ...(action.type === "telegramApiReject" && action.description !== undefined
+          ? { description: nonEmptyString(action.description, `${label}.description`) }
+          : {}),
+        ...(action.type === "telegramApiReject"
+          ? {
+              times: positiveInteger(action.times, `${label}.times`, 1),
+              ...(action.retryAfter !== undefined
+                ? { retryAfter: nonNegativeInteger(action.retryAfter, `${label}.retryAfter`) }
+                : {}),
+              ...(action.reset !== undefined ? { reset: resetMode(action, label) } : {}),
+            }
+          : {}),
       };
     }
     if (action.type === "telegramApiWaitHeld") {
@@ -167,8 +321,26 @@ export function parseScenario(value) {
       timeoutMs: positiveInteger(value.health.timeoutMs, "scenario.health.timeoutMs", 1_000),
     };
   }
+  const orderedActions = actions.toSorted((left, right) => left.atMs - right.atMs);
+  let hasSent = false;
+  const replyMarkers = new Set();
+  for (const action of orderedActions) {
+    if (action.type !== "send" && action.type !== "forwardBurst") {
+      continue;
+    }
+    if (action.replyToPrevious && !hasSent) {
+      throw new Error("replyToPrevious needs an earlier send action.");
+    }
+    hasSent = true;
+    if (action.awaitReply) {
+      if (replyMarkers.has(action.awaitReply.text)) {
+        throw new Error("awaitReply.text must be distinct for each send.");
+      }
+      replyMarkers.add(action.awaitReply.text);
+    }
+  }
   return {
-    actions: actions.toSorted((left, right) => left.atMs - right.atMs),
+    actions: orderedActions,
     ...(health ? { health } : {}),
   };
 }

@@ -1,5 +1,5 @@
 // PERMANENT logical-identity guard above durable event_id tombstones. Feishu
-// can redeliver one text message with a fresh message_id/event_id (#46778),
+// can redeliver one text message with a fresh message_id/event_id,
 // and multi-account groups receive one logical broadcast per bot account.
 // Queue tombstones cannot cover either twin; claims commit at turn adoption.
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
@@ -9,15 +9,7 @@ type FeishuDedupeLog = (...args: unknown[]) => void;
 
 export type FeishuMessageProcessingClaim = ChannelReplayClaimHandle;
 
-type FeishuMessageClaim =
-  | { kind: "claimed"; handle: FeishuMessageProcessingClaim }
-  | { kind: "duplicate" }
-  | { kind: "inflight"; pending: Promise<boolean> }
-  | { kind: "invalid" };
-
-function dedupeKey(messageId: string | undefined | null): string {
-  return messageId?.trim() ?? "";
-}
+type FeishuMessageClaim = Awaited<ReturnType<typeof feishuDedupeState.guard.claim>>;
 
 function dedupeOptions(namespace: string | undefined, log: FeishuDedupeLog | undefined) {
   return {
@@ -44,11 +36,10 @@ export async function claimUnprocessedFeishuMessage(params: {
   namespace?: string;
   log?: FeishuDedupeLog;
 }): Promise<FeishuMessageClaim> {
-  const claim = await feishuDedupeState.guard.claim(
+  return await feishuDedupeState.guard.claim(
     params.messageId,
     dedupeOptions(params.namespace, params.log),
   );
-  return claim;
 }
 
 /**
@@ -62,7 +53,7 @@ export async function finalizeFeishuMessageProcessing(params: {
   log?: FeishuDedupeLog;
   processingClaim?: FeishuMessageProcessingClaim;
 }): Promise<boolean> {
-  const key = dedupeKey(params.messageId);
+  const key = params.messageId?.trim();
   if (!key) {
     return false;
   }
@@ -72,15 +63,6 @@ export async function finalizeFeishuMessageProcessing(params: {
     return false;
   }
   return await ("kind" in claim ? claim.handle : claim).commit();
-}
-
-/** Forgets a recorded message so a retryable synthetic event can be handled on redelivery. */
-export async function forgetProcessedFeishuMessage(
-  messageId: string | undefined | null,
-  namespace = "global",
-  log?: FeishuDedupeLog,
-): Promise<boolean> {
-  return await feishuDedupeState.guard.forget(messageId, dedupeOptions(namespace, log));
 }
 
 /** Checks recency without claiming or recording. */

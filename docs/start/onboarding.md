@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "First-run setup flow for OpenClaw (macOS app)"
 read_when:
   - Setting up the macOS app for the first time
@@ -8,16 +9,37 @@ title: "Onboarding (macOS app)"
 sidebarTitle: "Onboarding: macOS App"
 ---
 
-The macOS app's first-run flow: pick where the Gateway runs, install any
-missing local runtime, and connect a verified AI backend. The app then opens
-guided onboarding in the dashboard for optional setup and the handoff to your
-agent.
-For CLI onboarding and a comparison of both paths, see [Onboarding Overview](/start/onboarding-overview).
+Open OpenClaw.app to set up a Gateway on this Mac and connect an AI model.
+The app includes its own runtime; you do not need to install Node or a package
+manager. If you already use OpenClaw, setup keeps your existing connection.
 
 <Tip>
-Need the app first? [Download OpenClaw for macOS](/platforms/macos#download),
-then return here for first-run setup.
+[Download OpenClaw for macOS](/platforms/macos#download) first.
+For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 </Tip>
+
+## First run
+
+<a id="automatic-first-run" />
+
+Open the app. The welcome screen introduces OpenClaw and asks where it runs:
+
+1. Choose **Use this Mac**. The app prepares its runtime and starts a local
+   Gateway, showing each step as it runs.
+2. Connect your AI. OpenClaw checks the connection with a live AI test.
+3. When the test passes, setup closes and the dashboard opens.
+
+If you already have a model configured, OpenClaw keeps it. To connect to a
+Gateway on another computer, select **On another computer** before continuing.
+
+Existing configurations and saved connections keep their settings; setup does
+not automatically switch to a discovered Gateway. Nix mode and
+background-only launches do not run first-run setup.
+If you close setup early, reopen it from the app menu.
+
+## macOS prompts
+
+These operating-system prompts can appear during setup; their timing can vary.
 
 <Steps>
 <Step title="Approve macOS warning">
@@ -29,174 +51,235 @@ app. Click **Open** to continue.
 </Frame>
 </Step>
 <Step title="Approve find local networks">
-macOS then asks whether OpenClaw may find devices on your local network.
-Click **Allow**. The app uses this to reach a Gateway on another machine.
+macOS may ask whether **OpenClaw** or **bun** may find devices on your local
+network. Connecting to a Gateway on this Mac does not require Local Network
+access. The prompt may appear when you choose **Nearby** or connect directly to
+a Gateway on your local network. It may also appear when this Mac's Gateway lets
+other devices find it, either because the Gateway listens on your local network
+or because **Remote Login** is on. macOS may also ask separately for **bun**,
+the runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if
+you want to find or connect to a Gateway on your local network, or let other
+devices find this Mac.
+
+A separate firewall prompt may ask whether **bun** can accept incoming network
+connections. **Allow** permits incoming connections subject to your Gateway's
+bind and authentication settings; **Don't Allow** can block other devices from
+reaching this Mac's Gateway. These prompts do not change Gateway authentication
+or enable a LAN listener. You can revisit local-network and firewall permissions
+in macOS System Settings.
 
 <Frame>
 <img src="/assets/macos-onboarding/02-local-networks.jpeg" alt="macOS dialog that asks whether OpenClaw may find devices on the local network" />
 </Frame>
 </Step>
-<Step title="Welcome and security notice">
-The app opens on its welcome screen with the security notice. Read the notice,
-then continue when you accept the trust model below.
+</Steps>
 
-<Frame caption="Read the security notice displayed and decide accordingly">
+## Setup steps
+
+<a id="manual-setup" />
+
+The screenshots show an earlier flow; your build may use different labels or
+layouts.
+
+<Steps>
+<Step title="Choose where OpenClaw runs">
+<a id="welcome-and-security-notice" />
+<a id="local-vs-remote" />
+OpenClaw is a personal agent designed for one trusted operator. For shared use,
+separate trust boundaries and limit tool access; see [Security](/gateway/security).
+Use a strong modern model and strict tool policy or sandboxing when enabling
+hooks, webhooks, or other untrusted content feeds.
+
+Local setup defaults to `tools.profile: "full"` only if no profile is set.
+Existing profiles and tool policies stay unchanged. Setup ends with a
+`Tool profile:` line that names the profile, where it is set, what it allows,
+any other tool settings that change it, and how to add a tool. A full tool profile does not grant execution
+permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
+These rules apply to automatic setup too.
+
+The welcome screen shows this notice with the choice of where OpenClaw runs:
+
+- **On this Mac** (selected by default): choose **Use this Mac** to set up
+  authentication, save credentials on this Mac, and start preparing the runtime.
+- **On another computer:** connect to a Gateway that already has credentials
+  on its host. The app does not configure local authentication. Its remote token
+  field saves the connection token and preserves an existing
+  `gateway.remote.token` SecretRef until you replace it.
+- **Set up later:** leave the app unconfigured.
+
+<Frame>
 <img src="/assets/macos-onboarding/03-security-notice.png" alt="OpenClaw welcome screen with the security notice" />
 </Frame>
 
-Security trust model:
-
-- By default, OpenClaw is a personal agent: one trusted operator boundary.
-- Shared/multi-user setups need lock-down: split trust boundaries, keep tool access minimal, and follow [Security](/gateway/security).
-- Local onboarding defaults new configs to `tools.profile: "coding"` so fresh setups keep filesystem/runtime tools without the unrestricted `full` profile.
-- If hooks/webhooks or other untrusted content feeds are enabled, use a strong modern model tier and keep strict tool policy/sandboxing.
-
-</Step>
-<Step title="Local vs Remote">
 <Frame>
-<img src="/assets/macos-onboarding/04-choose-gateway.png" alt="" />
+<img src="/assets/macos-onboarding/04-choose-gateway.png" alt="Manual setup choices for a local or remote Gateway" />
 </Frame>
 
-Where does the **Gateway** run?
-
-- **This Mac (Local only):** onboarding configures auth and writes credentials locally.
-- **Remote (over SSH/Tailnet):** onboarding does **not** configure local auth;
-  credentials must already exist on the gateway host. The remote gateway token
-  field stores the token the macOS app uses to connect to that Gateway;
-  existing `gateway.remote.token` SecretRef values are preserved until you
-  replace them.
-- **Configure later:** skip setup and leave the app unconfigured.
-
 <Tip>
-**Gateway auth tip:**
-
-- Gateway auth mode defaults to `token` even for loopback binds, so local WS clients must authenticate.
-- Setting `gateway.auth.mode: "none"` lets any local process connect; use that only on fully trusted machines.
-- Use a token for multi-machine access or non-loopback binds.
-
+Gateway authentication defaults to `token`, even for local WebSocket clients.
+Use a token for access from other machines. `gateway.auth.mode: "none"` lets
+any local process connect; use it only on a fully trusted machine.
 </Tip>
 </Step>
-<Step title="CLI">
-  Local setup reuses a compatible CLI installation or uses the bundled installer
-  to install `openclaw` and Node in a private managed runtime. It does not require
-  a global npm, pnpm, or bun install.
+<Step title="Prepare the local runtime">
+<a id="cli" />
+**Getting things ready** shows each step while the app prepares its runtime
+and starts the Gateway. If a step fails, the error stays on this page and you
+can choose **Try again**. This step appears only when local runtime setup is
+needed. Connecting to an independently managed Gateway skips installation
+without taking over its CLI or service. See
+[Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup) for runtime details.
 
-Attaching to an independently managed local Gateway skips CLI installation
-and proceeds to AI checks without taking over its CLI or service installation.
-See [Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup).
+macOS may offer to install Command Line Tools when OpenClaw initializes Git in
+a new workspace. Git is optional; setup continues without it. Install the tools
+if you want to use Git.
 </Step>
 <Step title="Connect your AI">
-If the connected Gateway already has a configured agent model, it appears as
-**Current model**. Select it to verify that exact route with a real completion
-and open the normal dashboard. Opening onboarding does not test an existing
-route or choose a different provider.
+Pick one entry from the list: **ChatGPT**, **Claude**, **Gemini**, **API key**,
+or **A model on your own computer** (Ollama or LM Studio). Logins OpenClaw
+finds on the Gateway host are tagged **On this Mac**, or **On your Gateway**
+when the Gateway runs elsewhere. Nothing is tested,
+installed, or saved until you pick an entry. Picking an entry, or a sign-in
+under **More providers**, replaces the list with that provider's card: its
+sign-in steps, key form, and live AI test. The **A model on your own computer**
+card also links to Ollama and LM Studio downloads, with **Check again** for
+after you install one. **Choose another AI** returns to the list. **More
+providers** lists the other supported sign-in options. OpenClaw runs a live AI
+test and finishes setup automatically once the connection is verified.
 
-Once the Gateway is ready, onboarding looks for AI access you already have:
-a Claude Code or Codex login, `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, or a
-tool-capable model with at least 16K of measured effective context already
-loaded in a reachable LM Studio or Ollama server. Detection runs on the
-Gateway host, including when the macOS app connects to a Linux Gateway. Detection
-only presents choices: it does not test, activate, install, or save any candidate.
-Select the connection you want before OpenClaw runs a real completion and saves it.
-In particular, an existing Codex subscription is never selected automatically.
-If setup fails, the app keeps the detailed reason visible so you can retry or
-choose another connection. Local discovery never pulls or downloads a model.
-Ollama checks `/api/ps` for loaded models; an eligible
-model that is only installed on disk requires explicit setup through
-**Choose connection** → **Local only**. See [Ollama](/providers/ollama).
-
-The provider picker is built from installed manifests and OpenClaw's official
-provider-plugin catalog, so installable providers such as Meta appear before their
-plugin is present. When a connection needs a runtime plugin, the app and dashboard show the
-staged package's source and capabilities, with integrity when available before installing or
-enabling it, including verified first-party packages. Review the details, then
-explicitly confirm acceptance to continue.
-Declining or confirmed cancellation stops that attempt without selecting another
-inference route. When the Gateway confirms that the live AI test failed before
-saving the connection, the app shows the failure and lets you retry or choose a
-different connection. Runtime plugins installed for that attempt are kept.
-
-Fresh installs also ask whether existing native provider conversations should
-appear in the sidebar. This is discovery in place, not transcript copying, and is
-off until selected. Turning it off persists `sessionCatalog.enabled=false` for
-the available native catalog plugins; existing upgraded installations keep their
-current behavior.
-
-For a custom OpenAI- or Anthropic-compatible endpoint on a local Gateway, choose
-**Custom OpenAI/Anthropic-compatible endpoint** and complete the Gateway-owned
-wizard. When the Gateway is remote, the Mac does not collect that host's secret;
-run `openclaw onboard --auth-choice custom-api-key` on the Gateway host, then
-return to the app and refresh detection.
-
-If the result is uncertain or settings may already have been saved, the app keeps
-replacement setup blocked while it checks the Gateway. **Check again** repeats
-that check without starting another activation; it does not discard the pending
-attempt or shorten its wait. If reconciliation still cannot confirm completion
-after the wait, the app returns to connection choices with the error visible
-instead of automatically retrying a detected credential. Retry that connection
-or choose another one to start a new activation.
-
-The macOS setup sheet shows the selected provider and current activity with a
-spinner while the Gateway works. Plugin installation does not estimate a
-completion percentage. Review prompts and input controls appear when an answer
-is needed; installation and the final live AI test stay in the same flow.
-
-After you choose **Cancel**, wait for confirmation. The Gateway may need to
-finish an operation that has already reached its commit point. If cancellation
-cannot be confirmed, the sheet says setup may still be running and lets you
-retry **Cancel**.
-
-To use a Claude subscription when the Gateway host has no Claude CLI login, run
-`claude setup-token` on any machine with Claude Code installed, then paste the
-printed token as **Anthropic setup-token** under **Connect with an API key or
-token**.
-
-Pi and OpenCode installs may be shown for context when they cannot be selected
-as the reusable guided-setup inference route. They are whole-agent harnesses,
-not setup inference routes; their session integrations require separate runtime
-and plugin setup. Gemini CLI and Antigravity are not offered as detected setup
-routes.
-
-You can also sign in through the provider's own OAuth or device-pairing flow.
-The built-in choices include OpenAI/ChatGPT, OpenRouter, GitHub Copilot, xAI,
-MiniMax Global and CN, and Chutes. Google is available through the supported AI
-Studio API-key route. The list comes from the
-Gateway's active text-inference provider plugins rather than a fixed app list,
-so another provider can opt in without adding provider-specific macOS code.
-
-The manual key/token picker uses the same provider registry. In every route,
-the provider supplies its starter model and configuration. If the starter is an
-alias, OpenClaw tests and saves the provider's canonical model name while
-preserving existing model settings that the starter does not replace. The credential is stored only after
-that live test succeeds.
-Continuing remains locked until one backend has passed, so the first agent
-chat cannot start without working inference.
+See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
+local models, and custom endpoints.
 </Step>
-<Step title="Continue in the dashboard">
-After a new model passes its live check, native setup closes and opens guided
-onboarding in the dashboard. OpenClaw helps configure the remaining workspace,
-Gateway, channels, and other optional features, then hands you off to normal
-agent chat. A verified pre-existing model opens the normal dashboard instead.
+<Step title="Start chatting">
+After verifying a primary model, OpenClaw opens your agent's chat so you can
+send your first message. A utility-only model cannot run the agent, so **Ask
+OpenClaw** opens to help you add one. If you already had a model configured,
+the normal dashboard opens instead. If the chat window cannot open, your setup
+is still saved; click the OpenClaw menu bar icon to continue without
+reconnecting your AI.
 
-Memory import is part of guided setup, not a separate native onboarding page.
-For a local Gateway, supported sources include Claude Code auto-memory, Codex
-consolidated memories, and Hermes memory files. Selected memories are copied
-into the agent workspace under `memory/imports/` for indexed recall;
-already-imported files are skipped. Import is optional and remains available
-later under **Settings → Import Memory**, with per-file control.
+You can set up optional features later:
 
-There is no separate native permissions walkthrough before this handoff. Grant
-macOS access for the features you want to use from **Settings → Permissions**.
-Available permissions include Automation (AppleScript), Notifications,
-Accessibility, Screen Recording, Microphone, Speech Recognition, Camera, and
-Location. See [macOS permissions](/platforms/mac/permissions) for grant and
-recovery guidance.
+- **Connect channels:** open **Settings → Channels**.
+- **Import memory (optional):** setup never asks. When you want it, open
+  **Settings → Memory → Import memory**. Local Gateways can import Claude Code, Codex,
+  and Hermes memories into `memory/imports/`; previously imported files are skipped.
+- **Grant macOS access as needed:** open **Settings → This Mac → Permissions** for features
+  such as screen recording, microphone access, and automation. See
+  [macOS permissions](/platforms/mac/permissions) for the full list and recovery steps.
 
-See [Bootstrapping](/start/bootstrapping) for what happens on the Gateway host
-during the agent's first real turn. OpenClaw remains available later under
-**Settings → OpenClaw**.
+See [Bootstrapping](/start/bootstrapping) for the agent's first turn.
+You can return to **Settings → OpenClaw** later.
 </Step>
 </Steps>
+
+## AI connection options
+
+The dashboard shows the selected connection and alternatives. Change models
+in its provider and model settings, or choose **Connection… → Gateways** to
+switch Gateways. AI setup always runs on the Gateway host, even when your Mac
+connects to a Linux Gateway.
+
+### Automatic selection
+
+If no model is configured, automatic setup checks these sources in order:
+
+1. Saved OpenClaw auth profiles.
+2. Codex credentials in `CODEX_HOME` or `~/.codex` on the Gateway host.
+3. A Claude CLI login.
+4. `OPENAI_API_KEY`, then `ANTHROPIC_API_KEY`.
+5. Eligible loaded models in Ollama, LM Studio, or llama.cpp.
+
+It tries at most four detected connections and saves the first model that
+passes a live completion test. Apple Foundation Models is a utility option,
+not a primary model.
+
+If none works, setup installs or enables the official Codex plugin, then reuses
+a Codex login or offers ChatGPT sign-in. This is the only plugin capability
+approval automatic setup grants. If it fails, the dashboard shows the reason
+and lets you choose another connection.
+
+### Codex login and isolation
+
+Choose whether to share your existing Codex state:
+
+| Mode         | What it uses                                                               |
+| ------------ | -------------------------------------------------------------------------- |
+| **Reuse**    | Your existing Codex login, threads, and `config.toml` on the Gateway host. |
+| **Separate** | An OpenClaw-owned login and agent home.                                    |
+
+When automatic setup selects an existing Codex ChatGPT or API-key login, it
+uses **Reuse**. Without an existing login,
+the offered ChatGPT sign-in uses a separate home. To switch, choose **Sign in separately** on the setup card, or sign in with ChatGPT or an OpenAI API key
+in **Models**. Completing that sign-in selects the isolated home.
+
+Connecting AI never asks about native Claude Code or Codex conversations and
+does not show them in the sidebar. To browse them in place, turn them on in
+**Settings → Appearance → Session sources**; an existing choice there is kept.
+For shared-home settings and authentication details, see
+[Native Codex state](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
+
+### Claude Code login
+
+If Claude Code is installed but not signed in, or its sign-in expired or was
+revoked, OpenClaw tells you which when you test it. For a local Gateway,
+choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
+run `claude auth login` on the Gateway host. After signing in, choose
+**Try again** to test Claude Code.
+
+### Other connections
+
+<AccordionGroup>
+<Accordion title="Local models">
+Discovery checks loaded models; it never downloads one. For an eligible Ollama
+model installed on disk but not loaded, use **Choose connection → Local only**.
+See [Ollama](/providers/ollama).
+</Accordion>
+<Accordion title="Provider sign-in, API keys, and tokens">
+Choose a provider in the picker and follow its sign-in or key/token prompts.
+Available providers depend on your Gateway's plugins; some can be installed
+from the picker. See [Model providers](/providers) for provider-specific setup.
+
+To use a Claude subscription without a Claude CLI login on the Gateway host,
+run `claude setup-token` on a machine with Claude Code. Paste the result as
+**Anthropic setup-token** under **Connect with an API key or token**.
+</Accordion>
+<Accordion title="Custom endpoints">
+For a local Gateway, choose **Custom OpenAI/Anthropic-compatible endpoint**
+and follow the wizard. For a remote Gateway, run this on the Gateway host:
+
+```bash
+openclaw onboard --auth-choice custom-api-key
+```
+
+Then refresh detection in the app. The Mac does not collect the remote host's secret.
+</Accordion>
+<Accordion title="Plugin approval and replacing a sign-in">
+When a connection needs a runtime plugin, review its source, capabilities, and
+integrity (when available), then confirm installation or activation. This also
+applies to verified first-party packages in manual setup.
+
+Declining stops the attempt without choosing another route. If confirmation
+fails, retry the saved sign-in in **Models**; your credential and any
+plugins installed for that attempt are kept.
+
+A replacement sign-in becomes active only after verification and your acceptance
+of **Activate this saved sign-in?** Declining keeps your current connection and
+the saved replacement. If connection settings changed during verification,
+review them and retry instead of overwriting the newer settings.
+</Accordion>
+</AccordionGroup>
+
+## If AI setup stalls
+
+- **An earlier attempt may still be running:** choose **Check again** to check
+  its status without starting another activation. Wait for it to finish before
+  replacing the connection.
+- **The wait ends without a confirmed result:** setup returns to connection
+  choices with the error visible. Retry that connection or choose another;
+  it does not automatically retry detected credentials.
+- **You want to cancel:** choose **Cancel** and wait for confirmation. If the
+  sheet says setup may still be running, retry **Cancel**.
 
 ## Related
 

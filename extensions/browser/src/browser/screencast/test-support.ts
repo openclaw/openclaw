@@ -2,17 +2,20 @@ import { EventEmitter } from "node:events";
 import { vi } from "vitest";
 import type { BrowserScreencastTokenParams } from "./tokens.js";
 
+const profileSignal = new AbortController().signal;
+
 export function screencastParams(
   overrides: Partial<BrowserScreencastTokenParams> = {},
 ): BrowserScreencastTokenParams {
   return {
+    cdpPolicy: {},
     profileName: "openclaw",
     targetId: "target-1",
     cdpUrl: "http://127.0.0.1:9222",
     maxWidth: 1280,
     maxHeight: 1280,
     quality: 70,
-    lifecycleGeneration: 0,
+    profileSignal,
     lifecycleSignal: new AbortController().signal,
     assertCurrent: () => {},
     checkNavigationAllowed: async () => {},
@@ -43,7 +46,7 @@ export class ScreencastViewer extends EventEmitter {
   }
 }
 
-export type ScreencastFrameHeader = {
+type ScreencastFrameHeader = {
   url: string;
   cssWidth: number;
   cssHeight: number;

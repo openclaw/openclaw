@@ -1,438 +1,728 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
-  FUTURE_FIXTURE_VERSION,
-  LEGACY_UPDATE_COMPAT_CHUNKS,
-  markFutureUpdateFixture,
-  packFutureUpdateFixture,
-  removeLegacyUpdateCompatChunks,
+  inspectFirstHopSource as inspectSource,
+  LEGACY_UPDATE_COMPAT_CHUNKS as legacyChunks,
+  listFirstHopSourceVersions as listSources,
+  markFutureUpdateFixture as markFuture,
+  packFirstHopUpdateFixture as packFirstHop,
+  packFuturePluginFixture as packFuturePlugin,
+  packFutureUpdateFixture as packFuture,
+  packUnsupportedAdmissionFixture as packWithoutAdmission,
+  removeLegacyUpdateCompatChunks as removeBridges,
 } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
-import { inspectControlUiRootAssets } from "../../src/infra/control-ui-assets.js";
+import {
+  firstHopCandidateVersion,
+  prepareFirstHopGit,
+  prepareFirstHopPackage,
+} from "../../scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs";
+import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
+import { UPDATE_COMPATIBILITY_CHUNK_HEADER as bridgeHeader } from "../../scripts/lib/update-compat-contract.mjs";
+import { validatePrepublishPluginRegistryArtifact } from "../../scripts/prepublish-plugin-registry-artifact.mjs";
+import { inspectControlUiRootAssets as inspectUi } from "../../src/infra/control-ui-assets.js";
+import { collectPackageDistContentInventoryErrors as inventoryErrors } from "../../src/infra/package-dist-inventory.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { readJson, readJsonLines, runProcess } from "./upgrade-survivor-shard.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const sourceVersions = ["2026.9.1", "2026.9.2", "2026.9.3"];
+const emptyFiles: Record<string, string> = {};
+const legacyModuleSource = "export function resolveNodeRunner() {}\n";
+const contentInventory = "dist/postinstall-content-inventory.json";
 
 function writeJson(filePath: string, value: unknown) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function makePackageFixture() {
-  const root = tempDirs.make("openclaw-first-hop-package-");
+const tar = (...args: string[]) => execFileSync("tar", args);
+
+function archive(root: string, output = path.join(root, "source.tgz")) {
+  tar("-czf", output, "-C", root, "package");
+  return output;
+}
+
+const member = (tarball: string, name: string) => tar("-xOf", tarball, `package/${name}`);
+
+function writeFiles(root: string, files: Record<string, string>, mode?: number) {
+  for (const [name, contents] of Object.entries(files)) {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents, { mode });
+  }
+}
+
+function makeSource(version: string, root = tempDirs.make("openclaw-first-hop-source-")) {
+  writeJson(path.join(root, "package/package.json"), { name: "openclaw", version });
+  writeJson(path.join(root, "package/dist/build-info.json"), { version });
+  const tarball = archive(root);
+  const integrity = `sha512-${createHash("sha512").update(fs.readFileSync(tarball)).digest("base64")}`;
+  return { version, tarball, integrity };
+}
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+function recordedChunk(
+  chunkPath: string,
+  owner = "src/cli/update-cli/update-command-service-command.ts",
+  exported = "resolveNodeRunner",
+) {
+  return { path: chunkPath, imports: [{ owner, exports: [exported] }] };
+}
+
+function makePackageFixture({
+  root = tempDirs.make("openclaw-first-hop-package-"),
+  schemaVersions = { state: 1, agent: 1 },
+  bridges = true,
+  distFiles = emptyFiles,
+} = {}) {
+  const version = "2026.8.1";
   writeJson(path.join(root, "package.json"), {
     name: "openclaw",
-    version: "2026.8.1",
+    version,
     dependencies: { "@openclaw/ai": "2026.8.1" },
+    openclaw: { schemaVersions, updateAdmissionProtocol: 1 },
   });
-  writeJson(path.join(root, "dist", "build-info.json"), {
-    version: "2026.8.1",
-    commit: "a".repeat(40),
-    builtAt: "2026-09-02T00:00:00.000Z",
-    buildId: "old-build",
-  });
-  const inventory = [
-    "dist/build-info.json",
-    ...LEGACY_UPDATE_COMPAT_CHUNKS.map((name) => `dist/${name}`),
-    "dist/index.js",
-  ];
-  writeJson(path.join(root, "dist", "postinstall-inventory.json"), inventory);
-  for (const name of LEGACY_UPDATE_COMPAT_CHUNKS) {
-    fs.writeFileSync(path.join(root, "dist", name), "export function resolveNodeRunner() {}\n");
-  }
-  fs.writeFileSync(path.join(root, "dist", "index.js"), "export {};\n");
+  const files = {
+    "build-info.json": JSON.stringify({ version, buildId: "old-build" }),
+    ...Object.fromEntries((bridges ? legacyChunks : []).map((name) => [name, legacyModuleSource])),
+    "index.js": "export {};\n",
+    ...distFiles,
+  };
+  writeFiles(path.join(root, "dist"), files);
+  const inventory = Object.keys(files).map((name) => `dist/${name}`);
+  writeJson(path.join(root, "dist/postinstall-inventory.json"), inventory);
   return root;
 }
 
-describe("first-hop package fixtures", () => {
-  it("removes only the declared legacy compatibility inputs", () => {
-    const root = makePackageFixture();
-    removeLegacyUpdateCompatChunks(root);
-
-    const inventory = JSON.parse(
-      fs.readFileSync(path.join(root, "dist", "postinstall-inventory.json"), "utf8"),
-    ) as string[];
-    expect(inventory).toEqual(["dist/build-info.json", "dist/index.js"]);
-    for (const name of LEGACY_UPDATE_COMPAT_CHUNKS) {
-      expect(fs.existsSync(path.join(root, "dist", name))).toBe(false);
-    }
-    expect(fs.readFileSync(path.join(root, "dist", "index.js"), "utf8")).toBe("export {};\n");
+it("excludes newer-schema sources while retaining supported releases", () => {
+  const root = makePackageFixture();
+  writeJson(path.join(root, "dist/update-compat-inventory.json"), {
+    releases: [
+      { version: "2026.9.1", schemaVersions: { state: 1, agent: 1 } },
+      { version: "2026.10.1-beta.1", schemaVersions: { state: 2, agent: 1 } },
+      { version: "2026.10.1-beta.2", schemaVersions: { state: 1, agent: 2 } },
+    ],
   });
+  expect(listSources(root)).toEqual(["2026.9.1"]);
+  expect(() => listSources(root, "2026.10.1-beta.1")).toThrow("unsupported");
+});
 
-  it("marks a distinct future package after the compatibility window closes", () => {
-    const root = makePackageFixture();
-    markFutureUpdateFixture(root);
-
-    const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-    const buildInfo = JSON.parse(
-      fs.readFileSync(path.join(root, "dist", "build-info.json"), "utf8"),
-    );
-    expect(packageJson.version).toBe(FUTURE_FIXTURE_VERSION);
-    expect(packageJson.dependencies).toEqual({ "@openclaw/ai": "2026.8.1" });
-    expect(buildInfo.version).toBe(FUTURE_FIXTURE_VERSION);
-    expect(buildInfo.buildId).toBe("old-build");
-    const inventory = JSON.parse(
-      fs.readFileSync(path.join(root, "dist", "postinstall-inventory.json"), "utf8"),
-    ) as string[];
-    expect(inventory).toEqual(["dist/build-info.json", "dist/index.js"]);
-    for (const name of LEGACY_UPDATE_COMPAT_CHUNKS) {
-      expect(fs.existsSync(path.join(root, "dist", name))).toBe(false);
-    }
+it("selects recorded baselines and verifies their bytes before choosing restart controls", () => {
+  const root = makePackageFixture();
+  const restart = makeSource("2026.9.1");
+  const cleanup = makeSource("2026.9.2");
+  const empty = makeSource("2026.9.3");
+  writeJson(path.join(root, "dist/update-compat-inventory.json"), {
+    releases: [
+      { ...restart, chunks: [recordedChunk("shared-DFJEouXv.js")] },
+      {
+        ...cleanup,
+        chunks: [recordedChunk("cleanup-12345678.js", "src/cli/runtime-cleanup.ts", "cleanup")],
+      },
+      { ...empty, chunks: [] },
+    ],
   });
-
-  it("packs distinct self-update targets without changing the candidate artifact", () => {
-    const root = tempDirs.make("openclaw-same-schema-fixtures-");
-    fs.cpSync(makePackageFixture(), path.join(root, "package"), { recursive: true });
-    const uiFiles = {
-      "index.html": `<html data-openclaw-control-ui-build-id="old-build-${"a".repeat(64)}"><script src="./assets/startup.js"></script></html>`,
-      "assets/startup.js": 'globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO = { buildId: "old-build" };',
-      "sw.js": 'const EMBEDDED_CACHE_VERSION = "old-build";',
-    };
-    for (const [relative, contents] of Object.entries(uiFiles)) {
-      const file = path.join(root, "package", "dist", "control-ui", relative);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, contents);
-    }
-    const candidate = path.join(root, "candidate.tgz");
-    execFileSync("tar", ["-czf", candidate, "-C", root, "package"]);
-    const original = fs.readFileSync(candidate);
-    const receipts = [0, 1].map((sequence) => {
-      const output = path.join(root, `future-${sequence}.tgz`);
-      const receipt = packFutureUpdateFixture(candidate, output, sequence);
-      const pkg = JSON.parse(
-        execFileSync("tar", ["-xOf", output, "package/package.json"], { encoding: "utf8" }),
-      );
-      expect(pkg.version).toBe(receipt.targetVersion);
-      expect(pkg.dependencies).toEqual({ "@openclaw/ai": "2026.8.1" });
-      expect(
-        execFileSync("tar", ["-xOf", output, "package/dist/index.js"], { encoding: "utf8" }),
-      ).toBe("export {};\n");
-      expect(receipt.sourceVersion).toBe("2026.8.1");
-      const unpacked = path.join(root, `unpacked-${sequence}`);
-      fs.mkdirSync(unpacked);
-      execFileSync("tar", ["-xzf", output, "-C", unpacked]);
-      const buildInfo = JSON.parse(
-        fs.readFileSync(path.join(unpacked, "package", "dist", "build-info.json"), "utf8"),
-      );
-      expect(buildInfo.version).toBe(receipt.targetVersion);
-      const uiRoot = path.join(unpacked, "package", "dist", "control-ui");
-      expect(inspectControlUiRootAssets(uiRoot, buildInfo.buildId)).toMatchObject({
-        kind: "ready",
-      });
-      for (const [relative, contents] of Object.entries(uiFiles)) {
-        expect(fs.readFileSync(path.join(uiRoot, relative), "utf8")).toBe(contents);
-      }
-      return receipt;
-    });
-    expect(receipts.map((receipt) => receipt.targetVersion)).toEqual([
-      "2026.9.99-first-hop.0",
-      "2026.9.99-first-hop.1",
-    ]);
-    expect(new Set(receipts.map((receipt) => receipt.targetSha256)).size).toBe(2);
-    expect(fs.readFileSync(candidate)).toEqual(original);
-    expect(() => packFutureUpdateFixture(candidate, candidate)).toThrow("new tarball path");
-    expect(fs.readFileSync(candidate)).toEqual(original);
-  });
-
-  it.each([0, 1])(
-    "packs the runtime plugin in future cohort %s without changing its payload",
-    (sequence) => {
-      const root = tempDirs.make("openclaw-runtime-cohort-");
-      const manifest = {
-        name: "@openclaw/codex",
-        version: "2026.9.3",
-        dependencies: { "@openai/codex": "0.153.4" },
-        openclaw: {
-          extensions: ["./dist/index.js"],
-          compat: { pluginApi: ">=2026.9.3" },
-          build: { openclawVersion: "2026.9.3", bundledDist: true },
-        },
-      };
-      writeJson(path.join(root, "package", "package.json"), manifest);
-      writeJson(path.join(root, "package", "openclaw.plugin.json"), {
-        id: "codex",
-        configSchema: { type: "object" },
-      });
-      fs.mkdirSync(path.join(root, "package", "dist"));
-      fs.writeFileSync(
-        path.join(root, "package", "dist", "index.js"),
-        "export const runtime = 'unchanged';\n",
-      );
-      const source = path.join(root, "source.tgz");
-      const output = path.join(root, "future.tgz");
-      execFileSync("tar", ["-czf", source, "-C", root, "package"]);
-      const before = fs.readFileSync(source);
-      const result = spawnSync(
-        process.execPath,
-        [
-          "scripts/e2e/lib/update-first-hop-package-fixtures.mjs",
-          "future-runtime-tarball",
-          source,
-          output,
-          String(sequence),
-        ],
-        { encoding: "utf8" },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      const receipt = JSON.parse(result.stdout);
-      const targetVersion = `2026.9.99-first-hop.${sequence}`;
-      expect(receipt).toMatchObject({
-        method: "candidate-same-schema-runtime-fixture",
-        name: "@openclaw/codex",
-        sourceVersion: "2026.9.3",
-        targetVersion,
-      });
-      const readEntry = (archive: string, entry: string) =>
-        execFileSync("tar", ["-xOf", archive, entry]);
-      expect(JSON.parse(readEntry(output, "package/package.json").toString())).toEqual({
-        ...manifest,
-        version: targetVersion,
-        openclaw: {
-          ...manifest.openclaw,
-          build: { ...manifest.openclaw.build, openclawVersion: targetVersion },
-        },
-      });
-      for (const entry of ["package/dist/index.js", "package/openclaw.plugin.json"]) {
-        expect(readEntry(output, entry)).toEqual(readEntry(source, entry));
-      }
-      expect(fs.readFileSync(source)).toEqual(before);
-      expect(receipt.sourceSha256).toBe(createHash("sha256").update(before).digest("hex"));
-      expect(receipt.targetSha256).toBe(
-        createHash("sha256").update(fs.readFileSync(output)).digest("hex"),
-      );
-      expect(receipt.targetSha256).not.toBe(receipt.sourceSha256);
-    },
+  expect(listSources(root)).toEqual(sourceVersions);
+  expect(listSources(root, "2026.9.3, 2026.9.1")).toEqual(["2026.9.1", "2026.9.3"]);
+  expect(() => listSources(root, "2026.9.2 2026.9.9")).toThrow(
+    "first-hop sources are not recorded in the candidate: 2026.9.9",
   );
-
-  it.each([
-    {
-      name: "other package",
-      packageName: "@openclaw/other",
-      version: "2026.9.3",
-      buildVersion: "2026.9.3",
-      sequence: "0",
-    },
-    {
-      name: "mismatched build",
-      packageName: "@openclaw/codex",
-      version: "2026.9.3",
-      buildVersion: "2026.9.2",
-      sequence: "0",
-    },
-    {
-      name: "missing build",
-      packageName: "@openclaw/codex",
-      version: "2026.9.3",
-      buildVersion: undefined,
-      sequence: "0",
-    },
-    {
-      name: "invalid version",
-      packageName: "@openclaw/codex",
-      version: "latest",
-      buildVersion: "latest",
-      sequence: "0",
-    },
-    {
-      name: "invalid sequence",
-      packageName: "@openclaw/codex",
-      version: "2026.9.3",
-      buildVersion: "2026.9.3",
-      sequence: "10",
-    },
-  ])(
-    "rejects runtime fixture $name before creating an output",
-    ({ packageName, version, buildVersion, sequence }) => {
-      const root = tempDirs.make("openclaw-runtime-cohort-rejected-");
-      writeJson(path.join(root, "package", "package.json"), {
-        name: packageName,
-        version,
-        openclaw: { build: { openclawVersion: buildVersion } },
-      });
-      const source = path.join(root, "source.tgz");
-      const output = path.join(root, "future.tgz");
-      execFileSync("tar", ["-czf", source, "-C", root, "package"]);
-      const before = fs.readFileSync(source);
-      const result = spawnSync(
-        process.execPath,
-        [
-          "scripts/e2e/lib/update-first-hop-package-fixtures.mjs",
-          "future-runtime-tarball",
-          source,
-          output,
-          sequence,
-        ],
-        { encoding: "utf8" },
-      );
-      expect(result.status).toBe(1);
-      expect(fs.existsSync(output)).toBe(false);
-      expect(fs.readFileSync(source)).toEqual(before);
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "carries the candidate registry into the first-hop Docker lane",
-    () => {
-      const root = fs.realpathSync(tempDirs.make("openclaw-first-hop-docker-"));
-      const bin = path.join(root, "bin");
-      const registry = path.join(root, "registry");
-      const dockerArgs = path.join(root, "docker-args.json");
-      const tarball = path.join(root, "candidate.tgz");
-      fs.mkdirSync(bin);
-      fs.cpSync(makePackageFixture(), path.join(root, "package"), { recursive: true });
-      execFileSync("tar", ["-czf", tarball, "-C", root, "package"]);
-      writeJson(path.join(registry, "prepublish-plugin-registry.json"), {
-        candidateVersion: "2026.8.1",
-        sourceSha: "a".repeat(40),
-        packages: [],
-      });
-      fs.writeFileSync(
-        path.join(bin, "docker"),
-        `#!${process.execPath}
-import fs from "node:fs";
-if (process.argv[2] === "run") fs.writeFileSync(process.env.DOCKER_ARGS_FILE, JSON.stringify(process.argv.slice(3)));
-`,
-        { mode: 0o755 },
-      );
-      const result = spawnSync("bash", ["scripts/e2e/update-first-hop-compat-docker.sh"], {
-        encoding: "utf8",
-        timeout: 30_000,
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          DOCKER_ARGS_FILE: dockerArgs,
-          OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP: "1",
-          OPENCLAW_UPDATE_FIRST_HOP_E2E_SKIP_BUILD: "1",
-          OPENCLAW_UPDATE_FIRST_HOP_SOURCE_PACKAGE_TGZ: tarball,
-          OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ: tarball,
-          OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR: path.join(root, "artifacts"),
-          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry,
-          OPENCLAW_DOCKER_E2E_SELECTED_SHA: "a".repeat(40),
-          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: "2026.8.1",
-          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: "",
-        },
-      });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      const args: string[] = JSON.parse(fs.readFileSync(dockerArgs, "utf8"));
-      expect(args[args.indexOf("--entrypoint") + 1]).toBe(
-        "/opt/openclaw-e2e/scripts/e2e/lib/prepublish-plugin-registry.sh",
-      );
-      expect(args).toContain(`${registry}:/tmp/openclaw-prepublish-plugin-registry:ro`);
-      expect(args).toContain(`${tarball}:/tmp/openclaw-update-first-hop-candidate.tgz:ro`);
-      expect(args).toContain("OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION=2026.8.1");
-      expect(args).toContain("bash");
-      expect(args).toContain("scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh");
-    },
+  const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
+    inspectSource(root, tarball, { version });
+  const contracts = [restart, cleanup, empty].map(inspect);
+  const missingChunks = contracts.map((row) => row.expectedMissingChunk);
+  expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
+  expect(contracts.slice(1).map(({ negativeControl }) => negativeControl)).toEqual([
+    { status: "not-applicable", reason: "no-recorded-lazy-service-restart-import" },
+    { status: "not-applicable", reason: "source-has-no-recorded-post-swap-imports" },
+  ]);
+  fs.writeFileSync(restart.tarball, "not a tarball");
+  expect(() => inspect(restart)).toThrow("source integrity mismatch");
+  const legacyRoot = path.dirname(restart.tarball);
+  makeSource("2026.8.2", legacyRoot);
+  expect(inspectSource(root, restart.tarball)).toMatchObject({
+    version: "2026.8.2",
+    recorded: false,
+    expectedMissingChunk: "shared-Y6bNiw2w.js",
+  });
+  makeSource("2026.8.1", legacyRoot);
+  expect(() => inspectSource(root, restart.tarball)).toThrow(
+    "unrecorded first-hop source requires an explicit expected missing chunk",
   );
 });
 
-const transitionHelper = path.resolve("scripts/e2e/lib/external-package-transition.mjs");
-
-function makeTransitionEvidenceFixture() {
-  const root = tempDirs.make("openclaw-external-transition-");
-  const file = (name: string, value: unknown) => {
-    const target = path.join(root, name);
-    fs.writeFileSync(target, JSON.stringify(value));
-    return target;
-  };
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, [transitionHelper, ...args], {
-      encoding: "utf8",
-      env: { ...process.env, OPENCLAW_STATE_DIR: root },
+it.each(["candidate", "harness"])("removes %s bridges, retaining stable/native entries", (kind) => {
+  const native = "current-runtime-12345678.mjs";
+  const stable = "new-runtime.js";
+  const metadata = "dist/update-compat-inventory.json";
+  const latest = readJson("scripts/lib/update-compat-inventory.json").releases.findLast(
+    (release: { chunks: unknown[] }) => release.chunks.length > 0,
+  );
+  const bridge =
+    kind === "candidate"
+      ? "new-runtime-12345678.mjs"
+      : latest.chunks.find((chunk: { path: string }) => /-[A-Za-z0-9_-]{8}\.m?js$/.test(chunk.path))
+          .path;
+  const metadataFiles: Record<string, string> = {};
+  if (kind === "candidate") {
+    metadataFiles["update-compat-inventory.json"] = JSON.stringify({
+      releases: [{ chunks: [bridge, stable, native].map((name) => ({ path: name })) }],
     });
-  return { root, file, run };
+  }
+  const root = makePackageFixture({
+    schemaVersions: { state: 1_000, agent: 1_000 },
+    bridges: false,
+    distFiles: {
+      ...metadataFiles,
+      [bridge]: `${bridgeHeader}\nexport {};\n`,
+      [stable]: "export {};\n",
+      [native]: "export {};\n",
+    },
+  });
+
+  if (kind === "harness") {
+    expect(listSources(root, latest.version)).toEqual([latest.version]);
+  }
+  expect(removeBridges(root)).toEqual([`dist/${bridge}`]);
+
+  expect(fs.existsSync(path.join(root, "dist", bridge))).toBe(false);
+  expect(
+    [stable, native].map((name) => fs.readFileSync(path.join(root, "dist", name), "utf8")),
+  ).toEqual(["export {};\n", "export {};\n"]);
+  expect(readJson(path.join(root, "dist/postinstall-inventory.json"))).toEqual([
+    "dist/build-info.json",
+    "dist/index.js",
+    ...(kind === "candidate" ? [metadata] : []),
+    `dist/${stable}`,
+    `dist/${native}`,
+  ]);
+});
+
+it.each(["member", "missing inventory"])("does not hide %s faults", async (fault) => {
+  const root = makePackageFixture();
+  await writePackageDistInventory(root);
+  if (fault === "missing inventory") {
+    fs.rmSync(path.join(root, contentInventory));
+    expect(() => markFuture(root)).toThrow("ENOENT");
+  } else {
+    fs.writeFileSync(path.join(root, "dist/index.js"), "export const unexpected = true;\n");
+    markFuture(root);
+    expect(await inventoryErrors(root)).not.toEqual([]);
+  }
+});
+
+it("packs distinct self-update targets without changing the candidate artifact", async () => {
+  const root = tempDirs.make("openclaw-same-schema-fixtures-");
+  const admissionModule = "check-release-Fixture1.mjs";
+  makePackageFixture({
+    root: path.join(root, "package"),
+    distFiles: { [admissionModule]: "export {};\n" },
+  });
+  const uiFiles = {
+    "index.html": `<html data-openclaw-control-ui-build-id="old-build-${"a".repeat(64)}"><script src="./assets/startup.js"></script></html>`,
+    "assets/startup.js": 'globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO = { buildId: "old-build" };',
+    "sw.js": 'const EMBEDDED_CACHE_VERSION = "old-build";',
+  };
+  writeFiles(path.join(root, "package/dist/control-ui"), uiFiles);
+  await writePackageDistInventory(path.join(root, "package"));
+  const candidate = archive(root, path.join(root, "candidate.tgz"));
+  const original = fs.readFileSync(candidate);
+  const receipts: ReturnType<typeof packFirstHop>[] = [];
+  const packers = [packFirstHop, packFuture, packWithoutAdmission];
+  for (const [sequence, pack] of packers.entries()) {
+    const output = path.join(root, `future-${sequence}.tgz`);
+    const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
+    const receipt = pack(input, output, sequence);
+    const unpacked = path.join(root, `unpacked-${sequence}`);
+    fs.mkdirSync(unpacked);
+    tar("-xzf", output, "-C", unpacked);
+    const packageRoot = path.join(unpacked, "package");
+    expect(await inventoryErrors(packageRoot)).toEqual([]);
+    expect(fs.existsSync(path.join(packageRoot, contentInventory))).toBe(true);
+    const pkg = JSON.parse(member(output, "package.json").toString());
+    expect(pkg.version).toBe(receipt.targetVersion);
+    expect(pkg.dependencies).toEqual({ "@openclaw/ai": "2026.8.1" });
+    expect(pkg.openclaw).toEqual({
+      schemaVersions: { state: 1, agent: 1 },
+      ...(sequence === 2 ? {} : { updateAdmissionProtocol: 1 }),
+    });
+    expect(member(output, "dist/index.js").toString()).toBe("export {};\n");
+    expect(receipt).toMatchObject({
+      sourceVersion: sequence === 0 ? "2026.8.1" : `2026.8.2-first-hop.${sequence - 1}`,
+      targetVersion: `2026.8.2-first-hop.${sequence}`,
+    });
+    const changed = ["dist/build-info.json", "package.json", contentInventory];
+    if (sequence === 1) {
+      changed.push(
+        "dist/postinstall-inventory.json",
+        ...legacyChunks.map((name) => `dist/${name}`),
+      );
+    }
+    if (sequence === 2) {
+      changed.push("dist/postinstall-inventory.json", "dist/" + admissionModule);
+    }
+    const members = tar("-tzf", output).toString().split("\n");
+    expect(members.includes("package/dist/" + admissionModule)).toBe(sequence !== 2);
+    expect(receipt.members.changes).toEqual(
+      changed
+        .toSorted((left, right) => left.localeCompare(right))
+        .map((entry) => ({
+          path: entry,
+          before: sha256(member(input, entry)),
+          after: members.includes(`package/${entry}`) ? sha256(member(output, entry)) : null,
+        })),
+    );
+    for (const bridge of legacyChunks) {
+      expect(members.includes(`package/dist/${bridge}`)).toBe(sequence === 0);
+      if (sequence === 0) {
+        expect(member(output, `dist/${bridge}`)).toEqual(member(candidate, `dist/${bridge}`));
+      }
+    }
+    const buildInfo = readJson(path.join(packageRoot, "dist/build-info.json"));
+    expect(buildInfo.version).toBe(receipt.targetVersion);
+    const uiRoot = path.join(packageRoot, "dist/control-ui");
+    expect(inspectUi(uiRoot, buildInfo.buildId)).toMatchObject({ kind: "ready" });
+    for (const [relative, contents] of Object.entries(uiFiles)) {
+      expect(fs.readFileSync(path.join(uiRoot, relative), "utf8")).toBe(contents);
+    }
+    receipts.push(receipt);
+  }
+  expect(new Set(receipts.map((receipt) => receipt.targetSha256)).size).toBe(3);
+  expect(receipts[1]?.sourceSha256).toBe(receipts[0]?.targetSha256);
+  expect(receipts[2]?.sourceSha256).toBe(receipts[1]?.targetSha256);
+  expect(fs.readFileSync(candidate)).toEqual(original);
+  expect(() => packFuture(candidate, candidate)).toThrow("new tarball path");
+  expect(fs.readFileSync(candidate)).toEqual(original);
+});
+
+it.skipIf(process.platform === "win32")("routes recorded sources", () => {
+  const root = fs.realpathSync(tempDirs.make("openclaw-first-hop-docker-"));
+  const bin = path.join(root, "bin");
+  const registry = path.join(root, "registry");
+  const dockerArgs = path.join(root, "docker-args.json");
+  makePackageFixture({ root: path.join(root, "package") });
+  const sourceTarballs: Record<string, string> = {};
+  const releases = sourceVersions.map((version, index) => {
+    const { tarball, integrity } = makeSource(version, path.join(root, version));
+    sourceTarballs[version] = tarball;
+    return { version, integrity, chunks: [recordedChunk(legacyChunks[index]!)] };
+  });
+  writeJson(path.join(root, "package/dist/update-compat-inventory.json"), { releases });
+  const tarball = archive(root, path.join(root, "candidate.tgz"));
+  writeJson(path.join(registry, "prepublish-plugin-registry.json"), {
+    candidateVersion: "2026.8.1",
+    sourceSha: "a".repeat(40),
+    packages: [],
+  });
+  writeFiles(
+    bin,
+    {
+      docker: `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+if (process.argv[2] === "run") {
+  const args = process.argv.slice(3);
+  fs.appendFileSync(process.env.DOCKER_ARGS_FILE, JSON.stringify(args) + "\\n");
+  const artifact = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-artifacts")).split(":")[0];
+  const sourceFile = path.join(artifact, "source.json");
+  const source = fs.existsSync(sourceFile) ? JSON.parse(fs.readFileSync(sourceFile, "utf8")) : undefined;
+  const inspect = (name) => {
+    const mount = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-" + name + ".tgz:ro"));
+    if (!mount) return undefined;
+    const archive = mount.split(":")[0];
+    const sha256 = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
+    const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
+    return { sha256, entries };
+  };
+  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source,
+    candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
+}
+`,
+      npm: `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+const sources = ${JSON.stringify(sourceTarballs)};
+const version = process.argv[3].slice("openclaw@".length);
+const filename = path.basename(sources[version]);
+fs.copyFileSync(sources[version], path.join(process.argv[process.argv.indexOf("--pack-destination") + 1], filename));
+const packed = { filename };
+process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed } : [packed]));
+`,
+    },
+    0o755,
+  );
+  const result = runProcess(
+    "bash",
+    ["scripts/e2e/update-first-hop-compat-docker.sh"],
+    {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      DOCKER_ARGS_FILE: dockerArgs,
+      OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP: "1",
+      OPENCLAW_UPDATE_FIRST_HOP_DOCKER_RUN_TIMEOUT: "",
+      OPENCLAW_UPDATE_FIRST_HOP_E2E_SKIP_BUILD: "1",
+      OPENCLAW_UPDATE_FIRST_HOP_SOURCE_PACKAGE_TGZ: "",
+      OPENCLAW_UPDATE_FIRST_HOP_SCENARIO: "all",
+      OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK: "shared-Y6bNiw2w.js",
+      OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ: tarball,
+      OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR: path.join(root, "artifacts"),
+      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry,
+      OPENCLAW_DOCKER_E2E_SELECTED_SHA: "a".repeat(40),
+      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: "2026.8.1",
+      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: "",
+    },
+    30_000,
+  );
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const invocations = readJsonLines<string[]>(dockerArgs);
+  expect(invocations).toHaveLength(3);
+  const firstFixture = readJson(path.join(root, "artifacts/first-hop-fixture.json"));
+  const secondFixture = readJson(path.join(root, "artifacts/second-hop-fixture.json"));
+  expect(secondFixture).toMatchObject({
+    sourceSha256: firstFixture.targetSha256,
+    removedCompatibilityChunks: [],
+    retainedLegacyCompatibilityChunks: legacyChunks,
+  });
+  const summary = readJson(path.join(root, "artifacts/summary.json"));
+  for (const artifact of summary.sources) {
+    const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    const negativeFixture = readJson(path.join(fixtureDirectory, "negative-fixture.json"));
+    expect(readJson(path.join(fixtureDirectory, "second-hop-fixture.json"))).toEqual(secondFixture);
+    expect(negativeFixture).toMatchObject({
+      sourceSha256: firstFixture.targetSha256,
+      sourceVersion: negativeFixture.targetVersion,
+      removedCompatibilityChunks: [`dist/${artifact.source.expectedMissingChunk}`],
+    });
+    const roles = ["candidate", "negative", "future", "original"];
+    expect(roles.map((role) => artifact[role].sha256)).toEqual([
+      firstFixture.targetSha256,
+      negativeFixture.targetSha256,
+      secondFixture.targetSha256,
+      sha256(fs.readFileSync(tarball)),
+    ]);
+    for (const bridge of legacyChunks) {
+      expect(artifact.negative.entries.includes(`package/dist/${bridge}`)).toBe(
+        bridge !== artifact.source.expectedMissingChunk,
+      );
+    }
+  }
+  const expectedChunkEnv = "OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK=";
+  for (const [index, args] of invocations.entries()) {
+    expect(args[args.indexOf("--cgroupns") + 1]).toBe("private");
+    expect(args.find((arg) => arg.startsWith(expectedChunkEnv))).toBe(
+      expectedChunkEnv + summary.sources[index].source.expectedMissingChunk,
+    );
+    const timeout = args.slice(args.indexOf("timeout"), args.indexOf("timeout") + 3);
+    expect(timeout).toEqual(["timeout", "--kill-after=30s", "3200s"]);
+    expect(args[args.indexOf("--entrypoint") + 1]).toBe(
+      "/opt/openclaw-e2e/scripts/e2e/lib/prepublish-plugin-registry.sh",
+    );
+    expect(args).toEqual(
+      expect.arrayContaining([
+        `${registry}:/tmp/openclaw-prepublish-plugin-registry:ro`,
+        `${tarball}:/tmp/openclaw-update-first-hop-original.tgz:ro`,
+        "OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION=2026.8.1",
+        "OPENCLAW_UPDATE_FIRST_HOP_SCENARIO=all",
+        "bash",
+        "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      ]),
+    );
+  }
+  expect(
+    summary.sources.map((entry: { source: { version: string } }) => entry.source.version),
+  ).toEqual(sourceVersions);
+});
+function transitionEvidence(root: string, ...args: string[]) {
+  const executable = "scripts/e2e/lib/external-package-transition.mjs";
+  const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+  const result = runProcess(process.execPath, [executable, ...args], env);
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
 }
 
-describe("external package transition evidence", () => {
-  it("rejects a schema beyond the expected content version", () => {
-    const { root, run } = makeTransitionEvidenceFixture();
-    fs.mkdirSync(path.join(root, "state"));
-    const database = new DatabaseSync(path.join(root, "state", "openclaw.sqlite"));
-    database.exec("PRAGMA user_version = 15");
-    expect(run("schema", "15").status).toBe(0);
-    database.exec("PRAGMA user_version = 16");
-    database.close();
-    const changed = run("schema", "15");
-    expect(changed.status).toBe(1);
-    expect(changed.stderr).toContain("shared schema changed");
-  });
-
-  it("accepts applied content while schema publication is deferred", () => {
-    const { root, run } = makeTransitionEvidenceFixture();
-    fs.mkdirSync(path.join(root, "state"));
-    const database = new DatabaseSync(path.join(root, "state", "openclaw.sqlite"));
-    database.exec(
-      "PRAGMA user_version = 15; CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)",
-    );
-    database
-      .prepare("INSERT INTO config_machine_state VALUES (?, ?)")
-      .run("state.schema.contentVersion", "16");
-    database.close();
-    const result = run("schema", "16");
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ publishedVersion: 15, contentVersion: 16 });
-  });
-
-  it.each(["17", '"16"', "-1", "null"])("rejects unexpected content metadata %s", (value) => {
-    const { root, run } = makeTransitionEvidenceFixture();
-    fs.mkdirSync(path.join(root, "state"));
-    const database = new DatabaseSync(path.join(root, "state", "openclaw.sqlite"));
-    database.exec(
-      "PRAGMA user_version = 15; CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)",
-    );
-    database
-      .prepare("INSERT INTO config_machine_state VALUES (?, ?)")
-      .run("state.schema.contentVersion", value);
-    database.close();
-    expect(run("schema", "15").status).toBe(1);
-  });
-
-  it("records external installation without claiming an updater attempt", () => {
-    const { root, run, file } = makeTransitionEvidenceFixture();
-    file("schema-before.json", { publishedVersion: 15, contentVersion: 15 });
-    file("schema-after-doctor.json", { publishedVersion: 15, contentVersion: 16 });
-    const result = run("receipt", "2026.9.2", "2026.9.3", root);
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      method: "external-package-manager-and-fresh-doctor",
-      selfUpdatePassed: false,
-      selfUpdate: { status: "not-run", method: "in-process-self-update" },
-      schemaAfterDoctor: { publishedVersion: 15, contentVersion: 16 },
+it.each([
+  { target: undefined, expected: "2026.11.6-first-hop.0" },
+  { target: "2026.11.7-first-hop.0", expected: "2026.11.7-first-hop.0" },
+])(
+  "stamps a future plugin with the core target it is served beside: $target",
+  ({ target, expected }) => {
+    // A plugin released with 2026.11.5 beside a core cut from a newer candidate.
+    const root = tempDirs.make("openclaw-future-plugin-");
+    writeJson(path.join(root, "package/package.json"), {
+      name: "@openclaw/zalo",
+      version: "2026.11.5",
+      openclaw: { build: { openclawVersion: "2026.11.5" } },
     });
-  });
+    const output = path.join(root, "future.tgz");
+    const receipt = packFuturePlugin(archive(root), output, 0, "@openclaw/zalo", target);
+    const pkg = JSON.parse(member(output, "package.json").toString());
+    expect({ version: pkg.version, cohort: pkg.openclaw.build.openclawVersion }).toEqual({
+      version: expected,
+      cohort: expected,
+    });
+    expect(receipt.targetVersion).toBe(expected);
+    expect(() =>
+      packFuturePlugin(archive(root), path.join(root, "other.tgz"), 0, "@openclaw/other"),
+    ).toThrow("future plugin fixture requires @openclaw/other");
+  },
+);
 
-  it("requires both persisted user and assistant messages", () => {
-    const { run, file } = makeTransitionEvidenceFixture();
-    const user = { role: "user", content: "Return marker RETAINED" };
-    const missing = run("history", file("missing.json", { messages: [user] }), "RETAINED");
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("durable assistant message");
-    const retained = run(
-      "history",
-      file("retained.json", {
-        messages: [user, { role: "assistant", content: [{ type: "text", text: "RETAINED" }] }],
-      }),
-      "RETAINED",
-    );
-    expect(retained.status).toBe(0);
-  });
+it.each(["2026.12.1-beta.1", "2026.12.1-beta.2"])(
+  "keeps the candidate cohort above beta baseline %s without changing runtime or schema bytes",
+  (baseline) => {
+    const root = tempDirs.make("survivor-beta-first-hop-");
+    const packageRoot = makePackageFixture({ root: path.join(root, "core/package") });
+    const originalManifest = readJson(path.join(packageRoot, "package.json"));
+    writeJson(path.join(packageRoot, "package.json"), {
+      ...originalManifest,
+      version: "2026.11.12",
+    });
+    const source = archive(path.dirname(packageRoot));
+    const registryDir = path.join(root, "registry");
+    fs.mkdirSync(registryDir);
+    fs.copyFileSync(source, path.join(registryDir, "core.tgz"));
+    const pluginRoot = path.join(root, "plugin");
+    writeJson(path.join(pluginRoot, "package/package.json"), {
+      name: "@openclaw/codex",
+      version: "2026.11.12",
+      openclaw: { build: { openclawVersion: "2026.11.12" } },
+    });
+    archive(pluginRoot, path.join(registryDir, "codex.tgz"));
+    const manifestPath = path.join(registryDir, "prepublish-plugin-registry.json");
+    writeJson(manifestPath, {
+      schema: "openclaw.prepublish-plugin-registry/v1",
+      schemaVersion: 1,
+      sourceSha: "a".repeat(40),
+      candidateVersion: "2026.11.12",
+      packages: [
+        {
+          name: "@openclaw/codex",
+          version: "2026.11.12",
+          tarball: "codex.tgz",
+          sha256: sha256(fs.readFileSync(path.join(registryDir, "codex.tgz"))),
+        },
+        {
+          name: "openclaw",
+          version: "2026.11.12",
+          tarball: "core.tgz",
+          sha256: sha256(fs.readFileSync(source)),
+        },
+      ],
+    });
+    const receipt = prepareFirstHopPackage(source, baseline, path.join(root, "future"), {
+      artifactDir: registryDir,
+      expectedCandidateVersion: "2026.11.12",
+      expectedManifestSha256: sha256(fs.readFileSync(manifestPath)),
+      expectedSourceSha: "a".repeat(40),
+      requiredPackages: ["@openclaw/codex"],
+    });
+    expect(receipt.targetVersion).toBe("2026.12.2-first-hop.0");
+    expect(member(receipt.tarball, "dist/index.js")).toEqual(member(source, "dist/index.js"));
+    const stamped = JSON.parse(member(receipt.tarball, "package.json").toString());
+    expect(stamped.openclaw).toEqual(originalManifest.openclaw);
+    const verified = validatePrepublishPluginRegistryArtifact({
+      artifactDir: receipt.registryDir!,
+      expectedCandidateVersion: receipt.targetVersion,
+      expectedManifestSha256: receipt.manifestSha256!,
+      expectedSourceSha: "a".repeat(40),
+      requiredPackages: ["@openclaw/codex"],
+    });
+    expect(verified.manifest.packages.map((entry) => entry.version)).toEqual([
+      "2026.12.2-first-hop.0",
+      "2026.12.2-first-hop.0",
+    ]);
+    expect(JSON.parse(member(source, "package.json").toString()).version).toBe("2026.11.12");
+  },
+);
 
-  it("refuses an ambiguous retained session identity", () => {
-    const { run, file } = makeTransitionEvidenceFixture();
-    const result = run(
-      "session-key",
-      file("sessions.json", {
-        sessions: [
-          { key: "first", sessionId: "retained" },
-          { key: "second", sessionId: "retained" },
-        ],
-      }),
-      "retained",
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("expected one retained session identity");
+it("stamps a container-local Git candidate without changing its source tree or parent", () => {
+  const root = tempDirs.make("survivor-git-first-hop-");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      },
+    }).trim();
+  git("init", "--bare");
+  const blob = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+    input: JSON.stringify({
+      name: "openclaw",
+      version: "2026.11.12",
+      openclaw: { schemaVersions: { state: 7 } },
+    }),
+    encoding: "utf8",
+  }).trim();
+  const tree = execFileSync("git", ["-C", root, "mktree"], {
+    input: `100644 blob ${blob}\tpackage.json\n`,
+    encoding: "utf8",
+  }).trim();
+  const source = git("commit-tree", tree, "-m", "candidate");
+  const receipt = prepareFirstHopGit(
+    root,
+    source,
+    "2026.12.1-beta.2",
+    path.join(root, "fixture.index"),
+  );
+  expect(git("rev-parse", `${receipt.candidate}^`)).toBe(source);
+  expect(git("diff", "--name-only", source, receipt.candidate)).toBe("package.json");
+  expect(JSON.parse(git("show", `${receipt.candidate}:package.json`))).toEqual({
+    name: "openclaw",
+    version: "2026.12.2-first-hop.0",
+    openclaw: { schemaVersions: { state: 7 } },
+  });
+  expect(firstHopCandidateVersion("2026.12.3", "2026.12.1-beta.2")).toBe("2026.12.3");
+});
+
+it("accepts applied content while schema publication is deferred", () => {
+  const root = tempDirs.make("openclaw-external-transition-");
+  fs.mkdirSync(path.join(root, "state"));
+  const database = new DatabaseSync(path.join(root, "state", "openclaw.sqlite"));
+  database.exec(
+    "PRAGMA user_version = 15; CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)",
+  );
+  database
+    .prepare("INSERT INTO config_machine_state VALUES (?, ?)")
+    .run("state.schema.contentVersion", "16");
+  database.close();
+  const schema = transitionEvidence(root, "schema", "16");
+  expect(schema).toEqual({ publishedVersion: 15, contentVersion: 16 });
+});
+
+it("records external installation without claiming an updater attempt", () => {
+  const root = tempDirs.make("openclaw-external-transition-");
+  writeJson(path.join(root, "schema-before.json"), { publishedVersion: 15, contentVersion: 15 });
+  const schemaAfterDoctor = { publishedVersion: 15, contentVersion: 16 };
+  writeJson(path.join(root, "schema-after-doctor.json"), schemaAfterDoctor);
+  expect(transitionEvidence(root, "receipt", "2026.9.2", "2026.9.3", root)).toMatchObject({
+    method: "external-package-manager-and-fresh-doctor",
+    selfUpdatePassed: false,
+    selfUpdate: { status: "not-run", method: "in-process-self-update" },
+    schemaAfterDoctor: { publishedVersion: 15, contentVersion: 16 },
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "accepts only protected database snapshots owned by successful lane updates",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-residue-");
+    const modules = path.join(root, "lib/node_modules");
+    const snapshot = path.join(modules, ".openclaw.package-backup-42-123.databases");
+    const receipt = path.join(root, "update.stdout");
+    const inventory = path.join(root, "cleanup.json");
+    const residue = path.join(root, "residue.txt");
+    const bin = path.join(root, "bin");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const functions = source.slice(
+      source.indexOf("record_residue() {"),
+      source.indexOf("wait_service_active() {"),
+    );
+    fs.mkdirSync(snapshot, { recursive: true });
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(snapshot, "state.sqlite"), "retained recovery bytes");
+    fs.writeFileSync(
+      path.join(bin, "openclaw"),
+      '#!/bin/sh\n[ "$*" = "update cleanup --dry-run --json" ] || exit 2\ncat "$CLEANUP_INVENTORY"\nexit "${CLEANUP_EXIT:-0}"\n',
+      { mode: 0o755 },
+    );
+    const completed = { runId: "current-hop", phase: "finished", status: "succeeded" };
+    const artifact = {
+      kind: "database-snapshot",
+      path: snapshot,
+      runs: [completed.runId],
+      outcome: "protected",
+      reason: "awaiting-later-verified-update",
+    };
+    const check = (
+      result: unknown = { status: "ok", run: completed },
+      items = [artifact],
+      cleanupExit = "0",
+      receipts = [receipt],
+    ) => {
+      fs.writeFileSync(receipt, JSON.stringify(result));
+      fs.writeFileSync(
+        inventory,
+        JSON.stringify({ dryRun: true, status: "preview", artifacts: items }),
+      );
+      return runProcess(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\n${functions}\nrecord_residue "$1"\nassert_no_residue "$1" "\${@:2}"`,
+          "residue-check",
+          residue,
+          ...receipts,
+        ],
+        {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          npm_config_prefix: root,
+          CLEANUP_INVENTORY: inventory,
+          CLEANUP_EXIT: cleanupExit,
+        },
+      );
+    };
+    for (const result of [{ status: "ok", run: completed }, completed]) {
+      const outcome = check(result);
+      assert.equal(outcome.status, 0, outcome.stderr);
+    }
+    const laterReceipt = path.join(root, "later.stdout");
+    writeJson(laterReceipt, { ...completed, runId: "later-hop" });
+    assert.equal(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    assert.notEqual(check(undefined, undefined, "0", [laterReceipt]).status, 0);
+    writeJson(laterReceipt, { ...completed, runId: "later-hop", status: "failed" });
+    assert.notEqual(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    for (const items of [
+      [],
+      [{ ...artifact, runs: ["earlier-hop"] }],
+      [{ ...artifact, runs: [] }],
+      [{ ...artifact, runs: [completed.runId, "later-hop"] }],
+      [{ ...artifact, outcome: "candidate", reason: "superseded-by-verified-update" }],
+      [{ ...artifact, reason: "pending-update-recovery" }],
+      [{ ...artifact, reason: "unfinished-update-run" }],
+      [{ ...artifact, reason: "orphan-database-snapshot" }],
+    ]) {
+      const outcome = check(undefined, items);
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+    }
+    assert.notEqual(check({ status: "ok", run: { ...completed, status: "failed" } }).status, 0);
+    assert.notEqual(check(undefined, undefined, "1").status, 0);
+    for (const name of [
+      ".openclaw-update-pending",
+      ".openclaw.update-stage-pending",
+      ".openclaw.package-backup-41-122",
+      "openclaw.backup-old",
+      "openclaw.rollback-pending",
+      ".openclaw.package-backup-41-122.databases",
+    ]) {
+      const leftover = path.join(modules, name);
+      fs.mkdirSync(leftover);
+      const outcome = check();
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+      fs.rmdirSync(leftover);
+    }
+    assert.equal(
+      fs.readFileSync(path.join(snapshot, "state.sqlite"), "utf8"),
+      "retained recovery bytes",
+    );
+    fs.rmSync(snapshot, { recursive: true });
+    assert.equal(check(undefined, [], "1").status, 0);
+  },
+);

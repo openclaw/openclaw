@@ -1,38 +1,37 @@
-// Minimax provider module implements model/runtime integration.
-import { toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
+import { resolveImageSourceUrl, toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
 import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { isProviderApiKeyConfigured } from "openclaw/plugin-sdk/provider-auth";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
-  assertOkOrThrowHttpError,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  executeProviderOperationWithRetry,
-  fetchWithTimeoutGuarded,
-  postJsonRequest,
+  pollProviderOperation,
+  postJsonResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
-  resolveProviderHttpRequestConfig,
-  sanitizeConfiguredModelProviderRequest,
   waitProviderOperationPollInterval,
-  type ProviderOperationRetryStage,
-  type ProviderOperationTimeoutMs,
-  type TransientProviderRetryConfig,
+  type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type {
-  GeneratedVideoAsset,
-  VideoGenerationProvider,
-  VideoGenerationRequest,
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeVideoGenerationDuration,
+  selectSupportedVideoDuration,
+  type GeneratedVideoAsset,
+  type VideoGenerationModeCapabilities,
+  type VideoGenerationProvider,
+  type VideoGenerationProviderCapabilities,
+  type VideoGenerationRequest,
+  type VideoGenerationSourceAsset,
 } from "openclaw/plugin-sdk/video-generation";
 import {
   assertMinimaxBaseResp,
-  DEFAULT_MINIMAX_MEDIA_BASE_URL,
-  resolveMinimaxGuardedRequestOptions,
-  resolveMinimaxMediaBaseUrl,
+  fetchMinimaxResponse,
+  resolveMinimaxMediaRequestConfig,
   type MinimaxBaseResp,
   type MinimaxRequestPolicy,
 } from "./media-provider-runtime.js";
@@ -42,20 +41,100 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_OPERATION_TIMEOUT_MS = 1_200_000;
 const POLL_INTERVAL_MS = 10_000;
 const MAX_POLL_ATTEMPTS = 120;
+
+const MINIMAX_V1_VIDEO_MODELS = [
+  DEFAULT_MINIMAX_VIDEO_MODEL,
+  "MiniMax-Hailuo-2.3-Fast",
+  "MiniMax-Hailuo-02",
+  "I2V-01-Director",
+  "I2V-01-live",
+  "I2V-01",
+] as const;
+const MINIMAX_V1_VIDEO_MODEL_SET = new Set<string>(MINIMAX_V1_VIDEO_MODELS);
+
+const MINIMAX_H3_DURATIONS_4_TO_15 = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+const MINIMAX_H3_DURATIONS_5_TO_15 = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+const MINIMAX_H3_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
+const MINIMAX_H3_DEFAULT_ASPECT_RATIO = "16:9";
+const MINIMAX_H3_DEFAULT_RESOLUTION = "768P";
+const MINIMAX_H3_DEFAULT_DURATION_SECONDS = 6;
+const MINIMAX_H3_MAX_REFERENCE_IMAGES = 9;
+const MINIMAX_H3_MAX_REFERENCE_VIDEOS = 3;
+const MINIMAX_H3_MAX_REFERENCE_AUDIOS = 3;
+const MINIMAX_H3_MAX_REFERENCE_TOTAL = 12;
+const MINIMAX_H3_REFERENCE_ROLES = new Set([
+  "reference_image",
+  "reference_video",
+  "reference_audio",
+]);
+const MINIMAX_H3_FRAME_ROLES = new Set(["first_frame", "last_frame"]);
+
+type MinimaxH3ModelSpec = {
+  resolutions: readonly string[];
+  durations: readonly number[];
+  supportsAdaptiveReferenceRatio: boolean;
+};
+
+const MINIMAX_H3_MODEL_SPECS: Readonly<Record<string, MinimaxH3ModelSpec>> = {
+  "MiniMax-H3": {
+    resolutions: ["768P", "2K"],
+    durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: true,
+  },
+  "MiniMax-H3-Highspeed": {
+    resolutions: ["480P", "768P"],
+    durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: true,
+  },
+  "MiniMax-H3-Lite": {
+    resolutions: ["480P", "768P"],
+    durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: false,
+  },
+  "MiniMax-H3-Max": {
+    resolutions: ["480P", "768P"],
+    durations: MINIMAX_H3_DURATIONS_5_TO_15,
+    supportsAdaptiveReferenceRatio: true,
+  },
+};
+const MINIMAX_H3_VIDEO_MODELS = Object.keys(MINIMAX_H3_MODEL_SPECS);
+
 const MINIMAX_MODEL_ALLOWED_DURATIONS: Readonly<Record<string, readonly number[]>> = {
   "MiniMax-Hailuo-2.3": [6, 10],
   "MiniMax-Hailuo-02": [6, 10],
+  ...Object.fromEntries(
+    Object.entries(MINIMAX_H3_MODEL_SPECS).map(([model, spec]) => [model, spec.durations]),
+  ),
 };
-const MINIMAX_MODEL_ALLOWED_RESOLUTIONS: Readonly<Record<string, readonly string[]>> = {
+const MINIMAX_V1_MODEL_ALLOWED_RESOLUTIONS: Readonly<Record<string, readonly string[]>> = {
   "MiniMax-Hailuo-2.3": ["768P", "1080P"],
   "MiniMax-Hailuo-2.3-Fast": ["768P", "1080P"],
   "MiniMax-Hailuo-02": ["768P", "1080P"],
 };
-const MINIMAX_RESOLUTION_ORDER = ["480P", "720P", "768P", "1080P"] as const;
+const MINIMAX_RESOLUTION_RANK: Readonly<Record<string, number>> = {
+  "480P": 480,
+  "720P": 720,
+  "768P": 768,
+  "1080P": 1080,
+  "2K": 2000,
+};
 
-type MinimaxCreateResponse = {
-  task_id?: string;
-  base_resp?: MinimaxBaseResp;
+const h3LimitMap = (limit: number) =>
+  Object.fromEntries(MINIMAX_H3_VIDEO_MODELS.map((model) => [model, limit]));
+const MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_IMAGES);
+const MINIMAX_H3_MAX_INPUT_VIDEOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_VIDEOS);
+const MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_AUDIOS);
+
+const MINIMAX_V1_MODE_CAPABILITIES: VideoGenerationModeCapabilities = {
+  maxDurationSeconds: 10,
+  resolutions: ["768P", "1080P"],
+  aspectRatios: undefined,
+  supportsAspectRatio: false,
+};
+const MINIMAX_V1_CAPABILITIES_OVERLAY: VideoGenerationProviderCapabilities = {
+  generate: MINIMAX_V1_MODE_CAPABILITIES,
+  imageToVideo: { ...MINIMAX_V1_MODE_CAPABILITIES, enabled: true },
+  videoToVideo: { enabled: false },
 };
 
 type MinimaxQueryResponse = {
@@ -66,470 +145,578 @@ type MinimaxQueryResponse = {
   base_resp?: MinimaxBaseResp;
 };
 
-type MinimaxFileRetrieveResponse = {
-  file?: {
-    download_url?: string;
-    filename?: string;
+type MinimaxV2QueryResponse = {
+  task?: {
+    id?: string;
+    model?: string;
+    status?: string;
+    content?: { url?: string };
+    resolution?: string;
+    duration?: number;
+    ratio?: string;
+    error?: { message?: string };
   };
   base_resp?: MinimaxBaseResp;
 };
 
-type MinimaxResponseHandle = {
-  response: Response;
-  release: () => Promise<void>;
+type MinimaxFileRetrieveResponse = {
+  file?: { download_url?: string; filename?: string };
+  base_resp?: MinimaxBaseResp;
 };
 
-function resolveMinimaxRequestTimeoutMs(
-  timeoutMs: ProviderOperationTimeoutMs | undefined,
-): number | undefined {
-  const resolved = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
-  return typeof resolved === "number" && Number.isFinite(resolved) && resolved > 0
-    ? resolved
+function getMinimaxH3ModelSpec(model: string): MinimaxH3ModelSpec | undefined {
+  return Object.hasOwn(MINIMAX_H3_MODEL_SPECS, model) ? MINIMAX_H3_MODEL_SPECS[model] : undefined;
+}
+
+function resolveMinimaxModelCapabilities(
+  model: string,
+): VideoGenerationProviderCapabilities | undefined {
+  const h3Spec = getMinimaxH3ModelSpec(model);
+  if (h3Spec) {
+    const modeOverlay: VideoGenerationModeCapabilities = {
+      maxDurationSeconds: 15,
+      supportedDurationSeconds: h3Spec.durations,
+      resolutions: h3Spec.resolutions,
+      aspectRatios: MINIMAX_H3_ASPECT_RATIOS,
+      supportsAspectRatio: true,
+    };
+    return {
+      generate: modeOverlay,
+      imageToVideo: { ...modeOverlay, enabled: true },
+      videoToVideo: { ...modeOverlay, enabled: true },
+    };
+  }
+  return MINIMAX_V1_VIDEO_MODEL_SET.has(model) ? MINIMAX_V1_CAPABILITIES_OVERLAY : undefined;
+}
+
+function getResolutionRank(resolution: string): number | undefined {
+  return Object.hasOwn(MINIMAX_RESOLUTION_RANK, resolution)
+    ? MINIMAX_RESOLUTION_RANK[resolution]
     : undefined;
 }
 
-async function fetchMinimaxResponse(params: {
-  stage: ProviderOperationRetryStage;
-  url: string;
-  init?: RequestInit;
-  timeoutMs?: ProviderOperationTimeoutMs;
-  fetchFn: typeof fetch;
-  requestFailedMessage: string;
-  policy: MinimaxRequestPolicy;
-  retry?: TransientProviderRetryConfig;
-}): Promise<MinimaxResponseHandle> {
-  return await executeProviderOperationWithRetry({
-    provider: "minimax",
-    stage: params.stage,
-    retry: params.retry,
-    operation: async () => {
-      const result = await fetchWithTimeoutGuarded(
-        params.url,
-        params.init ?? {},
-        resolveMinimaxRequestTimeoutMs(params.timeoutMs),
-        params.fetchFn,
-        resolveMinimaxGuardedRequestOptions(params.policy),
-      );
-      try {
-        await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
-      } catch (error) {
-        await result.release();
-        throw error;
-      }
-      return result;
-    },
-  });
-}
-
-function resolveFirstFrameImage(req: VideoGenerationRequest): string | undefined {
-  const input = req.inputImages?.[0];
-  if (!input) {
-    return undefined;
-  }
-  const inputUrl = normalizeOptionalString(input.url);
-  if (inputUrl) {
-    return inputUrl;
-  }
-  if (!input.buffer) {
-    throw new Error("MiniMax image-to-video input is missing image data.");
-  }
-  return toImageDataUrl({ ...input, buffer: input.buffer, defaultMimeType: "image/png" });
-}
-
-function resolveDurationSeconds(params: {
-  model: string;
-  durationSeconds: number | undefined;
-}): number | undefined {
-  if (typeof params.durationSeconds !== "number" || !Number.isFinite(params.durationSeconds)) {
-    return undefined;
-  }
-  const rounded = Math.max(1, Math.round(params.durationSeconds));
-  const allowed = MINIMAX_MODEL_ALLOWED_DURATIONS[params.model];
-  if (!allowed || allowed.length === 0) {
-    return rounded;
-  }
-  return allowed.reduce((best, current) =>
-    Math.abs(current - rounded) < Math.abs(best - rounded) ? current : best,
-  );
-}
-
-function resolveResolution(params: {
-  model: string;
-  resolution: string | undefined;
-}): string | undefined {
-  const requested = normalizeOptionalString(params.resolution)?.toUpperCase();
-  if (!requested) {
-    return undefined;
-  }
-  const allowed = MINIMAX_MODEL_ALLOWED_RESOLUTIONS[params.model];
-  if (!allowed || allowed.length === 0 || allowed.includes(requested)) {
+function resolveMinimaxResolution(
+  requestedRaw: string | undefined,
+  allowed: readonly string[] | undefined,
+): string | undefined {
+  const requested = normalizeOptionalString(requestedRaw)?.toUpperCase();
+  if (!requested || !allowed || allowed.length === 0 || allowed.includes(requested)) {
     return requested;
   }
-  const requestedIndex = MINIMAX_RESOLUTION_ORDER.indexOf(
-    requested as (typeof MINIMAX_RESOLUTION_ORDER)[number],
-  );
-  if (requestedIndex < 0) {
+  const requestedRank = getResolutionRank(requested);
+  if (requestedRank === undefined) {
     return undefined;
   }
   return allowed.reduce((best, current) => {
-    const currentIndex = MINIMAX_RESOLUTION_ORDER.indexOf(
-      current as (typeof MINIMAX_RESOLUTION_ORDER)[number],
-    );
-    const bestIndex = MINIMAX_RESOLUTION_ORDER.indexOf(
-      best as (typeof MINIMAX_RESOLUTION_ORDER)[number],
-    );
-    if (currentIndex < 0) {
+    const currentRank = getResolutionRank(current);
+    const bestRank = getResolutionRank(best);
+    if (currentRank === undefined) {
       return best;
     }
-    if (bestIndex < 0) {
+    if (bestRank === undefined) {
       return current;
     }
-    return Math.abs(currentIndex - requestedIndex) < Math.abs(bestIndex - requestedIndex)
+    return Math.abs(currentRank - requestedRank) < Math.abs(bestRank - requestedRank)
       ? current
       : best;
   });
 }
 
-async function pollMinimaxVideo(params: {
-  taskId: string;
+function resolveMinimaxDuration(
+  durationSeconds: number | undefined,
+  allowed: readonly number[] | undefined,
+): number | undefined {
+  const rounded = normalizeVideoGenerationDuration({ durationSeconds });
+  if (rounded === undefined || !allowed || allowed.length === 0) {
+    return rounded;
+  }
+  return selectSupportedVideoDuration(rounded, allowed);
+}
+
+function resolveH3AssetUrl(
+  asset: VideoGenerationSourceAsset,
+  kind: "image" | "video" | "audio",
+  missingDataMessage: string,
+): string {
+  if (kind === "image") {
+    const url = resolveImageSourceUrl(asset, missingDataMessage);
+    if (!url) {
+      throw new Error(missingDataMessage);
+    }
+    return url;
+  }
+  const url = normalizeOptionalString(asset.url);
+  if (url) {
+    return url;
+  }
+  if (!asset.buffer) {
+    throw new Error(missingDataMessage);
+  }
+  return toImageDataUrl({
+    buffer: asset.buffer,
+    mimeType: asset.mimeType,
+    defaultMimeType: kind === "video" ? "video/mp4" : "audio/mpeg",
+  });
+}
+
+function buildMinimaxH3RequestBody(
+  req: VideoGenerationRequest,
+  model: string,
+  spec: MinimaxH3ModelSpec,
+): Record<string, unknown> {
+  const inputImages = req.inputImages ?? [];
+  const inputVideos = req.inputVideos ?? [];
+  const inputAudios = req.inputAudios ?? [];
+  const content: Array<Record<string, unknown>> = [];
+  if (req.prompt?.trim()) {
+    content.push({ type: "text", text: req.prompt });
+  }
+
+  const hasReferenceRole = [...inputImages, ...inputVideos, ...inputAudios].some((asset) => {
+    const role = normalizeOptionalLowercaseString(asset.role);
+    return role !== undefined && MINIMAX_H3_REFERENCE_ROLES.has(role);
+  });
+  const isReferenceMode =
+    hasReferenceRole || inputVideos.length > 0 || inputAudios.length > 0 || inputImages.length > 2;
+
+  const body: Record<string, unknown> = {
+    model,
+    content,
+    resolution:
+      resolveMinimaxResolution(req.resolution, spec.resolutions) ?? MINIMAX_H3_DEFAULT_RESOLUTION,
+    duration:
+      resolveMinimaxDuration(req.durationSeconds, spec.durations) ??
+      MINIMAX_H3_DEFAULT_DURATION_SECONDS,
+  };
+
+  if (isReferenceMode) {
+    const groups = [
+      [inputImages, MINIMAX_H3_MAX_REFERENCE_IMAGES, "image", "reference_image", "image_url"],
+      [inputVideos, MINIMAX_H3_MAX_REFERENCE_VIDEOS, "video", "reference_video", "video_url"],
+      [inputAudios, MINIMAX_H3_MAX_REFERENCE_AUDIOS, "audio", "reference_audio", "audio_url"],
+    ] as const;
+
+    for (const [assets, max, kind, expectedRole] of groups) {
+      for (const asset of assets) {
+        const role = normalizeOptionalLowercaseString(asset.role);
+        if (role && MINIMAX_H3_FRAME_ROLES.has(role)) {
+          throw new Error(
+            "MiniMax H3 cannot mix first_frame/last_frame roles with reference-to-video inputs.",
+          );
+        }
+        if (role && role !== expectedRole) {
+          throw new Error(
+            `MiniMax H3 reference ${kind} has unsupported role "${asset.role ?? role}".`,
+          );
+        }
+      }
+      if (assets.length > max) {
+        throw new Error(
+          `MiniMax H3 reference-to-video supports at most ${max} reference ${kind}s.`,
+        );
+      }
+    }
+    if (
+      inputImages.length + inputVideos.length + inputAudios.length >
+      MINIMAX_H3_MAX_REFERENCE_TOTAL
+    ) {
+      throw new Error(
+        `MiniMax H3 reference-to-video supports at most ${MINIMAX_H3_MAX_REFERENCE_TOTAL} total reference inputs.`,
+      );
+    }
+    for (const [assets, , kind, role, type] of groups) {
+      for (const asset of assets) {
+        const url = resolveH3AssetUrl(
+          asset,
+          kind,
+          `MiniMax H3 reference ${kind} is missing ${kind} data.`,
+        );
+        content.push({ type, [type]: { url }, role });
+      }
+    }
+    const requestedRatio = normalizeOptionalString(req.aspectRatio);
+    body.ratio =
+      requestedRatio &&
+      (spec.supportsAdaptiveReferenceRatio || requestedRatio.toLowerCase() !== "adaptive")
+        ? requestedRatio
+        : spec.supportsAdaptiveReferenceRatio
+          ? "adaptive"
+          : MINIMAX_H3_DEFAULT_ASPECT_RATIO;
+    return body;
+  }
+
+  if (inputImages.length > 0) {
+    const seenRoles = new Set<string>();
+    const entries: Array<{ image: VideoGenerationSourceAsset; role: string }> = [];
+    for (const [index, image] of inputImages.entries()) {
+      const explicitRole = normalizeOptionalLowercaseString(image.role);
+      if (explicitRole && !MINIMAX_H3_FRAME_ROLES.has(explicitRole)) {
+        throw new Error(
+          `MiniMax H3 image-to-video has unsupported image role "${image.role ?? explicitRole}".`,
+        );
+      }
+      const role = explicitRole ?? (index === 0 ? "first_frame" : "last_frame");
+      if (seenRoles.has(role)) {
+        throw new Error(`MiniMax H3 image-to-video cannot include duplicate ${role} images.`);
+      }
+      seenRoles.add(role);
+      entries.push({ image, role });
+    }
+    for (const { image, role } of entries) {
+      const url = resolveH3AssetUrl(
+        image,
+        "image",
+        "MiniMax H3 image-to-video input is missing image data.",
+      );
+      content.push({ type: "image_url", image_url: { url }, role });
+    }
+    return body;
+  }
+
+  const requestedRatio = normalizeOptionalString(req.aspectRatio);
+  body.ratio =
+    requestedRatio && requestedRatio.toLowerCase() !== "adaptive"
+      ? requestedRatio
+      : MINIMAX_H3_DEFAULT_ASPECT_RATIO;
+  return body;
+}
+
+async function submitAndPollMinimaxVideoTask<TPayload>(params: {
+  submitUrl: string;
+  body: Record<string, unknown>;
   headers: Headers;
-  timeoutMs?: number;
-  baseUrl: string;
-  fetchFn: typeof fetch;
-  policy: MinimaxRequestPolicy;
-}): Promise<MinimaxQueryResponse> {
-  const deadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs,
-    label: `MiniMax video generation task ${params.taskId}`,
+  deadline: ProviderOperationDeadline;
+  requestPolicy: MinimaxRequestPolicy;
+  buildPollUrl: (taskId: string) => string;
+  isComplete: (payload: TPayload) => boolean;
+  getFailureMessage: (payload: TPayload) => string | undefined;
+}): Promise<{ taskId: string; completed: TPayload }> {
+  const submitted = await postJsonResponse<{ task_id?: string; base_resp?: MinimaxBaseResp }>({
+    url: params.submitUrl,
+    headers: params.headers,
+    body: params.body,
+    timeoutMs: resolveProviderOperationTimeoutMs({
+      deadline: params.deadline,
+      defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    }),
+    fetchFn: fetch,
+    allowPrivateNetwork: params.requestPolicy.allowPrivateNetwork,
+    dispatcherPolicy: params.requestPolicy.dispatcherPolicy,
+    errorLabel: "MiniMax video generation failed",
+  });
+  assertMinimaxBaseResp(submitted.base_resp, "MiniMax video generation failed");
+  const taskId = normalizeOptionalString(submitted.task_id);
+  if (!taskId) {
+    throw new Error("MiniMax video generation response missing task_id");
+  }
+  const pollDeadline = createProviderOperationDeadline({
+    timeoutMs: resolveProviderOperationTimeoutMs({
+      deadline: params.deadline,
+      defaultTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
+    }),
+    label: `MiniMax video generation task ${taskId}`,
   });
   const resolveTimeoutMs = createProviderOperationTimeoutResolver({
-    deadline,
+    deadline: pollDeadline,
     defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
   });
-  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
-    const url = new URL(`${params.baseUrl}/v1/query/video_generation`);
-    url.searchParams.set("task_id", params.taskId);
-    const { response, release } = await fetchMinimaxResponse({
-      stage: "poll",
-      url: url.toString(),
-      init: {
-        method: "GET",
-        headers: params.headers,
-      },
-      timeoutMs: resolveTimeoutMs,
-      fetchFn: params.fetchFn,
-      requestFailedMessage: "MiniMax video status request failed",
-      policy: params.policy,
-    });
-    let payload: MinimaxQueryResponse;
-    try {
-      payload = await readProviderJsonResponse<MinimaxQueryResponse>(
-        response,
-        "MiniMax video generation failed",
-        {
-          timeoutMs: resolveTimeoutMs,
-          onTimeout: ({ timeoutMs }) =>
-            new Error(`MiniMax video generation timed out after ${timeoutMs}ms`),
-        },
-      );
-    } finally {
-      await release();
-    }
-    assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed");
-    switch (normalizeOptionalString(payload.status)) {
-      case "Success":
-        return payload;
-      case "Fail":
-        throw new Error(
-          normalizeOptionalString(payload.base_resp?.status_msg) ||
-            "MiniMax video generation failed",
-        );
-      default:
-        await waitProviderOperationPollInterval({ deadline, pollIntervalMs: POLL_INTERVAL_MS });
-        break;
-    }
-  }
-  throw new Error(`MiniMax video generation task ${params.taskId} did not finish in time`);
-}
-
-async function downloadVideoFromUrl(params: {
-  url: string;
-  timeoutMs?: ProviderOperationTimeoutMs;
-  fetchFn: typeof fetch;
-  maxBytes: number;
-  policy: MinimaxRequestPolicy;
-}): Promise<GeneratedVideoAsset> {
-  return await downloadGeneratedVideoAsset({
-    url: params.url,
-    timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-    fetchFn: params.fetchFn,
-    provider: "minimax",
-    label: "MiniMax generated video download",
-    requestFailedMessage: "MiniMax generated video download failed",
-    maxBytes: params.maxBytes,
-    validateBinaryResponse: true,
-    chunkTimeoutMs: 0,
-    fetchResponse: async ({ timeoutMs }) =>
-      await fetchMinimaxResponse({
-        stage: "download",
-        url: params.url,
-        init: { method: "GET" },
-        timeoutMs,
-        fetchFn: params.fetchFn,
-        requestFailedMessage: "MiniMax generated video download failed",
-        policy: params.policy,
+  const completed = await pollProviderOperation<TPayload>({
+    maxAttempts: MAX_POLL_ATTEMPTS,
+    timeoutMessage: `MiniMax video generation task ${taskId} did not finish in time`,
+    wait: () =>
+      waitProviderOperationPollInterval({
+        deadline: pollDeadline,
+        pollIntervalMs: POLL_INTERVAL_MS,
       }),
-  });
-}
-
-async function downloadVideoFromFileId(params: {
-  fileId: string;
-  headers: Headers;
-  timeoutMs?: ProviderOperationTimeoutMs;
-  baseUrl: string;
-  fetchFn: typeof fetch;
-  maxBytes: number;
-  policy: MinimaxRequestPolicy;
-}): Promise<GeneratedVideoAsset> {
-  const url = new URL(`${params.baseUrl}/v1/files/retrieve`);
-  url.searchParams.set("file_id", params.fileId);
-  const metadataDeadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    label: "MiniMax generated video metadata",
-  });
-  const metadataTimeoutMs = createProviderOperationTimeoutResolver({
-    deadline: metadataDeadline,
-    defaultTimeoutMs: metadataDeadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-  });
-  const { response: metadataResponse, release: releaseMetadata } = await fetchMinimaxResponse({
-    stage: "download",
-    url: url.toString(),
-    init: {
-      method: "GET",
-      headers: params.headers,
+    read: async () => {
+      const { response: pollResponse, release: releasePoll } = await fetchMinimaxResponse({
+        stage: "poll",
+        url: params.buildPollUrl(taskId),
+        init: { method: "GET", headers: params.headers },
+        timeoutMs: resolveTimeoutMs,
+        requestFailedMessage: "MiniMax video status request failed",
+        policy: params.requestPolicy,
+      });
+      try {
+        return await readProviderJsonResponse<TPayload>(
+          pollResponse,
+          "MiniMax video generation failed",
+          {
+            timeoutMs: resolveTimeoutMs,
+            onTimeout: ({ timeoutMs }) =>
+              new Error(`MiniMax video generation timed out after ${timeoutMs}ms`),
+          },
+        );
+      } finally {
+        await releasePoll();
+      }
     },
-    timeoutMs: metadataTimeoutMs,
-    fetchFn: params.fetchFn,
-    requestFailedMessage: "MiniMax generated video metadata request failed",
-    policy: params.policy,
+    isComplete: params.isComplete,
+    getFailureMessage: params.getFailureMessage,
   });
-  let metadata: MinimaxFileRetrieveResponse;
-  try {
-    metadata = await readProviderJsonResponse<MinimaxFileRetrieveResponse>(
-      metadataResponse,
-      "MiniMax generated video metadata",
-      {
-        timeoutMs: metadataTimeoutMs,
-        onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
-          new Error(
-            `MiniMax generated video metadata timed out after ${metadataDeadline.timeoutMs ?? bodyTimeoutMs}ms`,
-          ),
-      },
-    );
-  } finally {
-    await releaseMetadata();
-  }
-  assertMinimaxBaseResp(metadata.base_resp, "MiniMax generated video metadata request failed");
-  const downloadUrl = normalizeOptionalString(metadata.file?.download_url);
-  if (!downloadUrl) {
-    throw new Error("MiniMax generated video metadata missing download_url");
-  }
-  const video = await downloadVideoFromUrl({
-    url: downloadUrl,
-    timeoutMs: params.timeoutMs,
-    fetchFn: params.fetchFn,
-    maxBytes: params.maxBytes,
-    policy: params.policy,
-  });
-  return {
-    ...video,
-    fileName: normalizeOptionalString(metadata.file?.filename) || video.fileName,
-  };
+  return { taskId, completed };
 }
 
-function buildMinimaxVideoProvider(providerId: string): VideoGenerationProvider {
+export function buildMinimaxVideoGenerationProvider(
+  providerId = "minimax",
+): VideoGenerationProvider {
+  const sharedModeCapabilities: VideoGenerationModeCapabilities = {
+    maxVideos: 1,
+    maxDurationSeconds: 15,
+    supportedDurationSecondsByModel: MINIMAX_MODEL_ALLOWED_DURATIONS,
+    resolutions: ["480P", "768P", "1080P", "2K"],
+    aspectRatios: MINIMAX_H3_ASPECT_RATIOS,
+    supportsResolution: true,
+    supportsAspectRatio: true,
+    supportsWatermark: false,
+  };
+
   return {
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_VIDEO_MODEL,
-    models: [
-      DEFAULT_MINIMAX_VIDEO_MODEL,
-      "MiniMax-Hailuo-2.3-Fast",
-      "MiniMax-Hailuo-02",
-      "I2V-01-Director",
-      "I2V-01-live",
-      "I2V-01",
-    ],
-    isConfigured: (ctx) => isProviderApiKeyConfigured({ provider: providerId, ...ctx }),
+    models: [...MINIMAX_V1_VIDEO_MODELS, ...MINIMAX_H3_VIDEO_MODELS],
+    isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
+    resolveModelCapabilities: ({ model }) => resolveMinimaxModelCapabilities(model),
     capabilities: {
       generate: {
-        maxVideos: 1,
-        maxDurationSeconds: 10,
-        supportedDurationSecondsByModel: MINIMAX_MODEL_ALLOWED_DURATIONS,
-        resolutions: ["768P", "1080P"],
-        supportsResolution: true,
-        supportsWatermark: false,
+        ...sharedModeCapabilities,
+        maxInputAudios: 0,
+        maxInputAudiosByModel: MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL,
       },
       imageToVideo: {
+        ...sharedModeCapabilities,
         enabled: true,
-        maxVideos: 1,
         maxInputImages: 1,
-        maxDurationSeconds: 10,
-        supportedDurationSecondsByModel: MINIMAX_MODEL_ALLOWED_DURATIONS,
-        resolutions: ["768P", "1080P"],
-        supportsResolution: true,
-        supportsWatermark: false,
+        maxInputImagesByModel: MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL,
+        maxInputAudios: 0,
+        maxInputAudiosByModel: MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL,
       },
       videoToVideo: {
-        enabled: false,
+        ...sharedModeCapabilities,
+        enabled: true,
+        maxInputImages: 0,
+        maxInputImagesByModel: MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL,
+        maxInputVideos: 0,
+        maxInputVideosByModel: MINIMAX_H3_MAX_INPUT_VIDEOS_BY_MODEL,
+        maxInputAudios: 0,
+        maxInputAudiosByModel: MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL,
       },
     },
     async generateVideo(req) {
-      if ((req.inputVideos?.length ?? 0) > 0) {
-        throw new Error("MiniMax video generation does not support video reference inputs.");
-      }
-      const auth = await resolveApiKeyForProvider({
-        provider: providerId,
-        cfg: req.cfg,
-        agentDir: req.agentDir,
-        store: req.authStore,
-      });
-      if (!auth.apiKey) {
-        throw new Error("MiniMax API key missing");
+      const model = normalizeOptionalString(req.model) ?? DEFAULT_MINIMAX_VIDEO_MODEL;
+      const h3Spec = getMinimaxH3ModelSpec(model);
+
+      if (!h3Spec) {
+        if ((req.inputVideos?.length ?? 0) > 0) {
+          throw new Error("MiniMax video generation does not support video reference inputs.");
+        }
+        if ((req.inputAudios?.length ?? 0) > 0) {
+          throw new Error("MiniMax video generation does not support audio reference inputs.");
+        }
+        if ((req.inputImages?.length ?? 0) > 1) {
+          throw new Error("MiniMax video generation supports at most 1 input image.");
+        }
       }
 
-      const fetchFn = fetch;
+      const h3Body = h3Spec ? buildMinimaxH3RequestBody(req, model, h3Spec) : undefined;
+      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
+        await resolveMinimaxMediaRequestConfig({
+          cfg: req.cfg,
+          providerId,
+          agentDir: req.agentDir,
+          authStore: req.authStore,
+          capability: "video",
+        });
       const deadline = createProviderOperationDeadline({
         timeoutMs: req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
         label: "MiniMax video generation",
       });
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        resolveProviderHttpRequestConfig({
-          baseUrl: resolveMinimaxMediaBaseUrl(req.cfg, providerId),
-          defaultBaseUrl: DEFAULT_MINIMAX_MEDIA_BASE_URL,
-          defaultHeaders: {
-            Authorization: `Bearer ${auth.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          provider: providerId,
-          capability: "video",
-          transport: "http",
-          request: sanitizeConfiguredModelProviderRequest(
-            req.cfg.models?.providers?.[providerId]?.request,
-          ),
-        });
       const requestPolicy: MinimaxRequestPolicy = { allowPrivateNetwork, dispatcherPolicy };
-      const model = normalizeOptionalString(req.model) ?? DEFAULT_MINIMAX_VIDEO_MODEL;
-      const body: Record<string, unknown> = {
-        model,
-        prompt: req.prompt,
-      };
-      const firstFrameImage = resolveFirstFrameImage(req);
+      const downloadTimeoutMs = createProviderOperationTimeoutResolver({
+        deadline,
+        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      });
+      const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
+      const downloadVideoFromUrl = (url: string) =>
+        downloadGeneratedVideoAsset({
+          url,
+          timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          fetchFn: fetch,
+          provider: "minimax",
+          label: "MiniMax generated video download",
+          requestFailedMessage: "MiniMax generated video download failed",
+          maxBytes,
+          validateBinaryResponse: true,
+          chunkTimeoutMs: 0,
+          fetchResponse: async ({ timeoutMs }) =>
+            await fetchMinimaxResponse({
+              stage: "download",
+              url,
+              init: { method: "GET" },
+              timeoutMs,
+              requestFailedMessage: "MiniMax generated video download failed",
+              policy: requestPolicy,
+            }),
+        });
+
+      if (h3Body) {
+        const { taskId, completed } = await submitAndPollMinimaxVideoTask<MinimaxV2QueryResponse>({
+          submitUrl: `${baseUrl}/v2/video_generation`,
+          body: h3Body,
+          headers,
+          deadline,
+          requestPolicy,
+          buildPollUrl: (id) => `${baseUrl}/v2/query/video_generation/${encodeURIComponent(id)}`,
+          isComplete: (payload) => {
+            assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed");
+            return normalizeOptionalLowercaseString(payload.task?.status) === "succeeded";
+          },
+          getFailureMessage: (payload) => {
+            const status = normalizeOptionalLowercaseString(payload.task?.status);
+            if (status !== "failed" && status !== "canceled" && status !== "cancelled") {
+              return undefined;
+            }
+            const detail =
+              normalizeOptionalString(payload.task?.error?.message) ||
+              normalizeOptionalString(payload.base_resp?.status_msg);
+            return detail
+              ? `MiniMax video generation ${status}: ${detail}`
+              : `MiniMax video generation ${status}`;
+          },
+        });
+        const videoUrl = normalizeOptionalString(completed.task?.content?.url);
+        if (!videoUrl) {
+          throw new Error("MiniMax video generation completed without a video URL");
+        }
+        const video = await downloadVideoFromUrl(videoUrl);
+        const task = completed.task;
+        return {
+          videos: [video],
+          model: normalizeOptionalString(task?.model) ?? model,
+          metadata: {
+            taskId,
+            status: task?.status,
+            videoUrl,
+            ...(task?.resolution ? { resolution: task.resolution } : {}),
+            ...(typeof task?.duration === "number" ? { duration: task.duration } : {}),
+            ...(task?.ratio ? { ratio: task.ratio } : {}),
+          },
+        };
+      }
+
+      const body: Record<string, unknown> = { model, prompt: req.prompt };
+      const firstFrameImage = resolveImageSourceUrl(
+        req.inputImages?.[0],
+        "MiniMax image-to-video input is missing image data.",
+      );
       if (firstFrameImage) {
         body.first_frame_image = firstFrameImage;
       }
-      const resolution = resolveResolution({
-        model,
-        resolution: req.resolution,
-      });
+      const resolution = resolveMinimaxResolution(
+        req.resolution,
+        Object.hasOwn(MINIMAX_V1_MODEL_ALLOWED_RESOLUTIONS, model)
+          ? MINIMAX_V1_MODEL_ALLOWED_RESOLUTIONS[model]
+          : undefined,
+      );
       if (resolution) {
         body.resolution = resolution;
       }
-      const durationSeconds = resolveDurationSeconds({
-        model,
-        durationSeconds: req.durationSeconds,
-      });
-      if (typeof durationSeconds === "number") {
-        body.duration = durationSeconds;
+      const duration = resolveMinimaxDuration(
+        req.durationSeconds,
+        Object.hasOwn(MINIMAX_MODEL_ALLOWED_DURATIONS, model)
+          ? MINIMAX_MODEL_ALLOWED_DURATIONS[model]
+          : undefined,
+      );
+      if (duration !== undefined) {
+        body.duration = duration;
       }
-      const { response, release } = await postJsonRequest({
-        url: `${baseUrl}/v1/video_generation`,
-        headers,
+
+      const { taskId, completed } = await submitAndPollMinimaxVideoTask<MinimaxQueryResponse>({
+        submitUrl: `${baseUrl}/v1/video_generation`,
         body,
-        timeoutMs: resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        }),
-        fetchFn,
-        allowPrivateNetwork,
-        dispatcherPolicy,
+        headers,
+        deadline,
+        requestPolicy,
+        buildPollUrl: (id) => {
+          const url = new URL(`${baseUrl}/v1/query/video_generation`);
+          url.searchParams.set("task_id", id);
+          return url.toString();
+        },
+        isComplete: (payload) => {
+          assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed");
+          return normalizeOptionalString(payload.status) === "Success";
+        },
+        getFailureMessage: (payload) =>
+          normalizeOptionalString(payload.status) === "Fail"
+            ? normalizeOptionalString(payload.base_resp?.status_msg) ||
+              "MiniMax video generation failed"
+            : undefined,
       });
-      try {
-        await assertOkOrThrowHttpError(response, "MiniMax video generation failed");
-        const submitted = await readProviderJsonResponse<MinimaxCreateResponse>(
-          response,
-          "MiniMax video generation failed",
-        );
-        assertMinimaxBaseResp(submitted.base_resp, "MiniMax video generation failed");
-        const taskId = normalizeOptionalString(submitted.task_id);
-        if (!taskId) {
-          throw new Error("MiniMax video generation response missing task_id");
-        }
-        const completed = await pollMinimaxVideo({
-          taskId,
-          headers,
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
-          }),
-          baseUrl,
-          fetchFn,
-          policy: requestPolicy,
+      const videoUrl = normalizeOptionalString(completed.video_url);
+      const fileId = normalizeOptionalString(completed.file_id);
+      let video: GeneratedVideoAsset;
+      if (videoUrl) {
+        video = await downloadVideoFromUrl(videoUrl);
+      } else if (fileId) {
+        const url = new URL(`${baseUrl}/v1/files/retrieve`);
+        url.searchParams.set("file_id", fileId);
+        const metadataDeadline = createProviderOperationDeadline({
+          timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+          label: "MiniMax generated video metadata",
         });
-        const videoUrl = normalizeOptionalString(completed.video_url);
-        const fileId = normalizeOptionalString(completed.file_id);
-        const maxVideoBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
-        const video = videoUrl
-          ? await downloadVideoFromUrl({
-              url: videoUrl,
-              timeoutMs: createProviderOperationTimeoutResolver({
-                deadline,
-                defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-              }),
-              fetchFn,
-              maxBytes: maxVideoBytes,
-              policy: requestPolicy,
-            })
-          : fileId
-            ? await downloadVideoFromFileId({
-                fileId,
-                headers,
-                timeoutMs: createProviderOperationTimeoutResolver({
-                  deadline,
-                  defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-                }),
-                baseUrl,
-                fetchFn,
-                maxBytes: maxVideoBytes,
-                policy: requestPolicy,
-              })
-            : (() => {
-                throw new Error(
-                  "MiniMax video generation completed without a video URL or file_id",
-                );
-              })();
-        return {
-          videos: [video],
-          model,
-          metadata: {
-            taskId,
-            status: completed.status,
-            fileId,
-            videoUrl,
+        const metadataTimeoutMs = createProviderOperationTimeoutResolver({
+          deadline: metadataDeadline,
+          defaultTimeoutMs: metadataDeadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        });
+        const { response: metadataResponse, release: releaseMetadata } = await fetchMinimaxResponse(
+          {
+            stage: "download",
+            url: url.toString(),
+            init: { method: "GET", headers },
+            timeoutMs: metadataTimeoutMs,
+            requestFailedMessage: "MiniMax generated video metadata request failed",
+            policy: requestPolicy,
           },
+        );
+        let metadata: MinimaxFileRetrieveResponse;
+        try {
+          metadata = await readProviderJsonResponse<MinimaxFileRetrieveResponse>(
+            metadataResponse,
+            "MiniMax generated video metadata",
+            {
+              timeoutMs: metadataTimeoutMs,
+              onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
+                new Error(
+                  `MiniMax generated video metadata timed out after ${metadataDeadline.timeoutMs ?? bodyTimeoutMs}ms`,
+                ),
+            },
+          );
+        } finally {
+          await releaseMetadata();
+        }
+        assertMinimaxBaseResp(
+          metadata.base_resp,
+          "MiniMax generated video metadata request failed",
+        );
+        const downloadUrl = normalizeOptionalString(metadata.file?.download_url);
+        if (!downloadUrl) {
+          throw new Error("MiniMax generated video metadata missing download_url");
+        }
+        const downloaded = await downloadVideoFromUrl(downloadUrl);
+        video = {
+          ...downloaded,
+          fileName: normalizeOptionalString(metadata.file?.filename) || downloaded.fileName,
         };
-      } finally {
-        await release();
+      } else {
+        throw new Error("MiniMax video generation completed without a video URL or file_id");
       }
+      return {
+        videos: [video],
+        model,
+        metadata: { taskId, status: completed.status, fileId, videoUrl },
+      };
     },
   };
-}
-
-export function buildMinimaxVideoGenerationProvider(): VideoGenerationProvider {
-  return buildMinimaxVideoProvider("minimax");
-}
-
-export function buildMinimaxPortalVideoGenerationProvider(): VideoGenerationProvider {
-  return buildMinimaxVideoProvider("minimax-portal");
 }

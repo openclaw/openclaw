@@ -1,26 +1,40 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
-import type { ModelCompatConfig } from "../config/types.models.js";
 
-type ModelTransportRoute = {
+export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
 };
 
-function normalizeBaseUrl(value: unknown): string {
-  if (typeof value !== "string") {
-    return "";
+export function isVllmQwenThinkingCompat(
+  providerId: string,
+  compat?: { thinkingFormat?: unknown } | null,
+): boolean {
+  return (
+    providerId === "vllm" &&
+    (compat?.thinkingFormat === "qwen" || compat?.thinkingFormat === "qwen-chat-template")
+  );
+}
+
+export function normalizeModelTransportBaseUrl(api: string, baseUrl: string): string {
+  return api === "anthropic-messages" ? baseUrl.replace(/\/v1\/?$/, "") : baseUrl;
+}
+
+export function normalizeCatalogRouteBaseUrl(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
   }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return "";
+  const url = URL.parse(value);
+  if (!url) {
+    return value.replace(/\/+$/u, "");
   }
-  try {
-    const url = new URL(trimmed);
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return trimmed.replace(/\/+$/u, "");
-  }
+  url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
+  return url.toString();
+}
+
+function normalizeBaseUrl(value: unknown, api: string): string {
+  return typeof value === "string"
+    ? (normalizeCatalogRouteBaseUrl(normalizeModelTransportBaseUrl(api, value.trim())) ?? "")
+    : "";
 }
 
 export function modelTransportRoutesMatch(
@@ -28,10 +42,11 @@ export function modelTransportRoutesMatch(
   configuredRoute: ModelTransportRoute,
 ): boolean {
   const catalogApi = normalizeApi(catalogRoute.api);
-  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl);
+  const configuredApi = normalizeApi(configuredRoute.api) || catalogApi;
+  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, catalogApi);
   return (
-    (normalizeApi(configuredRoute.api) || catalogApi) === catalogApi &&
-    (normalizeBaseUrl(configuredRoute.baseUrl) || catalogBaseUrl) === catalogBaseUrl
+    configuredApi === catalogApi &&
+    (normalizeBaseUrl(configuredRoute.baseUrl, configuredApi) || catalogBaseUrl) === catalogBaseUrl
   );
 }
 
@@ -51,19 +66,4 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
-}
-
-/** Capabilities belong to the catalog route; config owns them only for a different/custom route. */
-export function resolveCatalogOwnedModelCompat(params: {
-  catalogRoute?: ModelTransportRoute;
-  catalogCompat?: ModelCompatConfig;
-  configuredRoute?: ModelTransportRoute;
-  configuredCompat?: ModelCompatConfig;
-}): ModelCompatConfig | undefined {
-  if (!params.catalogRoute) {
-    return params.configuredCompat;
-  }
-  return modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-    ? params.catalogCompat
-    : params.configuredCompat;
 }

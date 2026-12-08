@@ -1,5 +1,6 @@
 {
   "id": "minimax",
+  "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -7,6 +8,10 @@
   "enabledByDefault": true,
   "legacyPluginIds": ["minimax-portal-auth"],
   "providers": ["minimax", "minimax-portal"],
+  "providerNames": {
+    "minimax": "MiniMax",
+    "minimax-portal": "MiniMax Coding Plan"
+  },
   "modelCatalog": {
     "discovery": {
       "minimax": "runtime",
@@ -44,6 +49,8 @@
       "method": "oauth",
       "choiceId": "minimax-global-oauth",
       "appGuidedAuth": "device-code",
+      "credentialOnly": true,
+      "channelLogin": {},
       "choiceLabel": "MiniMax OAuth (Global)",
       "choiceHint": "Global endpoint - api.minimax.io",
       "groupId": "minimax",
@@ -71,6 +78,8 @@
       "method": "oauth-cn",
       "choiceId": "minimax-cn-oauth",
       "appGuidedAuth": "device-code",
+      "credentialOnly": true,
+      "channelLogin": {},
       "choiceLabel": "MiniMax OAuth (CN)",
       "choiceHint": "CN endpoint - api.minimaxi.com",
       "groupId": "minimax",
@@ -103,6 +112,14 @@
     "webSearchProviders": ["minimax"],
     "usageProviders": ["minimax"]
   },
+  "videoGenerationProviderMetadata": {
+    "minimax": {
+      "referenceAudioInputs": true
+    },
+    "minimax-portal": {
+      "referenceAudioInputs": true
+    }
+  },
   "mediaUnderstandingProviderMetadata": {
     "minimax": {
       "capabilities": ["image"],
@@ -111,7 +128,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },
@@ -126,7 +143,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },
@@ -147,6 +164,14 @@
       "help": "Search endpoint region override. Leave unset to reuse your configured MiniMax host or MINIMAX_API_HOST."
     }
   },
+  "configGroups": [
+    {
+      "id": "web-search",
+      "title": "Web search",
+      "order": 10,
+      "properties": ["webSearch"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

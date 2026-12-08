@@ -9,9 +9,15 @@ import type {
   WorkerSshEndpoint,
   WorkerSshIdentity,
 } from "../../plugins/types.js";
+import type { NodeWorkerPreparedWorkspaceResult } from "../../worker/node-workspace-prepared-protocol.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerCredentialBroker } from "./credential-broker.js";
+import type { NodeBootstrapTarget } from "./node-bootstrap-artifact-contract.js";
+import type { GatewayNodeWorkerBundleInstall } from "./node-worker-bundle-installer.js";
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
+import type { WorkerPreparationArtifacts } from "./preparation-identity.schema.js";
+import type { createWorkerProjectPreparation } from "./project-preparation.js";
+import type { WorkerSshIdentityResolver } from "./ssh.js";
 import type { WorkerEnvironmentState } from "./state.js";
 import type {
   WorkerEnvironmentRecord,
@@ -28,6 +34,11 @@ export type WorkerEnvironmentAbandonment = {
 
 export type WorkerProviderLifecycleInputOptions = {
   store: WorkerEnvironmentStore;
+  resolveGatewayContext?: import("../server-methods/types.js").GatewayContextResolver;
+  waitForRetainedNode?: (
+    nodeId: string,
+    options: { signal: AbortSignal; assertCurrent: () => void },
+  ) => Promise<void>;
   getConfig: () => OpenClawConfig;
   resolveProvider: (providerId: string) => WorkerProvider | undefined;
   prepareInstallation: (
@@ -37,21 +48,19 @@ export type WorkerProviderLifecycleInputOptions = {
     operationId: string;
     sshEndpoint: WorkerSshEndpoint;
     installation: WorkerInstallationArtifact;
-    resolveIdentity: (keyRef: SecretRef) => Promise<WorkerSshIdentity>;
+    resolveIdentity: WorkerSshIdentityResolver;
     signal: AbortSignal;
+    assertCurrent?: () => void;
   }) => Promise<WorkerAdmissionHandshake>;
   resolveSshIdentity?: (params: {
     provider: WorkerProvider;
     leaseId: string;
     profile: WorkerProfile;
     keyRef: SecretRef;
+    assertAuthorized: () => void;
   }) => Promise<WorkerSshIdentity>;
-  ensureNodeWorkerBundle?: (params: {
-    deviceId: string;
-    artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
-    prewarm: boolean;
-    signal?: AbortSignal;
-  }) => Promise<WorkerAdmissionHandshake>;
+  ensureNodeWorkerBundle?: GatewayNodeWorkerBundleInstall;
+  checkNodeRuntimeTarget?: (record: WorkerEnvironmentRecord, signal?: AbortSignal) => Promise<void>;
   prepareNodeBootstrap?: (record: WorkerEnvironmentRecord, signal?: AbortSignal) => Promise<string>;
   prepareNodeRuntime?: (
     record: WorkerEnvironmentRecord,
@@ -59,6 +68,32 @@ export type WorkerProviderLifecycleInputOptions = {
     signal?: AbortSignal,
   ) => Promise<WorkerNodeRuntimePreparation>;
   closeNodeRuntime?: (preparation: WorkerNodeRuntimePreparation) => void;
+  prepareNodeArtifacts?: (
+    profileSnapshot: WorkerProfile,
+    signal?: AbortSignal,
+    target?: NodeBootstrapTarget,
+  ) => Promise<{ artifacts: WorkerPreparationArtifacts }>;
+  registerPreparedWorkspace?: (params: {
+    record: WorkerEnvironmentRecord;
+    checkpointSnapshot?: import("./prepared-repository-checkpoint.js").PreparedRepositorySnapshot;
+    deviceId: string;
+    workspace: NonNullable<
+      ReturnType<ReturnType<typeof createWorkerProjectPreparation>["getPreparedWorkspace"]>
+    >;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    onDisconnect?: () => Promise<void>;
+  }) => Promise<void>;
+  bindPreparedWorkspace?: (params: {
+    environmentId: string;
+    ownerEpoch: number;
+    sessionId: string;
+    sessionKey: string;
+    preparationKey: string;
+    cacheKey: string;
+    signal?: AbortSignal;
+    assertCurrent: () => void;
+  }) => Promise<NodeWorkerPreparedWorkspaceResult>;
   prepareNodeEnrollment?: (
     record: WorkerEnvironmentRecord,
     signal?: AbortSignal,
@@ -68,6 +103,7 @@ export type WorkerProviderLifecycleInputOptions = {
   projectNamespace?: string;
   placementStore?: WorkerSessionPlacementGate;
   providerCallTimeoutMs?: number;
+  now?: () => number;
 };
 
 export type WorkerProviderLifecycleOptions = Omit<
@@ -86,30 +122,25 @@ export type WorkerProviderLifecycleOptions = Omit<
     ): Promise<void>;
   };
   credentialBroker: WorkerCredentialBroker;
+  warn: (message: string) => void;
   callBootstrap: <T>(
     installation: WorkerInstallationArtifact,
     run: (signal: AbortSignal) => Promise<T>,
   ) => Promise<T>;
-  callProvider: <T>(environmentId: string, run: () => Promise<T>, timeoutMs?: number) => Promise<T>;
-  inState: (record: WorkerEnvironmentRecord, ...states: WorkerEnvironmentState[]) => boolean;
-  isServiceError: (error: unknown, code: string) => boolean;
+  callProvider: <T>(
+    environmentId: string,
+    operationName: string,
+    run: () => Promise<T>,
+    timeoutMs?: number,
+    observationSignal?: AbortSignal,
+  ) => Promise<T>;
   isStopping: () => boolean;
   move: (
     record: WorkerEnvironmentRecord,
     to: WorkerEnvironmentState,
     patch?: WorkerEnvironmentTransitionPatch,
-  ) => WorkerEnvironmentRecord;
-  saveError: (record: WorkerEnvironmentRecord, error: unknown) => WorkerEnvironmentRecord;
-  serviceError: (
-    code:
-      | "bootstrap_failure"
-      | "environment_not_found"
-      | "invalid_profile"
-      | "invalid_state"
-      | "profile_not_found"
-      | "provider_failure"
-      | "provider_not_found",
-    message: string,
-  ) => Error;
+    assertCurrent?: () => void,
+  ) => Promise<WorkerEnvironmentRecord>;
+  saveError: (record: WorkerEnvironmentRecord, error: unknown) => Promise<WorkerEnvironmentRecord>;
   withLock: <T>(environmentId: string, task: () => Promise<T>) => Promise<T>;
 };

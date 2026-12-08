@@ -1,13 +1,29 @@
-/** LaunchAgent plist, environment-file, and atomic publication ownership. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
-import { resolveGatewayServiceDescription } from "./constants.js";
+import { isGatewayServiceEnv, resolveGatewayServiceDescription } from "./constants.js";
+import {
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+  buildLaunchAgentEnvironmentWrapper,
+  isGeneratedLaunchAgentEnvironmentWrapper,
+} from "./launchd-env-wrapper.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import {
+  prepareLaunchAgentCaEnvironment,
+  rethrowCaMigrationAuthorityError,
+} from "./launchd-legacy-ca-migration.js";
 import {
   LAUNCH_AGENT_ENV_WRAPPER_SHELL,
   buildLaunchAgentPlist,
+  decodeLaunchdPlistMetadata,
+  readLaunchAgentCommandFields,
+  resolveLaunchAgentProgramArguments,
+  retargetLaunchAgentPlist,
+  normalizeLaunchdPlistXml,
   quoteLaunchAgentEnvironmentValue,
   readLaunchAgentProgramArgumentsFromFile,
 } from "./launchd-plist.js";
@@ -15,23 +31,61 @@ import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
-import type { GatewayServiceEnv, GatewayServiceInstallArgs } from "./service-types.js";
+import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import {
+  publishServiceFile,
+  matchesServiceFilePublication,
+  matchesServiceFileState,
+  readServiceFileState,
+  type GatewayServiceDefinitionTransactionHooks,
+} from "./service-stage.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceEnv,
+  GatewayServiceInstallArgs,
+} from "./service-types.js";
+import {
+  assertGatewayServiceUpdateCurrent,
+  withGatewayServiceInstallationRecovery,
+} from "./service-update-authority.js";
 
 const LAUNCH_AGENT_DIR_MODE = 0o755;
 // launchd rejects user LaunchAgent plists without group/other read access on
 // current macOS. Secrets stay in the separate 0600 environment file.
 const LAUNCH_AGENT_PLIST_MODE = 0o644;
 const LAUNCH_AGENT_PRIVATE_DIR_MODE = 0o700;
-export const LAUNCH_AGENT_ENV_FILE_MODE = 0o600;
-export const LAUNCH_AGENT_ENV_WRAPPER_MODE = 0o700;
+const LAUNCH_AGENT_ENV_FILE_MODE = 0o600;
+const LAUNCH_AGENT_ENV_WRAPPER_MODE = 0o700;
 const LAUNCH_AGENT_ENV_DIR_NAME = "service-env";
-const LAUNCH_AGENT_STDERR_PATH = "/dev/null";
 export function resolveLaunchAgentPlistPathForLabel(
   env: Record<string, string | undefined>,
   label: string,
 ): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
   return path.posix.join(home, "Library", "LaunchAgents", `${label}.plist`);
+}
+
+/**
+ * Removes a plist whose service is already booted out, keeping a copy in Trash when allowed.
+ * macOS privacy protection can deny ~/.Trash to an app-launched helper while the user's
+ * LaunchAgents directory stays writable; stopping halfway would leave the Gateway unloaded
+ * with its definition still in place.
+ */
+export async function removeBootedOutLaunchAgentPlist(
+  plistPath: string,
+  trashPath: string,
+): Promise<{ trashed: boolean }> {
+  try {
+    await fs.mkdir(path.dirname(trashPath), { recursive: true });
+    await fs.rename(plistPath, trashPath);
+    return { trashed: true };
+  } catch (error) {
+    if (!hasErrnoCode(error, "EPERM") && !hasErrnoCode(error, "EACCES")) {
+      throw error;
+    }
+  }
+  await fs.unlink(plistPath);
+  return { trashed: false };
 }
 
 function resolveLaunchAgentEnvDir(env: GatewayServiceEnv): string {
@@ -46,15 +100,66 @@ export function resolveLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: 
   return path.join(resolveLaunchAgentEnvDir(env), `${label}-env-wrapper.sh`);
 }
 
+/** Doctor owns quote-shape recovery; runtime reads must preserve literal quotes. */
+export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv) {
+  const filePath = resolveLaunchAgentEnvFilePath(env, resolveLaunchAgentLabel(env));
+  const original = await fs.readFile(filePath, "utf8").catch((error: unknown) => {
+    return ignoreMissingPath(error) ?? null;
+  });
+  if (!original?.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+    return null;
+  }
+  const keys: string[] = [];
+  // Consume whole shell values, including multiline data and escaped apostrophes,
+  // so an export-looking line inside another value is never treated as an entry.
+  const contents = original.replace(
+    /^export ([A-Za-z_][A-Za-z0-9_]*)='((?:[^']|'\\'')*)'(?=\n|$)/gm,
+    (entry, key: string, value: string) => {
+      if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) {
+        return entry;
+      }
+      keys.push(key);
+      return `export ${key}='${value.slice(1, -1)}'`;
+    },
+  );
+  if (!keys.length) {
+    return null;
+  }
+  return {
+    filePath,
+    keys,
+    // Caller holds this service's operation lock across inspection and consent.
+    repair: async (assertCurrent: () => void) => {
+      const verify = async () => {
+        if ((await fs.readFile(filePath, "utf8")) !== original) {
+          throw new Error("Service env file changed after inspection; rerun doctor.");
+        }
+        assertCurrent();
+      };
+      await verify();
+      const backupPath = `${filePath}.quotes-${randomUUID()}.bak`;
+      assertCurrent();
+      await fs.writeFile(backupPath, original, { flag: "wx", mode: 0o600, flush: true });
+      await publishServiceFile({
+        filePath,
+        contents,
+        mode: LAUNCH_AGENT_ENV_FILE_MODE,
+        beforeRename: verify,
+        assertCurrent,
+      });
+      return backupPath;
+    },
+  };
+}
+
 function collectLaunchAgentEnvironmentEntries(
   environment: GatewayServiceEnv | undefined,
 ): Array<[string, string]> {
   const entries: Array<[string, string]> = [];
-  for (const [rawKey, rawValue] of Object.entries(environment ?? {})) {
+  for (const [rawKey, value] of Object.entries(environment ?? {})) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
-    const value = rawValue?.trim();
     // Empty NODE_OPTIONS intentionally clears launchd's inherited Node flags.
-    if (!key || value === undefined || (!value && key !== "NODE_OPTIONS")) {
+    if (!key || value === undefined || (!value.trim() && key !== "NODE_OPTIONS")) {
       continue;
     }
     entries.push([key, value]);
@@ -64,125 +169,134 @@ function collectLaunchAgentEnvironmentEntries(
 
 function buildLaunchAgentEnvironmentFile(entries: Array<[string, string]>): string {
   return [
-    "# Generated by OpenClaw. Do not edit while the gateway service is installed.",
+    LAUNCH_AGENT_ENV_FILE_HEADER,
     ...entries.map(([key, value]) => `export ${key}=${quoteLaunchAgentEnvironmentValue(value)}`),
     "",
   ].join("\n");
 }
 
-function buildLaunchAgentEnvironmentWrapper(): string {
-  return `#!/bin/sh
-set -eu
-env_file="$1"
-shift
-if [ -f "$env_file" ]; then
-  . "$env_file"
-fi
-exec "$@"
-`;
-}
-
-async function resolveLaunchAgentEnvironmentWrapperOverwriteWarnings(params: {
-  wrapperPath: string;
-  generatedWrapper: string;
-}): Promise<string[]> {
-  const existingWrapper = await fs.readFile(params.wrapperPath, "utf8").catch(() => null);
-  if (existingWrapper === null || existingWrapper === params.generatedWrapper) {
-    return [];
-  }
-  return [
-    `Existing generated LaunchAgent env wrapper at ${params.wrapperPath} contains custom behavior and will be overwritten; move custom behavior to openclaw gateway install --wrapper <path> or OPENCLAW_WRAPPER.`,
-  ];
-}
-
-function writeLaunchAgentOverwriteWarnings(
+async function warnAboutLaunchAgentWrapperOverwrite(
+  wrapperPath: string,
   stdout: NodeJS.WritableStream | undefined,
   warn: ((message: string) => void) | undefined,
-  warnings: readonly string[],
-): void {
-  for (const warning of warnings) {
-    if (warn) {
-      warn(warning);
-      continue;
-    }
-    if (!stdout) {
-      continue;
-    }
-    stdout.write(`${formatLine("Warning", warning)}\n`);
+): Promise<void> {
+  const existingWrapper = await fs.readFile(wrapperPath, "utf8").catch(() => null);
+  if (existingWrapper === null || isGeneratedLaunchAgentEnvironmentWrapper(existingWrapper)) {
+    return;
+  }
+  const warning = `Existing generated LaunchAgent env wrapper at ${wrapperPath} contains custom behavior and will be overwritten; move custom behavior to openclaw gateway install --wrapper <path> or OPENCLAW_WRAPPER.`;
+  if (warn) {
+    warn(warning);
+  } else {
+    stdout?.write(`${formatLine("Warning", warning)}\n`);
   }
 }
 
-function isLaunchAgentEnvironmentWrapperArgs(params: {
-  programArguments: string[];
-  envFilePath: string;
-  wrapperPath: string;
-}): boolean {
-  return (
-    (params.programArguments[0] === params.wrapperPath &&
-      params.programArguments[1] === params.envFilePath) ||
-    (params.programArguments[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL &&
-      params.programArguments[1] === params.wrapperPath &&
-      params.programArguments[2] === params.envFilePath)
-  );
-}
-
-async function prepareLaunchAgentProgramArguments(params: {
-  env: GatewayServiceEnv;
-  label: string;
-  programArguments: string[];
-  environment: GatewayServiceEnv | undefined;
-  stdout?: NodeJS.WritableStream;
-  warn?: (message: string) => void;
-}): Promise<{
-  programArguments: string[];
-  inlineEnvironment?: GatewayServiceEnv;
-}> {
-  const entries = collectLaunchAgentEnvironmentEntries(params.environment);
-  if (entries.length === 0) {
-    return { programArguments: params.programArguments };
-  }
-
-  // Environment values with secrets live in an owner-only env file instead of
-  // inline plist XML, which can be harder to rotate and audit.
-  const envDir = resolveLaunchAgentEnvDir(params.env);
-  const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
-  const wrapperPath = resolveLaunchAgentEnvWrapperPath(params.env, params.label);
-  const generatedWrapper = buildLaunchAgentEnvironmentWrapper();
-  await ensureSecureDirectory(envDir, LAUNCH_AGENT_PRIVATE_DIR_MODE);
-  await fs.writeFile(envFilePath, buildLaunchAgentEnvironmentFile(entries), {
-    encoding: "utf8",
-    mode: LAUNCH_AGENT_ENV_FILE_MODE,
-  });
-  await fs.chmod(envFilePath, LAUNCH_AGENT_ENV_FILE_MODE).catch(() => undefined);
-  const overwriteWarnings = await resolveLaunchAgentEnvironmentWrapperOverwriteWarnings({
-    wrapperPath,
-    generatedWrapper,
-  });
-  writeLaunchAgentOverwriteWarnings(params.stdout, params.warn, overwriteWarnings);
-  await fs.writeFile(wrapperPath, generatedWrapper, {
-    encoding: "utf8",
-    mode: LAUNCH_AGENT_ENV_WRAPPER_MODE,
-  });
-  await fs.chmod(wrapperPath, LAUNCH_AGENT_ENV_WRAPPER_MODE).catch(() => undefined);
-
-  if (
-    isLaunchAgentEnvironmentWrapperArgs({
-      programArguments: params.programArguments,
-      envFilePath,
-      wrapperPath,
-    })
-  ) {
-    return { programArguments: params.programArguments };
-  }
-
-  return {
-    programArguments: [
-      LAUNCH_AGENT_ENV_WRAPPER_SHELL,
-      wrapperPath,
-      envFilePath,
-      ...params.programArguments,
-    ],
+async function prepareLaunchAgentPlist(
+  params: Omit<GatewayServiceInstallArgs, "stdout"> & {
+    program?: string;
+    label: string;
+    plistPath: string;
+    preservePolicy?: readonly string[];
+    savedBunPlist?: Buffer;
+    stdoutPath: string;
+    stdout?: NodeJS.WritableStream;
+    definitionTransaction: GatewayServiceDefinitionTransactionHooks;
+  },
+): Promise<string> {
+  const warn = (message: string) => {
+    if (params.warn) {
+      params.warn(message);
+    } else {
+      params.stdout?.write(`${formatLine("Warning", message)}\n`);
+    }
   };
+  let installedExtraCa: string | undefined;
+  try {
+    // Read the actual installed service before replacing its private env file.
+    // The invoking updater shell does not own the service's CA configuration.
+    const installed = await readLaunchAgentProgramArgumentsFromFile(params.plistPath, {
+      ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
+      requireEffective: true,
+    });
+    installedExtraCa = installed?.environment?.NODE_EXTRA_CA_CERTS;
+  } catch (error) {
+    rethrowCaMigrationAuthorityError(error);
+    warn(
+      "CA migration unavailable: the installed service environment could not be inspected. The installer retains its hardened trust policy; inspect service CA configuration and configure a distinct maintained NODE_EXTRA_CA_CERTS bundle if private connections fail.",
+    );
+  }
+  const environment = await prepareLaunchAgentCaEnvironment({
+    env: params.env,
+    label: params.label,
+    environment: params.environment,
+    installedExtraCa,
+    assertCurrent: () => params.definitionTransaction.assertCurrent(),
+    warn,
+  });
+  const entries = collectLaunchAgentEnvironmentEntries(environment);
+  let { program, programArguments } = params;
+  if (entries.length > 0) {
+    // Secret values belong to the private env file, never inline plist XML.
+    const envDir = resolveLaunchAgentEnvDir(params.env);
+    const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
+    const wrapperPath = resolveLaunchAgentEnvWrapperPath(params.env, params.label);
+    const generatedWrapper = buildLaunchAgentEnvironmentWrapper();
+    await ensureSecureDirectory(envDir, LAUNCH_AGENT_PRIVATE_DIR_MODE);
+    await publishServiceFile({
+      filePath: envFilePath,
+      contents: buildLaunchAgentEnvironmentFile(entries),
+      mode: LAUNCH_AGENT_ENV_FILE_MODE,
+      definitionTransaction: params.definitionTransaction,
+    });
+    await warnAboutLaunchAgentWrapperOverwrite(wrapperPath, params.stdout, params.warn);
+    await publishServiceFile({
+      filePath: wrapperPath,
+      contents: generatedWrapper,
+      mode: LAUNCH_AGENT_ENV_WRAPPER_MODE,
+      definitionTransaction: params.definitionTransaction,
+    });
+    if (
+      !(
+        ((program ?? programArguments[0]) === wrapperPath && programArguments[1] === envFilePath) ||
+        (programArguments[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL &&
+          programArguments[1] === wrapperPath &&
+          programArguments[2] === envFilePath)
+      )
+    ) {
+      programArguments = [
+        LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+        wrapperPath,
+        envFilePath,
+        ...(program ? [program, ...programArguments.slice(1)] : programArguments),
+      ];
+      // Only a newly inserted wrapper takes over the native Program selection.
+      program = undefined;
+    }
+  }
+  if (params.savedBunPlist) {
+    return retargetLaunchAgentPlist(params.savedBunPlist, programArguments, undefined, true);
+  }
+  const plist = buildLaunchAgentPlist({
+    program,
+    label: params.label,
+    comment: resolveGatewayServiceDescription(params),
+    programArguments,
+    workingDirectory: params.workingDirectory,
+    stdoutPath: params.stdoutPath,
+    // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
+    stderrPath: params.stdoutPath,
+  });
+  if (!params.preservePolicy?.length) {
+    return plist;
+  }
+  const { preserveServicePolicyXml } = await import("./service-policy-xml.js");
+  return preserveServicePolicyXml(
+    plist,
+    await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath)),
+    params.preservePolicy,
+    "plist",
+  );
 }
 
 export function resolveLaunchAgentPlistPath(env: GatewayServiceEnv): string {
@@ -198,76 +312,184 @@ export function resolveLaunchAgentEnvironmentReadOptions(env: GatewayServiceEnv,
   };
 }
 
-async function ensureLaunchAgentPlistReadable(plistPath: string): Promise<void> {
-  await fs.chmod(plistPath, LAUNCH_AGENT_PLIST_MODE).catch(() => undefined);
-}
+type LaunchAgentFileSnapshot = { contents: Buffer; mode: number };
 
-export async function readExistingLaunchAgentPlist(plistPath: string): Promise<Buffer | null> {
+export async function readExistingLaunchAgentPlist(
+  plistPath: string,
+): Promise<LaunchAgentFileSnapshot | null> {
   try {
-    return await fs.readFile(plistPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
+    const handle = await fs.open(plistPath, "r");
+    try {
+      const contents = await handle.readFile();
+      const metadata = await handle.stat();
+      return { contents, mode: metadata.mode & 0o7777 };
+    } finally {
+      await handle.close();
     }
-    throw error;
+  } catch (error) {
+    return ignoreMissingPath(error) ?? null;
   }
 }
 
-export async function publishLaunchAgentPlist(params: {
+type LaunchAgentFileState = NonNullable<Awaited<ReturnType<typeof readServiceFileState>>>;
+type LaunchAgentFilePublication = Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
+
+/** Captured file identities bound rollback to this install's actual publications. */
+export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
+  const label = resolveLaunchAgentLabel(env);
+  const paths = [
+    resolveLaunchAgentPlistPath(env),
+    resolveLaunchAgentEnvFilePath(env, label),
+    resolveLaunchAgentEnvWrapperPath(env, label),
+  ];
+  const originals = new Map<
+    string,
+    { snapshot: LaunchAgentFileSnapshot | null; state: LaunchAgentFileState | null }
+  >();
+  await withGatewayServiceInstallationRecovery(
+    async () => {
+      for (const file of paths) {
+        const state = await readServiceFileState(file);
+        const snapshot = await readExistingLaunchAgentPlist(file);
+        const contents = snapshot?.contents ?? null;
+        if (
+          !isDeepStrictEqual(state, await readServiceFileState(file)) ||
+          (state === null) !== (contents === null) ||
+          (state && contents && sha256Hex(contents) !== state.sha256)
+        ) {
+          throw new Error("LaunchAgent artifact changed while capturing its original definition.");
+        }
+        originals.set(file, { snapshot, state });
+      }
+    },
+    async () => false,
+  );
+  const published = new Map<string, LaunchAgentFileState>();
+  const prepared = new Map<string, LaunchAgentFileState>();
+  const verify = async (file: string) => {
+    const current = await readServiceFileState(file);
+    const expected = published.get(file);
+    if (
+      expected
+        ? !matchesServiceFileState(current, expected)
+        : !isDeepStrictEqual(current, originals.get(file)?.state)
+    ) {
+      throw new Error(`LaunchAgent artifact changed after capture or publication: ${file}`);
+    }
+    return current;
+  };
+  const beforeWrite = async () => {
+    assertGatewayServiceUpdateCurrent();
+    // A rename may finish before publication confirmation or directory fsync fails.
+    for (const [file, pending] of prepared) {
+      const current = await readServiceFileState(file);
+      if (matchesServiceFilePublication(current, pending)) {
+        published.set(file, current);
+      } else {
+        await verify(file);
+      }
+      prepared.delete(file);
+    }
+    for (const file of originals.keys()) {
+      await verify(file);
+    }
+    assertGatewayServiceUpdateCurrent();
+  };
+  const refuseTaskPublication = async () => {
+    throw new Error("LaunchAgent file receipts cannot publish Scheduled Tasks.");
+  };
+  const hooks: GatewayServiceDefinitionTransactionHooks = {
+    assertCurrent: assertGatewayServiceUpdateCurrent,
+    beforeWrite,
+    filePrepared: async (file, temporary) => {
+      if (!originals.has(file) || temporary === null) {
+        throw new Error("Not a captured LaunchAgent publication target.");
+      }
+      const pending = await readServiceFileState(temporary);
+      assertGatewayServiceUpdateCurrent();
+      if (!pending) {
+        throw new Error("Prepared LaunchAgent artifact disappeared before publication.");
+      }
+      prepared.set(file, pending);
+    },
+    fileWritten: async (file, contents) => {
+      const current = await readServiceFileState(file);
+      const pending = prepared.get(file);
+      assertGatewayServiceUpdateCurrent();
+      if (
+        !pending ||
+        !matchesServiceFilePublication(current, pending) ||
+        contents === null ||
+        current?.sha256 !== sha256Hex(contents)
+      ) {
+        throw new Error(`LaunchAgent artifact changed after publication: ${file}`);
+      }
+      published.set(file, current);
+      prepared.delete(file);
+    },
+    taskPrepared: refuseTaskPublication,
+    taskWritten: refuseTaskPublication,
+  };
+  return {
+    originals,
+    hooks,
+    assertCurrent: beforeWrite,
+    restore: async (): Promise<boolean> => {
+      if (!published.size && !prepared.size) {
+        return false;
+      }
+      await beforeWrite();
+      if (!published.size) {
+        return false;
+      }
+      const order = (file: string) =>
+        file === paths[0] ? 1 : originals.get(file)!.snapshot ? 0 : 2;
+      // Restore original inputs, then their reference, before retiring newly created inputs.
+      for (const file of [...published.keys()].toSorted((a, b) => order(a) - order(b))) {
+        const original = originals.get(file)!;
+        if (original.snapshot !== null && original.state) {
+          await publishServiceFile({
+            filePath: file,
+            contents: original.snapshot.contents,
+            mode: original.snapshot.mode,
+            definitionTransaction: hooks,
+          });
+          original.state = published.get(file)!;
+        } else {
+          await verify(file);
+          assertGatewayServiceUpdateCurrent();
+          await fs.unlink(file);
+          original.state = null;
+        }
+        published.delete(file);
+      }
+      return true;
+    },
+  };
+}
+
+async function publishLaunchAgentPlist(params: {
   label: string;
   plistPath: string;
   contents: string;
+  mode?: number;
+  definitionTransaction: GatewayServiceDefinitionTransactionHooks;
 }): Promise<void> {
-  const previousContents = await readExistingLaunchAgentPlist(params.plistPath);
-  const temporaryPath = `${params.plistPath}.openclaw-${randomUUID()}.tmp`;
-  await fs.writeFile(temporaryPath, params.contents, {
-    encoding: "utf8",
-    flag: "wx",
-    mode: LAUNCH_AGENT_PLIST_MODE,
+  await publishServiceFile({
+    filePath: params.plistPath,
+    contents: params.contents,
+    mode: params.mode ?? LAUNCH_AGENT_PLIST_MODE,
+    definitionTransaction: params.definitionTransaction,
+    beforeRename: () => assertNoSystemLaunchDaemonOwnership(params.label),
   });
-  try {
-    // The temporary filename does not end in .plist, so launchd cannot discover
-    // it before the final ownership check and atomic publication.
-    await assertNoSystemLaunchDaemonOwnership(params.label);
-    await fs.rename(temporaryPath, params.plistPath);
-    try {
-      await assertNoSystemLaunchDaemonOwnership(params.label);
-    } catch (ownershipError) {
-      try {
-        if (previousContents === null) {
-          await fs.unlink(params.plistPath);
-        } else {
-          const rollbackPath = `${params.plistPath}.openclaw-${randomUUID()}.rollback`;
-          try {
-            await fs.writeFile(rollbackPath, previousContents, {
-              flag: "wx",
-              mode: LAUNCH_AGENT_PLIST_MODE,
-            });
-            await fs.rename(rollbackPath, params.plistPath);
-          } finally {
-            await fs.unlink(rollbackPath).catch(() => undefined);
-          }
-        }
-      } catch (rollbackError) {
-        const ownershipDetail =
-          ownershipError instanceof Error ? ownershipError.message : String(ownershipError);
-        throw new Error(
-          `${ownershipDetail}\nThe previous LaunchAgent plist at ${params.plistPath} could not be restored.`,
-          { cause: rollbackError },
-        );
-      }
-      throw ownershipError;
-    }
-  } finally {
-    await fs.unlink(temporaryPath).catch(() => undefined);
-  }
-  await ensureLaunchAgentPlistReadable(params.plistPath);
+  await assertNoSystemLaunchDaemonOwnership(params.label);
 }
 
 async function ensureSecureDirectory(
   targetPath: string,
   dirMode = LAUNCH_AGENT_DIR_MODE,
 ): Promise<void> {
+  assertGatewayServiceUpdateCurrent();
   await fs.mkdir(targetPath, { recursive: true, mode: dirMode });
   try {
     const stat = await fs.stat(targetPath);
@@ -275,6 +497,7 @@ async function ensureSecureDirectory(
     const forbiddenMode = dirMode === LAUNCH_AGENT_PRIVATE_DIR_MODE ? 0o077 : 0o022;
     const tightenedMode = mode & ~forbiddenMode;
     if (tightenedMode !== mode) {
+      assertGatewayServiceUpdateCurrent();
       await fs.chmod(targetPath, tightenedMode);
     }
   } catch {
@@ -282,28 +505,24 @@ async function ensureSecureDirectory(
   }
 }
 
-async function ensureLaunchAgentEnvironmentDirectories(
-  environment: Record<string, string | undefined> | undefined,
-): Promise<void> {
-  const tmpDir = environment?.TMPDIR?.trim();
-  if (tmpDir) {
-    await ensureSecureDirectory(tmpDir, LAUNCH_AGENT_PRIVATE_DIR_MODE);
+export async function writeLaunchAgentPlist(
+  args: GatewayServiceInstallArgs,
+  publication?: LaunchAgentFilePublication,
+): Promise<{ plistPath: string; stdoutPath: string }> {
+  assertGatewayServiceUpdateCurrent();
+  const definitionTransaction = args.definitionTransaction ?? publication?.hooks;
+  if (!definitionTransaction) {
+    const captured = await captureLaunchAgentInstallFiles(args.env);
+    return withGatewayServiceInstallationRecovery(
+      () => writeLaunchAgentPlist(args, captured),
+      captured.restore,
+    );
   }
-}
-
-export async function writeLaunchAgentPlist({
-  env,
-  programArguments,
-  workingDirectory,
-  environment,
-  description,
-  stdout,
-  warn,
-}: GatewayServiceInstallArgs): Promise<{ plistPath: string; stdoutPath: string }> {
+  const { env, programArguments, workingDirectory, environment, description, stdout, warn } = args;
   const label = resolveLaunchAgentLabel(env);
   await assertNoSystemLaunchDaemonOwnership(label);
 
-  const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env, { platform: "darwin" });
+  const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env);
   await ensureSecureDirectory(logDir);
 
   const plistPath = resolveLaunchAgentPlistPathForLabel(env, label);
@@ -312,30 +531,226 @@ export async function writeLaunchAgentPlist({
   await ensureSecureDirectory(home);
   await ensureSecureDirectory(libraryDir);
   await ensureSecureDirectory(path.dirname(plistPath));
-  await ensureLaunchAgentEnvironmentDirectories(environment);
-  const prepared = await prepareLaunchAgentProgramArguments({
+  const tmpDir = environment?.TMPDIR?.trim();
+  if (tmpDir) {
+    await ensureSecureDirectory(tmpDir, LAUNCH_AGENT_PRIVATE_DIR_MODE);
+  }
+  const plist = await prepareLaunchAgentPlist({
     env,
     label,
+    plistPath,
+    preservePolicy: definitionTransaction.preservePolicy,
     programArguments,
+    workingDirectory,
+    description,
+    stdoutPath,
     environment,
     stdout,
     warn,
+    definitionTransaction,
   });
 
-  const serviceDescription = resolveGatewayServiceDescription({ env, description });
-  const plist = buildLaunchAgentPlist({
-    label,
-    comment: serviceDescription,
-    programArguments: prepared.programArguments,
-    workingDirectory,
-    stdoutPath,
-    stderrPath: LAUNCH_AGENT_STDERR_PATH,
-    environment: prepared.inlineEnvironment,
-  });
-  await publishLaunchAgentPlist({ label, plistPath, contents: plist });
+  await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
   return { plistPath, stdoutPath };
 }
+
+function resolveNvmOpenClawPackageRoot(entry: string): string | undefined {
+  return entry.match(/^(\/.*\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u)?.[1];
+}
+
+/** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
+export async function stageLaunchAgentBunRuntime({
+  env,
+  runtimePath,
+}: {
+  env: GatewayServiceEnv;
+  runtimePath: string;
+}) {
+  const label = resolveLaunchAgentLabel(env);
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const publication = await captureLaunchAgentInstallFiles(env);
+  const saved = publication.originals.get(plistPath)?.snapshot;
+  if (!saved) {
+    throw new Error("No saved Gateway LaunchAgent was found.");
+  }
+  const plist = await decodeLaunchdPlistMetadata(saved.contents);
+  if (plist?.Label !== label || plist.Program !== undefined) {
+    return false;
+  }
+  const wrapper = resolveLaunchAgentEnvWrapperPath(env, label);
+  const command = await resolveLaunchAgentProgramArguments(plist, plistPath, {
+    expectedEnvironmentWrapperPath: wrapper,
+    expectedEnvironmentFilePath: resolveLaunchAgentEnvFilePath(env, label),
+    requireEffective: true,
+  });
+  const argv = command.programArguments;
+  const gateway = argv.indexOf("gateway");
+  const oldEntry = argv[gateway - 1] ?? "";
+  const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+  const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
+    await import("./gateway-entrypoint.js");
+  // The service installer saves pnpm's stable package link, not its versioned store path.
+  let oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  const nvmRoot = resolveNvmOpenClawPackageRoot(oldEntry);
+  if (!oldRoot && nvmRoot && (await fs.lstat(nvmRoot).then(() => false, isMissingPathError))) {
+    oldRoot = nvmRoot;
+  }
+  const packaged =
+    oldRoot &&
+    [
+      path.join(oldRoot, "openclaw.mjs"),
+      ...buildGatewayInstallEntrypointCandidates(oldRoot),
+    ].includes(oldEntry);
+  const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
+  const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
+  const runtime = argv[0] ?? "";
+  const heap = readServiceHeapExecArgv(argv);
+  const flags = argv
+    .slice(1, gateway - 1)
+    .filter((arg) => !isBunRuntime(runtime) || arg !== "--no-install");
+  const raw = readLaunchAgentCommandFields(plist).args;
+  const prefix = raw.slice(0, raw.length - argv.length);
+  if (
+    !packaged ||
+    !path.isAbsolute(runtime) ||
+    !(isNodeRuntime(runtime) || isBunRuntime(runtime)) ||
+    !isDeepStrictEqual(flags, heap) ||
+    (prefix.length &&
+      !isGeneratedLaunchAgentEnvironmentWrapper(
+        publication.originals.get(wrapper)?.snapshot?.contents.toString("utf8") ?? "",
+      )) ||
+    command.environment?.OPENCLAW_WRAPPER ||
+    !isGatewayServiceEnv(command.environment ?? {})
+  ) {
+    return false;
+  }
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const effectiveEnv = mergeGatewayServiceEnv(env, command);
+  const { resolveConfigPath, resolveStateDir } = await import("../config/paths.js");
+  if (
+    resolveConfigPath(effectiveEnv) !== resolveConfigPath(env) ||
+    resolveStateDir(effectiveEnv) !== resolveStateDir(env)
+  ) {
+    throw new Error(
+      "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
+    );
+  }
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  const entry = await resolveGatewayInstallEntrypoint(root ?? undefined);
+  const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
+  if (!entry || (await isDisposableEntrypoint(entry))) {
+    throw new Error("A persistent OpenClaw installation is required.");
+  }
+  const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
+  const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
+  if (!bun) {
+    throw new Error("A pinned Bun executable is required.");
+  }
+  const programArguments = [
+    bun,
+    ...resolveRuntimeArgs(bun),
+    ...heap,
+    entry,
+    ...argv.slice(gateway),
+  ];
+  const { readDaemonRuntimePinForInstall, commitDaemonRuntimePin } =
+    await import("./runtime-pin-state.js");
+  const scope = { kind: "gateway", env } as const;
+  const expected = readDaemonRuntimePinForInstall(scope, command, true);
+  const contents = await retargetLaunchAgentPlist(
+    saved.contents,
+    [...prefix, ...programArguments],
+    command.environment?.OPENCLAW_SQLITE_LIBRARY === undefined
+      ? env.OPENCLAW_SQLITE_LIBRARY
+      : undefined,
+  );
+  await withGatewayServiceInstallationRecovery(
+    () =>
+      publishLaunchAgentPlist({
+        label,
+        plistPath,
+        contents,
+        mode: saved.mode,
+        definitionTransaction: publication.hooks,
+      }),
+    publication.restore,
+    () =>
+      commitDaemonRuntimePin(
+        scope,
+        { expected, pin: { runtime: "bun", path: bun } },
+        { ...command, programArguments },
+      ),
+  );
+  return true;
+}
+
+async function repairMissingLaunchAgentPaths(
+  command: GatewayServiceCommandConfig,
+  env: GatewayServiceEnv,
+  label: string,
+): Promise<(() => void) | undefined> {
+  const argv = command.programArguments;
+  const [node] = argv;
+  if (!node || !path.isAbsolute(node) || !isNodeRuntime(node)) {
+    return undefined;
+  }
+  const isMissing = (file: string) => fs.access(file).then(() => false, isMissingPathError);
+  const missingNode = await isMissing(node);
+  const { position } = resolveRuntimeScriptPosition(argv);
+  const npmPackage = "lib/node_modules/openclaw";
+  let missingEntry: number | undefined;
+  if (typeof position === "number") {
+    const entry = argv[position]!;
+    if (path.isAbsolute(entry) && (await isMissing(entry))) {
+      const oldRoot =
+        resolveNvmOpenClawPackageRoot(entry) ?? path.resolve(path.dirname(node), "..", npmPackage);
+      const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
+      if (buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry)) {
+        missingEntry = position;
+      }
+    }
+  }
+  if (!missingNode && missingEntry === undefined) {
+    return undefined;
+  }
+  const { withDaemonRuntimePinMigration, readDaemonRuntimePin, commitDaemonRuntimePin } =
+    await import("./runtime-pin-state.js");
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const scope = {
+    kind: "gateway",
+    env: { ...mergeGatewayServiceEnv(env, command), OPENCLAW_LAUNCHD_LABEL: label },
+  } as const;
+  const expected = await withDaemonRuntimePinMigration(scope.env, () =>
+    readDaemonRuntimePin(scope, command),
+  );
+  const { pin } = expected;
+  if (pin && missingNode) {
+    return undefined;
+  }
+
+  const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
+  const replacement = missingNode ? await resolveReplacementServiceNode(env) : node;
+  if (!replacement) {
+    return undefined;
+  }
+  if (missingEntry !== undefined) {
+    const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+    const { resolveGatewayInstallEntrypoint } = await import("./gateway-entrypoint.js");
+    const root = await resolveOpenClawPackageRoot({ argv1: process.argv[1] });
+    // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
+    const next = root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
+    if (!next) {
+      return undefined;
+    }
+    argv[missingEntry] = next;
+  }
+  argv[0] = replacement;
+  // The pin includes the saved arguments. Rebind it once the repaired plist is published.
+  return pin ? () => commitDaemonRuntimePin(scope, { expected, pin }, command) : undefined;
+}
+
 export async function rewriteLaunchAgentPlistForRestart({
+  repairMissingNode,
   env,
   label,
   plistPath,
@@ -347,49 +762,65 @@ export async function rewriteLaunchAgentPlistForRestart({
   plistPath: string;
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
+  repairMissingNode?: boolean;
 }): Promise<boolean> {
-  const existing = await readLaunchAgentProgramArgumentsFromFile(
-    plistPath,
-    resolveLaunchAgentEnvironmentReadOptions(env, label),
-  );
+  const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    forRewrite: true,
+  });
   if (!existing?.programArguments.length) {
     return false;
   }
 
-  const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env, { platform: "darwin" });
-  await ensureSecureDirectory(logDir);
+  const rebindPin =
+    repairMissingNode && !existing.program && !existing.environment?.OPENCLAW_WRAPPER
+      ? await repairMissingLaunchAgentPaths(existing, env, label)
+      : undefined;
 
-  const serviceDescription = resolveGatewayServiceDescription({
-    env,
-  });
-  // Restart rewrites must retire install provenance from legacy plists instead
-  // of copying it into the next canonical definition.
-  const canonicalEnvironment = {
-    ...existing.environment,
-    OPENCLAW_SERVICE_VERSION: undefined,
+  const publication = await captureLaunchAgentInstallFiles(env);
+  const definitionTransaction = publication.hooks;
+  const rewrite = async () => {
+    const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env);
+    await ensureSecureDirectory(logDir);
+
+    const serviceDescription = resolveGatewayServiceDescription({
+      env,
+    });
+    // Restart rewrites must retire install provenance from legacy plists instead
+    // of copying it into the next canonical definition.
+    const canonicalEnvironment = {
+      ...existing.environment,
+      OPENCLAW_SERVICE_VERSION: undefined,
+    };
+    const plist = await prepareLaunchAgentPlist({
+      env,
+      label,
+      program: existing.program,
+      plistPath,
+      savedBunPlist:
+        !existing.program &&
+        isBunRuntime(existing.programArguments[0] ?? "") &&
+        isGatewayServiceEnv(existing.environment ?? {})
+          ? publication.originals.get(plistPath)?.snapshot?.contents
+          : undefined,
+      preservePolicy: existing.preservePolicy,
+      programArguments: existing.programArguments,
+      workingDirectory: existing.workingDirectory,
+      description: serviceDescription,
+      stdoutPath,
+      environment: canonicalEnvironment,
+      stdout,
+      warn,
+      definitionTransaction,
+    });
+    const previousPlist = await fs.readFile(plistPath, "utf8").catch(() => "");
+    if (previousPlist === plist) {
+      assertGatewayServiceUpdateCurrent();
+      await fs.chmod(plistPath, LAUNCH_AGENT_PLIST_MODE).catch(() => undefined);
+      return false;
+    }
+    await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
+    return true;
   };
-  const prepared = await prepareLaunchAgentProgramArguments({
-    env,
-    label,
-    programArguments: existing.programArguments,
-    environment: canonicalEnvironment,
-    stdout,
-    warn,
-  });
-  const plist = buildLaunchAgentPlist({
-    label,
-    comment: serviceDescription,
-    programArguments: prepared.programArguments,
-    workingDirectory: existing.workingDirectory,
-    stdoutPath,
-    stderrPath: LAUNCH_AGENT_STDERR_PATH,
-    environment: prepared.inlineEnvironment,
-  });
-  const previousPlist = await fs.readFile(plistPath, "utf8").catch(() => "");
-  if (previousPlist === plist) {
-    await ensureLaunchAgentPlistReadable(plistPath);
-    return false;
-  }
-  await publishLaunchAgentPlist({ label, plistPath, contents: plist });
-  return true;
+  return withGatewayServiceInstallationRecovery(rewrite, publication.restore, rebindPin);
 }

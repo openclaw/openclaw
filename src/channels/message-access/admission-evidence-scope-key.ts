@@ -1,9 +1,12 @@
-import type { ResolvedChannelMessageIngress } from "./runtime-types.js";
+import type {
+  ChannelIngressContextBinding,
+  ResolvedChannelMessageIngress,
+} from "./runtime-types.js";
 
 // Private accessor-free snapshots for channel admission handoff scope keys.
 const MAX_CHANNEL_ADMISSION_SCOPE_BYTES = 32_768;
 const MAX_CHANNEL_ADMISSION_SCOPE_NODES = 256;
-export const INVALID_SCOPE_VALUE = Symbol("invalid-channel-admission-scope-value");
+const INVALID_SCOPE_VALUE = Symbol("invalid-channel-admission-scope-value");
 
 function snapshotOwnedData(value: unknown, budget = { nodes: 0 }, depth = 0): unknown {
   budget.nodes += 1;
@@ -25,14 +28,16 @@ function snapshotOwnedData(value: unknown, budget = { nodes: 0 }, depth = 0): un
     return INVALID_SCOPE_VALUE;
   }
   let descriptors: ReturnType<typeof Object.getOwnPropertyDescriptors>;
-  let symbols: symbol[];
   try {
     descriptors = Object.getOwnPropertyDescriptors(value);
-    symbols = Object.getOwnPropertySymbols(value);
+    if (
+      Object.getOwnPropertySymbols(value).some(
+        (key) => Object.getOwnPropertyDescriptor(value, key)?.enumerable,
+      )
+    ) {
+      return INVALID_SCOPE_VALUE;
+    }
   } catch {
-    return INVALID_SCOPE_VALUE;
-  }
-  if (symbols.some((key) => Object.getOwnPropertyDescriptor(value, key)?.enumerable)) {
     return INVALID_SCOPE_VALUE;
   }
   const keys = Object.keys(descriptors)
@@ -69,19 +74,17 @@ function stableOwnedScopeKey(value: unknown): string | undefined {
 function safeOwnPropertyDescriptor(
   value: object,
   key: PropertyKey,
-): PropertyDescriptor | undefined {
+): PropertyDescriptor | undefined | typeof INVALID_SCOPE_VALUE {
   try {
     return Object.getOwnPropertyDescriptor(value, key);
   } catch {
-    return undefined;
+    return INVALID_SCOPE_VALUE;
   }
 }
 
 export function ownDataValue(value: object, key: PropertyKey): unknown {
-  let descriptor: PropertyDescriptor | undefined;
-  try {
-    descriptor = Object.getOwnPropertyDescriptor(value, key);
-  } catch {
+  const descriptor = safeOwnPropertyDescriptor(value, key);
+  if (descriptor === INVALID_SCOPE_VALUE) {
     return INVALID_SCOPE_VALUE;
   }
   if (!descriptor) {
@@ -105,8 +108,7 @@ export function publicResultScopeKey(result: ResolvedChannelMessageIngress): str
   }
   const routes: unknown[] = [];
   for (let index = 0; index < routeCount; index += 1) {
-    const descriptor = safeOwnPropertyDescriptor(routeFacts, String(index));
-    const route = descriptor && "value" in descriptor ? descriptor.value : undefined;
+    const route = ownDataValue(routeFacts, String(index));
     if (!route || typeof route !== "object") {
       return undefined;
     }
@@ -146,6 +148,7 @@ const FINALIZED_CONTEXT_SCOPE_FIELDS = [
   "To",
   "From",
   "OriginatingTo",
+  "ReplyDeliveryTo",
   "MessageThreadId",
   "NativeChannelId",
   "ThreadParentId",
@@ -159,6 +162,9 @@ export function finalizedContextScopeKey(context: object): string | undefined {
   const entries: unknown[] = [];
   for (const key of FINALIZED_CONTEXT_SCOPE_FIELDS) {
     const descriptor = safeOwnPropertyDescriptor(context, key);
+    if (descriptor === INVALID_SCOPE_VALUE) {
+      return undefined;
+    }
     if (!descriptor) {
       entries.push([key, "absent"]);
       continue;
@@ -179,4 +185,55 @@ export function finalizedContextScopeKey(context: object): string | undefined {
     entries.push([key, "present", value]);
   }
   return stableOwnedScopeKey(entries);
+}
+
+export function scopedParticipantRef(params: {
+  channelId: string;
+  accountId?: string;
+  rawPrincipalRef: string | number | null | undefined;
+}): string | undefined {
+  const channelId = params.channelId;
+  const accountId = params.accountId || "default";
+  const rawPrincipalRef = params.rawPrincipalRef == null ? "" : String(params.rawPrincipalRef);
+  if (!channelId || !rawPrincipalRef) {
+    return undefined;
+  }
+  // Preserve tuple boundaries: channel, account, and participant identifiers may
+  // themselves contain colons or other separators.
+  const scoped = JSON.stringify([channelId, accountId, rawPrincipalRef]);
+  return scoped.length <= 4_096 ? scoped : undefined;
+}
+
+export type ChannelIngressResolutionScope = {
+  conversation: {
+    kind: "direct" | "group" | "channel";
+    id: string;
+    parentId?: string;
+    threadId?: string;
+  };
+  contextBinding?: ChannelIngressContextBinding;
+};
+
+/** Brand an exact resolver object with its non-authoritative input binding. */
+export function snapshotContextBinding(
+  value: unknown,
+): Readonly<ChannelIngressContextBinding> | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  const agentId = ownDataValue(value, "agentId");
+  const sessionKey = ownDataValue(value, "sessionKey");
+  const messageId = ownDataValue(value, "messageId");
+  const nativeChannelId = ownDataValue(value, "nativeChannelId");
+  const inboundEventKind = ownDataValue(value, "inboundEventKind");
+  if (
+    typeof agentId !== "string" ||
+    typeof sessionKey !== "string" ||
+    (messageId !== undefined && typeof messageId !== "string") ||
+    (nativeChannelId !== undefined && typeof nativeChannelId !== "string") ||
+    (inboundEventKind !== "user_request" && inboundEventKind !== "room_event")
+  ) {
+    return undefined;
+  }
+  return { agentId, sessionKey, messageId, nativeChannelId, inboundEventKind };
 }

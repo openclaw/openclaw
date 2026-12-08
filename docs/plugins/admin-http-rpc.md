@@ -15,7 +15,7 @@ Enable it only for private host tooling, tailnet automation, or a trusted intern
 
 ## Before you enable it
 
-Admin HTTP RPC is a full operator control-plane surface: any caller that passes Gateway HTTP auth can invoke the allowlisted methods below. Enable it only when all of these are true:
+Admin HTTP RPC is a full operator control-plane surface for the shared Gateway secret: any caller that passes Gateway HTTP auth can invoke the allowlisted methods below, within the scopes of its credential. Enable it only when all of these are true:
 
 - The caller is trusted to operate the Gateway.
 - The caller cannot use the WebSocket RPC client.
@@ -32,7 +32,6 @@ Enable the bundled plugin:
   <Tab title="CLI">
     ```bash
     openclaw plugins enable admin-http-rpc
-    openclaw gateway restart
     ```
   </Tab>
   <Tab title="Config">
@@ -48,15 +47,16 @@ Enable the bundled plugin:
   </Tab>
 </Tabs>
 
-The route is registered during plugin startup. With the default hybrid reload
-mode, changes to its existing plugin entry hot-reload the plugin runtime;
-restart after plugin code, metadata, or discovery-root changes.
+Enablement applies to a running Gateway automatically. If it is offline, start
+it to register the route. With the default hybrid reload mode, plugin config and
+load-path changes also apply automatically. After source or manifest edits, run
+`openclaw plugins reload admin-http-rpc`. See
+[Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
 Disable it when you no longer need the HTTP surface:
 
 ```bash
 openclaw plugins disable admin-http-rpc
-openclaw gateway restart
 ```
 
 ## Verify the route
@@ -91,6 +91,7 @@ The plugin route uses Gateway HTTP auth.
 Common authentication paths:
 
 - shared-secret auth (`gateway.auth.mode="token"` or `"password"`): `Authorization: Bearer <token-or-password>`
+- paired-device token (`gateway.auth.mode="token"` or `"password"`): `Authorization: Bearer <device-token>`. The request gets that device token's scopes, and pairing management stays limited to the device's own entry unless the token has `operator.admin`, the same as over WebSocket.
 - trusted identity-bearing HTTP auth (`gateway.auth.mode="trusted-proxy"`): route through the configured identity-aware proxy and let it inject the required identity headers
 - private-ingress open auth (`gateway.auth.mode="none"`): no auth header required
 
@@ -181,7 +182,6 @@ HTTP status follows the error code:
 - cron: `cron.status`, `cron.list`, `cron.get`, `cron.runs`, `cron.add`, `cron.update`, `cron.remove`, `cron.run`
 - devices: `device.pair.list`, `device.pair.approve`, `device.pair.reject`, `device.pair.remove`
 - nodes: `node.list`, `node.describe`, `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove`, `node.rename`
-- tasks: `tasks.list`, `tasks.get`, `tasks.cancel`
 - diagnostics: `doctor.memory.status`, `update.status`
 
 Other Gateway methods are blocked until they are intentionally added.
@@ -194,29 +194,17 @@ Shared-token WebSocket clients without a trusted device identity cannot self-dec
 
 ## Troubleshooting
 
-`404 Not Found`
+**`404 Not Found`** The plugin is disabled, runtime application failed, or the request is going to a different Gateway process. Check the enablement result and [inspect the plugin](/plugins/manage-plugins#apply-changes-and-inspect).
 
-: The plugin is disabled, the Gateway has not reloaded it since enablement, or the request is going to a different Gateway process.
+**`401 Unauthorized`** The request did not satisfy Gateway HTTP auth. Check the bearer token or the trusted-proxy identity headers.
 
-`401 Unauthorized`
+**`405 Method Not Allowed`** The request used something other than `POST`.
 
-: The request did not satisfy Gateway HTTP auth. Check the bearer token or the trusted-proxy identity headers.
+**`413 Payload Too Large`** The request body exceeded the 1 MB limit.
 
-`405 Method Not Allowed`
+**`400 INVALID_REQUEST`** The request body is not valid JSON, the `method` field is missing, the method is not in the plugin allowlist, or a suspension resume ID does not match the active lease.
 
-: The request used something other than `POST`.
-
-`413 Payload Too Large`
-
-: The request body exceeded the 1 MB limit.
-
-`400 INVALID_REQUEST`
-
-: The request body is not valid JSON, the `method` field is missing, the method is not in the plugin allowlist, or a suspension resume ID does not match the active lease.
-
-`503 UNAVAILABLE`
-
-: The Gateway method is starting, rate-limited, suspended, or waiting on a competing suspension/resume operation. Inspect `error.details` when present and honor `error.retryAfterMs` before retrying.
+**`503 UNAVAILABLE`** The Gateway method is starting, rate-limited, suspended, or waiting on a competing suspension/resume operation. Inspect `error.details` when present and honor `error.retryAfterMs` before retrying.
 
 ## Related
 
