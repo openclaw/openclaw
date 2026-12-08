@@ -1393,6 +1393,39 @@ describe("model fallback live selection", () => {
     ).rejects.toBe(switchError);
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      label: "pinning a different auth profile",
+      userLockedAuthProfileId: "anthropic:personal",
+      selection: {
+        ...switchTarget,
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user" as const,
+      },
+    },
+    {
+      label: "clearing a user-locked auth profile",
+      userLockedAuthProfileId: "anthropic:work",
+      selection: switchTarget,
+    },
+  ])(
+    "returns auth-pin-changing live switches to the retry owner ($label)",
+    async ({ userLockedAuthProfileId, selection }) => {
+      const switchError = new LiveSessionModelSwitchError(selection);
+      const run = vi.fn().mockRejectedValue(switchError);
+
+      await expect(
+        runWithModelFallback({
+          skipAuthProfileRuntime: true,
+          ...configuredFallback("anthropic/claude-sonnet-4-6", ["openai/gpt-5.4"]),
+          userLockedAuthProfileId,
+          run,
+        }),
+      ).rejects.toBe(switchError);
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("runWithModelFallback quota recovery", () => {

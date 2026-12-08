@@ -188,7 +188,7 @@ async function installBundleFromSourceDir(
     : installed;
 }
 
-async function installPluginFromSourceDir(
+export async function installPluginFromSourceDir(
   params: {
     sourceDir: string;
   } & InternalPackageInstallCommonParams,

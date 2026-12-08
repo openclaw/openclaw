@@ -7,6 +7,10 @@ read_when: "You are moving, stopping, or recovering a placed session, or you nee
 
 Dispatch a session to a worker, synchronize its workspace, and move, stop, or recover it. The Gateway retains the conversation and accepted workspace results even when a worker machine is lost.
 
+If a disposable cloud worker disconnects during Stop, OpenClaw waits up to 45 seconds for its node to reconnect. One provider inspection can end that wait sooner if the lease is gone. If the node stays offline, OpenClaw retires the lease even when inspection still reports it active.
+
+The conversation and saved workspace stay intact, and staged results remain available for recovery. Send another message to continue from the last saved workspace. Paired devices and retained disks keep their existing recovery requirements.
+
 ## Retained-disk lifecycle integration
 
 Repository-only cloud profiles may opt in with
@@ -199,6 +203,8 @@ For repository-only sessions, checkpoints also retain bounded worker Git deltas.
 ### Publish worker changes
 
 For each OpenClaw `worker-turn`, the Gateway binds its effective shared GitHub identity into the worker's `exec` launches, using the same [`tools.github`](/gateway/config-tools#tools-github) selection as ordinary Gateway-host exec. When that identity is available, `gh` is authenticated and HTTPS `git push` uses the `gh auth git-credential` helper. The worker checkout carries the session-owned branch name and, for GitHub repositories, an HTTPS `origin`. The agent commits and pushes directly from the worker. At every turn start, the worker fast-forwards its checkout to the session branch on `origin` when the local branch is behind, bringing in history pushed by an earlier worker; a diverged local branch is left untouched. Before advancing, the worker checks whether incoming file paths are blocked by local files or directories, including filesystem aliases. Any file-versus-directory obstruction skips the whole fast-forward and records a warning, preserving the local branch, index, and working-tree bytes even when the blocking path is tracked and clean.
+
+GitHub preparation starts from the authorized launch assignment, overlapping the Gateway connection and handshake. The turn waits for admission and checkout recovery before running tools. Failed startup cancels and joins preparation before removing temporary state.
 
 For Gateway-source worktrees, Stop and reclaim also adopt worker commits when the worker history descends from the dispatch base and the Gateway's managed branch is still at that base. Reclaim fast-forwards the branch with an expected-old-value check; it never force-updates a branch that moved. Uncommitted changes on top of worker commits remain working-tree changes, and unrelated staged changes are preserved. If the worker history diverged, the Gateway branch moved, or staged Gateway changes conflict with worker commits, OpenClaw keeps file-content reconciliation and records a visible transcript note explaining why it did not adopt commits.
 

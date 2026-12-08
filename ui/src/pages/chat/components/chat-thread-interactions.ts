@@ -558,6 +558,28 @@ export function transcriptRewindOptions(
   };
 }
 
+export function handleTranscriptCopy(event: ClipboardEvent) {
+  if (
+    event.defaultPrevented ||
+    !event.clipboardData ||
+    usesNativeContextMenu(event.composedPath())
+  ) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (
+    !(event.currentTarget instanceof Element) ||
+    !selectionIntersectsElement(selection, event.currentTarget)
+  ) {
+    return;
+  }
+  const parts = selectedRenderedMathParts(selection);
+  if (parts) {
+    event.clipboardData.setData("text/plain", parts.join(""));
+    event.preventDefault();
+  }
+}
+
 export function handleTranscriptContextMenu(
   event: MouseEvent,
   props: TranscriptInteractionProps,
