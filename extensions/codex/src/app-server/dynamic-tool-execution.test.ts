@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createLobsterTool } from "../../../lobster/src/lobster-tool.js";
 import {
   handleDynamicToolCallWithTimeout,
   resolveDynamicToolCallTimeoutMs,
@@ -443,6 +444,42 @@ describe("dynamic tool execution helpers", () => {
         rejected,
       );
     }
+  });
+
+  it("honors the Lobster tool's execution budget without changing ordinary tool limits", () => {
+    const toolBridge = { availableTools: [createLobsterTool()] };
+    const resolve = (args: CodexDynamicToolCallParams["arguments"]) =>
+      resolveDynamicToolCallTimeoutMs({
+        call: toolCall("lobster", args),
+        config: undefined,
+        toolBridge,
+      });
+    expect(resolve({ action: "run", timeoutMs: 8_400_000 })).toBe(8_430_000);
+    expect(resolve({ action: "run" })).toBe(50_000);
+    expect(resolveTimeout("ordinary_tool", { timeoutMs: 8_400_000 })).toBe(600_000);
+  });
+
+  it("still aborts an active long-running Lobster call", async () => {
+    const controller = new AbortController();
+    const call = toolCall("lobster", { action: "run", timeoutMs: 8_400_000 });
+    let signal: AbortSignal | undefined;
+    const toolBridge = {
+      availableTools: [createLobsterTool()],
+      handleToolCall: vi.fn((_call, options) => {
+        signal = options?.signal;
+        return pendingTool();
+      }),
+    } satisfies ExecutionOptions["toolBridge"];
+    const response = executeTool({
+      call,
+      toolBridge,
+      signal: controller.signal,
+      timeoutMs: resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge }),
+    });
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    controller.abort();
+    expect((await response).diagnosticTerminalReason).toBe("cancelled");
+    expect(signal?.aborted).toBe(true);
   });
 
   it("preserves foreground node execution with timeoutSeconds=900", async () => {
