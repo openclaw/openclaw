@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { parse } from "yaml";
+import { createPublicationAdmission } from "../../scripts/full-release-publication-contract.mjs";
 import { releaseManifestChildEvidence } from "../../scripts/lib/full-release-manifest.mjs";
 import {
   evaluateReleaseBootstrapGate,
@@ -10,6 +13,7 @@ import {
   evaluateStableRollbackDrill,
 } from "../../scripts/lib/release-publish-gates.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { registryRecord, sourceFact } from "./full-release-validation-state.test-support.js";
 import { expectGate, fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
@@ -212,6 +216,130 @@ it("refuses promotion when the record predates the observed npm latest", () => {
   );
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("contribution record does not name v2099.1.2");
+});
+
+it("checks the admitted stable predecessor against the frozen candidate in FRV", () => {
+  const root = tempRoots.make("frv-stable-carry-");
+  const remote = join(root, "remote");
+  mkdirSync(remote);
+  const git = fixtureGit(remote, "Release Fixture", "fixture@example.com", true);
+  git("init", "-q");
+  git("config", "uploadpack.allowFilter", "true");
+  git("config", "uploadpack.allowReachableSHA1InWant", "true");
+  mkdirSync(join(remote, "src"));
+  writeFileSync(join(remote, "src/example.ts"), "export const fixed = false;\n");
+  writeFileSync(join(remote, "package.json"), '{"files":["src/"]}\n');
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  git("tag", "v2026.9.7");
+  writeFileSync(join(remote, "src/example.ts"), "export const fixed = true;\n");
+  git("commit", "-qam", "fix: preserve previous behavior (#42)");
+  const previous = git("rev-parse", "HEAD").trim();
+  git("tag", "-a", "v2026.9.8", "-m", "published stable");
+  git("checkout", "-qb", "candidate", base);
+  mkdirSync(join(remote, "CHANGELOG/records"), { recursive: true });
+  writeFileSync(join(remote, "CHANGELOG.md"), "<!-- openclaw:split-changelog -->\n");
+  const notes = join(remote, "CHANGELOG/2026.9.9.md");
+  const recordPath = join(remote, "CHANGELOG/records/2026.9.9.md");
+  const freeze = (baseline: string, exception = "") => {
+    const record =
+      "### Complete contribution record\n\n" +
+      "This audited record covers the complete " +
+      baseline +
+      ".." +
+      base +
+      " history: 0 merged PRs.\n" +
+      exception;
+    writeFileSync(notes, "## 2026.9.9\n\nRelease notes.\n\n" + record);
+    writeFileSync(recordPath, "## 2026.9.9\n\n" + record);
+    git("add", "CHANGELOG", "CHANGELOG.md");
+    git("commit", "-qm", "freeze notes");
+    return git("rev-parse", "HEAD").trim();
+  };
+  const stale = freeze("v2026.9.7");
+  const missing = freeze("v2026.9.8");
+  const excepted = freeze("v2026.9.8", "Not carried from v2026.9.8 #42: superseded.\n");
+  mkdirSync(join(root, "bin"));
+  writeFileSync(
+    join(root, "bin/gh"),
+    [
+      "#!/bin/sh",
+      'case "$2" in',
+      '  repos/openclaw/openclaw/commits/refs%2Ftags%2Fv2026.9.8) echo "$PREVIOUS" ;;',
+      '  "repos/openclaw/openclaw/compare/$PREVIOUS...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;',
+      "  *) exit 64 ;;",
+      "esac",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const workflow: { jobs: { resolve_target: { steps: Array<{ name: string; run?: string }> } } } =
+    parse(readFileSync(".github/workflows/full-release-validation.yml", "utf8"));
+  const run = workflow.jobs.resolve_target.steps.find(
+    ({ name }) => name === "Check previous stable patch carry",
+  )?.run;
+  if (!run) {
+    throw new Error("Missing required stable carry workflow step");
+  }
+
+  const qualify = (candidate: string, label: string, admittedSha = candidate) => {
+    const target = join(root, label);
+    git("branch", label, candidate);
+    git(
+      "clone",
+      "-q",
+      "--no-tags",
+      "--depth=1",
+      "--filter=blob:none",
+      "--sparse",
+      "--branch=" + label,
+      pathToFileURL(remote).href,
+      target,
+    );
+    const source = sourceFact({ candidateSha: admittedSha });
+    const record = registryRecord(source);
+    const { binding, observations } = record.publicationAdmission;
+    const npm = observations.npm.map((row) =>
+      row.outcome === "observed"
+        ? { ...row, state: { ...row.state, latestVersion: "2026.9.8" } }
+        : row,
+    );
+    record.publicationAdmission = createPublicationAdmission(
+      source,
+      { ...observations, npm },
+      binding.artifact,
+      binding.admittedAt,
+    );
+    writeFileSync(join(root, "publication-admission.json"), JSON.stringify(record));
+    const ahead = Number(git("rev-list", "--count", previous + ".." + candidate));
+    return spawnSync("bash", ["-e", "-c", run], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: join(root, "bin") + delimiter + process.env.PATH,
+        GITHUB_REPOSITORY: "openclaw/openclaw",
+        RUNNER_TEMP: root,
+        RELEASE_TAG: "v2026.9.9",
+        PUBLICATION_TARGET_ROOT: target,
+        PUBLICATION_TARGET_SHA: candidate,
+        PREVIOUS: previous,
+        COMPARISON: JSON.stringify({
+          ahead_by: ahead,
+          behind_by: 1,
+          merge_base_commit: { sha: base },
+        }),
+      },
+    });
+  };
+  expect(qualify(stale, "stale").stderr).toContain("contribution record does not name v2026.9.8");
+  const omitted = qualify(missing, "missing");
+  expect(omitted.status).toBe(1);
+  expect(omitted.stderr).toContain("- #42 fix: preserve previous behavior");
+  const recorded = qualify(excepted, "excepted");
+  expect(recorded.status, recorded.stderr).toBe(0);
+  const mismatch = qualify(excepted, "wrong-sha", missing);
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toMatch(/candidate|target/i);
 });
 
 it("runs without installed dependencies", () => {

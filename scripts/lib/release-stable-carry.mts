@@ -65,9 +65,11 @@ export function validateStableCarry({
   tag,
   targetSha,
   previous,
+  previousSha,
   record,
   fetchHistory,
 }: Record<"rootDir" | "tag" | "targetSha" | "previous" | "record", string> & {
+  previousSha?: string;
   fetchHistory?: boolean;
 }): string[] {
   const git = (args: string[], env?: NodeJS.ProcessEnv) =>
@@ -79,7 +81,8 @@ export function validateStableCarry({
       stdio: ["ignore", "pipe", "pipe"],
       timeout: args[0] === "fetch" ? 120_000 : undefined,
     });
-  const baseline = git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
+  const baseline =
+    previousSha ?? git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
   if (fetchHistory) {
     const candidate = git([
       "rev-parse",

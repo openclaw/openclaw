@@ -387,11 +387,13 @@ export function loadReleaseNotesForTag({
   ref,
   tag,
   version = releaseNotesVersionForTag(tag),
+  allowLazyFetch,
 }: {
   rootDir: string;
   ref?: string;
   tag: string;
   version?: string;
+  allowLazyFetch?: boolean;
 }) {
   validateTag(tag);
   const dedicatedVersion = dedicatedSectionVersionForTag(tag);
@@ -401,7 +403,7 @@ export function loadReleaseNotesForTag({
     ...(/-alpha\.[1-9][0-9]*$/u.test(tag) ? ["Unreleased"] : []),
   ];
   for (const selectedVersion of new Set(versions)) {
-    const source = findReleaseChangelog({ rootDir, ref, version: selectedVersion });
+    const source = findReleaseChangelog({ rootDir, ref, version: selectedVersion, allowLazyFetch });
     if (source) {
       return source;
     }
@@ -415,12 +417,14 @@ export function loadPublicationReleaseNotes({
   tag,
   toolingRoot,
   version,
+  allowLazyFetch,
 }: {
   rootDir: string;
   targetSha: string;
   tag: string;
   toolingRoot?: string;
   version?: string;
+  allowLazyFetch?: boolean;
 }): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
   if (
     toolingRoot &&
@@ -431,12 +435,13 @@ export function loadPublicationReleaseNotes({
       rootDir: toolingRoot,
       ref: "HEAD",
       version: releaseNotesVersionForTag(tag),
+      allowLazyFetch,
     });
     if (notes?.record && parseContributionRecordProvenance(notes.record)?.target === targetSha) {
       return { ...notes, contributionRecordCommit: notes.ref };
     }
   }
-  return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+  return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version, allowLazyFetch });
 }
 
 export function renderGithubReleaseNotes({
