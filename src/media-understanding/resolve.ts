@@ -119,14 +119,19 @@ export async function resolveImageRequestEndpoint(
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
   const request = entry && resolveModelRequest ? await resolveModelRequest(entry) : entry?.request;
+  // Keep each endpoint's bearer beside its own headers; later sets still win so a
+  // model-entry Authorization header or explicit bearer overrides the default.
+  const bearerOf = (candidate: MediaUnderstandingModelConfig["request"]) =>
+    candidate?.auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(candidate.auth.token)}` }
+      : undefined;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
     image?.request?.headers,
+    bearerOf(image?.request),
     entry?.headers,
     request?.headers,
-    request?.auth?.mode === "authorization-bearer"
-      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(request.auth.token)}` }
-      : undefined,
+    bearerOf(request),
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {

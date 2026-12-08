@@ -2,7 +2,12 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
-import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -120,5 +125,42 @@ describe("resolveModelEntries", () => {
       "provider:openai",
     );
     expect(entries[0]?.entry.provider).toBe("openai");
+  });
+});
+
+describe("image request endpoint bearer", () => {
+  it("uses the image-default bearer when the selected model has no request override", async () => {
+    const config = {
+      baseUrl: "https://vision.example/api",
+      request: { auth: { mode: "authorization-bearer" as const, token: "vision-token" } },
+    };
+    const endpoint = await resolveImageRequestEndpoint(config, {
+      provider: "ollama",
+      model: "qwen2.5vl:7b",
+      capabilities: ["image"],
+    });
+    expect(endpoint).toMatchObject({
+      baseUrl: "https://vision.example/api",
+      headers: { Authorization: "Bearer vision-token" },
+    });
+  });
+});
+
+describe("image request endpoint credential precedence", () => {
+  it("keeps a model Authorization header above the image-default bearer", async () => {
+    const config = {
+      baseUrl: "https://vision.example/api",
+      request: { auth: { mode: "authorization-bearer" as const, token: "default-token" } },
+    };
+    const endpoint = await resolveImageRequestEndpoint(config, {
+      provider: "ollama",
+      model: "qwen2.5vl:7b",
+      capabilities: ["image"],
+      request: { headers: { Authorization: "Bearer model-token" } },
+    });
+    expect(endpoint).toMatchObject({
+      baseUrl: "https://vision.example/api",
+      headers: { Authorization: "Bearer model-token" },
+    });
   });
 });
