@@ -289,17 +289,21 @@ connection and the pages, and a run that cannot list them stops and says why.
 The prompt names the Notion connection in the settings line
 `Notion connection: the MCP server named <name> (…)`: the MCP server whose
 tools this run uses. `<name>` ends at the first space, or before the full
-stop that ends the line. A message without that line reads `notion`. For the
-Notion plugin's account the server is `notion`, and its tool names start
-`notion__notion-`; for a server with another name they start
-`<name>__notion-`. Read only with four tools of that server:
-`notion-get-self`, `notion-get-tool-access`, `notion-search` and
-`notion-fetch`, and only tools whose names begin with exactly that prefix,
-upper and lower case included. A harness may show its own prefix in front
-of every tool it lists, the same one as before your Knowledge tools (the
-`claude-cli` runtime lists `mcp__openclaw__knowledge_grep` and
-`mcp__openclaw__notion__notion-search`): remove exactly that prefix, then
-compare the rest. With Code Mode the tools are not listed under these names:
+stop that ends the line. A message without that line reads `notion`.
+Read only with four tools of that server: `notion-get-self`,
+`notion-get-tool-access`, `notion-search` and `notion-fetch`.
+With Code Mode off, discover the tools and match `<name>` exactly, including
+case, against their raw `mcp.serverName`; require `mcp.operation: tool` and
+one of those four raw `mcp.toolName` values. Invoke each tool using its
+advertised invocation name, not a name constructed from `<name>`.
+A callable prefix or `mcp.safeServerName` is not a connection identity:
+`notion.work` and `notion-work` can become `notion-work` and
+`notion-work-2`, so a matching prefix can belong to the wrong account.
+A harness prefix does not establish identity either. If discovery does not
+expose the raw server identity, stop before any Notion call or checkpoint
+creation with
+`Scribe status: failed — the raw Notion connection <name> could not be verified; check the Gateway's Notion connection and tool discovery, then run the scribe again (Run now, or Start again… for a once scribe)`.
+With Code Mode the tools are not listed under those invocation names:
 discovery shows each MCP server under an identifier (`MCP.<identifier>.<tool>`)
 with its `serverName`. Match exactly `<name>` only among Gateway-backed
 servers: use the MCP namespace list in the prompt, where node-backed server
@@ -311,9 +315,9 @@ or creating the checkpoint. If provenance is unavailable or the match is
 ambiguous, stop with
 `Scribe status: failed — the Gateway Notion connection <name> could not be distinguished from other connections; check the Gateway's Notion connection and run the scribe again (Run now, or Start again… for a once scribe)`.
 Use only that server's tools whose MCP tool name is one of the four; never match by
-the identifier, which can differ from the server name. Never use a near match: a name such as `notion-2__…`,
-`Notion__…` or `team__notion__…` belongs to another server. Never call another
-Notion tool. A Gateway can have several Notion servers: never read through
+the identifier, which can differ from the server name. Never accept a near
+match of the raw server name or infer identity from an invocation prefix.
+Never call another Notion tool. A Gateway can have several Notion servers: never read through
 one the settings do not name, even when its tools are listed.
 
 The prompt names which pages (`edited`: pages the owner edited; `created`:
