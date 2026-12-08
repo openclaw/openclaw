@@ -165,6 +165,7 @@ const mockState = vi.hoisted(() => {
     loadSessionEntryCalls: [] as Array<{ rawKey: string; opts?: { agentId?: string } }>,
     lastDispatchCtx: undefined as MsgContext | undefined,
     lastDispatchImages: undefined as Array<{ mimeType: string; data: string }> | undefined,
+    lastDispatchMedia: undefined as GetReplyOptions["media"],
     lastDispatchImageOrder: undefined as string[] | undefined,
     lastDispatchFastModeOverride: undefined as NonNullable<
       TestDispatchParams["replyOptions"]
@@ -339,6 +340,7 @@ dispatchInboundMessageMock.mockImplementation(
   vi.fn(async (params: TestDispatchParams) => {
     mockState.lastDispatchCtx = params.ctx;
     mockState.lastDispatchImages = params.replyOptions?.images;
+    mockState.lastDispatchMedia = params.replyOptions?.media;
     mockState.lastDispatchImageOrder = params.replyOptions?.imageOrder;
     mockState.lastDispatchFastModeOverride = params.replyOptions?.fastModeOverride;
     mockState.lastDispatchThinkingLevelOverride = params.replyOptions?.thinkingLevelOverride;
@@ -4550,8 +4552,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         fileName: "attachment-1",
         path: "/tmp/1.png",
         contentType: "image/png",
-        url: "media://inbound/saved-media",
+        hydrationSuppressed: true,
       },
+    ]);
+    expect(mockState.lastDispatchMedia).toEqual([
+      { path: "/tmp/1.png", url: "media://inbound/saved-media", contentType: "image/png" },
     ]);
     expect(mockState.savedMediaCalls).toEqual([
       {
