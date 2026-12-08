@@ -1618,3 +1618,37 @@ describe("runWithModelFallback quota recovery", () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+it.each(["pinned", "configured", "harness-owned"] as const)(
+  "keeps a subscription connection terminal before CLI preparation: %s",
+  async (selection) => {
+    const profileId = "native:subscription";
+    const store: AuthProfileStore = {
+      version: AUTH_STORE_VERSION,
+      profiles: {
+        [profileId]: {
+          ...createApiKeyCredential("native", "native-reference"),
+          metadata: { modelFallback: "stop" },
+        },
+      },
+    };
+    const run = vi.fn(async (_provider: string, _model: string) => {
+      throw new FailoverError("CLI unavailable before preparation", { reason: "unknown" });
+    });
+    await expect(
+      runWithModelFallback({
+        cfg: createModelFallbackConfig("native/m1", ["api/m1"]),
+        provider: "native",
+        model: "m1",
+        agentDir: installAuthStore(store),
+        userLockedAuthProfileId: selection === "configured" ? undefined : profileId,
+        resolveConfiguredAuthProfileId: () => profileId,
+        skipAuthProfileRuntime: selection === "harness-owned",
+        fallbacksOverride: ["api/m1"],
+        run,
+      }),
+    ).rejects.toThrow("CLI unavailable before preparation");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.slice(0, 2)).toEqual(["native", "m1"]);
+  },
+);

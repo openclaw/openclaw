@@ -39,6 +39,26 @@ with the accepted harness IDs. Models stages those permissions on that
 agent in the same verified config commit as the runtime routing and plugin enable.
 Do not write a separate permission store or infer consent from successful login.
 
+A provider auth result can return `connection: { label, detail, fallbackPolicy:
+"stop", modelName? }` for an account-confirmed, explicitly selected connection.
+The setup owner asks whether to test only or switch, preserves the existing route
+for test-only completion, and reports the verified selection in its existing
+wizard receipt. A switch with this policy clears only the target Claw's model
+fallback list. Pending setup credentials retain the connection description for
+retry. Without a model, the credentials can be saved but verification does not
+succeed.
+
+Native credential references use the provider's declared non-secret marker and
+API-key profile metadata `nativeRuntime` equal to the reference's provider ID.
+They are excluded from automatic credential rotation unless explicitly selected
+or included in an explicit auth order, and cannot authorize HTTP requests. The
+owning runtime validates its native account before dispatch; it never sends the
+marker as a provider credential. A CLI backend returns
+`stopModelFallback: true` from `prepareExecution` for these connections. The CLI
+error owner marks validation, provider and runtime failures terminal, including
+runs that supply their own fallback candidates. Do not use these references for actual API keys
+or copy native token material into OpenClaw.
+
 `ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
 to finish a loopback redirect on the device that runs the browser. It offers
 `list` and `invoke` with the same shapes as `api.runtime.nodes`, except that

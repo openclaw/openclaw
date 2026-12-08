@@ -20,6 +20,7 @@ export type ModelAuthStatusProfile = Pick<
   logoutSupported?: boolean;
   /** Credential refresh is owned by an external CLI rather than OpenClaw. */
   externallyManaged?: boolean;
+  nativeAuth?: ProviderNativeAuthDisplay;
   /** Where the effective credential came from. */
   source?: "config" | "external" | "inherited" | "saved";
   displayName?: string;

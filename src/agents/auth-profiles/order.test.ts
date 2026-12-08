@@ -433,3 +433,32 @@ describe("resolveAuthProfileOrder", () => {
     ).toEqual({ eligible: true, reasonCode: "ok" });
   });
 });
+
+it("keeps native references out of automatic API rotation unless explicitly selected", () => {
+  const store = storeWith({
+    "fixture-provider:native": {
+      type: "api_key",
+      provider: "fixture-provider",
+      key: "native-reference",
+      metadata: { nativeRuntime: "fixture-provider" },
+    },
+    "fixture-provider:api": createApiKeyCredential("fixture-provider", "fixture-api-key"),
+  });
+  expect(resolveAuthProfileOrder({ store, provider: "fixture-provider" })).toEqual([
+    "fixture-provider:api",
+  ]);
+  expect(
+    resolveAuthProfileOrder({
+      store,
+      provider: "fixture-provider",
+      preferredProfile: "fixture-provider:native",
+    })[0],
+  ).toBe("fixture-provider:native");
+  expect(
+    resolveAuthProfileOrder({
+      store,
+      provider: "fixture-provider",
+      cfg: { auth: { order: { "fixture-provider": ["fixture-provider:native"] } } },
+    }),
+  ).toEqual(["fixture-provider:native"]);
+});

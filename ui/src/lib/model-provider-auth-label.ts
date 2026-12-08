@@ -23,9 +23,13 @@ export function describeModelProviderAuth(
     ["ok", "expiring", "static"].includes(p.status),
   );
   const profiles = showCredentials ? usableProfiles : provider.profiles;
-  const subscriptions = profiles.filter((p) => p.type === "oauth" || p.type === "token");
+  const subscriptions = profiles.filter(
+    (p) => p.type === "oauth" || p.type === "token" || p.nativeAuth?.kind === "subscription",
+  );
   const active = profiles.find((p) => p.profileId === options.authProfileId);
-  const hasApiKey = Boolean(provider.apiKey || profiles.some((p) => p.type === "api_key"));
+  const hasApiKey = Boolean(
+    provider.apiKey || profiles.some((p) => p.type === "api_key" && !p.nativeAuth),
+  );
   const missing =
     (showCredentials && Boolean(options.authProfileId) && !active) ||
     ((["missing", "expired"].includes(provider.status) ||
@@ -44,6 +48,19 @@ export function describeModelProviderAuth(
   }
   if (missing) {
     return { kind: "missing", label: t("modelSetup.candidates.signInNeeded") };
+  }
+  if (active?.nativeAuth) {
+    return {
+      kind: active.nativeAuth.kind,
+      label:
+        active.nativeAuth.plan ??
+        t(
+          active.nativeAuth.kind === "subscription"
+            ? "chat.modelControls.subscription"
+            : "chat.modelControls.nativeLogin",
+        ),
+      detail: active.email,
+    };
   }
   if (subscriptions.length && active?.type !== "api_key") {
     if (showCredentials && hasApiKey && !active) {

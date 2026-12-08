@@ -76,6 +76,26 @@ export function registerModelAuthLogoutTests({
   }
 
   describe("models.authLogout", () => {
+    it("preserves native references when removing only API keys", async () => {
+      mocks.ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValue({
+        version: 1,
+        profiles: {
+          "openrouter:native": {
+            type: "api_key",
+            provider: "openrouter",
+            key: "fixture-native-reference",
+            metadata: { nativeRuntime: "openrouter" },
+          },
+          "openrouter:api": { type: "api_key", provider: "openrouter", key: "fixture-api-key" },
+        },
+      });
+      mocks.listProfilesForProvider.mockReturnValue(["openrouter:native", "openrouter:api"]);
+      await logout({ provider: "openrouter", credentialType: "api_key" });
+      expect(mocks.removeModelAuthCredentials).toHaveBeenCalledWith(
+        expect.objectContaining({ profileIds: ["openrouter:api"] }),
+      );
+    });
+
     it("rejects an explicit unknown agentId without touching the default auth store", async () => {
       const cfg = { agents: { entries: { main: {}, writer: {} } } };
       mocks.getRuntimeConfig.mockReturnValue(cfg);

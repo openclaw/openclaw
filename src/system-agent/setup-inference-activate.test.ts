@@ -992,3 +992,41 @@ describe("saved provider replacement", () => {
     expect(snapshot.sourceConfig.models?.providers?.openai?.models).toEqual(replacement.models);
   });
 });
+
+it.each([
+  { selected: false, agentId: "main" },
+  { selected: true, agentId: "main" },
+  { selected: false, agentId: undefined },
+  { selected: true, agentId: undefined },
+])(
+  "preserves the current route unless a verified connection is explicitly selected ($selected, $agentId)",
+  async ({ selected, agentId }) => {
+    const setup = await fixture({ primaryModel: modelRef });
+    setup.config.agents!.defaults!.modelPolicy = { allow: [modelRef] };
+    await writeConfig(setup, setup.config);
+    setup.login.mockImplementationOnce(async () => ({
+      profiles: [{ profileId: "openai:fixture", credential }],
+      defaultModel: modelRef,
+      agentRuntimeId: "openclaw",
+      connection: {
+        label: "chosen@example.test",
+        detail: "Reported access",
+        fallbackPolicy: "stop" as const,
+      },
+    }));
+    vi.mocked(setup.prompter.select).mockResolvedValue(selected);
+    const result = await setup.activate("provider-auth", undefined, { agentId });
+    expect(result).toMatchObject({
+      ok: true,
+      connection: { selected, label: "chosen@example.test" },
+    });
+    const after = (await readSnapshot()).sourceConfig;
+    if (selected) {
+      expect(after.agents?.entries?.main?.model).toMatchObject({ fallbacks: [] });
+    } else {
+      expect(after.agents).toEqual(setup.config.agents);
+    }
+    expect(after.models).toEqual(setup.config.models);
+    expect(after.agents?.defaults).toEqual(setup.config.agents?.defaults);
+  },
+);

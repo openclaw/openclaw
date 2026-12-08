@@ -4,6 +4,21 @@ const noopAuth = async () => ({ profiles: [] });
 
 export function createAnthropicAuthMethods() {
   return {
+    subscription: {
+      id: "subscription",
+      kind: "oauth" as const,
+      label: "Use my Claude subscription",
+      run: noopAuth,
+      wizard: {
+        choiceId: "claude-subscription",
+        choiceLabel: "Use my Claude subscription",
+        choiceHint: "Connect the Claude account you want this Claw to use.",
+        appGuidedAuth: "oauth" as const,
+        groupId: "anthropic",
+        groupLabel: "Claude",
+        assistantPriority: -30,
+      },
+    },
     cli: {
       id: "cli",
       kind: "custom" as const,
@@ -15,7 +30,7 @@ export function createAnthropicAuthMethods() {
         choiceLabel: "Anthropic Claude CLI",
         choiceHint: "Keep using an existing Claude Code CLI login on this host",
         groupId: "anthropic",
-        groupLabel: "Anthropic",
+        groupLabel: "Claude",
         groupHint: "Claude CLI + API key",
       },
     },
@@ -27,10 +42,12 @@ export function createAnthropicAuthMethods() {
       run: noopAuth,
       wizard: {
         choiceId: "setup-token",
-        choiceLabel: "Anthropic setup-token",
+        credentialOnly: true,
+        appGuidedSecret: true,
+        choiceLabel: "I already have a setup token",
         choiceHint: "Token created by running 'claude setup-token' in your terminal",
         groupId: "anthropic",
-        groupLabel: "Anthropic",
+        groupLabel: "Claude",
         groupHint: "Claude CLI + API key + token",
       },
     },
@@ -42,9 +59,9 @@ export function createAnthropicAuthMethods() {
       run: noopAuth,
       wizard: {
         choiceId: "apiKey",
-        choiceLabel: "Anthropic API key",
+        choiceLabel: "Use an Anthropic API key",
         groupId: "anthropic",
-        groupLabel: "Anthropic",
+        groupLabel: "Claude",
         groupHint: "Claude CLI + API key",
       },
     },

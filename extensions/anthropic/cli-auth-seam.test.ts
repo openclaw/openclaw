@@ -30,12 +30,13 @@ it("asks Claude CLI for its active account and returns only safe display fields"
     authMethod: "claude.ai",
     email: "account@example.test",
     subscriptionType: "max",
+    orgId: "demo-organization",
   };
   mockStatus({
     loggedIn: true,
     ...account,
     email: " account@example.test ",
-    orgId: "private-organization",
+    orgId: "demo-organization",
     accessToken: "synthetic-access-token",
   });
 
@@ -193,4 +194,38 @@ it.skipIf(process.platform === "win32")(
       await expect(probe).rejects.toBe(reason);
       await expect(fs.stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
     }),
+);
+
+it.each([
+  [
+    { loggedIn: true, authMethod: "claude.ai", email: "chosen@example.test", orgId: "chosen-org" },
+    true,
+  ],
+  [{ loggedIn: true, authMethod: "claude.ai", email: "other@example.test" }, false],
+  [{ loggedIn: true, authMethod: "api_key", email: "chosen@example.test" }, false],
+  [{ loggedIn: true, authMethod: "oauth_token", email: "chosen@example.test" }, false],
+  [
+    { loggedIn: true, authMethod: "claude.ai", email: "chosen@example.test", orgId: "other-org" },
+    false,
+  ],
+  [{ loggedIn: false }, false],
+])(
+  "requires the confirmed native subscription account before dispatch: %j",
+  async (status, accepted) => {
+    const { verifyClaudeNativeAccount } = await import("./native-account.js");
+    mockStatus({ ...status, configDirectory: "/selected-claude-account" });
+    const result = verifyClaudeNativeAccount(
+      { directory: "/selected-claude-account", email: "chosen@example.test", orgId: "chosen-org" },
+      { PATH: process.env.PATH, ANTHROPIC_API_KEY: "synthetic-api-key" },
+    );
+    if (accepted) {
+      await expect(result).resolves.toBeUndefined();
+    } else {
+      await expect(result).rejects.toThrow("No API key or other account was used");
+    }
+    expect(runCommand.mock.calls[0]?.[1]?.baseEnv).toMatchObject({
+      CLAUDE_CONFIG_DIR: "/selected-claude-account",
+    });
+    expect(runCommand.mock.calls[0]?.[1]?.baseEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+  },
 );

@@ -148,6 +148,7 @@ export type ActivateSetupInferenceResult =
       /** The summary first; later lines are notices (audit or context-window warnings). */
       lines: string[];
       modelName?: string;
+      connection?: { label: string; detail: string; selected: boolean; profileId?: string };
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
@@ -517,6 +518,8 @@ export async function resolveSetupInferenceWinnerError(
 
 export type StagedCandidate = {
   modelRef: string;
+  connection?: { label: string; detail: string; fallbackPolicy: "stop"; modelName?: string };
+  selectModel?: boolean;
   modelTarget?: "utility";
   agentRuntimeId?: string;
   authProfileId?: string;
@@ -526,6 +529,7 @@ export type StagedCandidate = {
 };
 export type StageFailure = { error: string };
 export type SaveSetupCredentialParams = {
+  connection?: ProviderAuthResult["connection"];
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;

@@ -221,6 +221,15 @@ export function resolveAuthProfileOrderWithMetadata(
   }
 
   const isValidProfile = (profileId: string): boolean => {
+    const credential = store.profiles[profileId];
+    if (
+      credential?.type === "api_key" &&
+      credential.metadata?.nativeRuntime === credential.provider &&
+      profileId !== preferredProfile &&
+      !explicitOrder?.includes(profileId)
+    ) {
+      return false;
+    }
     const eligibility = resolveAuthProfileEligibility({
       cfg,
       authAliasLookupParams: params.authAliasLookupParams,

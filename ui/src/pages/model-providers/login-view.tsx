@@ -117,7 +117,7 @@ function PickerDialog(props: {
               {(provider) => (
                 <>
                   <ModelProviderIcon provider={provider().id} class="model-providers__icon" />{" "}
-                  {provider().label}
+                  {t("modelProviders.login.connectTitle", { provider: provider().label })}
                 </>
               )}
             </Show>
@@ -132,6 +132,9 @@ function PickerDialog(props: {
           />
           <div class="oc-dialog__description">
             <p>{current().description}</p>
+            <Show when={current().provider}>
+              <p>{current().target}</p>
+            </Show>
             <Show when={current().provider && !props.loading && !props.error}>
               <p>
                 <a
@@ -238,6 +241,9 @@ function PickerDialog(props: {
                       }
                     />
                   </Show>
+                  <Show when={current().existingApi}>
+                    <p>{t("modelProviders.login.existingApi")}</p>
+                  </Show>
                   <section class="model-provider-login__methods">
                     <Show when={hasProviderAccounts(current().accounts)}>
                       <h3>{t("modelProviders.login.connectAccount")}</h3>
@@ -246,7 +252,10 @@ function PickerDialog(props: {
                       data-models-login-choice
                       ref={props.controller.setMethodChoices.bind(props.controller)}
                     >
-                      <For each={provider().choices} keyed={(choice) => choice.id}>
+                      <For
+                        each={provider().choices.filter((choice) => choice.kind !== "secret")}
+                        keyed={(choice) => choice.id}
+                      >
                         {(selected) => (
                           <LoginOption
                             label={selected().label}
@@ -285,6 +294,25 @@ function PickerDialog(props: {
                         />
                       )}
                     </For>
+                    <Show when={provider().choices.some((choice) => choice.kind === "secret")}>
+                      <details>
+                        <summary>{t("modelProviders.login.advanced")}</summary>
+                        <For
+                          each={provider().choices.filter((choice) => choice.kind === "secret")}
+                          keyed={(choice) => choice.id}
+                        >
+                          {(selected) => (
+                            <LoginOption
+                              label={selected().label}
+                              hint={selected().hint}
+                              card
+                              disabled={current().disabled}
+                              onClick={() => current().onChoice(selected())}
+                            />
+                          )}
+                        </For>
+                      </details>
+                    </Show>
                   </section>
                 </>
               )}

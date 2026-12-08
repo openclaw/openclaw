@@ -1,4 +1,5 @@
 import { createSignal, onSettled } from "solid-js";
+import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
@@ -9,6 +10,7 @@ import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-
 import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { readAgentModelCatalog } from "../../lib/model-catalog-store.ts";
+import { formatModelRuntimeLabel } from "../../lib/model-runtime-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import type { ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts";
@@ -71,6 +73,7 @@ export function createModelProviderLogin(options: {
   let message: ModelProviderRowMessage | undefined;
   let completionModel: ModelCatalogEntry | undefined;
   let verifiedModelRef: string | undefined;
+  let connectionOutcome: NonNullable<ModelSetupWizardCompletion["modelActivation"]>["connection"];
 
   const wizard = createWizardLogin({
     getClient: () => options.getScope().context.gateway.snapshot.client,
@@ -107,6 +110,7 @@ export function createModelProviderLogin(options: {
   });
   const completionCatalog = new ModelCatalogReader(notify, {
     onResult: (catalog) =>
+      !connectionOutcome &&
       modelSelection.updateCatalog(
         catalog.models,
         signIn.authProviderId,
@@ -156,6 +160,18 @@ export function createModelProviderLogin(options: {
       agentId,
       authStatus,
     );
+  }
+
+  function currentConnectionLabel(): string {
+    const ref = selection().modelRef;
+    if (!ref) return t("modelProviders.login.noModelSelected");
+    const { context, agentId } = options.getScope();
+    const { model } = splitTrailingAuthProfile(ref);
+    const entry = readAgentModelCatalog(context.gateway.snapshot.client, agentId).models.find(
+      (candidate) => `${candidate.provider}/${candidate.id}` === model,
+    );
+    const route = entry && formatModelRuntimeLabel(entry.provider, entry.agentRuntime?.id);
+    return `${ref} · ${route?.label ?? t("modelProviders.login.accessUnverified")}`;
   }
 
   function recoveryView() {
@@ -320,6 +336,7 @@ export function createModelProviderLogin(options: {
     modelSelection.clear();
     completionModel = undefined;
     verifiedModelRef = undefined;
+    connectionOutcome = undefined;
     completionCatalog.clear();
     // Cleanup addresses the original connection and wizard only. Late replies
     // cannot publish credentials or errors into another agent's view.
@@ -356,6 +373,15 @@ export function createModelProviderLogin(options: {
 
   function doneAction() {
     view.read();
+    if (connectionOutcome && !connectionOutcome.selected) {
+      return {
+        label: t("modelProviders.login.useClaude"),
+        onClick: () => {
+          connectionOutcome = undefined;
+          signIn.restart();
+        },
+      };
+    }
     return (
       modelSelection.action() ??
       (completionModel
@@ -401,6 +427,23 @@ export function createModelProviderLogin(options: {
       // Back returns to the dialog's own catalog, so it shows only when the dialog opened there.
       showBack: !picker.providers,
       discoverDisabled: !picker.isCurrent(),
+      existingApi: accounts.some(
+        (card) =>
+          card.profiles.some(
+            (profile) => profile.type === "api_key" && !profile.externallyManaged,
+          ) || Boolean(card.apiKey),
+      ),
+      target: (() => {
+        const { context, agentId } = options.getScope();
+        let gateway = t("modelProviders.login.thisGateway");
+        try {
+          gateway = new URL(context.gateway.connection.gatewayUrl).hostname;
+        } catch {}
+        return t("modelProviders.login.target", {
+          agent: agentId ?? t("modelProviders.login.thisClaw"),
+          gateway,
+        });
+      })(),
       description: recovery
         ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
         : picker.allowSetup
@@ -491,6 +534,22 @@ export function createModelProviderLogin(options: {
     }
     const { context, agentId } = options.getScope();
     verifiedModelRef = modelRef;
+    connectionOutcome = completion.modelActivation?.connection;
+    if (connectionOutcome) {
+      signIn.mode = connectionOutcome.selected ? "activate" : "access";
+      const slash = modelRef.indexOf("/");
+      completionModel = connectionOutcome.selected
+        ? {
+            provider: modelRef.slice(0, slash),
+            id:
+              modelRef.slice(slash + 1) +
+              (connectionOutcome.profileId ? "@" + connectionOutcome.profileId : ""),
+            name: completion.modelActivation?.modelName ?? modelRef.slice(slash + 1),
+          }
+        : undefined;
+      notify();
+      return;
+    }
     completionModel = verifiedStarterModel(
       readAgentModelCatalog(context.gateway.snapshot.client, agentId),
       modelRef,
@@ -682,14 +741,28 @@ export function createModelProviderLogin(options: {
         mode: signIn.mode === "access" ? "auth" : signIn.mode,
         busy: mutationActive,
         refreshWarning,
-        doneMessage: connectedLabel
-          ? t("modelSetup.providerConnected", { provider: connectedLabel })
-          : t("modelSetup.wizard.connected"),
-        doneDescription: `${signIn.signedInEmail ?? ""}\n${
-          completionModel && !modelSelection.choosing
-            ? t("modelProviders.login.modelReady", { model: completionModel.name })
-            : ""
-        }`.trim(),
+        doneMessage:
+          signIn.kind === "secret"
+            ? t("modelProviders.login.credentialSaved")
+            : connectedLabel
+              ? t("modelSetup.providerConnected", { provider: connectedLabel })
+              : t("modelSetup.wizard.connected"),
+        doneDescription: connectionOutcome
+          ? [
+              connectionOutcome.label,
+              connectionOutcome.detail,
+              t("modelProviders.login.testPassed"),
+              connectionOutcome.selected
+                ? t("modelProviders.login.selectedNewChats")
+                : t("modelProviders.login.keptConnection", {
+                    model: currentConnectionLabel(),
+                  }),
+            ].join("\n")
+          : `${signIn.signedInEmail ?? (signIn.kind === "secret" ? t("modelProviders.login.identityUnverified") : "")}\n${
+              completionModel && !modelSelection.choosing
+                ? t("modelProviders.login.modelReady", { model: completionModel.name })
+                : ""
+            }`.trim(),
       });
       return {
         ...current,

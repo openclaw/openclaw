@@ -10,6 +10,7 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { probeClaudeCliAuthStatus } from "./cli-auth-seam.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_NATIVE_AUTH_MARKER } from "./cli-constants.js";
 import { discoverClaudeCliModels } from "./cli-model-discovery.js";
+import { claudeNativeAccountEnv, readClaudeNativeAccount } from "./native-account.js";
 
 const modelCaptures = new WeakMap<
   object,
@@ -86,12 +87,28 @@ const anthropicProviderDiscovery: ProviderPlugin = {
       if (ctx.providerIds && !ctx.providerIds.includes(CLAUDE_CLI_BACKEND_ID)) {
         return null;
       }
+      let env = ctx.env;
+      const selected = ctx.resolveProviderAuth(CLAUDE_CLI_BACKEND_ID);
+      if (selected.profileId && selected.apiKey === CLAUDE_CLI_NATIVE_AUTH_MARKER) {
+        const { loadAuthProfileStoreForRuntimeAsync } =
+          await import("openclaw/plugin-sdk/provider-auth");
+        const store = await loadAuthProfileStoreForRuntimeAsync(ctx.agentDir, {
+          readOnly: true,
+          profileId: selected.profileId,
+        });
+        const credential = store.profiles[selected.profileId];
+        const account = credential && readClaudeNativeAccount(credential);
+        if (!account) {
+          throw new Error("The selected Claude native account reference is unavailable.");
+        }
+        env = claudeNativeAccountEnv(account, env ?? process.env);
+      }
       if (
         !(
           await prepareClaudeCliAuth({
             config: ctx.config,
             provider: CLAUDE_CLI_BACKEND_ID,
-            env: ctx.env,
+            env,
             signal: ctx.signal,
           })
         )?.apiKey
@@ -101,10 +118,10 @@ const anthropicProviderDiscovery: ProviderPlugin = {
       ctx.signal?.throwIfAborted();
       const environments = modelCaptures.get(ctx.config) ?? new WeakMap();
       modelCaptures.set(ctx.config, environments);
-      const captures = environments.get(ctx.env) ?? new WeakMap();
-      environments.set(ctx.env, captures);
+      const captures = environments.get(env) ?? new WeakMap();
+      environments.set(env, captures);
       const owner = ctx.signal ?? ctx.config;
-      const pending = captures.get(owner) ?? discoverClaudeCliModels(ctx);
+      const pending = captures.get(owner) ?? discoverClaudeCliModels({ ...ctx, env });
       captures.set(owner, pending);
       const models = await pending.catch(() => undefined);
       ctx.signal?.throwIfAborted();

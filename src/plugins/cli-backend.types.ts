@@ -102,6 +102,8 @@ export type CliBackendPrepareExecutionContext = {
   thinkingLevel?: CliBackendThinkingLevel;
   authProfileId?: string;
   executionMode?: CliBackendExecutionMode;
+  /** Host where the CLI will execute; native account paths are host-local. */
+  executionHost?: "gateway" | "node";
   /** Exact runtime tool surface the backend must enforce for this run. */
   toolAvailability?: CliBackendToolAvailability;
   /** Core-prepared environment, including any bundled MCP settings path. */
@@ -109,6 +111,7 @@ export type CliBackendPrepareExecutionContext = {
 };
 
 export type CliBackendPreparedExecution = {
+  stopModelFallback?: true;
   env?: Record<string, string>;
   clearEnv?: string[];
   /**

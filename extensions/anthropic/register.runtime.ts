@@ -488,7 +488,7 @@ function normalizeAnthropicResolvedModel(
 export function buildAnthropicProvider(): ProviderPlugin {
   const providerId = "anthropic";
   const defaultAnthropicModel = CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF;
-  const { cli, setupToken, apiKey: apiKeyMethod } = createAnthropicAuthMethods();
+  const { subscription, cli, setupToken, apiKey: apiKeyMethod } = createAnthropicAuthMethods();
   const apiKeyAuth = createProviderApiKeyAuthMethod({
     providerId,
     methodId: apiKeyMethod.id,
@@ -512,6 +512,10 @@ export function buildAnthropicProvider(): ProviderPlugin {
       },
     ],
     auth: [
+      {
+        ...subscription,
+        run: async (ctx) => (await import("./subscription-auth.js")).runClaudeSubscriptionAuth(ctx),
+      },
       {
         ...cli,
         wizard: {

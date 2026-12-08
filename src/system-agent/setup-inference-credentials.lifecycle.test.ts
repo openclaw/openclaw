@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { hashAuthProfileCredential } from "../agents/auth-profiles/persisted-credential.js";
 import {
   getRuntimeAuthProfileStoreCredentialsRevision,
   setRuntimeAuthProfileStoreSnapshot,
@@ -327,68 +328,99 @@ describe("setup inference credential provider lifetime", () => {
   );
 });
 
-it("activates and restores setup credentials off-thread while preserving later neighboring writes", async () => {
-  await withOpenClawTestState({ label: "setup-auth-publication" }, async (state) => {
-    const profileId = "fixture:setup";
-    const source: AuthProfileCredential = {
-      type: "api_key",
-      provider: "fixture",
-      keyRef: { source: "env", provider: "default", id: "FIXTURE_KEY" },
-    };
-    const credential = {
-      ...source,
-      setup: { replacement: true, modelRef: "fixture/model", configJson: "{}" },
-    };
-    await state.writeAuthProfiles({ version: 1, profiles: { [profileId]: credential } });
-    const agentDir = resolvePersistedAuthProfileOwnerAgentDir({
-      agentDir: state.agentDir(),
-      profileId,
-    });
-    await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
-    const observation = observeHostDataSql();
-    let receipt: SetupCredentialActivationReceipt;
-    try {
-      receipt = expectDefined(
-        await activateSavedSetupCredential({ agentDir: state.agentDir(), profileId, credential }),
-        "Expected activation receipt",
+it.each([false, true])(
+  "activates and restores setup credentials off-thread while preserving later neighboring writes (reconnect: %s)",
+  async (reconnect) => {
+    await withOpenClawTestState({ label: "setup-auth-publication" }, async (state) => {
+      const profileId = "fixture:setup";
+      const source: AuthProfileCredential = {
+        type: "api_key",
+        provider: "fixture",
+        keyRef: { source: "env", provider: "default", id: "FIXTURE_KEY" },
+      };
+      const previous = { type: "api_key" as const, provider: "fixture", key: "old-fixture-key" };
+      const credential = {
+        ...source,
+        setup: {
+          replacement: true,
+          modelRef: "fixture/model",
+          configJson: "{}",
+          ...(reconnect
+            ? {
+                reconnect: {
+                  profileId: "fixture:previous",
+                  credentialHash: hashAuthProfileCredential(previous),
+                },
+              }
+            : {}),
+        },
+      };
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          [profileId]: credential,
+          ...(reconnect ? { "fixture:previous": previous } : {}),
+        },
+      });
+      const agentDir = resolvePersistedAuthProfileOwnerAgentDir({
+        agentDir: state.agentDir(),
+        profileId,
+      });
+      await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
+      const observation = observeHostDataSql();
+      let receipt: SetupCredentialActivationReceipt;
+      try {
+        receipt = expectDefined(
+          await activateSavedSetupCredential({ agentDir: state.agentDir(), profileId, credential }),
+          "Expected activation receipt",
+        );
+        expect(
+          observation.queries.filter((sql) => /\bauth_profile_(?:store|state)\b/iu.test(sql)),
+        ).toEqual([]);
+      } finally {
+        observation.restore();
+      }
+      const persisted = captureAuthProfileStorePersistenceSnapshot(agentDir).credentialsRaw;
+      expect(persisted).not.toHaveProperty(["profiles", profileId, "setup"]);
+      if (reconnect)
+        expect(
+          (await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir())).profiles[
+            "fixture:previous"
+          ],
+        ).toEqual(source);
+      expect(persisted).not.toHaveProperty(["profiles", profileId, "key"]);
+      const revision = getRuntimeAuthProfileStoreCredentialsRevision();
+      setRuntimeAuthProfileStoreSnapshot(
+        { version: 1, profiles: { [profileId]: { ...source, key: "materialized-fixture-key" } } },
+        state.agentDir(),
       );
-      expect(
-        observation.queries.filter((sql) => /\bauth_profile_(?:store|state)\b/iu.test(sql)),
-      ).toEqual([]);
-    } finally {
-      observation.restore();
-    }
-    const persisted = captureAuthProfileStorePersistenceSnapshot(agentDir).credentialsRaw;
-    expect(persisted).not.toHaveProperty(["profiles", profileId, "setup"]);
-    expect(persisted).not.toHaveProperty(["profiles", profileId, "key"]);
-    const revision = getRuntimeAuthProfileStoreCredentialsRevision();
-    setRuntimeAuthProfileStoreSnapshot(
-      { version: 1, profiles: { [profileId]: { ...source, key: "materialized-fixture-key" } } },
-      state.agentDir(),
-    );
-    expect(getRuntimeAuthProfileStoreCredentialsRevision()).toBeGreaterThan(revision);
-    expect(captureAuthProfileStorePersistenceSnapshot(agentDir).credentialsRaw).toEqual(persisted);
-    expect(() => receipt.assertCurrent()).not.toThrow();
-    await updateAuthProfileStoreWithLock({
-      agentDir,
-      saveOptions: { filterExternalAuthProfiles: false, syncExternalCli: false },
-      updater(store) {
-        store.profiles.neighbor = { type: "api_key", provider: "neighbor", key: "fixture-next" };
-        store.usageStats = { neighbor: { lastUsed: 42 } };
-        return true;
-      },
+      expect(getRuntimeAuthProfileStoreCredentialsRevision()).toBeGreaterThan(revision);
+      expect(captureAuthProfileStorePersistenceSnapshot(agentDir).credentialsRaw).toEqual(
+        persisted,
+      );
+      expect(() => receipt.assertCurrent()).not.toThrow();
+      await updateAuthProfileStoreWithLock({
+        agentDir,
+        saveOptions: { filterExternalAuthProfiles: false, syncExternalCli: false },
+        updater(store) {
+          store.profiles.neighbor = { type: "api_key", provider: "neighbor", key: "fixture-next" };
+          store.usageStats = { neighbor: { lastUsed: 42 } };
+          return true;
+        },
+      });
+      await receipt.rollback();
+      const restored = await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
+      expect(restored.profiles[profileId]).toMatchObject(credential);
+      if (reconnect) expect(restored.profiles["fixture:previous"]).toEqual(previous);
+      expect(restored.profiles.neighbor).toEqual({
+        type: "api_key",
+        provider: "neighbor",
+        key: "fixture-next",
+      });
+      expect(restored.usageStats?.neighbor?.lastUsed).toBe(42);
     });
-    await receipt.rollback();
-    const restored = await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
-    expect(restored.profiles[profileId]).toMatchObject(credential);
-    expect(restored.profiles.neighbor).toEqual({
-      type: "api_key",
-      provider: "neighbor",
-      key: "fixture-next",
-    });
-    expect(restored.usageStats?.neighbor?.lastUsed).toBe(42);
-  });
-});
+  },
+);
 
 function museScenario(version = "1.3", selectModel?: boolean, outcome = "success") {
   return {

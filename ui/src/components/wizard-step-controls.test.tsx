@@ -331,3 +331,20 @@ it("delegates channel multiselect toggles and submits the caller-owned selection
   container.querySelector<HTMLButtonElement>(".channels-wizard__footer button")?.click();
   expect(answer).toHaveBeenCalledWith(["first"]);
 });
+
+it("keeps a masked provider authorization code distinct from a callback address", () => {
+  const { container } = mountStep(
+    {
+      id: "claude-code",
+      type: "text",
+      sensitive: true,
+      message: "Code shown by Claude",
+      externalUrl: "https://claude.com/cai/oauth/authorize",
+    },
+    () => ({ presentation: "model-setup", externalAuthInput: true }),
+  );
+  const input = container.querySelector<HTMLInputElement>('input[name="wizard-text"]')!;
+  expect(input.type).toBe("password");
+  expect(input.labels?.[0]?.textContent).toBe("Code shown by Claude");
+  expect(container.querySelector(".wizard-step__external-link")).not.toBeNull();
+});

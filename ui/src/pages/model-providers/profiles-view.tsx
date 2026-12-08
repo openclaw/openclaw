@@ -185,7 +185,11 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
     <>
       <Show when={props.avatar}>
         <span class="model-providers__profile-avatar" aria-hidden="true">
-          {props.profile.type === "oauth" ? profileInitials(props.identity) : <Icon name="key" />}
+          {props.profile.type === "oauth" || props.profile.externallyManaged ? (
+            profileInitials(props.identity)
+          ) : (
+            <Icon name="key" />
+          )}
         </span>
       </Show>
       <div class="model-providers__profile-copy">
@@ -299,7 +303,7 @@ export function ProviderProfiles(
       const scope = props.accountUsage;
       return scope
         ? (subscriptionGroup()?.profiles ?? [])
-            .filter((profile) => profile.type !== "api_key")
+            .filter((profile) => profile.type !== "api_key" || profile.externallyManaged)
             .map((profile) => ({ profile, scope }))
         : [];
     },
@@ -468,7 +472,11 @@ function ProviderProfileRow(
   // Subscription columns can swap with each other, but not with a key. A key can
   // choose any slot in the full order without needing a visible row to drop on.
   const showKeyPriority = () =>
-    props.grouped && profile().type === "api_key" && group().complete && !group().lock;
+    props.grouped &&
+    profile().type === "api_key" &&
+    !profile().externallyManaged &&
+    group().complete &&
+    !group().lock;
   const reorderLabel = () =>
     t("modelProviders.profiles.reorder", {
       account: props.identity,
@@ -477,7 +485,9 @@ function ProviderProfileRow(
   const positioned = () => group().explicit && group().complete && index() >= 0;
   const firstApiKey = () =>
     profile().type === "api_key" &&
-    props.card.profiles.find((candidate) => candidate.type === "api_key") === profile();
+    props.card.profiles.find(
+      (candidate) => candidate.type === "api_key" && !candidate.externallyManaged,
+    ) === profile();
   const logoutTarget = () =>
     props.card.logoutTargets.find((target) => target.profileIds.includes(profile().profileId));
   const logoutProvider = () => logoutTarget()?.provider;

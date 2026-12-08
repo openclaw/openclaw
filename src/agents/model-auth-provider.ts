@@ -374,6 +374,7 @@ export async function resolveApiKeyForProviderCore(input: {
       mode: result.mode,
       authFlow: result.authFlow,
     });
+    assertProviderAuthSupportsHttp(result, provider);
     // When the resolved key is a provider-owned synthetic profile marker and
     // the caller has not locked this profile, fall through to env/config
     // resolution so provider-owned real credentials take precedence. The auth
@@ -590,6 +591,7 @@ export async function resolveApiKeyForProviderCore(input: {
         const resolvedProfileId = resolved.profileId ?? candidate;
         const credential = resolved.credential ?? store.profiles[resolvedProfileId];
         const result = projectProfileAuth(resolved, resolvedProfileId, credential, store);
+        assertProviderAuthSupportsHttp(result, provider);
         if (!modeAllowed(result.mode, result.authFlow)) {
           continue;
         }

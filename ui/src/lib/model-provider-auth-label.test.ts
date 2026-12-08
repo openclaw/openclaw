@@ -97,3 +97,28 @@ it("uses native login even when the saved-profile rollup expects an absent OAuth
     })?.kind,
   ).toBe("missing");
 });
+
+it("labels a pinned native reference as subscription without relabeling a saved API key", () => {
+  const provider: ModelAuthStatusProvider = {
+    provider: "claude-cli",
+    displayName: "Claude",
+    status: "ok",
+    profiles: [
+      {
+        profileId: "claude-cli:native",
+        type: "api_key",
+        status: "static",
+        externallyManaged: true,
+        email: "chosen@example.test",
+        nativeAuth: { kind: "subscription" },
+      },
+      { profileId: "anthropic:api", type: "api_key", status: "static" },
+    ],
+  };
+  expect(describeModelProviderAuth(provider, { authProfileId: "claude-cli:native" })).toEqual({
+    kind: "subscription",
+    label: "Subscription",
+    detail: "chosen@example.test",
+  });
+  expect(describeModelProviderAuth(provider, { authProfileId: "anthropic:api" })?.kind).toBe("api");
+});

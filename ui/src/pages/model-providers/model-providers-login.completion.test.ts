@@ -92,3 +92,53 @@ it("shows distinct verification and activation phases before offering the named 
     unmountPage(page);
   }
 });
+
+it.each([false, true])(
+  "reports native test versus selection and starts only the exact account (selected: %s)",
+  async (selected) => {
+    const { context, answer } = loginHarness({ capabilities: [museCodeCapability()] });
+    const create = vi.fn(async () => null);
+    Object.assign(context, { sessions: { create, state: {} } });
+    const page = appendPage(context);
+    try {
+      await openPicker(page);
+      await selectProvider(page, "meta");
+      await startSelectedLogin(page, "Muse Code");
+      await submitCredential(page);
+      answer.resolve({
+        done: true,
+        status: "done",
+        modelActivation: {
+          modelRef: "claude-cli/example-model",
+          modelName: "Example model",
+          connection: {
+            label: "chosen@example.test",
+            detail: "Provider reports subscription access.",
+            selected,
+            profileId: "claude-cli:chosen",
+          },
+        },
+      });
+      await waitForSolid(() => expect(page.renderRoot.textContent).toContain("Model test passed."));
+      expect(page.renderRoot.textContent).toContain("chosen@example.test");
+      if (selected) {
+        expect(page.renderRoot.textContent).toContain("Selected for new chats");
+        const button = page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
+        expect(button).not.toBeNull();
+        button!.click();
+        await waitForSolid(() =>
+          expect(create).toHaveBeenCalledWith(
+            { agentId: "writer", model: "claude-cli/example-model@claude-cli:chosen" },
+            { signal: expect.any(AbortSignal) },
+          ),
+        );
+      } else {
+        expect(page.renderRoot.textContent).toContain("Current model and connection unchanged");
+        expect(page.renderRoot.textContent).not.toContain("Selected for new chats");
+        expect(create).not.toHaveBeenCalled();
+      }
+    } finally {
+      unmountPage(page);
+    }
+  },
+);

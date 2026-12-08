@@ -11,6 +11,36 @@ Anthropic builds the **Claude** model family. OpenClaw supports two auth routes:
 - **API key** - Anthropic API access with usage-based billing
 - **Claude CLI** - reuse an existing Claude Code login through the installed executable on the same host
 
+## Connect a Claude subscription in Models
+
+Choose **Connect → Claude → Use my Claude subscription**. OpenClaw checks Claude
+Code on the Gateway, shows the reported account, and asks you to confirm it.
+Claude handles browser approval and validates any return code; OpenClaw never
+asks for your Claude password. A different account gets a separate Claude Code
+configuration directory instead of replacing the Gateway's existing native login.
+
+Claude Code must already be installed for the Gateway OS user. The connection
+dialog cannot install it. Installing Claude Code on the computer running your
+browser does not satisfy a remote Gateway's prerequisite.
+
+Choose a model from that account's native menu. **Verify only** tests it without
+changing your current model or connection. **Verify and switch** tests the exact
+account and model, then selects it for new chats on the chosen Claw. The switch
+sets that Claw's model fallback list to empty: a subscription failure stops rather
+than selecting an API fallback. Existing API credentials remain saved.
+
+OpenClaw stores a non-secret reference to the native configuration directory and
+reported account, not a copy of Claude's tokens. The native runtime refuses an
+account mismatch or non-subscription login before dispatch. Claude Code still
+owns sign-in, refresh, and credential storage. Removing an OpenClaw reference is
+not a provider-side sign-out. These account references are Gateway-local; paired-node
+execution is refused rather than borrowing the node's native login.
+
+Subscription access is what Claude Code reports, not an invoice audit. Usage is
+subject to plan limits and extra-usage settings. If sign-in succeeds but model
+listing or verification fails, no model is switched; the dialog reports that no
+usable model was verified.
+
 ## Choose a model route
 
 The model picker shows each Claude model once per route. API and Claude CLI are

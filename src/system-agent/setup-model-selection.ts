@@ -249,6 +249,7 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
 }
 
 export function projectSetupInferenceConfig(params: {
+  preserveProviderConnection?: boolean;
   base: OpenClawConfig;
   prepared: OpenClawConfig;
   modelRef: string;
@@ -271,7 +272,7 @@ export function projectSetupInferenceConfig(params: {
   }
   const provider = parseProviderModelRef(params.modelRef)?.provider ?? "";
   const providerEntry = resolveMergedModelProviderEntry(params.prepared, provider);
-  if (providerEntry) {
+  if (providerEntry && !params.preserveProviderConnection) {
     const { providerKey, providerConfig } = providerEntry;
     const selectedProvider = structuredClone(providerConfig);
     if (params.profileId) {

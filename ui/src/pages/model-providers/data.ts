@@ -385,7 +385,12 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     const draft = findDraft(drafts, [canonicalModelAuthProviderId(provider.provider)]);
     if (draft) {
       draft.card.auth = {
-        kind: provider.status === "static" ? "api-key" : provider.status,
+        kind:
+          provider.status === "static"
+            ? provider.profiles.some((profile) => profile.externallyManaged)
+              ? "ok"
+              : "api-key"
+            : provider.status,
         ...(provider.expiry?.label ? { expiryLabel: provider.expiry.label } : {}),
       };
     }

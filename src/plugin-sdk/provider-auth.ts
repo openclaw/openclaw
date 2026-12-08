@@ -1,3 +1,4 @@
+export { hashAuthProfileCredential } from "../agents/auth-profiles/persisted-credential.js";
 // Provider auth helpers define auth methods, credential resolution, and setup status contracts.
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
 import type { OpenClawConfig } from "../config/config.js";

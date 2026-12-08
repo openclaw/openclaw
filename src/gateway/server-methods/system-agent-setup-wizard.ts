@@ -204,6 +204,7 @@ export async function runSetupActivation(params: {
   }
   runnerSession.setModelActivation({
     modelRef: result.modelRef,
+    ...(result.connection ? { connection: result.connection } : {}),
     ...(result.modelName ? { modelName: result.modelName } : {}),
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),

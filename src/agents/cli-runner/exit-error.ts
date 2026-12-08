@@ -8,6 +8,7 @@ import {
   FailoverError,
   isFailoverError,
   resolveFailoverStatus,
+  recordModelFallbackStop,
 } from "../failover-error.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -49,7 +50,13 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     sessionId: params.sessionId,
     lane: params.lane,
   });
-  return failover ?? error;
+  const resolved = failover ?? error;
+  if (context.preparedBackend.stopModelFallback) {
+    const stopped = resolved instanceof Error ? resolved : new Error(formatErrorMessage(resolved));
+    recordModelFallbackStop(stopped);
+    return stopped;
+  }
+  return resolved;
 }
 
 // A refused stream may already have started a native session; the runner decides whether to keep it.

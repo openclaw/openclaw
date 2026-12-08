@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import anthropicManifest from "../../extensions/anthropic/openclaw.plugin.json" with { type: "json" };
 import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
@@ -209,4 +210,28 @@ describe("provider login choices", () => {
       ).not.toHaveProperty("channelLogin");
     }
   });
+});
+
+it("offers the shipped Claude subscription method as runtime setup and a separate advanced token", () => {
+  const choices = normalizeProviderAuthChoices(anthropicManifest.providerAuthChoices) ?? [];
+  const options = listProviderLoginOptions(
+    choices.map((entry) =>
+      Object.assign({}, entry, {
+        choiceLabel: entry.choiceLabel ?? entry.choiceId,
+        pluginId: "anthropic",
+        providerId: entry.provider,
+        methodId: entry.method,
+      }),
+    ),
+  );
+  expect(options).toContainEqual(
+    expect.objectContaining({
+      id: "anthropic/claude-subscription",
+      kind: "oauth",
+      requiresSetup: true,
+    }),
+  );
+  expect(options).toContainEqual(
+    expect.objectContaining({ id: "anthropic/setup-token", kind: "secret" }),
+  );
 });

@@ -10,6 +10,7 @@ import {
   CLAUDE_CLI_COMMAND,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CLAUDE_CLI_CLEAR_ENV,
+  CLAUDE_CLI_NATIVE_AUTH_MARKER,
   CLAUDE_CLI_MODEL_ALIASES,
   CLAUDE_CLI_SESSION_ID_FIELDS,
 } from "./cli-constants.js";
@@ -26,11 +27,12 @@ import {
   resolveClaudeCliThinkingEnv,
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
+import { readClaudeNativeAccount } from "./native-account.js";
 
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
   | { type: "token"; token: string }
-  | { type: "api_key"; key: string }
+  | { type: "api_key"; key: string; email?: string; metadata?: Record<string, string> }
   | { type: string };
 
 type ClaudeCliPreparedExecution = CliBackendPreparedExecution & {
@@ -288,8 +290,17 @@ export function buildAnthropicCliBackend(
         isolatedCompletionPrompt?: string;
         isolatedCompletionSystemPrompt?: string;
       };
+      const usesNativeReference =
+        credentialContext.authCredential?.type === "api_key" &&
+        "key" in credentialContext.authCredential &&
+        credentialContext.authCredential.key === CLAUDE_CLI_NATIVE_AUTH_MARKER;
+      const nativeReference = credentialContext.authCredential
+        ? readClaudeNativeAccount(credentialContext.authCredential)
+        : undefined;
       const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
-        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
+        const authInput = usesNativeReference
+          ? undefined
+          : resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
@@ -319,13 +330,42 @@ export function buildAnthropicCliBackend(
           ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
           ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
           ...authInput?.env,
+          ...(nativeReference && !nativeReference.defaultDirectory
+            ? { CLAUDE_CONFIG_DIR: nativeReference.directory }
+            : {}),
         };
         return {
           env,
+          ...(usesNativeReference
+            ? {
+                stopModelFallback: true as const,
+                beforeExecution: async () => {
+                  if (context.executionHost === "node") {
+                    throw new Error(
+                      "This Claude account is connected on the Gateway, not the paired node. Choose Gateway execution for this connection. No request was sent.",
+                    );
+                  }
+                  if (!nativeReference) {
+                    throw new Error(
+                      "This Claude account reference is incomplete. Reconnect the account in Models. No API key was used.",
+                    );
+                  }
+                  const { verifyClaudeNativeAccount } = await import("./native-account.js");
+                  await verifyClaudeNativeAccount(nativeReference, {
+                    ...process.env,
+                    ...context.env,
+                  });
+                },
+              }
+            : {}),
           // The paired side-question argv projection disables settings, memory,
           // hooks, session persistence, and tools before process launch.
           ...(isolatedCompletion ? { isolatedCompletionEnforced: true as const } : {}),
-          ...(authInput?.clearEnv ? { clearEnv: authInput.clearEnv } : {}),
+          ...(nativeReference?.defaultDirectory
+            ? { clearEnv: ["CLAUDE_CONFIG_DIR"] }
+            : authInput?.clearEnv
+              ? { clearEnv: authInput.clearEnv }
+              : {}),
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),
           ...cliExecution,
@@ -334,7 +374,7 @@ export function buildAnthropicCliBackend(
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();
       // The setup entry stays light: only API-key profiles need the shared credential classifier.
       const classifier =
-        credentialContext.authCredential?.type === "api_key"
+        credentialContext.authCredential?.type === "api_key" && !usesNativeReference
           ? import("openclaw/plugin-sdk/provider-stream-shared").then(
               (sdk) => sdk.isAnthropicOAuthApiKey,
             )

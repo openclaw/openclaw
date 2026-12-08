@@ -245,7 +245,8 @@ function TextForm(props: WizardStepControlsProps) {
   const value = createMemo(() => (typeof props.value === "string" ? props.value : ""));
   const focusText = () => props.presentation === "model-setup";
   // A browser sign-in that takes the address its redirect lands on labels the field itself.
-  const pasteUrl = () => (props.externalAuthInput ? props.step.externalUrl : undefined);
+  const pasteUrl = () =>
+    props.externalAuthInput && !props.step.sensitive ? props.step.externalUrl : undefined;
   const label = () =>
     pasteUrl() ? t("modelSetup.wizard.pasteLabel") : formatUiExternalText(props.step.message ?? "");
   let form: HTMLFormElement | undefined;

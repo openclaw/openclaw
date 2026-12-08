@@ -524,3 +524,72 @@ describe("normalizeClaudeBackendConfig", () => {
     await expectSecretDestroyed(prepared);
   });
 });
+
+it("keeps a native account reference out of credential descriptors", async () => {
+  const credential = {
+    type: "api_key" as const,
+    provider: "claude-cli",
+    key: "openclaw:claude-cli-native-auth",
+    email: "chosen@example.test",
+    metadata: {
+      nativeRuntime: "claude-cli",
+      claudeOrgId: "chosen-org",
+      claudeConfigDirectory: "/selected-claude-account",
+    },
+  };
+  const prepared = await prepare(backend, { authCredential: credential });
+  expect(prepared?.env).toMatchObject({ CLAUDE_CONFIG_DIR: "/selected-claude-account" });
+  expect(prepared).not.toHaveProperty("secretInput");
+  expect(prepared?.stopModelFallback).toBe(true);
+  expect(prepared?.beforeExecution).toBeTypeOf("function");
+});
+
+it("refuses an incomplete native reference before using ambient or API credentials", async () => {
+  const prepared = await prepare(backend, {
+    authCredential: {
+      type: "api_key",
+      provider: "claude-cli",
+      key: "openclaw:claude-cli-native-auth",
+    },
+  });
+  expect(prepared?.stopModelFallback).toBe(true);
+  expect(prepared).not.toHaveProperty("secretInput");
+  await expect(prepared?.beforeExecution?.()).rejects.toThrow("No API key was used");
+});
+
+it("refuses Gateway native accounts on a paired node before dispatch", async () => {
+  const prepared = await prepare(backend, {
+    executionHost: "node",
+    authCredential: {
+      type: "api_key",
+      provider: "claude-cli",
+      key: "openclaw:claude-cli-native-auth",
+      email: "chosen@example.test",
+      metadata: {
+        nativeRuntime: "claude-cli",
+        claudeOrgId: "chosen-org",
+        claudeConfigDirectory: "/selected-claude-account",
+      },
+    },
+  });
+  await expect(prepared?.beforeExecution?.()).rejects.toThrow("not the paired node");
+});
+
+it("preserves an unset native directory selector instead of selecting another keychain entry", async () => {
+  const prepared = await prepare(backend, {
+    authCredential: {
+      type: "api_key",
+      provider: "claude-cli",
+      key: "openclaw:claude-cli-native-auth",
+      email: "chosen@example.test",
+      metadata: {
+        nativeRuntime: "claude-cli",
+        claudeOrgId: "chosen-org",
+        claudeConfigDirectory: "/selected-claude-account",
+        claudeConfigSelector: "default",
+      },
+    },
+  });
+  expect(prepared?.env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+  expect(prepared?.clearEnv).toContain("CLAUDE_CONFIG_DIR");
+});

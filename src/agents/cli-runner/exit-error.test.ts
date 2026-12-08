@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { FailoverError } from "../failover-error.js";
-import { createCliExitFailoverError } from "./exit-error.js";
+import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { FailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { createCliExitFailoverError, resolveCliRunError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
   provider: "anthropic",
@@ -90,3 +91,15 @@ describe("createCliExitFailoverError Claude Code login", () => {
     expect(error.status).toBe(401);
   });
 });
+
+it.each(["auth", "rate_limit", "unknown"] as const)(
+  "stops fallback for an opted-in native connection after %s failure",
+  (reason) => {
+    const prepared = buildPreparedCliRunContext({ provider: "claude-cli" });
+    const ordinary = resolveCliRunError(new FailoverError("fixture failure", { reason }), prepared);
+    expect(hasModelFallbackStop(ordinary)).toBe(false);
+    prepared.preparedBackend.stopModelFallback = true;
+    const stopped = resolveCliRunError(new FailoverError("fixture failure", { reason }), prepared);
+    expect(hasModelFallbackStop(stopped)).toBe(true);
+  },
+);

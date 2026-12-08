@@ -348,6 +348,7 @@ async function verifyAndActivateCandidate(
   runtimeCredential?: SetupRuntimeCredential,
 ): Promise<ActivateSetupInferenceResult> {
   const { params, snapshot, cfg, routeAgentId } = ctx;
+  const selectRequested = staged.selectModel ?? params.selectModel !== false;
   const source = snapshot.sourceConfig;
   const { readConfigFileSnapshot: readSnapshot } = await import("../config/config.js");
   const catalogPreference = params.automaticSetup
@@ -378,9 +379,10 @@ async function verifyAndActivateCandidate(
       : await createSystemAgentModelSelectionUpdater({
           model: staged.modelRef,
           ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
-          ...(params.agentId ? { targetAgentId: routeAgentId } : {}),
+          ...(params.agentId || staged.connection ? { targetAgentId: routeAgentId } : {}),
           ...(staged.agentRuntimeId ? { agentRuntimeId: staged.agentRuntimeId } : {}),
-          runtimeInDefaults: !params.agentId && !hasResolvedRosterBeforeMigrations(snapshot),
+          runtimeInDefaults:
+            !staged.connection && !params.agentId && !hasResolvedRosterBeforeMigrations(snapshot),
           ...(staged.authProfileId ? { authProfileId: staged.authProfileId } : {}),
         });
   const buildCandidate = (base: OpenClawConfig) => {
@@ -389,7 +391,14 @@ async function verifyAndActivateCandidate(
       // SAFETY: The patch is derived from typed configs and preserves their config shape.
       patched = applyMergePatch(base, providerPatch) as OpenClawConfig;
     }
-    const selected = params.selectModel === false ? patched : selectModel(patched, base);
+    const selected = !selectRequested ? patched : selectModel(patched, base);
+    if (selectRequested && staged.connection?.fallbackPolicy === "stop") {
+      const target = selected.agents?.entries?.[routeAgentId];
+      if (target) {
+        const primary = typeof target.model === "string" ? target.model : target.model?.primary;
+        target.model = { primary, fallbacks: [] };
+      }
+    }
     return staged.pendingPluginInstalls
       ? { ...selected, plugins: { ...selected.plugins, installs: staged.pendingPluginInstalls } }
       : selected;
@@ -398,7 +407,7 @@ async function verifyAndActivateCandidate(
   const sourceCandidate = buildCandidate(source);
   // Verify the candidate's route without persisting a new primary model for access-only sign-in.
   const candidateRouteConfig = (config: OpenClawConfig) =>
-    params.selectModel === false ? selectModel(config, config) : config;
+    !selectRequested ? selectModel(config, config) : config;
   const { generation, metadata } = await prepareSetupVerificationGeneration(
     ctx,
     staged,
@@ -517,7 +526,7 @@ async function verifyAndActivateCandidate(
         staged.authProfileId
       ]
     : undefined;
-  if (savedCredential?.setup?.replacement && !params.activationConfirmed) {
+  if (savedCredential?.setup?.replacement && !params.activationConfirmed && !staged.connection) {
     if (
       !params.prompter ||
       !(await params.prompter.confirm({
@@ -676,7 +685,7 @@ async function verifyAndActivateCandidate(
       // Access-only setup leaves the primary route intact and may reload its new runtime plugin.
       preserveWorkingConnection: Boolean(
         savedCredential?.setup?.replacement ||
-        (params.selectModel !== false &&
+        (selectRequested &&
           (baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId))),
       ),
       requireApplied: params.automaticSetup,
@@ -713,14 +722,26 @@ async function verifyAndActivateCandidate(
       lines.push(warning);
     }
   }
-  const modelName = findModelInCatalog(
-    loadManifestModelCatalog({ config: candidate, metadataSnapshot: metadata }),
-    route.provider,
-    route.model,
-  )?.name;
+  const modelName =
+    staged.connection?.modelName ??
+    findModelInCatalog(
+      loadManifestModelCatalog({ config: candidate, metadataSnapshot: metadata }),
+      route.provider,
+      route.model,
+    )?.name;
   return {
     ok: true,
     modelRef: staged.modelRef,
+    ...(staged.connection
+      ? {
+          connection: {
+            label: staged.connection.label,
+            detail: staged.connection.detail,
+            selected: selectRequested,
+            profileId: staged.authProfileId,
+          },
+        }
+      : {}),
     ...(modelName ? { modelName } : {}),
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     latencyMs: verification.latencyMs,
