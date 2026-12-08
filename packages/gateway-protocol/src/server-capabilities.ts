@@ -1,5 +1,6 @@
 // Named imports let the Control UI use these features without the full server catalog.
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
+export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
@@ -11,6 +12,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
+  GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
   LOCAL_STATE_OWNER_ROUTING: "local-state-owner-routing-v1",
   MODELS_AUTH_SET_API_KEY_OWNER: "models-auth-set-api-key-owner-v1",
@@ -42,7 +44,9 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_NATIVE_INFERENCE: "node-worker-native-inference-v1",
   NODE_WORKER_PORTAL_STREAM: "node-worker-portal-stream-v1",
   NODE_WORKER_PROMPT_CONTEXT: "node-worker-prompt-context-v1",
+  NODE_WORKER_REQUESTER_PROCESS_STOP: "node-worker-requester-process-stop-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
+  SKILL_PLUGIN_CATALOG_NAMES: "skill-plugin-catalog-names",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
@@ -59,6 +63,7 @@ export const GATEWAY_SERVER_CAPS = {
   SYSTEM_AGENT_WIZARD_CANCEL,
   SYSTEM_AGENT_SETUP_MODEL_REF: "openclaw-setup-model-ref",
   TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
+  TALK_CHAT_SETTINGS: "talk-chat-settings",
   TALK_SESSION_CLOSE_DISPOSITION: "talk-session-close-disposition",
   UPDATE_RUN_CONSENT_IDENTITY: "update-run-consent-identity-v1",
 } as const;

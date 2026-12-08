@@ -349,13 +349,8 @@ export function registerNativeAdmissionTests() {
           expect(execution?.mutationStarted).toBe(false);
           expect(execution?.result.steps).toContainEqual(
             expect.objectContaining({
-              stderrTail: expect.stringContaining(
-                scenario.consumer === "same-profile-other-service"
-                  ? process.platform === "win32"
-                    ? "OpenClaw Other"
-                    : "openclaw-other"
-                  : consumerEnv.OPENCLAW_PROFILE,
-              ),
+              name: "runtime-artifact-publication",
+              stderrTail: expect.stringContaining(consumerEnv.OPENCLAW_PROFILE),
             }),
           );
         }

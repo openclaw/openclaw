@@ -150,24 +150,208 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   }
 }
 
-/* Content-size the shared welcome and top-anchor it inside the page scroll.
-   Auto vertical margins would re-center the identity as the textarea grows. */
-.new-session-page .agent-chat__welcome {
-  flex: 0 0 auto;
+/* Top-anchor the welcome so the identity stays still as the draft grows. */
+.agent-chat__welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
   width: 100%;
-  max-width: none;
-  min-height: auto;
   margin: 0 auto auto;
+  padding: clamp(20px, 4vh, 40px) 24px;
+  flex: 0 0 auto;
 }
 
-.new-session-page .agent-chat__welcome-identity {
+.agent-chat__welcome h2,
+.new-session-page .agent-chat__welcome-name {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.agent-chat__welcome h2 {
+  margin: 0;
+  color: var(--text);
+}
+
+.agent-chat__welcome-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 12px;
 }
 
-.new-session-page .agent-chat__welcome-identity-copy {
+.agent-chat__welcome-identity-copy {
   position: relative;
+  display: grid;
+  justify-items: center;
   gap: 6px;
   max-width: 100%;
+}
+
+.agent-chat__welcome-identity-copy > .agent-chat__description {
+  margin: 0;
+}
+
+.agent-chat__welcome--setup .agent-chat__hint {
+  max-width: 36ch;
+  margin: 0 0 6px;
+  line-height: 1.5;
+}
+
+.agent-chat__welcome-avatar {
+  width: 96px;
+  height: 96px;
+}
+
+.agent-chat__welcome-avatar,
+.agent-chat__welcome-avatar .identity-avatar--agent {
+  border-radius: 50%;
+}
+
+.agent-chat__welcome-avatar .identity-avatar__text {
+  font-size: 56px;
+}
+
+.agent-chat__welcome-clawd {
+  width: 128px;
+  height: 112px;
+  margin-bottom: 2px;
+  display: grid;
+  place-items: center;
+}
+
+.agent-chat__welcome-secondary {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  filter: blur(0);
+  transform: translateY(0);
+  transition-property: grid-template-rows, opacity, filter, transform;
+  transition-duration: 300ms, 240ms, 240ms, 240ms;
+  transition-delay: 0ms, 40ms, 40ms, 40ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.agent-chat__welcome-secondary-inner {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+}
+
+.agent-chat__welcome-secondary--hidden {
+  grid-template-rows: minmax(0, 0fr);
+  opacity: 0;
+  filter: blur(6px);
+  transform: translateY(4px);
+  transition-duration: 360ms, 280ms, 280ms, 280ms;
+  transition-delay: 160ms, 0ms, 0ms, 0ms;
+}
+
+.agent-chat__recents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(100%, 520px);
+  margin-top: 12px;
+  text-align: left;
+}
+
+.agent-chat__recents-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 2px 12px;
+}
+
+.agent-chat__recent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  transition: background 0.15s;
+}
+
+.agent-chat__recent:hover,
+.agent-chat__recent:focus-visible {
+  background: var(--surface-hover);
+}
+
+.agent-chat__recent-name,
+.agent-chat__recent-sub {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-chat__recent-name {
+  font-weight: 500;
+}
+
+.agent-chat__recent-sub,
+.agent-chat__recent-time {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agent-chat__recent-time {
+  /* The timestamp never yields width: the name and subtitle truncate first, so
+     every row keeps a one-line timestamp flush with the right edge. */
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.agent-chat__hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+}
+
+.agent-chat__suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 480px);
+  margin-top: 8px;
+}
+
+.agent-chat__suggestion {
+  min-height: 40px;
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  /* Localized labels wrap to multiple lines; balance keeps the split even and
+     break-word stops long words from pushing past the chip border. */
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.agent-chat__suggestion:hover {
+  background: var(--panel-strong);
+  border-color: var(--accent);
 }
 
 .new-session-page .agent-chat__welcome-identity-copy > h2:not(.sr-only) {
@@ -181,8 +365,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 .new-session-page .agent-chat__welcome-name {
   max-width: 100%;
   min-width: 0;
-  font-size: 24px;
-  font-weight: 600;
 }
 
 .new-session-page .agent-chat__welcome-name openclaw-agent-select {
@@ -279,6 +461,10 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-chat__welcome-secondary {
+    transition: none;
+  }
+
   .new-session-page__incognito-notice {
     transition-duration: 0ms;
   }
@@ -793,18 +979,10 @@ span.new-session-page__select {
   --oc-overlay-max-width: min(320px, calc(100dvw - 24px));
 }
 
-.new-session-page__environment-option {
-  min-height: 28px;
-  gap: 8px;
-  padding: 3px 8px;
-}
-
 .new-session-page__device-icon {
   display: inline-flex;
 }
 
-.new-session-page__environment-option .session-menu__icon,
-.new-session-page__environment-option .session-menu__icon svg,
 .new-session-page__card-icon svg,
 .new-session-page__submenu-chevron svg {
   width: 14px;
@@ -1056,6 +1234,21 @@ span.new-session-page__select {
     padding: 52px 0 0;
   }
 
+  .agent-chat__welcome-avatar {
+    width: 64px;
+    height: 64px;
+  }
+
+  .agent-chat__welcome-clawd {
+    width: 88px;
+    height: 77px;
+  }
+
+  .agent-chat__welcome-clawd openclaw-mascot {
+    width: 77px;
+    height: 77px;
+  }
+
   /* Dock the draft at the bottom like the chat composer: the welcome fills the
      page and the identity centers in the space above the draft. Auto margins
      yield to content when a short viewport or a long draft needs the space. */
@@ -1064,27 +1257,24 @@ span.new-session-page__select {
     --member-welcome-gap: 10px;
 
     flex: 1 0 auto;
-    min-height: auto;
+    gap: 8px;
     margin-block: 0;
     padding: 24px 0 0;
   }
 
   .new-session-page .agent-chat__welcome-identity {
-    flex-direction: column;
-    gap: 12px;
     width: 100%;
     margin-block: auto;
     padding-inline: var(--chat-mobile-edge-inset);
-    text-align: center;
   }
 
+  .agent-chat__welcome h2,
   .new-session-page .agent-chat__welcome-name {
     font-size: 20px;
   }
 
   .new-session-page .agent-chat__welcome-identity-copy {
     min-width: 0;
-    justify-items: center;
     overflow-wrap: anywhere;
   }
 
@@ -1237,6 +1427,19 @@ span.new-session-page__select {
 }
 
 @media (max-width: 560px) {
+  /* The recording row has only the waveform and action discs. Keep matching
+     corner insets when the editor is not using the iPad keyboard accessory. */
+  :root:not([data-shell-keyboard]):not([data-ipad-browser])
+    .new-session-page__composer
+    > .agent-chat__input--dictating
+    .agent-chat__composer-footer,
+  :root:not([data-shell-keyboard])[data-ipad-browser]
+    .new-session-page__composer
+    > .agent-chat__input--dictating:not(:has(.new-session-page__message:focus))
+    .agent-chat__composer-footer {
+    padding: 4px 8px 8px;
+  }
+
   .new-session-page .agent-chat__welcome-clawd {
     margin-bottom: 0;
   }
@@ -1324,7 +1527,6 @@ span.new-session-page__select {
     display: none;
   }
 
-  .new-session-page__trigger > .new-session-page__target-icon,
   .new-session-page__trigger .cloud-profile-icon {
     flex-basis: 14px;
     width: 14px;
@@ -1414,12 +1616,8 @@ span.new-session-page__select {
 
 .new-session-page__cloud-choice-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-}
-
-.new-session-page__cloud-choice-list .session-menu__text,
-.new-session-page__cloud-choice-list .session-menu__sub {
-  flex: 0 1 auto;
 }
 
 .new-session-page__cloud-choice-list .session-menu__check {
@@ -1501,6 +1699,7 @@ span.new-session-page__select {
 
 .new-session-page__fixed-machine {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
 }
@@ -1636,7 +1835,10 @@ span.new-session-page__select {
     margin-inline-start: auto;
   }
 
-  .new-session-page .chat-controls__trigger-provider-icon {
+  .new-session-page
+    .chat-controls__trigger-provider-icon:not(
+      .chat-controls__trigger-provider-icon--disambiguates
+    ) {
     display: none;
   }
 }
@@ -1734,7 +1936,6 @@ span.new-session-page__select {
 
 .new-session-page__context-tray .new-session-page__workspace {
   gap: 2px;
-  border: 0;
 }
 
 .new-session-page__context-tray span.new-session-page__select {
@@ -1751,10 +1952,6 @@ span.new-session-page__select {
   height: 26px;
   min-height: 0;
   padding: 0 10px;
-  gap: 6px;
-  border: 0;
-  border-radius: var(--radius-full);
-  font-size: 12px;
   font-weight: var(--control-ui-font-weight-normal);
 }
 
@@ -1784,31 +1981,24 @@ span.new-session-page__select {
   height: 14px;
 }
 
-.new-session-page__context-tray .new-session-page__target-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
 .new-session-page__context-tray .new-session-page__trigger:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 
-.new-session-page__picker-panel {
+.new-session-page__picker-panel,
+.new-session-page__picker-panel > .new-session-page__environment-layout,
+.new-session-page__picker-popover .new-session-page__browser,
+.new-session-page__picker-popover .new-session-page__environment-picker {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
-  font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
-.new-session-page__picker-panel > .new-session-page__environment-layout,
-.new-session-page__picker-popover .new-session-page__browser {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
+.new-session-page__picker-panel {
+  overflow: hidden;
+  font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
 /* The folder view keeps the root list's edges, so opening it moves nothing sideways. */
@@ -1819,6 +2009,8 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-popover .new-session-page__browser-entry {
+  /* Scroll the list instead of shrinking rows below their wrapped labels. */
+  flex-shrink: 0;
   min-height: var(--picker-row-height);
   padding: 4px var(--picker-row-inset);
 }
@@ -1897,10 +2089,6 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-popover .new-session-page__environment-picker {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
   max-height: none;
   padding: 0;
   overflow: hidden;
@@ -1968,6 +2156,11 @@ span.new-session-page__select {
   margin-inline-start: 0;
 }
 
+/* Hardware capacity is a value to compare, not a secondary hint to truncate. */
+.new-session-page__cloud-choice-list .session-menu__sub {
+  min-width: max-content;
+}
+
 /* Keep project identities to a title and a hint, not a paragraph. */
 .new-session-page__project-popover
   .new-session-page__picker-root
@@ -2002,10 +2195,6 @@ span.new-session-page__select {
   outline: none;
   box-shadow: none;
   background: var(--menu-hover);
-}
-
-.new-session-page__picker-popover .session-menu__item[aria-pressed="true"]:focus-visible {
-  background: var(--surface-selected-hover);
 }
 
 .new-session-page__picker-foot {
@@ -2322,7 +2511,8 @@ span.new-session-page__select {
   background: var(--menu-hover);
 }
 
-.new-session-page__picker-navigation .session-menu__item[aria-pressed="true"][data-highlighted] {
+.new-session-page__picker-navigation .session-menu__item[aria-pressed="true"][data-highlighted],
+.new-session-page__picker-popover .session-menu__item[aria-pressed="true"]:focus-visible {
   background: var(--surface-selected-hover);
 }
 

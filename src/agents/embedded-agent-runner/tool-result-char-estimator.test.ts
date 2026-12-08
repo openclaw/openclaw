@@ -20,7 +20,7 @@ const bash = (output: string, excludeFromContext = false) =>
   });
 
 describe("tool-result-char-estimator", () => {
-  // #34979: plugin results without text must use the unknown-block fallback, not crash.
+  // Plugin results without text must use the unknown-block fallback, not crash.
   it.each([
     ["missing text", [{ type: "text" }], 30],
     ["null entry", [null, textBlock("ok")], 12],

@@ -1,7 +1,7 @@
 import Testing
 @testable import OpenClaw
 
-/// The fixture's start wait has no deadline of its own; this limit bounds a lost signal (#161616).
+/// The fixture's start wait has no deadline of its own; this limit bounds a lost signal.
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubDashboardErrorTests {
@@ -11,8 +11,8 @@ struct SettingsHubDashboardErrorTests {
         let fixture = try await DashboardResponseFixture(url: server.start())
         _ = try await fixture.load()
 
-        #expect(fixture.compatibility.httpErrorStatus == 404)
+        #expect(fixture.compatibility.loadError == .http(404))
         fixture.compatibility.reload()
-        #expect(fixture.compatibility.httpErrorStatus == nil)
+        #expect(fixture.compatibility.loadError == nil)
     }
 }

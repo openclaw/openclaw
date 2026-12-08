@@ -579,6 +579,7 @@ describe("CommandPalette search", () => {
       expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
         pathname: "/chat/main/message",
         search: "?message=message&transcript=message",
+        hash: "#hit=entry",
       });
     },
   );

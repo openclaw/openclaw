@@ -277,7 +277,16 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapQwenProviderStream,
     wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
     classifyFailoverReason: classifyQwenFailoverReason,
-    resolveThinkingProfile: ({ modelId }) => resolveQwenThinkingProfile(modelId),
+    resolveThinkingProfile: (ctx) => {
+      const profile = resolveQwenThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel =
+        isQwen38ModelId(ctx.modelId) || isQwen4MaxModelId(ctx.modelId)
+          ? ctx.modelProfileDefaultThinkingLevel
+          : undefined;
+      return profile && requestedDefaultLevel !== undefined
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     normalizeConfig: ({ providerConfig }) => {
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;

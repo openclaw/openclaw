@@ -6,7 +6,11 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
+import {
+  formatUnixGatewayUrl,
+  parseUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
 import { applyGatewayWebSocketTlsPin } from "../../packages/gateway-client/src/websocket-transport.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
@@ -98,12 +102,13 @@ export async function runNodeStreamTransport(params: {
     // Auxiliary streams share the enrolled node's reverse-proxy mount point.
     url.pathname = `${gateway.pathname.replace(/\/$/u, "")}${url.pathname}`;
     const attachUrl = unix
-      ? `ws+unix:${unix.socketPath}:${url.pathname}${url.search}${url.hash}`
+      ? formatUnixGatewayUrl(unix.socketPath, `${url.pathname}${url.search}${url.hash}`)
       : url.toString();
     const tlsFingerprint = params.gatewayTlsFingerprint;
     const cloudflareAccess = params.gatewayCloudflareAccess;
     const options: ClientOptions = {
       maxPayload: MAX_PAYLOAD_BYTES,
+      ...(unix ? unixWebSocketOptions(unix.socketPath) : {}),
       ...(cloudflareAccess ? { headers: buildCloudflareAccessHeaders(cloudflareAccess) } : {}),
     };
     if (tlsFingerprint?.trim()) {

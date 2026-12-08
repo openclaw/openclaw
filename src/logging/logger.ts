@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
@@ -16,6 +17,7 @@ import {
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { expandHomePrefix } from "../infra/home-dir.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -51,6 +53,7 @@ type ResolvedSettings = {
 };
 type ResolvedRuntimeSettings = ResolvedSettings & {
   rolling: boolean;
+  fileRetired?: boolean;
   defaultRoot?: boolean;
   target?: ReturnType<typeof fileLogTransport.prepareTarget>;
 };
@@ -539,7 +542,7 @@ function buildLogger(): TsLogger<LogObj> {
     write: (logObj: LogObj) => {
       try {
         const settings = getRuntimeSettings();
-        if (settings.level === "silent") {
+        if (settings.level === "silent" || settings.fileRetired) {
           return;
         }
         const targetPreparation = getRuntimeFileTarget(settings);
@@ -653,6 +656,23 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
 /** Flushes queued file logs before a graceful owner exits the process. */
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
+}
+
+/** A one-shot cleanup must not log back into state it is about to remove. */
+export async function retireFileLogForStateRemoval(
+  requestedStateDir: string,
+  stateDir: string,
+): Promise<void> {
+  const settings = getRuntimeSettings();
+  if (
+    settings.defaultRoot ||
+    isPathInside(requestedStateDir, settings.file) ||
+    isPathInside(stateDir, settings.file) ||
+    isPathInside(stateDir, resolveIdentityPathViaExistingAncestorSync(path.dirname(settings.file)))
+  ) {
+    settings.fileRetired = true;
+  }
+  await flushLogger();
 }
 
 // Test helpers

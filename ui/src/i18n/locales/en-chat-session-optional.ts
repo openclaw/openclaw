@@ -14,6 +14,9 @@ const catalog = {
       contextSystemTools: "System tools",
       contextMcpTools: "MCP tools",
       contextClientTools: "Client tools",
+      contextLatestSteps: "Since your last message",
+      contextEarlierSteps: "Earlier in this chat",
+      contextStepMore: "{name} and {count} more",
       contextAvailableOnDemand: "Tools loaded on use",
       contextDeferredEstimate: "Schema sizes, not current usage.",
       contextUnavailable: "No matching context report. Send a message to capture one.",
@@ -31,6 +34,11 @@ const catalog = {
     },
     sessionAutomation: {
       created: "Created",
+      pause: "Pause",
+      resume: "Resume",
+      open: "Open automation",
+      pausedSchedule: "Paused · {schedule}",
+      runStarted: "Started {name}",
       removed: "Removed",
       unavailable: "Automation unavailable",
       emptyHint: "Automations attached to this session will appear here.",
@@ -207,7 +215,8 @@ const catalog = {
       askBusy: "Side chat is already answering a question.",
       askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
       askMissing: "This session is no longer available.",
-      askModelUnavailable: "No utility model is configured for this session.",
+      askModelUnavailable:
+        "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       askRateLimited: "Side chat reached its question limit. Try again shortly.",
@@ -323,6 +332,11 @@ const catalog = {
       desktopWaiting: "Waiting for subagents",
       desktopFor: "for",
       desktopShowMore: "Show more",
+      loadedCount: "{count} loaded",
+      rosterOutdated:
+        "The gateway returned an older subagent list. Retry to check the current status.",
+      showMoreWorking: "Show more working agents",
+      showMoreFinished: "Show more finished agents",
       mobileFinished: "Finished",
       running: "Running ({count})",
       finished: "Finished ({count})",

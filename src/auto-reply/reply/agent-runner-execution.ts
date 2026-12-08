@@ -11,7 +11,9 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
@@ -21,7 +23,6 @@ import { prepareChildSessionPublication } from "../../channels/message-access/ch
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { prepareCronRunInference, type CronRunInference } from "../../cron/run-inference.js";
 import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
 import { logVerbose } from "../../globals.js";
 import {
@@ -43,7 +44,7 @@ import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
-import { prepareReplyTurnExecution } from "./agent-runner-admission.js";
+import { prepareReplyTurnExecution, readRunReplyOrigin } from "./agent-runner-admission.js";
 import {
   clearRecoveredAutoFallbackPrimaryProbeSelection,
   resolveRunAfterAutoFallbackPrimaryProbeRecheck,
@@ -60,6 +61,7 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
+import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -95,7 +97,6 @@ async function executeAgentTurnInternalLoop(
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager,
   compaction: AgentTurnCompaction,
   scheduledMessageActionTurnCapability?: string,
-  scheduledInference?: CronRunInference,
 ): Promise<AgentTurnInternalResult> {
   let params = inputParams;
   // Direct delivery receipts retain settlement facts across fallback candidates.
@@ -154,16 +155,16 @@ async function executeAgentTurnInternalLoop(
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
       sessionKey: params.sessionKey,
+      ...readRunReplyOrigin(params.sessionCtx),
       ...(params.followupRun.run.sessionId ? { sessionId: params.followupRun.run.sessionId } : {}),
       agentId: params.followupRun.run.agentId,
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
       ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
-      // Scheduled checks must not replace foreground status; their authored results still publish.
-      ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance)
-        ? { projectSessionActive: false, projectSessionLifecycle: false }
-        : {}),
+      ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
+        preserveSessionActivity: true,
+      }),
       completionSource: params.completionSource,
       ...(params.opts?.onRestartResumeSaved &&
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
@@ -171,6 +172,7 @@ async function executeAgentTurnInternalLoop(
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -241,6 +243,7 @@ async function executeAgentTurnInternalLoop(
   let didNotifyAgentRunStart = false;
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
+  let toolExecutionStarted = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
@@ -322,6 +325,9 @@ async function executeAgentTurnInternalLoop(
         info.phase === "process_spawned"
       ) {
         params.mcpAppContextLease?.commit();
+      }
+      if (info.phase === "tool_execution_started") {
+        toolExecutionStarted = true;
       }
       if (info.phase === "before_agent_reply") {
         // A dispatched hook can accept external work even when it declines the reply.
@@ -406,7 +412,6 @@ async function executeAgentTurnInternalLoop(
       const cycleParams: AgentFallbackCycleParams = {
         preparedRunAdmission,
         scheduledMessageActionTurnCapability,
-        scheduledInference,
         turn: params,
         effectiveRun,
         runtimeConfig,
@@ -447,6 +452,7 @@ async function executeAgentTurnInternalLoop(
       const action = await handleAgentExecutionError({
         turn: params,
         error: err,
+        toolExecutionStarted,
         runtimeConfig,
         runId,
         state: fallbackCycleState,
@@ -492,12 +498,49 @@ async function executeAgentTurnInternalLoop(
     terminalRunFailed,
   } = cycle;
 
+  // Replay-unsafe provider failures can settle as payloads instead of throwing. Change only
+  // the current input's producer-owned text; delivery receipts and terminal facts use its identity.
+  let sharedFailureRendered = false;
+  const audience = params.followupRun.providerFailureAudience;
+  if (audience) {
+    for (const payload of runResult.payloads ?? []) {
+      const metadata = getReplyPayloadMetadata(payload);
+      const failure = metadata?.providerFailure;
+      if (
+        !payload.isError ||
+        !metadata?.terminalProviderError ||
+        metadata.precedingInputAnswer ||
+        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
+      ) {
+        continue;
+      }
+      const raw = failure.rawError ?? "";
+      const error = new FailoverError(raw, {
+        reason: failure.reason,
+        rateLimitResetAt: failure.rateLimitResetAt,
+        rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
+      });
+      const text = resolveSharedProviderFailureText({
+        error,
+        facts: resolveReplyFailoverFacts(error, raw, runtimeConfig),
+        sessionCtx: params.sessionCtx,
+        audience,
+        toolExecutionStarted,
+        config: runtimeConfig,
+      });
+      if (text) {
+        payload.text = text;
+        sharedFailureRendered = true;
+        break;
+      }
+    }
+  }
   // Preserve successful content and formatted tool errors. Mid-turn provider failures
-  // still pass through normal payload filtering and accounting (#36142).
+  // still pass through normal payload filtering and accounting.
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasNonErrorContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
@@ -536,6 +579,7 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
+          replyOperation: params.replyOperation,
           scheduledAutomation: params.followupRun.run.scheduledAutomation !== undefined,
           trigger: resolveReplyRunTrigger(params),
           currentInboundEventKind: params.followupRun.currentInboundEventKind,
@@ -549,7 +593,6 @@ async function executeAgentTurnInternalLoop(
     kind: "settled",
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
-    compactionRequestBudget: fallbackCycleState.compactionRequestBudget,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
     fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
@@ -608,7 +651,6 @@ async function executeAgentTurnOutcome(
     const internal = await withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
       try {
         const execution = await prepareReplyTurnExecution(executionParams, runId);
-        let scheduledInference: CronRunInference | undefined;
         let workspaceLease: CronWorkspaceLease | undefined;
         try {
           execution.preparedRunAdmission.assertSourceCurrent();
@@ -630,16 +672,6 @@ async function executeAgentTurnOutcome(
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
           }
-          const scheduledJob = run.scheduledAutomation?.job;
-          const binding = scheduledJob?.inferenceBinding;
-          if (scheduledJob && binding) {
-            scheduledInference = await prepareCronRunInference({
-              job: scheduledJob,
-              binding,
-              cfg: selectLiveRuntimeConfig(executionParams.followupRun.run.config),
-              agentDir: executionParams.followupRun.run.agentDir,
-            });
-          }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(
             executionParams,
@@ -651,17 +683,12 @@ async function executeAgentTurnOutcome(
             execution.deferredLifecycle,
             compaction,
             execution.scheduledMessageActionTurnCapability,
-            scheduledInference,
           );
         } finally {
           try {
             await execution.close();
           } finally {
-            try {
-              scheduledInference?.dispose();
-            } finally {
-              await workspaceLease?.release();
-            }
+            await workspaceLease?.release();
           }
         }
       } finally {

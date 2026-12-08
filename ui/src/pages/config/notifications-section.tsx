@@ -20,6 +20,7 @@ import { SettingsPage, SettingsRow, SettingsStatus } from "../../components/soli
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError, formatUiExternalText, UserFacingError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { ChatAppNotifications } from "./chat-app-notifications.tsx";
 import type { NotificationAgentCatalog } from "./notification-agents.tsx";
 import { COMMUNICATION_SETTINGS_TARGET_IDS } from "./settings-targets.ts";
 import type { ConfigProps } from "./view-types.ts";
@@ -485,6 +486,7 @@ export function NotificationsSection(props: NotificationsSectionProps) {
       >
         {(native) => <NativeNotificationSection native={native()} actions={props} />}
       </Show>
+      <ChatAppNotifications />
     </SettingsPage>
   );
 }

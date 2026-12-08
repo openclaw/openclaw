@@ -230,7 +230,7 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
   return removed;
 }
 
-function futureFixtureVersion(sourceVersion, sequence) {
+export function futureFixtureVersion(sourceVersion, sequence) {
   if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > 9) {
     throw new Error("future fixture sequence must be an integer from 0 to 9");
   }
@@ -350,11 +350,16 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
   }
 }
 
-export function packFirstHopUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFirstHopUpdateFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  targetVersion = "",
+) {
   return {
     method: "candidate-same-schema-first-hop-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
-      stampFixtureVersion(root, futureFixtureVersion(sourceVersion, sequence));
+      stampFixtureVersion(root, targetVersion || futureFixtureVersion(sourceVersion, sequence));
     }),
   };
 }
@@ -366,55 +371,6 @@ function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMiss
       removedCompatibilityChunks: removeLegacyUpdateCompatChunks(root, expectedMissingChunk),
     })),
   };
-}
-
-/**
- * A same-schema future fixture whose post-activation Doctor worker fails against
- * `stateDir`. Rehearsal runs the `doctor` command on copied state, so only the
- * Doctor that runs after activation fails, which must roll the activation back.
- */
-export function packFailingDoctorUpdateFixture(
-  candidateTarball,
-  outputTarball,
-  stateDir,
-  sequence = 0,
-) {
-  return {
-    method: "candidate-failing-post-activation-doctor-fixture",
-    ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
-      stampFixtureVersion(root, futureFixtureVersion(sourceVersion, sequence));
-      prependPostActivationDoctor(
-        root,
-        stateDir,
-        `process.stderr.write("fixture: post-activation Doctor fails\\n"); process.exit(1);`,
-      );
-    }),
-  };
-}
-
-/** Rehearsal runs `doctor` on copied state, so only the post-activation Doctor runs `body`. */
-function prependPostActivationDoctor(root, stateDir, body) {
-  const relative = "dist/infra/update-migrated-finalize.worker.js";
-  const worker = path.join(root, relative);
-  fs.writeFileSync(
-    worker,
-    `if (process.argv.includes("--doctor") && process.env.OPENCLAW_STATE_DIR === ${JSON.stringify(stateDir)}) { ${body} }\n${fs.readFileSync(worker, "utf8")}`,
-  );
-  const bytes = fs.readFileSync(worker);
-  updateFixtureContentInventory(resolveFixturePaths(root), (entries) =>
-    entries.map((entry) =>
-      entry.path === relative
-        ? createPackageDistContentInventoryEntry(
-            entry.path,
-            {
-              bytes: bytes.byteLength,
-              digest: createHash("sha256").update(bytes).digest("hex"),
-            },
-            fs.statSync(worker).mode,
-          )
-        : entry,
-    ),
-  );
 }
 
 export function packFutureUpdateFixture(candidateTarball, outputTarball, sequence = 0) {

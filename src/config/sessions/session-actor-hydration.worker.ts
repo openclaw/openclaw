@@ -36,6 +36,7 @@ import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js
 import { sessionEntryWindowColumns } from "./session-entry-window.types.js";
 import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
+import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -219,7 +220,6 @@ export function hydrateSessionActorState(
                   "idempotency_key",
                   "input_id",
                   "lifecycle_generation",
-                  "message_json",
                   "request_hash",
                   "run_id",
                   "seq",
@@ -232,12 +232,6 @@ export function hydrateSessionActorState(
                     ? pending.ref("end_cause")
                     : pending.val(null)
                   ).as("end_cause"),
-                )
-                .select((pending) =>
-                  (tableHasColumn(database.db, "session_pending_inputs", "origin_source_json")
-                    ? pending.ref("origin_source_json")
-                    : pending.val(null)
-                  ).as("origin_source_json"),
                 )
                 .where(
                   "session_pending_inputs.session_key",
@@ -615,9 +609,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(
-    ({ message_json: _message, ...row }) => row,
-  );
+  hot.pendingInputs = [...state.pendingInputs.values()].map(projectSessionPendingInputCustody);
   // Durable history stays with its reader. Publishing these indexes on every
   // append made the receipt proportional to the entire transcript.
   hot.transcript.modelContext = {

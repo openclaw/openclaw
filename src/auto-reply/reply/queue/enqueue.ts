@@ -10,6 +10,7 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
+import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
 import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
@@ -18,7 +19,11 @@ import {
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
-import { preserveAmbientOverflowContext, preview } from "./ambient-context.js";
+import {
+  carryPendingGroupHistory,
+  preserveAmbientOverflowContext,
+  preview,
+} from "./ambient-context.js";
 import { resolveFollowupAuthorizationKey } from "./delivery-context.js";
 import { dropAbortedFollowups, rememberFollowupDrainCallback } from "./drain.js";
 import {
@@ -32,6 +37,7 @@ import {
   resolveFollowupAbortSignal,
   type EnqueueFollowupRunOptions,
   type FollowupRun,
+  type InternalFollowupRun,
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
@@ -126,11 +132,13 @@ export function enqueueFollowupRun(
       }
       return false;
     }
-    // Automatic Goal work must not consume the last slot needed by real input.
-    // Capture candidates now, but retire them only after the incoming source is admitted.
-    const supersededGoals = run.goalContinuation
+    // Automatic successors (Goal, plan follow-up) must not consume the last slot needed by real
+    // input, and never displace each other. Capture candidates now, but retire them only after
+    // the incoming source is admitted.
+    const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
+    const supersededGoals = isAutomatic(run)
       ? []
-      : queue.items.filter((item) => item.goalContinuation && !queue.inFlight.has(item));
+      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     // Preserve later prompts while an older steer decides between same-turn
     // delivery and fallback; overflow resumes when the gate resolves.
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
@@ -354,9 +362,10 @@ function applyFollowupQueueOverflow(
       discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
     }
   }
-  const shouldEnqueue = applyQueueDropPolicy({
+  const survivors: InternalFollowupRun[] = queue.items;
+  const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
     // The policy splices its own snapshot; mailbox membership changes through payload.
-    queue: { items: queue.items, cap: queue.cap, dropPolicy: queue.dropPolicy },
+    queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
     inFlight: queue.inFlight,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
@@ -369,6 +378,13 @@ function applyFollowupQueueOverflow(
         queue.summarySources.push(...dropped);
         queue.droppedCount += dropped.length;
         return;
+      }
+      // Prepending newest victim first preserves order when a cap reduction drops several.
+      for (let i = dropped.length - 1; i >= 0; i--) {
+        const item = dropped[i]!;
+        if (item.pendingGroupHistory) {
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
+        }
       }
       for (const item of dropped) {
         // Remove pending visibility immediately, while the input retains its
@@ -468,7 +484,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
-  accepted: (accepted: boolean) => void;
+  accepted: SessionControllerSourceInjection["accepted"];
   /** Native outcome settled without consumption, or no native handoff occurred. */
   fallback: () => void;
   /** Native outcome settled; accepted/uncertain input must never be replayed. */
@@ -561,7 +577,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
-    accepted: (accepted) => injection.accepted(accepted),
+    accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),
   };

@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../../../node-sqlite.mjs";
 import { TRIAGE_EXTERNAL_AGENTS } from "../../commands/triage-handoff.js";
+import { isTruthyEnvValue } from "../../infra/env.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { formatErrorMessage as formatError, runCommandWithRuntime } from "../cli-utils.js";
 import { listExplicitOptionFlagsExcept } from "../command-options.js";
@@ -11,6 +12,7 @@ import { exitCliAfterOutput, requestOneShotSettledExitWatchdog } from "../one-sh
 import { hasCliProcessScope } from "../runtime-cleanup-scope.js";
 import { installCliDoctorSignalExitHandlers } from "../signal-exit-barrier.js";
 import type { ProgramContext } from "./context.js";
+import { DASHBOARD_COMMAND_DESCRIPTION } from "./core-command-descriptors.js";
 import { collectOption } from "./helpers.js";
 import { setCommandJsonMode } from "./json-mode.js";
 
@@ -236,6 +238,14 @@ export function registerMaintenanceCommands(
               await import("../../commands/doctor/shared/model-replacement.js")
             ).parseDoctorModelReplacements(opts.replaceModel)
           : [];
+        if (
+          (opts.fix || opts.repair) &&
+          isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+        ) {
+          const { waitForServiceRepairState } =
+            await import("../daemon-cli/service-start-maintenance.js");
+          await waitForServiceRepairState();
+        }
         if (opts.clientCredentials) {
           const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
@@ -368,7 +378,7 @@ export function registerMaintenanceCommands(
 
   program
     .command("dashboard")
-    .description("Open the Control UI with your current token")
+    .description(DASHBOARD_COMMAND_DESCRIPTION)
     .addHelpText("after", () => formatDocsHelp("/cli/dashboard"))
     .option("--no-open", "Print URL but do not launch a browser")
     .option("--json", "Output dashboard connection details as JSON", false)
@@ -389,7 +399,8 @@ export function registerMaintenanceCommands(
     .description("Reset local config/state (keeps the CLI installed)")
     .addHelpText("after", () => formatDocsHelp("/cli/reset"))
     .option("--scope <scope>", "config|config+creds+sessions|full (default: interactive prompt)")
-    .option("--yes", "Skip confirmation prompts", false)
+    .option("--yes", "Skip the ordinary reset confirmation", false)
+    .option("--allow-partial", "Accept a combined reset that skips newer databases", false)
     .option("--non-interactive", "Disable prompts (requires --scope + --yes)", false)
     .option("--dry-run", "Print actions without removing files", false)
     .action(async (opts) => {

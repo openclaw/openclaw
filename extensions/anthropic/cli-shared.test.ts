@@ -511,7 +511,7 @@ describe("normalizeClaudeBackendConfig", () => {
 
   it.each([
     ["selected-api-key", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
-    // Legacy imports stored subscription tokens as api_key profiles (#197169).
+    // Legacy imports stored subscription tokens as api_key profiles.
     ["sk-ant-oat01-synthetic-subscription-token", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"],
   ])("forwards api_key profile %s through %s", async (key, envName) => {
     const prepared = (await prepare(backend, {

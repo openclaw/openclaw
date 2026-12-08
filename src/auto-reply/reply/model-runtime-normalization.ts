@@ -1,7 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core";
 import { normalizeOptionalAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
@@ -107,7 +107,7 @@ export async function prepareModelSelectionRuntime(params: {
       catalog: ModelCatalogEntry[];
       runtime: Exclude<ReturnType<typeof resolveModelRuntimeDirective>, { kind: "invalid" }>;
       validateRuntimeSelection?: () => string | undefined;
-      harness?: AgentHarness;
+      harness?: AgentHarnessImplementation;
     }
   | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
 > {
@@ -136,7 +136,7 @@ export async function prepareModelSelectionRuntime(params: {
     };
   }
   let validateRuntimeSelection: (() => string | undefined) | undefined;
-  let harness: AgentHarness | undefined;
+  let harness: AgentHarnessImplementation | undefined;
   let inheritedCliRuntime: string | undefined;
   let needsRuntimeChoice = runtime.kind === "set";
   const runtimeFacts = {
@@ -206,7 +206,15 @@ export async function prepareModelSelectionRuntime(params: {
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = { kind: "set", runtime: choice.runtimeId };
+    runtime = {
+      kind: "set",
+      runtime: choice.runtimeId,
+      // The new provider may infer the same runtime after clearing the old pin.
+      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+      ...(runtimeSelection.kind === "set" && runtimeSelection.source
+        ? { source: runtimeSelection.source }
+        : {}),
+    };
   }
   const agentRuntime =
     runtime.kind === "set"

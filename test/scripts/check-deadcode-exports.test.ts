@@ -16,6 +16,7 @@ import { readUpdateCompatibilityInventory } from "../../scripts/lib/update-compa
 import { vitestWorkerBuildEntries } from "../../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../../scripts/lib/vitest-worker-declarations.mts";
 import {
+  runtimeProcessDeployManifest,
   runtimeProcessScriptEntrypoints,
   runtimeProcessToolingEntrypoints,
 } from "../../src/infra/runtime-process-manifest.ts";
@@ -128,6 +129,13 @@ describe("check-deadcode-exports", () => {
     );
   });
 
+  it("includes every sealed worker build entry in the production scan", () => {
+    const entries = knipConfig.workspaces["."].entry;
+    for (const { source } of Object.values(runtimeProcessDeployManifest)) {
+      expect(entries.includes(`${source}!`), source).toBe(true);
+    }
+  });
+
   it("derives generated script and tooling roots from the runtime manifest", () => {
     expectEntries(knipConfig.workspaces["."].entry, [
       "scripts/generate-kysely-types.mts!",
@@ -229,7 +237,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
         "scripts/control-ui-parity/vitest.config.ts",
         "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
-        "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
       ],
     });
   });
@@ -326,7 +333,7 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "settings-sidebar-lazy.tsx": `const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsSidebar",
 });`,
-      // A second loader in another directory, as #204200 added for the chat bubble.
+      // The chat bubble uses a second loader in a different directory.
       "chat-message-bubble-view.tsx": `const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
@@ -378,6 +385,13 @@ const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
     );
     expect(compiled).not.toContain("APP_ROUTE_OFFLINE_PREFIXES");
     expect(compile(source, "config/unrelated.mjs")).toBe(source);
+  });
+
+  it("models the script export consumed by Control UI chunking", () => {
+    const compile = scriptExportsKnipConfig.compilers.mjs;
+    expect(compile("", "config/knip-vite-consumers.mjs")).toContain(
+      'import { MARKDOWN_MATH_CHUNK } from "../scripts/lib/control-ui-optional-assets.ts";',
+    );
   });
 
   it("follows only live computed benchmark child launches", () => {
@@ -448,29 +462,27 @@ const unrelatedArgs = [
     expect(knipConfig.workspaces["."].project).toContain("config/knip-dynamic-consumers.mjs!");
     const compile = createDynamicConsumerCompiler();
     const compiled = compile();
+    const doctorImport =
+      /^import \{ addDoctorLegacyIssues as __dynamic\d+_0 \} from "\.\.\/src\/commands\/doctor\/shared\/legacy-config-issues\.js";$/mu;
     for (const imported of [
-      'import { runtimeProcessDeployManifest as __dynamic0_0, runtimeProcessHelperManifest as __dynamic0_1, runtimeProcessWorkerDependencies as __dynamic0_2 } from "../src/infra/runtime-process-manifest.ts";',
-      'import { gatewayBenchTaskOperation as __dynamic1_0 } from "../scripts/lib/gateway-bench-worker-messages.ts";',
-      'import { fetchWithSsrFGuard as __dynamic2_0 } from "../extensions/team-reports/src/report-run.benchmark-fixtures.test-support.ts";',
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-      'import { projectBundleMcpServerCatalog as __dynamic4_0 } from "../src/agents/agent-bundle-mcp-catalog-projection.js";',
-      'import { observeNativeMcpProbe as __dynamic10_0 } from "../src/agents/native-mcp-connect.js";',
-      'import { r2Task as __dynamic12_0, r2SearchStart as __dynamic12_1, r2SearchMatch as __dynamic12_2, r2SearchBuild as __dynamic12_3, r2SearchEnd as __dynamic12_4, r2PresentCalled as __dynamic12_5, r2PresentMiss as __dynamic12_6, r2Presentation as __dynamic12_7, r2Consume as __dynamic12_8, r2Materialized as __dynamic12_9 } from "../scripts/perf/session-row-churn-probe.js";',
+      /^import \{ runtimeProcessDeployManifest as (__dynamic\d+)_0, runtimeProcessHelperManifest as \1_1, runtimeProcessWorkerDependencies as \1_2 \} from "\.\.\/src\/infra\/runtime-process-manifest\.ts";$/mu,
+      /^import \{ gatewayBenchTaskOperation as __dynamic\d+_0 \} from "\.\.\/scripts\/lib\/gateway-bench-worker-messages\.ts";$/mu,
+      /^import \{ fetchWithSsrFGuard as __dynamic\d+_0 \} from "\.\.\/extensions\/team-reports\/src\/report-run\.benchmark-fixtures\.test-support\.ts";$/mu,
+      doctorImport,
+      /^import \{ projectBundleMcpServerCatalog as __dynamic\d+_0 \} from "\.\.\/src\/agents\/agent-bundle-mcp-catalog-projection\.js";$/mu,
+      /^import \{ observeNativeMcpProbe as __dynamic\d+_0 \} from "\.\.\/src\/agents\/native-mcp-connect\.js";$/mu,
+      /^import \{ r2Task as (__dynamic\d+)_0, r2SearchStart as \1_1, r2SearchMatch as \1_2, r2SearchBuild as \1_3, r2SearchEnd as \1_4, r2PresentCalled as \1_5, r2PresentMiss as \1_6, r2Presentation as \1_7, r2Consume as \1_8, r2Materialized as \1_9 \} from "\.\.\/scripts\/perf\/session-row-churn-probe\.js";$/mu,
+      /^import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";$/mu,
     ]) {
-      expect(compiled).toContain(imported);
+      expect(compiled).toMatch(imported);
     }
-    expect(compiled).toMatch(
-      /import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";/u,
-    );
 
     const doctorConsumerPath = path.resolve("src/commands/config-preflight-snapshot.ts");
     const doctorSource = fs.readFileSync(doctorConsumerPath, "utf8");
     const directDoctorConsumer = `const addIssues = (
   await import("./doctor/shared/legacy-config-issues.js")
 ).addDoctorLegacyIssues;`;
-    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toContain(
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-    );
+    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toMatch(doctorImport);
     const removed = new Map(
       Object.entries({
         "tsdown.config.ts": `import {
@@ -690,6 +702,26 @@ function other(lineageCompletion: typeof lineageWriter) {
   ${callDecoys};
 }`),
     ).toBe("");
+  });
+
+  it("models the live build fence's concurrent module member reads", () => {
+    const consumer = path.resolve("scripts/lib/live-gateway-dist-fence.mts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{[^}\n]*describeManagedGatewayBinding as __dynamic\d+_\d+\b[^}\n]*\} from "\.\.\/src\/daemon\/managed-gateway-bindings\.ts";/u;
+    expect(compile()).toMatch(edge);
+    const read = "describeManagedGatewayBinding: bindings.describeManagedGatewayBinding,";
+    for (const removed of [
+      replaceFixture(
+        source,
+        'import("../../src/daemon/managed-gateway-bindings.ts"),',
+        "Promise.resolve({}),",
+      ),
+      replaceFixture(source, read, "") + `\n// ${read}\nconst example = ${JSON.stringify(read)};`,
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
   });
 
   it("models a computed checkout module member only while its binding and call exist", () => {

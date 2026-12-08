@@ -3,6 +3,28 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
+/// The last complete catalogs belong to the chat, not to a push onto the navigation stack.
+@MainActor @Observable
+final class ChatInfoCatalog {
+    struct Scope: Equatable {
+        let target: OpenClawChatSessionTarget
+        let isProfile: Bool
+        let sessionID: String?
+        let profileID: String?
+        let gatewayID: String?
+    }
+
+    let scope: Scope
+    let id = UUID()
+    var media: ChatInfoRead<[ArtifactSummary]> = .loading
+    var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
+    var usage: OpenClawChatContextUsage?
+
+    init(scope: Scope) {
+        self.scope = scope
+    }
+}
+
 /// Capture section membership at the tap. A late PR push must not move a control under someone's finger.
 /// Values already on screen (usage, title and action availability) can still update in place.
 struct ChatInfoVisit: Hashable {
@@ -22,7 +44,6 @@ struct ChatInfoVisit: Hashable {
     let session: OpenClawChatSessionEntry?
     let environment: ChatInfoEnvironment?
     let pullRequests: OpenClawChatInfoPullRequests?
-    let usage: OpenClawChatContextUsage?
     let checkoutChanges: ChatInfoCheckoutChanges?
     let catalogTarget: OpenClawChatSessionTarget
     let catalogGatewayID: String?
@@ -48,7 +69,6 @@ struct ChatInfoVisit: Hashable {
         self.badge = badge
         self.avatar = avatar
         self.session = kind == .chat ? model.activeSessionEntry() : nil
-        self.usage = model.contextUsage
         if kind == .chat {
             let feed = OpenClawChatInfoPullRequests(model: model)
             let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)

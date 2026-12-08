@@ -23,10 +23,14 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
-import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import {
+  readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+} from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-suffix-write.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import {
   rewriteAssistantTranscriptMessageForRun,
@@ -40,6 +44,8 @@ import {
   prepareSessionMessageRewrite,
   type LockedTranscriptCommitted,
 } from "./session-message-rewrite.worker.js";
+import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
+import { retainCompletedTurnTranscriptAnchor } from "./session-transcript-authority.js";
 import type { SessionMessageRewriteCommitted } from "./session-transcript-mutation.types.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -94,6 +100,7 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
     const f = fixture();
     const scope = resolveSqliteTranscriptScope(f.scope);
     const before = f.rows();
+    const beforeDigest = readTranscriptEventRowsDigest(f.database, scope.sessionId);
     let committed: LockedTranscriptCommitted | undefined;
     let collector = createSqliteWorkerTransferCollector("patch", (value) => {
       assert(isRecord(value) && value.kind === "session-transcript-locked");
@@ -130,7 +137,7 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       freshSources: [],
       freshAuthorityPrepared: true,
       sequenced: false,
-      snapshot: { kind: "current" as const, rows: before },
+      snapshot: { kind: "current" as const, digest: beforeDigest },
       options: {
         message: { idempotencyKey: message.idempotencyKey },
         eventId: "locked-tail",
@@ -157,7 +164,10 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       );
       // One full conflict check and one tail row.
       expect(sql.rowCounts.payload).toBe(before.length + 1);
-      expect(committed?.snapshot).toEqual({ kind: "current", rows: f.rows() });
+      expect(committed?.snapshot).toEqual({
+        kind: "current",
+        digest: readTranscriptEventRowsDigest(f.database, scope.sessionId),
+      });
       expect(f.rows().slice(0, before.length)).toEqual(before);
       const snapshot = committed?.snapshot;
       assert(snapshot?.kind === "current");
@@ -345,6 +355,44 @@ it.each([
     });
   },
 );
+
+it("keeps a fork across later row corrections and refuses an edit to its earlier evidence", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture();
+    const anchor = (entryId: string) => {
+      const current = readActiveTranscriptEntryAnchor({ ...f.scope, entryId });
+      assert(current);
+      return current;
+    };
+    const source = anchor("answer");
+    const retained = retainCompletedTurnTranscriptAnchor(
+      source,
+      readOpenClawAgentDatabaseIdentity(f.database).identity,
+    );
+    const validate = () =>
+      readSessionTranscriptAnchorsAsync(f.scope, {
+        entryIds: [],
+        contextValidation: { through: retained.through },
+      });
+    const correct = (entryId: string, content: string) =>
+      rewritePreparedTranscriptMessageAtAnchor(anchor(entryId), (message) => {
+        assert(isRecord(message));
+        return { ...message, content };
+      });
+    try {
+      const events = () => f.rows().map(({ eventJson }): unknown => JSON.parse(eventJson));
+      const original = events();
+      await correct("later", "first correction");
+      expect(replaceTranscriptSuffixEventsSync(f.scope, events(), original)).toBe(true);
+      await expect(validate()).resolves.toMatchObject({ contextValidated: true });
+      await correct("admission", "corrected original question");
+      await correct("later", "second correction");
+      await expect(validate()).rejects.toThrow("Completed-turn transcript anchor changed");
+    } finally {
+      retained.release();
+    }
+  });
+});
 
 it("preserves an inherited lifecycle fence when enriching a completion", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

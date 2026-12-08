@@ -8,7 +8,7 @@ import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   deleteSession,
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
@@ -42,7 +42,10 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
+vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
+  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
 }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
@@ -413,7 +416,6 @@ it.each(["rejects", "succeeds", "absent"] as const)(
         });
         const outcome = await run.promise;
         assert(outcome.status === "failed");
-        // The operator log names the call so the hung command can be found, but never quotes it.
         const cleanupWarnings = warn.mock.calls
           .map(([message]) => message)
           .filter((message) => message.includes("finalization after process failure"));
@@ -496,17 +498,18 @@ it.each([
     return completedReceipt(removal);
   });
   queueRun(() => exit.promise, path === "quiet" ? "" : "retained output\n");
+  const sessionKey = path === "unrouted" ? undefined : "agent:main:main";
   const run = await runTestExecProcess({
     ...notificationRouting,
     command: "context-release",
     scopeKey: "global",
-    sessionKey: path === "unrouted" ? undefined : "agent:main:main",
+    sessionKey,
     onSettledBeforeNotify: () => void observed.push("task"),
   });
   markBackgrounded(run.session);
   const scope = { scopeKeys: ["global"], agentId: "main" };
   if (path === "observed") {
-    acknowledgeNotifyOnExit(run.session);
+    acknowledgeNotifyOnExitFrom(run.session, { agentId: notificationRouting.agentId, sessionKey });
   }
   exit.resolve(createRunExit());
   const outcome = await run.promise;

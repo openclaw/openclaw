@@ -1,6 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
+// Saved session failures retain this guidance as text, including across reconnects.
+export const SESSION_REFRESH_GUIDANCE =
+  "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
+
 /** Run failure code: the harness runtime must be updated; clients may offer a new session elsewhere. */
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 

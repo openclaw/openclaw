@@ -62,7 +62,22 @@ git_release_checkout() {
   git init --bare "$git_upstream"
   git -C "$git_upstream" config uploadpack.allowFilter true
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_upstream/objects/info/alternates"
+  if [[ "$baseline_version" == *-beta.* ]]; then
+    local original_candidate="$CANDIDATE_SPEC"
+    node scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs git \
+      "$git_upstream" "$CANDIDATE_SPEC" "$baseline_version" "$RUNTIME_ROOT/first-hop.index" \
+      >"$ARTIFACT_ROOT/first-hop-fixture.json"
+    CANDIDATE_SPEC="$(node -p 'require(process.argv[1]).candidate' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+    git_release_good_tip="$CANDIDATE_SPEC"
+    [ "$start" != "$original_candidate" ] || start="$CANDIDATE_SPEC"
+  fi
+  git -C "$git_upstream" update-ref refs/heads/candidate "$CANDIDATE_SPEC"
   git -C "$git_upstream" update-ref refs/heads/main "$start"
+  local baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_LABEL:-v$baseline_version}"
+  if [[ "$baseline_label" == v* ]]; then
+    # Published tags keep historical blobs reachable after main moves to the candidate.
+    git -C "$git_upstream" update-ref "refs/tags/$baseline_label" "$OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA"
+  fi
   git init "$git_checkout"
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_checkout/.git/objects/info/alternates"
   git -C "$git_checkout" config user.name 'Upgrade survivor'
@@ -89,6 +104,8 @@ git_release_checkout() {
 
 git_release_build_checkout() (
   cd "$git_checkout"
+  local key
+  for key in $(compgen -v OPENCLAW_); do unset "$key"; done
   corepack pnpm install --frozen-lockfile
   corepack pnpm build
   corepack pnpm ui:build
@@ -247,6 +264,10 @@ git_release_baseline_hop() {
   printf '%s\n' "$result" | tee "$ARTIFACT_ROOT/baseline-hop-update.exit"
   git_release_settle baseline-hop
   git_release_record_layout baseline-hop
+  if [ "$result" -ne 0 ]; then
+    cat "$ARTIFACT_ROOT/baseline-hop-update.json" "$ARTIFACT_ROOT/baseline-hop-update.err" >&2
+    return "$result"
+  fi
 }
 
 # Where the candidate runs after the baseline's own path: a release link or the checkout.
@@ -632,10 +653,21 @@ run_git_release_baseline() {
   else
     phase git-baseline-request git_release_request baseline record
     phase git-baseline-hop git_release_baseline_hop
-    phase git-baseline-hop-observe git_release_request baseline-hop record
+    phase git-baseline-hop-observe git_release_request baseline-hop pass
   fi
   phase git-find-candidate git_release_find_candidate
-  git_release_candidate_steps
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" = first-hop ]; then
+    local git_release_root="$git_release_driver_root" refusal=0
+    git -C "$git_release_root" switch --no-track -c local-review
+    git_release_cli config set update.channel stable
+    git_release_cli update --channel dev --sha "$CANDIDATE_SPEC" --no-restart --yes \
+      >"$ARTIFACT_ROOT/pinned-refusal.log" 2>&1 || refusal=$?
+    [ "$refusal" -eq 1 ]
+    grep -F -- 'tracks an upstream branch' "$ARTIFACT_ROOT/pinned-refusal.log"
+    [ "$(git_release_cli config get update.channel)" = stable ]
+  else
+    git_release_candidate_steps
+  fi
 }
 
 git_release_no_service_update() {
@@ -767,7 +799,7 @@ run_git_release_package_to_git() {
 run_git_release_survivor() {
   local route="${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}"
   normalize_baseline
-  [ "$baseline_spec" = openclaw@2026.11.5 ] && [ "$CANDIDATE_KIND" = git ]
+  [ "$CANDIDATE_KIND" = git ]
   phase git-initialize-state initialize_state
   unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY DISCORD_BOT_TOKEN TELEGRAM_BOT_TOKEN
   git_checkout="$RUNTIME_ROOT/git-checkout"
@@ -777,7 +809,7 @@ run_git_release_survivor() {
   echo "git-release route $route baseline ${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_LABEL:-} ${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-} candidate $CANDIDATE_SPEC" |
     tee "$ARTIFACT_ROOT/git-route.txt"
   case "$route" in
-    baseline) run_git_release_baseline ;;
+    baseline|first-hop) run_git_release_baseline ;;
     no-service) run_git_release_no_service ;;
     package-to-git) run_git_release_package_to_git ;;
     *)

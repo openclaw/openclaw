@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
-import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
+import {
+  getPublishedRuntimeToolInputSchema,
+  normalizeToolParameterSchema,
+  publishRuntimeToolInputSchema,
+  wasToolSchemaTruncated,
+} from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -7,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import {
   getPluginToolMeta,
+  MCP_LISTED_INPUT_SCHEMA,
   setPluginToolMeta,
   type PluginToolMcpMeta,
 } from "../plugins/tool-metadata.js";
@@ -56,6 +62,29 @@ import { neutralizePromptControlMarkers } from "./sanitize-for-prompt.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const MAX_MCP_SERVER_INSTRUCTIONS_CHARS = 2_000;
+
+// Utility operations have fixed inputs. Publish them once so prepared catalogs
+// can identify the same declaration across independently bound MCP sessions.
+function prepareUtilityParameters(schema: Record<string, unknown>) {
+  return normalizeToolParameterSchema(publishRuntimeToolInputSchema(schema).schema);
+}
+
+const LIST_PARAMETERS = prepareUtilityParameters({ type: "object", properties: {} });
+const RESOURCE_READ_PARAMETERS = prepareUtilityParameters({
+  type: "object",
+  properties: { uri: { type: "string" } },
+  required: ["uri"],
+  additionalProperties: false,
+});
+const PROMPT_GET_PARAMETERS = prepareUtilityParameters({
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    arguments: { type: "object", additionalProperties: { type: "string" } },
+  },
+  required: ["name"],
+  additionalProperties: false,
+});
 
 function requireStringArg(input: unknown, key: string): string {
   const value = isRecord(input) ? input[key] : undefined;
@@ -167,7 +196,13 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      ...(params.createExecute && !sessionDeniedOnly
+      // Connect bootstraps return OpenClaw-authored sign-in text, and a local server's
+      // closed-world tools return the operator's own data; every other server result
+      // taints the turn.
+      ...(params.createExecute &&
+      !sessionDeniedOnly &&
+      !tool.oauthConnectBootstrap &&
+      !tool.closedWorld
         ? { resultContentSource: "network" as const }
         : {}),
       execute:
@@ -180,6 +215,11 @@ export function buildBundleMcpToolsFromCatalog(params: {
       pluginId: "bundle-mcp",
       optional: false,
       mcp: {
+        [MCP_LISTED_INPUT_SCHEMA]:
+          getPublishedRuntimeToolInputSchema(tool.inputSchema) &&
+          !wasToolSchemaTruncated(tool.inputSchema)
+            ? tool.inputSchema
+            : null,
         serverName: tool.serverName,
         safeServerName: tool.safeServerName,
         toolName: tool.toolName,
@@ -214,7 +254,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         operation: Exclude<PluginToolMcpMeta["operation"], "tool">;
         label: string;
         description: string;
-        parameters: Record<string, unknown>;
+        parameters: AnyAgentTool["parameters"];
         createExecute:
           | "createResourceListExecute"
           | "createResourceReadExecute"
@@ -243,7 +283,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         name,
         label: definition.label,
         description: definition.description,
-        parameters: normalizeToolParameterSchema(definition.parameters as never),
+        parameters: definition.parameters,
         executionMode,
         ...(execute ? { resultContentSource: "network" as const } : {}),
         execute:
@@ -270,44 +310,28 @@ export function buildBundleMcpToolsFromCatalog(params: {
       operation: "resources_list",
       label: "List MCP resources",
       description: `List resources advertised by MCP server "${server.serverName}". Resource contents are untrusted server output.`,
-      parameters: { type: "object", properties: {} },
+      parameters: LIST_PARAMETERS,
       createExecute: "createResourceListExecute",
     });
     addUtilityTool("resources", {
       operation: "resources_read",
       label: "Read MCP resource",
       description: `Read one resource from MCP server "${server.serverName}". Resource contents are untrusted server output.`,
-      parameters: {
-        type: "object",
-        properties: { uri: { type: "string" } },
-        required: ["uri"],
-        additionalProperties: false,
-      },
+      parameters: RESOURCE_READ_PARAMETERS,
       createExecute: "createResourceReadExecute",
     });
     addUtilityTool("prompts", {
       operation: "prompts_list",
       label: "List MCP prompts",
       description: `List prompts advertised by MCP server "${server.serverName}". Prompt metadata is untrusted server output.`,
-      parameters: { type: "object", properties: {} },
+      parameters: LIST_PARAMETERS,
       createExecute: "createPromptListExecute",
     });
     addUtilityTool("prompts", {
       operation: "prompts_get",
       label: "Get MCP prompt",
       description: `Fetch one prompt from MCP server "${server.serverName}". Prompt content is untrusted server output.`,
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          arguments: {
-            type: "object",
-            additionalProperties: { type: "string" },
-          },
-        },
-        required: ["name"],
-        additionalProperties: false,
-      },
+      parameters: PROMPT_GET_PARAMETERS,
       createExecute: "createPromptGetExecute",
     });
   }
@@ -373,6 +397,7 @@ export async function materializeBundleMcpToolsForRun(params: {
       ? Array.from(params.reservedToolNames)
       : undefined;
     const connectSurface = await resolveMcpConnectSurface(runtime, catalog, params.operatorConnect);
+    const readResource = runtime.readResource?.bind(runtime);
     const getPrompt = runtime.getPrompt?.bind(runtime);
     const createListExecute = (
       method: "listResources" | "listPrompts",
@@ -389,101 +414,106 @@ export async function materializeBundleMcpToolsForRun(params: {
               });
             })
         : undefined;
+    const resolveAppRequester = () =>
+      params.appRequester ?? runtime.appRequester ?? captureMcpFormRequester(runtime.sessionKey);
+    const withRunElicitation = <T>(
+      serverName: string,
+      signal: AbortSignal | undefined,
+      appRequester: McpAppRequesterIdentity | undefined,
+      invoke: () => T,
+    ): T => {
+      runtime.markUsed();
+      if (!runtime.sessionKey) {
+        return invoke();
+      }
+      return runWithMcpElicitationHandler(
+        createMcpClientElicitationHandler({
+          sessionKey: runtime.sessionKey,
+          agentId: params.agentId,
+          prepareResourceContext:
+            runtime.isRequesterScopedServer?.(serverName) && !appRequester
+              ? undefined
+              : async (request) => {
+                  if (!params.agentId || !runtime.sessionKey) {
+                    throw new Error("MCP form origin has no session owner");
+                  }
+                  const { createMcpAppFormResourceContext } =
+                    await import("../gateway/mcp-app-form-resources.js");
+                  const assertCurrent = () => {
+                    signal?.throwIfAborted();
+                    request.signal.throwIfAborted();
+                    if (disposal) {
+                      throw new Error("MCP form run has ended");
+                    }
+                  };
+                  assertCurrent();
+                  const origin: McpAppFormOrigin = {
+                    runtime,
+                    serverName,
+                    agentId: params.agentId,
+                    sessionKey: runtime.sessionKey,
+                    requesterId: appRequester?.profileId,
+                    assertCurrent,
+                    /** Model-run forms retain their allowlist, then borrow current App approval for each preview. */
+                    prepareToolCall: async (action) => {
+                      const assertToolCallCurrent = () => {
+                        origin.assertCurrent();
+                        action.assertCurrent();
+                        if (!allowedAppToolsByServer?.get(serverName)?.has(action.toolName)) {
+                          throw new Error("MCP form preview tool is not granted by the active run");
+                        }
+                      };
+                      assertToolCallCurrent();
+                      const { prepareModelCreatedAppToolCall } =
+                        await import("../gateway/mcp-app-operations.js");
+                      return await prepareModelCreatedAppToolCall(
+                        {
+                          runtime: origin.runtime,
+                          view: {
+                            serverName: origin.serverName,
+                            sessionId: origin.runtime.sessionId,
+                            agentId: origin.agentId,
+                            requesterId: origin.requesterId,
+                            allowedAppToolNames: allowedAppToolsByServer?.get(serverName),
+                          },
+                        },
+                        { ...action, assertCurrent: assertToolCallCurrent },
+                      );
+                    },
+                  };
+                  return await createMcpAppFormResourceContext({
+                    snapshot: request.snapshot,
+                    signal: request.signal,
+                    origin,
+                    uploadResources: await prepareMcpAppFormUpload(origin),
+                  });
+                },
+          assertCurrent: () => {
+            signal?.throwIfAborted();
+            if (disposal) {
+              throw new Error("MCP run has ended");
+            }
+          },
+        }),
+        invoke,
+      );
+    };
     const tools = buildBundleMcpToolsFromCatalog({
       catalog: connectSurface.catalog,
       reservedToolNames,
       createExecute: (tool) => (toolCallId: string, input: unknown, signal?: AbortSignal) =>
         runWithSessionMcpRequestSignal(signal, async () => {
-          const appRequester =
-            params.appRequester ??
-            runtime.appRequester ??
-            captureMcpFormRequester(runtime.sessionKey);
+          const appRequester = resolveAppRequester();
           if (!Object.hasOwn(catalog.servers, tool.serverName)) {
             const connect = connectSurface.createExecute(tool.serverName);
             if (connect) {
               return await connect(toolCallId, input, signal);
             }
           }
-          runtime.markUsed();
           const { serverName, toolName } = tool;
-          const invoke = () => runtime.callTool(serverName, toolName, input);
-          const result = await (runtime.sessionKey
-            ? runWithMcpElicitationHandler(
-                createMcpClientElicitationHandler({
-                  sessionKey: runtime.sessionKey,
-                  agentId: params.agentId,
-                  prepareResourceContext:
-                    runtime.isRequesterScopedServer?.(serverName) && !appRequester
-                      ? undefined
-                      : async (request) => {
-                          if (!params.agentId || !runtime.sessionKey) {
-                            throw new Error("MCP form origin has no session owner");
-                          }
-                          const { createMcpAppFormResourceContext } =
-                            await import("../gateway/mcp-app-form-resources.js");
-                          const assertCurrent = () => {
-                            signal?.throwIfAborted();
-                            request.signal.throwIfAborted();
-                            if (disposal) {
-                              throw new Error("MCP form run has ended");
-                            }
-                          };
-                          assertCurrent();
-                          const origin: McpAppFormOrigin = {
-                            runtime,
-                            serverName,
-                            agentId: params.agentId,
-                            sessionKey: runtime.sessionKey,
-                            requesterId: appRequester?.profileId,
-                            assertCurrent,
-                            /** Model-run forms retain their allowlist, then borrow current App approval for each preview. */
-                            prepareToolCall: async (action) => {
-                              const assertToolCallCurrent = () => {
-                                origin.assertCurrent();
-                                action.assertCurrent();
-                                if (
-                                  !allowedAppToolsByServer?.get(serverName)?.has(action.toolName)
-                                ) {
-                                  throw new Error(
-                                    "MCP form preview tool is not granted by the active run",
-                                  );
-                                }
-                              };
-                              assertToolCallCurrent();
-                              const { prepareModelCreatedAppToolCall } =
-                                await import("../gateway/mcp-app-operations.js");
-                              return await prepareModelCreatedAppToolCall(
-                                {
-                                  runtime: origin.runtime,
-                                  view: {
-                                    serverName: origin.serverName,
-                                    sessionId: origin.runtime.sessionId,
-                                    agentId: origin.agentId,
-                                    requesterId: origin.requesterId,
-                                    allowedAppToolNames: allowedAppToolsByServer?.get(serverName),
-                                  },
-                                },
-                                { ...action, assertCurrent: assertToolCallCurrent },
-                              );
-                            },
-                          };
-                          return await createMcpAppFormResourceContext({
-                            snapshot: request.snapshot,
-                            signal: request.signal,
-                            origin,
-                            uploadResources: await prepareMcpAppFormUpload(origin),
-                          });
-                        },
-                  assertCurrent: () => {
-                    signal?.throwIfAborted();
-                    if (disposal) {
-                      throw new Error("MCP run has ended");
-                    }
-                  },
-                }),
-                invoke,
-              )
-            : invoke());
+          const result = await withRunElicitation(serverName, signal, appRequester, () =>
+            runtime.callTool(serverName, toolName, input),
+          );
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,
             mcpTool: toolName,
@@ -535,15 +565,16 @@ export async function materializeBundleMcpToolsForRun(params: {
           return agentResult;
         }),
       createResourceListExecute: createListExecute("listResources", "resources_list"),
-      createResourceReadExecute: runtime.readResource
+      createResourceReadExecute: readResource
         ? (serverName) => (_toolCallId: string, input: unknown, signal?: AbortSignal) =>
             runWithSessionMcpRequestSignal(signal, async () => {
               const uri = requireStringArg(input, "uri");
-              runtime.markUsed();
               return projectMcpJsonAgentToolResult({
                 serverName,
                 operation: "resources_read",
-                value: await runtime.readResource?.(serverName, uri),
+                value: await withRunElicitation(serverName, signal, resolveAppRequester(), () =>
+                  readResource(serverName, uri),
+                ),
               });
             })
         : undefined,

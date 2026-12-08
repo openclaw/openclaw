@@ -12,5 +12,3 @@ export function resolveEffectiveCompactionReserveTokens(params: {
     Math.floor(contextTokenBudget * MAX_COMPACTION_RESERVE_RATIO),
   );
 }
-
-export const MAX_OVERFLOW_COMPACTION_ATTEMPTS = 3;

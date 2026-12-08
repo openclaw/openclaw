@@ -12,6 +12,7 @@ import type {
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -30,13 +31,24 @@ export type CliTerminalInterruption = {
   reason: "aborted" | "timeout";
 };
 
+/** A completed visible Claude text record; canonical history mirrors it by native identity. */
+export type CliNativeReply = {
+  text: string;
+  cliSessionId: string;
+  externalId: string;
+  /** When Claude recorded it, so the canonical copy keeps its native position. */
+  timestamp: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
-  /** Completed held answers, excluding narration, mirrored by native identity in canonical history. */
-  interimNativeReplies?: Array<{ text: string; cliSessionId: string; externalId: string }>;
+  /** Indexes of held `textParts` whose own final message was a visible answer. */
+  answerTextParts?: number[];
+  /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
+  pendingNativeText?: string;
   rawText?: string;
   /**
    * Raw text of the model's final message when it differs from the cumulative
@@ -53,6 +65,8 @@ export type CliOutput = {
    * live reply and context accounting keep using `usage`.
    */
   diagnosticUsage?: CliUsage;
+  /** Native child and prompt IDs; a null receipt means the child could not be measured. */
+  childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
@@ -85,6 +99,8 @@ export type CliOutput = {
   sourceReplyDelivered?: true;
   /** A completed source reply was the last tool action; later model text is redundant. */
   terminalSourceReplyDelivered?: true;
+  /** Candidate native receipt, publishable once the delivered local row has been correlated. */
+  sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
@@ -95,12 +111,15 @@ export type CliOutput = {
   toolTrustedLocalMedia?: boolean;
   /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  /** The latest sign-in button a tool asked the reply to show. */
+  latestMcpConnectAction?: McpConnectAction;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
 
 export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
+  replace?: true;
 };
 
 /** Incremental thinking text emitted while parsing a streaming CLI response. */
@@ -136,11 +155,18 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 /** Tool-call result event reconstructed from CLI stream output. */
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
+  /** Native result carrier and the assistant record that requested the tool. */
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   isError: boolean;
   result?: unknown;
 };
 
-export type CliJsonlStreamingParserOptions = {
+export type CliNativeReplyCallbacks = {
+  onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeReplyRejected?: (externalId: string) => void;
+};
+
+export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
@@ -159,7 +185,7 @@ export type CliJsonlStreamingParserOptions = {
   onCommentaryText?: (text: string) => void;
   onSessionId?: (sessionId: string) => void;
   /** Parent initialization fact; its authority owner validates the raw tool list. */
-  onNativeTools?: (tools: unknown) => void;
+  onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;

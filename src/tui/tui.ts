@@ -69,6 +69,8 @@ import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
+import { matchesTuiSessionSelection } from "./tui-session-events.js";
+import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import {
@@ -543,6 +545,7 @@ async function runTuiUnlocked(
       if (currentAgentId === value) {
         return;
       }
+      chatLog.dismissBtw();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -551,6 +554,9 @@ async function runTuiUnlocked(
       return currentSessionKey;
     },
     set currentSessionKey(value: string) {
+      if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
+        chatLog.dismissBtw();
+      }
       currentSessionKey = value;
       notifySessionChanged();
     },
@@ -574,8 +580,10 @@ async function runTuiUnlocked(
       return sessionGenerations.get(key) ?? 0;
     },
     set sessionGeneration(value: number) {
-      const key = generationKey();
-      sessionGenerations.set(key, Math.max(this.sessionGeneration, value));
+      if (value > this.sessionGeneration) {
+        sessionGenerations.set(generationKey(), value);
+        chatLog.dismissBtw();
+      }
     },
     activeChatRunId: null,
     pendingSubmit: null,
@@ -647,7 +655,13 @@ async function runTuiUnlocked(
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  const editor = new CustomEditor(tui, editorTheme);
+  let editor = new CustomEditor(tui, editorTheme);
+  const sessionEditors = new Map<string, CustomEditor>();
+  const editorKey = (agentId: string, key: string) =>
+    JSON.stringify([
+      agentId,
+      key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
+    ]);
   const root = new Container();
   for (const component of [header, chatLog, statusContainer, footer, questionStatus, editor]) {
     root.addChild(component);
@@ -798,10 +812,31 @@ async function runTuiUnlocked(
     ownsConnection: (generation) => generation === connectionGeneration && !exitRequested,
   });
 
-  const updateHeader = () => {
-    const sessionLabel = formatSessionKey(
-      sessionRestore.provisionalSessionKey ?? state.currentSessionKey,
-    );
+  let visibleEditorKey: string | undefined;
+  const updateHeaderAndEditor = (resolvedAlias = false) => {
+    const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
+    const nextKey = editorKey(state.currentAgentId, displayedSession);
+    if (visibleEditorKey && visibleEditorKey !== nextKey) {
+      submitBurst.flush();
+      const nextEditor = sessionEditors.get(nextKey);
+      if (resolvedAlias) {
+        if (nextEditor) {
+          const draft = editor.getExpandedText();
+          if (draft) {
+            nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
+          }
+          showEditor(nextEditor);
+        }
+      } else {
+        if (!sessionEditors.has(visibleEditorKey)) {
+          sessionEditors.set(visibleEditorKey, editor);
+        }
+        showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
+      }
+      sessionEditors.delete(nextKey);
+    }
+    visibleEditorKey = nextKey;
+    const sessionLabel = formatSessionKey(displayedSession);
     const agentLabel = formatAgentLabel(state.currentAgentId);
     const title = opts.title ?? "openclaw tui";
     const text = `${title} - ${client.connection.url} - agent ${agentLabel} - session ${sessionLabel}`;
@@ -977,7 +1012,7 @@ async function runTuiUnlocked(
         setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
         tui.start();
         tui.setFocus(editor);
-        updateHeader();
+        updateHeaderAndEditor();
         updateFooter();
         tui.requestRender(true);
       }
@@ -1060,7 +1095,7 @@ async function runTuiUnlocked(
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, editor);
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
   const promptContext = {
     client,
     chatLog,
@@ -1089,6 +1124,19 @@ async function runTuiUnlocked(
     },
   };
 
+  function showEditor(next: CustomEditor) {
+    if (editor === next) {
+      return;
+    }
+    root.removeChild(editor);
+    editor = next;
+    bindEditor();
+    root.addChild(editor);
+    if (!tui.hasOverlay()) {
+      tui.setFocus(editor);
+    }
+  }
+
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
   const sessionActions = createSessionActions({
     client,
@@ -1101,16 +1149,18 @@ async function runTuiUnlocked(
     initialSessionInput,
     initialSessionAgentId,
     resolveSessionSelection,
-    updateHeader,
+    updateHeader: updateHeaderAndEditor,
     updateFooter,
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
-    rememberSessionKey: sessionMemory.remember,
+    rememberSessionKey: (sessionKey) =>
+      sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
+    flushEditorSubmit: () => submitBurst.flush(),
     onSessionSelection: () => {
       sessionRestore.supersede();
-      updateHeader();
+      updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
     },
@@ -1125,17 +1175,19 @@ async function runTuiUnlocked(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reconcileReconnect = false) => {
+  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot();
+    const result = await loadHistorySnapshot({
+      preserveBtw: reason === "toggle-thinking" || reason === "reconnect",
+    });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       // History can adopt a newer run before returning; terminal outcomes
       // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
-      if (reconcileReconnect && recoveredRunId && recoveredRunId === state.activeChatRunId) {
+      if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
         reconcileReconnectRun(result.runOutcome);
       }
       restoreConnectionNotices();
@@ -1297,6 +1349,28 @@ async function runTuiUnlocked(
     applySessionMutationResult,
     loadHistory,
     setSession,
+    beginNewSessionDraft: () => {
+      const agent = currentAgentId;
+      const source = editorKey(agent, currentSessionKey);
+      const previous = editor;
+      const draft = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(source, previous);
+      showEditor(draft);
+      applyAutocompleteProvider();
+      return (createdKey) => {
+        if (createdKey) {
+          sessionEditors.set(editorKey(agent, createdKey), draft);
+          return;
+        }
+        // No new chat owns this input. Keep it available with the original command history.
+        if (editor === draft) {
+          submitBurst.flush();
+          sessionEditors.delete(source);
+          showEditor(previous);
+        }
+        previous.insertTextAtCursor(draft.getExpandedText());
+      };
+    },
     refreshAgents,
     abortActive,
     setActivityStatus,
@@ -1320,7 +1394,9 @@ async function runTuiUnlocked(
     tui.requestRender();
   };
   const submitHandler = createEditorSubmitHandler({
-    editor,
+    get editor() {
+      return editor;
+    },
     handleCommand,
     sendMessage,
     handleBangLine: localShell.runLocalShellLine,
@@ -1336,17 +1412,6 @@ async function runTuiUnlocked(
     onCapture: opts.onSubmitBurstCaptured,
   });
   disposeSubmitBurst = submitBurst.dispose;
-  editor.onSubmit = submitBurst;
-
-  editor.onEscape = () => {
-    if (chatLog.hasVisibleBtw()) {
-      chatLog.dismissBtw();
-      tui.requestRender();
-      return;
-    }
-    localCli.cancel();
-    void abortActive();
-  };
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
@@ -1373,32 +1438,47 @@ async function runTuiUnlocked(
     chatLog.addSystem("press ctrl+c again to exit");
     tui.requestRender();
   };
-  editor.onCtrlC = handleCtrlC;
-  editor.onCtrlD = requestExit;
-  editor.onCtrlO = () => {
-    state.toolsExpanded = !state.toolsExpanded;
-    chatLog.setToolsExpanded(state.toolsExpanded);
-    // Ctrl+O is presentation-only; preserve busy activity so the status loader
-    // does not disappear before the run lifecycle ends.
-    setActivityStatus(
-      resolveTuiToolsToggleActivityStatus({
-        currentStatus: state.activityStatus,
-        toolsExpanded: state.toolsExpanded,
-      }),
-    );
-    tui.requestRender();
-  };
-  editor.onCtrlL = openModelSelector;
-  editor.onCtrlG = () => {
-    void openAgentSelector();
-  };
-  editor.onCtrlP = () => {
-    void openSessionSelector();
-  };
-  editor.onCtrlT = () => {
-    state.showThinking = !state.showThinking;
-    void loadHistory();
-  };
+
+  function bindEditor() {
+    editor.onSubmit = submitBurst;
+
+    editor.onEscape = () => {
+      if (chatLog.hasVisibleBtw()) {
+        chatLog.dismissBtw();
+        tui.requestRender();
+        return;
+      }
+      localCli.cancel();
+      void abortActive();
+    };
+    editor.onCtrlC = handleCtrlC;
+    editor.onCtrlD = requestExit;
+    editor.onCtrlO = () => {
+      state.toolsExpanded = !state.toolsExpanded;
+      chatLog.setToolsExpanded(state.toolsExpanded);
+      // Ctrl+O is presentation-only; preserve busy activity so the status loader
+      // does not disappear before the run lifecycle ends.
+      setActivityStatus(
+        resolveTuiToolsToggleActivityStatus({
+          currentStatus: state.activityStatus,
+          toolsExpanded: state.toolsExpanded,
+        }),
+      );
+      tui.requestRender();
+    };
+    editor.onCtrlL = openModelSelector;
+    editor.onCtrlG = () => {
+      void openAgentSelector();
+    };
+    editor.onCtrlP = () => {
+      void openSessionSelector();
+    };
+    editor.onCtrlT = () => {
+      state.showThinking = !state.showThinking;
+      void loadHistory("toggle-thinking");
+    };
+  }
+  bindEditor();
 
   tui.addInputListener((data) => {
     // A visible overlay owns Enter even while an inline BTW card remains visible.
@@ -1480,15 +1560,15 @@ async function runTuiUnlocked(
       }
       for (const initialize of [
         refreshAgents,
-        () => sessionRestore.restore(connectedGeneration),
+        () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
         () => {
-          updateHeader();
+          updateHeaderAndEditor();
           updateFooter();
           updateAutocompleteProvider();
           return refreshQuestions();
         },
         () => refreshPendingPrompts(ownsConnection),
-        () => loadHistory(reconnected),
+        () => loadHistory(reconnected ? "reconnect" : undefined),
       ]) {
         await initialize();
         if (!ownsConnection()) {
@@ -1509,7 +1589,7 @@ async function runTuiUnlocked(
       tui.requestRender();
       dynamicSlashCommandsReady = true;
       scheduleDynamicSlashCommandsRefresh();
-      if (!state.autoMessageSent && autoMessage) {
+      if (!state.autoMessageSent && autoMessage && !sessionRestore.pending) {
         state.autoMessageSent = true;
         if (resolveMessageAdmission(autoMessage).status === "blocked") {
           chatLog.addSystem("initial message not sent — retry it after the session is ready");
@@ -1542,6 +1622,9 @@ async function runTuiUnlocked(
     connectionGeneration += 1;
     state.isConnected = false;
     connectionLineage.disconnect();
+    for (const [runId, text] of retireTuiPrivateCommandDisplay(state)) {
+      chatLog.retireAssistantDisplay(runId, text);
+    }
     state.historyLoaded = false;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
@@ -1613,7 +1696,7 @@ async function runTuiUnlocked(
       await sessionRestore.preview();
     }
     if (!exitRequested) {
-      updateHeader();
+      updateHeaderAndEditor();
       setConnectionStatus(isLocalMode ? "starting local runtime" : "connecting");
       updateFooter();
       tui.start();
@@ -1629,4 +1712,3 @@ async function runTuiUnlocked(
   }
   return exitResult;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

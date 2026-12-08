@@ -142,6 +142,7 @@ type PairingConnectErrorDetails = {
   retryable?: boolean;
   pauseReconnect?: boolean;
   waitForResolution?: boolean;
+  tickIntervalMs?: number;
   deviceId?: string;
   requestedRole?: string;
   requestedScopes?: string[];
@@ -300,6 +301,7 @@ function createPairingConnectErrorDetails(
     ...(params.waitForResolution !== undefined
       ? { waitForResolution: params.waitForResolution }
       : {}),
+    ...(params.tickIntervalMs !== undefined ? { tickIntervalMs: params.tickIntervalMs } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
     ...(params.requestedRole ? { requestedRole: params.requestedRole } : {}),
     ...(params.requestedScopes ? { requestedScopes: params.requestedScopes } : {}),
@@ -348,6 +350,7 @@ export function buildPairingConnectErrorDetails(
     retryable: params.retryable,
     pauseReconnect: params.pauseReconnect,
     waitForResolution: params.waitForResolution,
+    tickIntervalMs: params.tickIntervalMs,
   });
 }
 
@@ -400,6 +403,12 @@ export function readPairingConnectErrorDetails(
       typeof details.pauseReconnect === "boolean" ? details.pauseReconnect : undefined,
     waitForResolution:
       typeof details.waitForResolution === "boolean" ? details.waitForResolution : undefined,
+    tickIntervalMs:
+      typeof details.tickIntervalMs === "number" &&
+      Number.isSafeInteger(details.tickIntervalMs) &&
+      details.tickIntervalMs > 0
+        ? details.tickIntervalMs
+        : undefined,
   });
 }
 
@@ -444,7 +453,8 @@ const PAIRING_APPROVAL_REMEDIATION =
   "CLI needs them to reach the Gateway), or approve it in the Gateway's Control UI " +
   "(Settings -> Devices). Then reconnect.";
 const DEVICE_TOKEN_REMEDIATION =
-  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
+  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect. " +
+  "If it doesn’t reconnect on its own, pair it again.";
 const SHARED_TOKEN_REMEDIATION =
   "Verify `gateway.remote.token` matches `gateway.auth.token`. If a paired-device token is stale, " +
   "rotate it with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";

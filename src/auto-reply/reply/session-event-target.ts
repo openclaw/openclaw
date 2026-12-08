@@ -7,6 +7,7 @@ import {
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
@@ -74,6 +75,9 @@ const targetScopes = resolveGlobalSingleton(
         operatorSource?: RestartRecoveryOperatorSource;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
+        /** The producing run's model; the event turn uses it in place of the agent default. */
+        producingRunModel?: ModelRef;
+        runtimePolicySessionKey?: string;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -119,9 +123,11 @@ export async function captureSessionEventTargetForHost(
   requestedSessionKey: string,
   options: {
     env?: NodeJS.ProcessEnv;
+    runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
     /** Submitting invocation authority ends after capture/acceptance, not event settlement. */
     assertCaptureCurrent?: () => void;
+    requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     /** Prepared host policy survives adapters that translate or clear the original tool cap. */
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     /** Original host-issued source; the producer owns its lifetime until enqueue. */
@@ -171,6 +177,8 @@ export async function captureSessionEventTargetForHost(
       lookupCronRunExecSource(callerRunId)?.agentId === agentId)
       ? true
       : undefined;
+  // In memory only: after a Gateway restart a pending wake runs on the agent default.
+  const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
       ? await prepareGatewayToolCallerAssertion()
@@ -214,9 +222,12 @@ export async function captureSessionEventTargetForHost(
         caller.sessionEventToolsAllowSessionScoped === true &&
         resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
+        // A host-prepared capture keeps its full ceiling even for large catalogs, mirroring the
+        // producer-policy channel; the bound only guards adapter-supplied surfaces.
         if (
-          caller.sessionEventToolsAllow.length > 512 ||
-          caller.sessionEventToolsAllow.some((name) => name.length > 256)
+          !caller.sessionEventToolsAllowHostPrepared &&
+          (caller.sessionEventToolsAllow.length > 512 ||
+            caller.sessionEventToolsAllow.some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -268,6 +279,7 @@ export async function captureSessionEventTargetForHost(
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
+      requiredQueuedStartScope: options.requiredQueuedStartScope,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,
@@ -284,6 +296,8 @@ export async function captureSessionEventTargetForHost(
       operatorAuthority,
       operatorSource: options.operatorSource,
       scheduledOrigin,
+      producingRunModel,
+      runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
@@ -423,10 +437,14 @@ export async function prepareSessionEventTargetForHost(
     if (scope?.scheduledRequester) {
       scope.scheduledRequester = {
         requester: scope.scheduledRequester.requester,
+        // Job notices keep "refused = no grant"; only a scheduled occurrence fails on a refusal.
         grant: await admitScheduledRequesterGrant(
           getSessionEventRuntimeConfig(),
           target.agentId,
           scope.scheduledRequester.requester,
+        ).then(
+          (admission) => admission?.grant,
+          () => undefined,
         ),
       };
     }
@@ -522,10 +540,32 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+/** The recorded schedule requester survives a durable event handoff without borrowing its receiver. */
+export function readSessionEventTargetScheduledRequesterRef(
+  target: SessionEventTarget,
+): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+  const scope = targetScopes.get(target);
+  return scope?.operatorSource
+    ? { kind: "operator-source", source: scope.operatorSource }
+    : scope?.scheduledRequester?.requester;
+}
+
 export function readSessionEventTargetScheduledOrigin(
   target: SessionEventTarget,
 ): true | undefined {
   return targetScopes.get(target)?.scheduledOrigin;
+}
+
+export function readSessionEventTargetProducingRunModel(
+  target: SessionEventTarget,
+): ModelRef | undefined {
+  return targetScopes.get(target)?.producingRunModel;
+}
+
+export function readSessionEventTargetRuntimePolicySessionKey(
+  target: SessionEventTarget,
+): string | undefined {
+  return targetScopes.get(target)?.runtimePolicySessionKey;
 }
 
 /** A host-recorded requester and the grant the event's start admitted it with. */
@@ -598,6 +638,8 @@ export function combineSessionEventTargetsForHost(
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
       readSessionEventTargetScheduledOrigin(target) !==
         readSessionEventTargetScheduledOrigin(first) ||
+      readSessionEventTargetRuntimePolicySessionKey(target) !==
+        readSessionEventTargetRuntimePolicySessionKey(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||

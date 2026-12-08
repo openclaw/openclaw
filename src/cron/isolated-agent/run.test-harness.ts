@@ -118,8 +118,6 @@ export const resolveSupportedThinkingLevelMock = vi.fn();
 const supportsXHighThinkingMock = vi.fn();
 const setSessionRuntimeModelMock = vi.fn();
 export const registerAgentRunContextMock = vi.fn();
-export const buildSafeExternalPromptMock = vi.fn();
-const detectSuspiciousPatternsMock = vi.fn();
 const resolveHookExternalContentSourceMock = vi.fn();
 const getSkillsSnapshotVersionMock = vi.fn();
 export const loadModelCatalogMock = vi.fn();
@@ -168,11 +166,6 @@ vi.mock("./run.runtime.js", async (importOriginal) => ({
   normalizeAgentId: vi.fn((id: string) => id),
   resolveHookExternalContentSource: resolveHookExternalContentSourceMock,
   getRemoteSkillEligibility: getRemoteSkillEligibilityMock,
-}));
-
-vi.mock("./run-external-content.runtime.js", () => ({
-  buildSafeExternalPrompt: buildSafeExternalPromptMock,
-  detectSuspiciousPatterns: detectSuspiciousPatternsMock,
 }));
 
 vi.mock("./run-context.runtime.js", () => ({
@@ -555,10 +548,6 @@ function resetRunConfigMocks(): void {
   isThinkingLevelSupportedMock.mockReturnValue(true);
   resolveSupportedThinkingLevelMock.mockImplementation(({ level }: { level?: unknown }) => level);
   supportsXHighThinkingMock.mockReturnValue(false);
-  buildSafeExternalPromptMock.mockImplementation(
-    ({ message }: { message?: string }) => message ?? "",
-  );
-  detectSuspiciousPatternsMock.mockReturnValue([]);
   resolveHookExternalContentSourceMock.mockReturnValue(undefined);
   getSkillsSnapshotVersionMock.mockReturnValue(42);
   loadModelCatalogMock.mockResolvedValue([]);
@@ -799,4 +788,3 @@ export async function loadRunCronIsolatedAgentTurn() {
   const { runCronIsolatedAgentTurn } = await import("./run.js");
   return runCronIsolatedAgentTurn;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

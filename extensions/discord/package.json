@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/discord",
-  "version": "2026.11.12",
+  "version": "2026.12.4",
   "description": "OpenClaw Discord channel plugin for channels, DMs, commands, and app events.",
   "repository": {
     "type": "git",
@@ -10,12 +10,12 @@
   "dependencies": {
     "@discord/embedded-app-sdk": "2.5.0",
     "@discordjs/voice": "0.19.2",
-    "discord-api-types": "0.38.57",
+    "discord-api-types": "0.38.60",
     "libopus-wasm": "0.4.1",
     "mdast-util-from-markdown": "2.1.0",
-    "typebox": "1.4.3",
-    "undici": "8.12.4",
-    "ws": "8.22.0",
+    "typebox": "1.4.5",
+    "undici": "8.14.1",
+    "ws": "8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -23,7 +23,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.11.12"
+    "openclaw": ">=2026.12.4"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -99,14 +99,14 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.11.12"
+      "pluginApi": ">=2026.12.4"
     },
     "build": {
       "bundledDist": false,
       "workerEntries": [
         "./src/voice/audio-worker.runtime.ts"
       ],
-      "openclawVersion": "2026.11.12",
+      "openclawVersion": "2026.12.4",
       "staticAssets": [
         {
           "source": "./assets/embedded-app-sdk.mjs",

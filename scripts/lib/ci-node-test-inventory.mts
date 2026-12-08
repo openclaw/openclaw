@@ -327,14 +327,16 @@ const WHOLE_CONFIG_FILE_OWNERS = new Map<
   [
     "core-runtime-shared",
     {
-      listFiles: () => runtimeSharedProjectOwners.flatMap(listScopedOwnerTestFiles),
+      listFiles: () =>
+        runtimeSharedProjectOwners.flatMap((owner) => listNodeTestConfigFiles(owner.config)!),
       splitByFile: false,
     },
   ],
   [
     "agentic-agents-embedded",
     {
-      listFiles: () => embeddedAgentVitestProjectOwners.flatMap(listScopedOwnerTestFiles),
+      listFiles: () =>
+        embeddedAgentVitestProjectOwners.flatMap((owner) => listNodeTestConfigFiles(owner.config)!),
       splitByFile: false,
     },
   ],

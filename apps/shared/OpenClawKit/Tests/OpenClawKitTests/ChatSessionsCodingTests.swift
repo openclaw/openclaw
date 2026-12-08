@@ -27,14 +27,13 @@ extension ChatSessionsCodingTests {
         words("Opening alpha\n\nOpening beta\n\nDone", 5)
         // Commentary is sealed by the call event, even without a live tool row.
         #expect(model.transcriptMessages.map(\.rawText) == ["Opening alpha", "Opening beta"])
-        let projection = ChatTranscriptPresentation.project(
+        let projection = ChatTranscriptPresentation.Inputs(
             model.transcriptMessages,
             model: model,
-            includesTools: true,
+            displayOptions: .assistantTrace,
             searchActive: false,
             collapsesWork: true,
-            streamingTextRunID: model.streamingAssistantRunID,
-            isMessageVisible: { _, _ in true })
+            streamingTextRunID: model.streamingAssistantRunID).project()
         let labels = projection.inspectionRows.compactMap { row -> String? in
             guard case let .message(message) = row else { return nil }
             return message.content.first(where: \.isToolCall)?.id ?? message.rawText
@@ -552,9 +551,9 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
         #expect(ChatCompletedWorkSummary.label(work: work) == "Read files, ran commands")
-        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == raw)
+        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(
-            raw, runWorking: false, activeRunIDs: ["nested-run"]) == raw)
+            raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false) ==
             Array(raw.dropLast()))
     }

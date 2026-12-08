@@ -29,9 +29,9 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { groupSessionRows } from "../../lib/sessions/grouping.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
+import { groupSessionRows } from "../../lib/sessions/table-grouping.ts";
 import { sessionsTableColumnCount } from "./session-row.tsx";
 import { labelAgentGroups, SessionWindow, type SessionEntry } from "./session-window.tsx";
 import { SessionsAdvancedFilters } from "./sessions-filters.tsx";
@@ -227,7 +227,7 @@ function SortHeader(
       <button class="data-table-sort-button" type="button">
         {props.label}
         <span class="data-table-sort-icon" aria-hidden="true">
-          <Icon name="arrowUpDown" />
+          <Icon name={active() ? "arrowUp" : "arrowUpDown"} />
         </span>
       </button>
     </th>
@@ -387,7 +387,7 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
                 </div>
                 {emptyBecauseFiltered() ? (
                   <button class="btn btn--sm" onClick={() => props.onClearFilters()}>
-                    {t("sessionsView.showAll")}
+                    {t("sessionsView.clearFilters")}
                   </button>
                 ) : undefined}
               </div>

@@ -129,7 +129,7 @@ installGatewayTestHooks({ scope: "suite" });
 const FAST_WAIT_OPTS = { timeout: 2_000, interval: 1 } as const;
 function waitForFast<T>(
   callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
+  options: { timeout?: number; interval?: number },
 ) {
   return vi.waitFor(callback, { interval: 1, ...options });
 }
@@ -239,7 +239,7 @@ async function requestChat(
 
 async function requestControlUiChat(
   options: Omit<Parameters<typeof sendControlUiChat>[0], "respond">,
-  capture = captureChatResponse,
+  capture: typeof captureChatResponse,
 ) {
   const responses: CapturedChatResponse[] = [];
   await sendControlUiChat({ ...options, respond: capture(responses) });
@@ -287,7 +287,7 @@ function replayEvent(
 
 function historyPage<T extends Record<string, unknown> = HistoryPage>(
   ws: GatewaySocket,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   return rpcReq<T>(ws, "chat.history", makeMainSessionParams(params));
 }
@@ -377,7 +377,7 @@ function makeMainSessionScope(storePath: string | undefined) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
 
-function makeGatewayWebchatClient(id: string = GATEWAY_CLIENT_NAMES.CONTROL_UI) {
+function makeGatewayWebchatClient(id: string) {
   return {
     client: { id, version: "1.0.0", platform: "web", mode: GATEWAY_CLIENT_MODES.WEBCHAT },
   };
@@ -704,7 +704,6 @@ describe("gateway server chat", () => {
         runId: "run-embedded",
         text: "",
         startedAt: 1_700_000_000_000,
-        sessionAbortable: true,
         events: [
           replayEvent("run-embedded", 1, "item", {
             kind: "preamble",
@@ -738,19 +737,7 @@ describe("gateway server chat", () => {
       expect(await readInFlight(context)).toMatchObject({
         runId: "run-queued-client",
         text: "Queued reply",
-        sessionAbortable: true,
       });
-      for (const registration of [
-        { sessionKey: "agent:main:other", agentId: "main" },
-        { sessionKey: "main", agentId: "other" },
-      ]) {
-        context.chatRunState.registry.remove("run-embedded", "run-queued-client");
-        context.chatRunState.registry.add("run-embedded", {
-          ...registration,
-          clientRunId: "run-queued-client",
-        });
-        expect(await readInFlight(context)).toMatchObject({ runId: "run-embedded", text: "" });
-      }
     } finally {
       detachActiveEmbeddedRun("sess-main", handle, "agent:main:main");
       source.release();
@@ -1733,7 +1720,12 @@ describe("gateway server chat", () => {
     const { storePath } = openDirectChatSession();
     const runId = "idem-restart-safe-projection-retry";
     await writeStoredMainSession(makeDoneSessionEntry());
-    const context = createDirectChatContext();
+    const config = getRuntimeConfig();
+    const localConfig: OpenClawConfig = {
+      ...config,
+      gateway: { ...config.gateway, auth: { mode: "none" } },
+    };
+    const context = createDirectChatContext({ getRuntimeConfig: () => localConfig });
     const agentStarts = vi.fn();
     let recoveredAuthority: ReturnType<typeof bindActiveOperatorTurnAuthority> = undefined;
     dispatchInboundMessageMock
@@ -2170,7 +2162,8 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          { sessionKeys: ["agent:main:main"] },
+          // The final carries the run's notification facts, read before cleanup.
+          { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
           (payload) => payload.phase === "first-assistant-event",
@@ -2887,4 +2880,3 @@ describe("gateway server chat", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

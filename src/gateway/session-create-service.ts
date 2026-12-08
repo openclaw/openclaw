@@ -728,6 +728,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
@@ -987,7 +989,7 @@ async function createGatewaySessionInScope(
           ? { certifyNotCommitted: true as const }
           : {}),
         creationOperation: params.creationOperation,
-        label,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
@@ -1182,4 +1184,3 @@ async function createGatewaySessionInScope(
     releaseRuntimeSelection?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

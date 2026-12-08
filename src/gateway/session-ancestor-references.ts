@@ -9,7 +9,6 @@ import {
   type SessionRowWire,
 } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SessionEventRowsResetCause } from "../infra/diagnostic-rpc-types.js";
-import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
   recordSessionEventRowReset,
   updateSessionEventRowRetention,
@@ -56,7 +55,7 @@ type PreparedAncestor = {
 const preparedAncestors = new WeakMap<SessionRow, PreparedAncestor>();
 
 /** Prepare immutable viewer content once, before consulting connection delivery history. */
-export function prepareSessionAncestor(row: SessionRow) {
+export function prepareSessionAncestor(row: Readonly<SessionRow>) {
   const cached = preparedAncestors.get(row);
   if (cached) {
     return cached;
@@ -68,10 +67,7 @@ export function prepareSessionAncestor(row: SessionRow) {
     content: createHash("sha256").update(serialized).digest("base64url"),
     chars: serialized.length,
   };
-  // Presentation replacement retires these facts; mutable callers still encode each sample.
-  if (isDeeplyFrozenPlainData(row)) {
-    preparedAncestors.set(row, prepared);
-  }
+  preparedAncestors.set(row, prepared);
   return prepared;
 }
 
@@ -270,6 +266,9 @@ export class ConnectionSessionRows {
       if (certified?.ancestorRevision !== revision) {
         certified = { ...row, ancestorRevision: revision };
         prepared.certified = new WeakRef(certified);
+      }
+      if (requireWireBaseline) {
+        prepareSessionRowDeltaFields(certified, undefined, row);
       }
       ancestorSessions.push(certified);
       (updates ??= new Map()).set(

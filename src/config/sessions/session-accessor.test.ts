@@ -1810,4 +1810,3 @@ describe("session accessor seam", () => {
     expect(cleared.lastMutationAtMs).toBeGreaterThan(imported.lastMutationAtMs ?? 0);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

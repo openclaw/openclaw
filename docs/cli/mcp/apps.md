@@ -79,7 +79,7 @@ Extensions let a server contribute:
 
 - **Apps and conversation panels:** open an advertised global or thread entrypoint directly, without asking the model to discover and call its tool first. Each conversation keeps its own app instance.
 - **Settings:** render server-provided fields and groups with native controls, or open an advertised settings action. The MCP server owns the saved values; these controls do not patch Gateway configuration.
-- **Composer resources:** search a plugin's files and other resources and attach a selected reference to the conversation. These are separate from mentions of people.
+- **Composer resources:** in a conversation, open **+** > **Add from an app**. Search by name, then choose a result to attach its reference to your draft. If several apps offer resources, you can switch apps in the picker.
 - **Model context:** attach text, images, and resources from the current app selection. A later update replaces that app's earlier context. The next turn consumes the attachments and clears their composer chips. Removing an item updates the app as well. Presentation metadata stays out of model input, and app-supplied content remains conversation data rather than system instructions.
 - **File viewers and editors:** choose an advertised viewer for a supported workspace file. The app receives an opaque resource URI, not unrestricted filesystem access. The host checks the current session and requester on reads, subscriptions, and saves. Conditional saves report a conflict when the supplied version no longer matches.
 - **Onboarding:** explicitly run a packaged setup skill. Installing or discovering the plugin does not run that skill automatically.
@@ -127,6 +127,8 @@ When an App tool call needs approval, choose **Allow once**, **Allow while this 
 The grant lives only in the view's ten-minute in-memory lease. It ends when the lease is released, expires, or is replaced; relaunching or reconstructing a view does not carry it forward. A different tool, view, session, or requester needs its own approval. The grant never updates configuration or a persistent tool allowlist, and it does not approve model-driven calls.
 
 Current server and session policies still apply and are checked again before execution. Calls that the server's approval mode already permits do not prompt. Calls made before a view exists, such as opening an entrypoint, retain **Allow once** and **Deny**.
+
+Standalone App windows opened from a launch link are held to the same current server and session policies. A launch ticket has no signed-in requester to answer a prompt, so a call that needs approval is refused there and does not reach an approval surface; make it from the Control UI instead.
 
 ## Behavior and security boundaries
 

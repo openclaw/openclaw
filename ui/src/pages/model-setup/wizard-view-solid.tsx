@@ -24,6 +24,7 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import "../../components/modal-dialog.tsx";
+import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -50,6 +51,8 @@ export type WizardViewProps = {
   doneAction?: { label: string; disabled?: boolean; onClick: () => void };
   cancellationNotice?: string | null;
   cancellationFeedback?: JSX.Element;
+  /** The selected account is known to use browser OAuth before its first wizard step arrives. */
+  browserSignIn?: boolean;
   signInIcon?: JSX.Element;
   value: unknown;
   onValueChange: (value: unknown) => void;
@@ -115,10 +118,17 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const retainedStep = createMemo(
     (previous: ReturnType<typeof stepState>) => stepState() ?? previous,
   );
+  const browserHandoff = () => {
+    const step = stepState()?.step;
+    return (
+      props.browserSignIn &&
+      (displayPhase() === "starting" || (step?.type === "progress" && step.executor === "gateway"))
+    );
+  };
   // Browser sign-in steps carry their own provider heading and corner cancel control.
   const signInStep = () => {
     const step = stepState()?.step;
-    return Boolean(step && (step.externalUrl || step.deviceCode));
+    return browserHandoff() || Boolean(step && (step.externalUrl || step.deviceCode));
   };
   const errorState = () =>
     props.state.phase === "error" || props.state.phase === "cancelled" ? props.state : undefined;
@@ -196,6 +206,16 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               </For>
               {props.cancellationFeedback}
               <Switch>
+                <Match when={browserHandoff()}>
+                  <ModelSetupSignIn
+                    step={stepState()?.step}
+                    waiting
+                    browserHandoff
+                    icon={props.signInIcon}
+                    providerLabel={props.state.authLabel}
+                    onAutofocusRef={autofocusRef}
+                  />
+                </Match>
                 <Match when={displayPhase() === "starting"}>
                   <div class="wizard-step__progress" role="status" aria-busy="true">
                     <span class="wizard-step__spinner" aria-hidden="true" />

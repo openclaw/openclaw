@@ -649,7 +649,7 @@ test("sessions.compact preserves accepted queued follow-up work", async () => {
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     ws.close();
   }
 });
@@ -693,7 +693,7 @@ test("sessions.compact preserves overflowed queued follow-up work", async () => 
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     ws.close();
   }
 });
