@@ -61,7 +61,7 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
-      daemon) printf '{"service":{"loaded":%s,"runtime":{"state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      daemon) printf '{"service":{"loaded":%s,"targetRole":"%s","runtime":{"state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
       gateway)
         if [[ "$*" == *"--update-executor check" ]]; then exit 0; fi
         if [[ "$2" == install && -n "\${SERVICE_ERROR:-}" ]]; then
@@ -302,11 +302,13 @@ describe("install.sh Bun runtime", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "offers setup without probing or activating an unconfigured restart loop",
-    () => {
+  it.each(process.platform === "linux" ? ["target", "diagnostic-only"] : ["diagnostic-only"])(
+    "offers setup without probing or activating a %s service in a restart loop",
+    (role) => {
       const f = fixture("home with spaces");
       const result = f.run(["--runtime", "bun", "--verify"], {
+        SERVICE_LOADED: String(role === "diagnostic-only"),
+        SERVICE_ROLE: role,
         SERVICE_STATE: "activating",
         SERVICE_SUBSTATE: "auto-restart",
       });
