@@ -214,47 +214,57 @@ export function renderChatComposerView(
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
   };
-  const primaryComposerStatus = createMemo(() =>
-    props.disabledReason
-      ? {
-          text: props.disabledReason,
-          tone: props.disabledReasonTone ?? ("danger" as const),
-          icon: props.disabledReasonBusy ? (
-            <span class="btn__spinner" aria-hidden="true" />
-          ) : (props.disabledReasonTone ?? "danger") === "danger" ? (
-            <Icon name="alertTriangle" />
-          ) : (
-            <Icon name="shieldQuestion" />
-          ),
-        }
-      : composerError()
+  const primaryComposerStatus = createMemo(
+    () =>
+      props.disabledReason
         ? {
-            text: composerError(),
-            tone: "danger" as const,
-            icon: <Icon name="alertTriangle" />,
-            dismissible: !context().mentionError,
+            text: props.disabledReason,
+            tone: props.disabledReasonTone ?? ("danger" as const),
+            icon: props.disabledReasonBusy
+              ? ("spinner" as const)
+              : (props.disabledReasonTone ?? "danger") === "danger"
+                ? ("alertTriangle" as const)
+                : ("shieldQuestion" as const),
           }
-        : null,
+        : composerError()
+          ? {
+              text: composerError(),
+              tone: "danger" as const,
+              icon: "alertTriangle" as const,
+              dismissible: !context().mentionError,
+            }
+          : null,
+    {
+      equals: (previous, next) =>
+        previous?.text === next?.text &&
+        previous?.tone === next?.tone &&
+        previous?.icon === next?.icon &&
+        previous?.dismissible === next?.dismissible,
+    },
   );
   const composerStatus = (
-    <Show when={showComposerInput() && primaryComposerStatus()}>
+    <Show when={showComposerInput() && primaryComposerStatus()} keyed>
       {(status) => (
-        <div class="agent-chat__composer-status" data-tone={status().tone}>
+        <div class="agent-chat__composer-status" data-tone={status.tone}>
           <div
             id={props.disabledReason ? disabledReasonId() : undefined}
             class={[
               "agent-chat__composer-status-band",
-              { "agent-chat__composer-status-band--wrap": status().dismissible },
+              { "agent-chat__composer-status-band--wrap": status.dismissible },
             ]}
-            role={status().tone === "danger" ? "alert" : "status"}
+            role={status.tone === "danger" ? "alert" : "status"}
             aria-live="polite"
             aria-busy={props.disabledReasonBusy ? "true" : "false"}
           >
             <span class="agent-chat__composer-status-icon" aria-hidden="true">
-              {status().icon}
+              {status.icon === "spinner" ? (
+                <span class="btn__spinner" aria-hidden="true" />
+              ) : (
+                <Icon name={status.icon} />
+              )}
             </span>
-            <span class="agent-chat__composer-status-text">{status().text}</span>
-            <Show when={status().dismissible}>
+            <span class="agent-chat__composer-status-text">{status.text}</span>
+            <Show when={status.dismissible}>
               <IconButton
                 size={28}
                 class="agent-chat__composer-status-dismiss"
