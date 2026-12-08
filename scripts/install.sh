@@ -3343,7 +3343,8 @@ verify_installation() {
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
     elif gateway_service_should_restart "$claw"; then
-        run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
+        run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
+        run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Install verify failed: gateway service unhealthy"
@@ -3973,9 +3974,9 @@ main() {
             ui_info "Running openclaw doctor"
             local doctor_exit=0
             if [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
             else
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
             fi
             if (( doctor_exit == 130 )); then
                 abort_install_int
@@ -3988,7 +3989,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            OPENCLAW_UPDATE_IN_PROGRESS=1 run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
