@@ -4,6 +4,7 @@ import {
   hasNonEmptyString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import parseArgs from "yargs-parser";
 import type {
   ChromeMcpOptionsInput,
@@ -78,19 +79,12 @@ export function normalizeChromeMcpOptions(
       : []),
     ...extraArgs,
   ];
-  const tempEnv: Record<string, string> = {};
-  if (browserUrl) {
-    for (const name of ["TMPDIR", "TMP", "TEMP"]) {
-      const value = process.env[name];
-      if (value !== undefined) {
-        tempEnv[name] = value;
-      }
-    }
-  }
+  const tmpDir = browserUrl ? resolvePreferredOpenClawTmpDir() : undefined;
+  const tempEnv = tmpDir ? { TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir } : undefined;
   if (customCommand !== undefined) {
     return {
       command: customCommand,
-      env: Object.keys(tempEnv).length ? tempEnv : undefined,
+      env: tempEnv,
       userDataDir,
       browserUrl,
       // Stable custom launchers may still need the opt-in flag; the pinned server enables it by default.

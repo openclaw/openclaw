@@ -1,37 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 
 describe("Chrome MCP profile options", () => {
-  beforeEach(() => {
-    for (const name of ["TMPDIR", "TMP", "TEMP"]) {
-      vi.stubEnv(name, undefined);
-    }
-  });
-  afterEach(() => vi.unstubAllEnvs());
-
-  it.each([undefined, "custom-chrome-mcp"])(
-    "preserves explicit endpoint staging roots for launcher %s without changing automatic attach",
-    (mcpCommand) => {
-      const temp = {
-        TMPDIR: "/configured/tmp",
-        TMP: "/configured/alternate",
-        TEMP: "/configured/temp",
-      };
-      for (const [name, value] of Object.entries(temp)) {
-        vi.stubEnv(name, value);
-      }
-      const explicit = normalizeChromeMcpOptions({
-        mcpCommand,
-        mcpArgs: ["--browserUrl", "http://127.0.0.1:9222"],
-      });
-      expect(explicit.env).toMatchObject(temp);
-      expect(explicit.args).not.toContain("--filesystemRoot");
-      const automatic = normalizeChromeMcpOptions({ mcpCommand });
-      expect(automatic.env).toEqual(
-        mcpCommand ? undefined : { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
-      );
-    },
-  );
   it.each([
     {
       mcpCommand: undefined,
@@ -54,7 +24,7 @@ describe("Chrome MCP profile options", () => {
       });
 
       expect(command).toBe(process.execPath);
-      expect(env).toEqual({ CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" });
+      expect(env).toMatchObject({ CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" });
       expect(args[0]).toMatch(
         /[/\\]chrome-devtools-mcp[/\\]build[/\\]src[/\\]bin[/\\]chrome-devtools-mcp\.js$/,
       );

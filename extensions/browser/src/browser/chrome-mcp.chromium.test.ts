@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { callTargetTool, resolveChromeMcpSnapshotRef } from "./chrome-mcp-routing.js";
 import * as fixture from "./chrome-mcp.chromium.test-support.js";
@@ -43,7 +43,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
   "pinned Chrome MCP in Chromium",
   () => {
     it("uploads supplied bytes through direct inputs and frame-owned choosers without changing path uploads", async () => {
-      const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mcp-upload-"));
+      const directory = await fs.mkdtemp(
+        path.join(resolvePreferredOpenClawTmpDir(), "openclaw-mcp-upload-"),
+      );
       onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
       const logPath = path.join(directory, "mcp.log");
       await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });

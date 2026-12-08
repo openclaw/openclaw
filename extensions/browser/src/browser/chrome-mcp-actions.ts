@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTempDownloadPath, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
+import {
+  resolvePreferredOpenClawTmpDir,
+  withTempDownloadPath,
+  withTempWorkspace,
+} from "openclaw/plugin-sdk/temp-path";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,
@@ -399,7 +402,7 @@ export async function uploadChromeMcpFile(
     }
     await withTempWorkspace(
       {
-        rootDir: path.join(os.tmpdir(), `openclaw-mcp-${process.getuid?.() ?? "user"}`),
+        rootDir: resolvePreferredOpenClawTmpDir(),
         prefix: "upload-",
       },
       async (workspace) => {
