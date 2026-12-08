@@ -139,7 +139,11 @@ suite.define(() => {
           phase: "finished",
           status: "failed",
           reason: "deps-install-failed",
-          origin: { ...running.origin, nextAction: "Synthetic unstructured next action" },
+          origin: {
+            ...running.origin,
+            cause: "install-failed",
+            nextAction: "Synthetic unstructured next action",
+          },
           steps: [{ step: "staging", status: "failed", detail: "Synthetic installer output" }],
           updatedAtMs: running.updatedAtMs + 1,
         } as const;
@@ -161,7 +165,7 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         const report = page.locator(".updates-timeline > .updates-event").first();
         await report.getByText("Couldn’t update to", { exact: false }).waitFor();
-        await report.getByText("Couldn’t install dependencies", { exact: false }).waitFor();
+        await report.getByText("The new version didn’t install.", { exact: false }).waitFor();
         expect(await toast.count()).toBe(0);
       },
     );
@@ -197,6 +201,7 @@ suite.define(() => {
           phase: "finished",
           status: "failed",
           reason: "deps-install-failed",
+          origin: { ...run.origin, cause: "install-failed" },
           steps: [{ step: "staging", status: "failed", detail: "Synthetic installer output" }],
           updatedAtMs: run.updatedAtMs + 1,
           finishedAtMs: run.updatedAtMs + 1,
@@ -249,9 +254,10 @@ suite.define(() => {
         expect(await toast.count()).toBe(0);
         await screenshot("update-expiry-inbox-report.png");
         await page.goto(suite.server.baseUrl + "settings/updates");
-        const settingsReport = page.locator('openclaw-update-run-view [data-run-status="failed"]');
-        await settingsReport.waitFor();
-        expect(await settingsReport.textContent()).toContain("Synthetic installer output");
+        const settingsFailure = page.locator(".updates-timeline > .updates-event").first();
+        await settingsFailure
+          .getByText("The new version didn’t install.", { exact: false })
+          .waitFor();
       },
     );
   });
