@@ -59,6 +59,7 @@ type SessionProgressHovercardProps = {
 
 type SessionProgressHovercardMethods = {
   readSessionLinkTitle: SessionLinkTitler["readTitle"];
+  subscribeSessionLinkTitles: SessionLinkTitler["subscribe"];
   registerSessionTitleTarget: (
     target: HTMLElement,
     label: HTMLElement,
@@ -614,6 +615,8 @@ export const SessionProgressHovercard = defineSolidBridge<
       lookupSidebarRow: { default: null, attribute: false },
     },
     methods: {
+      subscribeSessionLinkTitles: (host, listener) =>
+        sessionLinkTitlers.get(host)?.subscribe(listener) ?? (() => {}),
       readSessionLinkTitle: (host, sessionKey, href) =>
         sessionLinkTitlers.get(host)?.readTitle(sessionKey, href),
       registerSessionTitleTarget: (host, target, label, display) =>

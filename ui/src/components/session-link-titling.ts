@@ -4,6 +4,7 @@ import type {
   SessionsResolveResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ControlUiSessionPreview } from "../../../src/gateway/control-ui-contract.js";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
 import type { SessionPathTarget } from "../app-session-route-paths.ts";
@@ -60,6 +61,8 @@ type CacheEntry<T = SessionTitle> = {
 };
 
 export class SessionLinkTitler {
+  private readonly titleChanges = createChangeListeners();
+  readonly subscribe = this.titleChanges.subscribe;
   private currentClient: GatewayBrowserClient | null = null;
   private currentContext: ApplicationContext | null = null;
   private readonly cache = new Map<string, CacheEntry>();
@@ -160,12 +163,24 @@ export class SessionLinkTitler {
   }
 
   refresh(): void {
+    this.currentScope();
+    let changed = false;
+    const cachedTitles = [...this.cache.values()];
+    for (const { value } of cachedTitles) {
+      if (value) {
+        const current = this.cachedOrSeededEntry(value);
+        changed ||= current?.value?.title !== value.title;
+      }
+    }
     // Share repeated references only within this synchronous roster projection.
     const targets = new Map<string, SessionTitleTarget | SessionReference | null>();
     // A code link can acquire an anchor, changing its registration key below.
     const registrations = [...this.registered.values()];
     for (const entry of registrations) {
       void this.decorateEntry(entry.element, targets);
+    }
+    if (changed) {
+      this.titleChanges.publish();
     }
   }
 
@@ -512,6 +527,9 @@ export class SessionLinkTitler {
         if (value === null) {
           entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
         }
+        if (cache.get(key) === entry) {
+          this.titleChanges.publish();
+        }
         return value;
       },
       (error: unknown) => {
@@ -627,6 +645,7 @@ export class SessionLinkTitler {
         label.textContent = target.sessionKey;
         this.titledAnchors.delete(anchor);
         entry.display?.onTitle(undefined);
+        this.titleChanges.publish();
       }
       return;
     }
@@ -634,5 +653,8 @@ export class SessionLinkTitler {
     // The producer retains this label across later rendering updates.
     stampSessionTitleLabel(anchor, label, title);
     entry.display?.onTitle(title);
+    if (ownedTitle !== title) {
+      this.titleChanges.publish();
+    }
   }
 }

@@ -55,7 +55,11 @@ export class TranscriptSearchState {
   }
 
   private publish(open: boolean, query: TranscriptSearchQuery = { query: "" }): void {
-    if (this.value.open === open && this.value.query === query.query) {
+    if (
+      this.value.open === open &&
+      this.value.query === query.query &&
+      this.value.matches === query.matches
+    ) {
       return;
     }
     this.value = { open, ...query };

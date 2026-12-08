@@ -138,6 +138,39 @@ describe("SessionLinkTitler", () => {
     expect(titler.readTitle(SESSION_KEY, "")).toBeUndefined();
     expect(request).not.toHaveBeenCalled();
   });
+  it.each(["preview", "resolve"])(
+    "publishes a pending %s title after its link is unregistered",
+    async (method) => {
+      const gate = Promise.withResolvers<unknown>();
+      const { titler, request } = createTitler(
+        [],
+        vi.fn(() => gate.promise),
+      );
+      const anchor = sessionAnchor();
+      const href = method === "resolve" ? "/chat/main/research" : "";
+      if (href) {
+        anchor.dataset.sessionHref = href;
+        anchor.href = href;
+      }
+      const unregister = titler.register(anchor, document.createElement("span"), {
+        title: "Saved notes",
+        onTitle: vi.fn(),
+      });
+      const titles: (string | undefined)[] = [];
+      const stop = titler.subscribe(() => titles.push(titler.readTitle(SESSION_KEY, href)));
+      const decorating = titler.decorate(anchor);
+      await vi.waitFor(() => expect(request).toHaveBeenCalled());
+      unregister();
+      gate.resolve(
+        method === "resolve"
+          ? { ok: true, key: SESSION_KEY, agentId: "main", displayName: "Fresh notes" }
+          : previewResponse({ title: "Fresh notes" }),
+      );
+      await decorating;
+      expect(titles).toEqual(["Fresh notes"]);
+      stop();
+    },
+  );
   it("keeps a plain session link when the connection cannot read previews", async () => {
     const { titler, request } = createTitler();
     titler.context!.gateway.snapshot.hello = gatewayHelloForMethods(

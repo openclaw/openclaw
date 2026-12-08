@@ -16,9 +16,23 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
   const tablePans = new SearchTablePans();
+  let input: HTMLInputElement | undefined;
   let pendingReveal: (() => void) | undefined;
   onSettled(() => {
     const search = props.search;
+    const titleProvider = input?.closest<SessionProgressHovercardProvider>(
+      "openclaw-session-progress-hovercard-provider",
+    );
+    const stopTitles = titleProvider?.subscribeSessionLinkTitles?.(() => {
+      const query = search.snapshot.query;
+      if (query.trim()) {
+        search.setQuery(
+          compileTranscriptSearch(query, (key, href) =>
+            titleProvider.readSessionLinkTitle(key, href),
+          ),
+        );
+      }
+    });
     let reading = false;
     const resume = async () => {
       if (reading || !search.snapshot.query.trim()) {
@@ -45,6 +59,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
     search.resumeEarlierHistory = resume;
     void resume();
     return () => {
+      stopTitles?.();
       pendingReveal = undefined;
       if (search.resumeEarlierHistory === resume) {
         search.resumeEarlierHistory = undefined;
@@ -76,7 +91,10 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
           placeholder={t("chat.thread.searchPlaceholder")}
           aria-label={t("chat.thread.search")}
           value={props.query}
-          ref={(element) => props.search.focusInput(element)}
+          ref={(element) => {
+            input = element;
+            props.search.focusInput(element);
+          }}
           onInput={(event) => {
             const value = event.currentTarget.value;
             const query = value.trim();
