@@ -299,8 +299,6 @@ to a context engine, and memory-flush turns. Manual `/compact` and overflow
 recovery send a separate summary request that carries the full history. See
 [Compaction](/concepts/compaction#when-compaction-runs).
 
-<a id="idle-keep-warm" />
-
 ## Idle keep-warm
 
 When an interactive session goes idle with a large cached prompt, the Gateway
@@ -365,8 +363,6 @@ restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
 same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
-
-<a id="idle-summary" />
 
 ### Idle summary
 

@@ -32,6 +32,8 @@ summarization reports a failure instead of claiming there was no content.
 
 Plugins can add prompt context after compaction through `before_prompt_build`.
 
+<a id="summary-input-and-tool-pairing" />
+
 ### Tool pairing
 
 The compaction cut point keeps assistant tool calls paired with their matching `toolResult` entries: if the cut would land between a call and its result, OpenClaw moves it so the pair stays together in the retained tail.

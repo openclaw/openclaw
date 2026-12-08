@@ -101,7 +101,9 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}projects`);
-      await page.getByRole("heading", { name: "Projects", level: 1 }).waitFor();
+      await page
+        .getByRole("heading", { name: "Sessions – Projects", exact: true, level: 1 })
+        .waitFor();
       const tabs = page.getByRole("tablist", { name: "Session sections" }).getByRole("tab");
       expect(await tabs.allTextContents()).toEqual(["Sessions", "Projects", "Worktrees"]);
       // The hub header names the page; the table section adds no second heading.
