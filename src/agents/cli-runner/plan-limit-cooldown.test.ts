@@ -189,6 +189,13 @@ it.each([
     ],
   },
   {
+    name: "a subagent's Opus refusal before a Sonnet notice",
+    records: [
+      limitEvent({ rateLimitType: "seven_day_opus" }),
+      failed("You've hit your Sonnet limit · resets 4pm (UTC)"),
+    ],
+  },
+  {
     name: "a subagent refusal before an unrelated 429",
     records: [
       limitEvent({ rateLimitType: "seven_day_opus" }),
@@ -251,6 +258,26 @@ it("prefers an explicit retry instruction over the plan reset", async () => {
   const cooldownUntil = readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil;
   expect(cooldownUntil).toBeGreaterThanOrEqual(startedAt + 30 * 60 * 1000);
   expect(cooldownUntil).toBeLessThan(RESET_SECONDS * 1000);
+});
+
+it.each([
+  { rateLimitType: "five_hour", label: "session" },
+  { rateLimitType: "seven_day", label: "weekly" },
+  { rateLimitType: "seven_day_sonnet", label: "Sonnet" },
+  { rateLimitType: "seven_day_sonnet", label: "weekly" },
+  { rateLimitType: "seven_day_overage_included", label: "Fable" },
+  { rateLimitType: "seven_day_opus", label: "usage" },
+])("pairs a $rateLimitType event with a $label limit notice", async ({ rateLimitType, label }) => {
+  const { readStore, runTurn } = createAccounts();
+
+  await runTurn([
+    limitEvent({ rateLimitType }),
+    failed(`You've hit your ${label} limit · resets 4pm (UTC)`),
+  ]);
+
+  expect(readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil).toBeGreaterThanOrEqual(
+    RESET_SECONDS * 1000,
+  );
 });
 
 it("accepts a weekly reset days away", async () => {

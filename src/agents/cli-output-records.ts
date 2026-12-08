@@ -374,7 +374,14 @@ const CLAUDE_PLAN_WINDOW_MS = new Map<unknown, number>([
   ["seven_day_overage_included", 7 * 24 * HOUR_MS],
 ]);
 const CLAUDE_PLAN_CLOCK_SKEW_MS = HOUR_MS;
-const CLAUDE_FIVE_HOUR_NOTICE_RE = /\b(?:5-hour|session) limit\b/i;
+const CLAUDE_NOTICE_WINDOWS = new Map<string, readonly unknown[]>([
+  ["5-hour", ["five_hour"]],
+  ["session", ["five_hour"]],
+  ["weekly", ["seven_day", "seven_day_sonnet"]],
+  ["opus", ["seven_day_opus"]],
+  ["sonnet", ["seven_day_sonnet"]],
+  ["fable", ["seven_day_overage_included"]],
+]);
 
 export function readClaudePlanLimitResetAt(
   event: Record<string, unknown>,
@@ -386,9 +393,11 @@ export function readClaudePlanLimitResetAt(
     return undefined;
   }
   const windowMs = CLAUDE_PLAN_WINDOW_MS.get(info.rateLimitType);
+  const noticeLabel = /\bhit your ([\w-]+) limit\b/i.exec(notice)?.[1]?.toLowerCase() ?? "";
+  const noticeWindows = CLAUDE_NOTICE_WINDOWS.get(noticeLabel);
   if (
     windowMs === undefined ||
-    (info.rateLimitType !== "five_hour" && CLAUDE_FIVE_HOUR_NOTICE_RE.test(notice)) ||
+    noticeWindows?.includes(info.rateLimitType) === false ||
     info.errorCode != null ||
     info.limitScope != null ||
     info.isUsingOverage === true ||
