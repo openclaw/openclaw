@@ -57,7 +57,10 @@ afterEach(() => {
 });
 
 /** Codex's unconfirmed steer: it persists the input at the deadline, then reports `outcome`. */
-async function exitWhileStartingRunWaits(outcome: "consumed" | "cancelled") {
+async function exitWhileStartingRunWaits(
+  outcome: "consumed" | "cancelled",
+  extra: { resumesYieldedRun?: true } = {},
+) {
   let options: ReplyMessageInjectionOptions | undefined;
   vi.mocked(steerSessionControllerOperation).mockImplementation(async (params) => {
     options = params.options;
@@ -77,9 +80,13 @@ async function exitWhileStartingRunWaits(outcome: "consumed" | "cancelled") {
       sessionKey: "agent:main:chat",
       storePath: "/tmp/sessions",
     } as SessionEventTarget,
+    ...extra,
   });
   addSession(session);
   await maybeNotifyOnExit(session, "failed", false);
+  if (extra.resumesYieldedRun) {
+    return;
+  }
   await vi.waitFor(() => expect(options).toBeDefined());
   if (outcome === "consumed") {
     options?.onQueueConsumed?.();
@@ -103,4 +110,12 @@ it("retires the queued completion once the starting run consumes the steer late"
     "failed",
     "interrupted",
   );
+});
+
+it("leaves a run that yielded on the command to its queued completion", async () => {
+  await exitWhileStartingRunWaits("consumed", { resumesYieldedRun: true });
+  await Promise.resolve();
+  expect(steerSessionControllerOperation).not.toHaveBeenCalled();
+  expect(withhold).not.toHaveBeenCalled();
+  expect(wake.cancel).not.toHaveBeenCalled();
 });

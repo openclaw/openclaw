@@ -648,8 +648,9 @@ async function notifyOnExit(
             stored ? 1 : undefined,
           ).finally(() => release?.());
           // The queued wake keeps the result's FIFO place; it retires only once the run that
-          // started the command has the result in its own input.
-          if (stored && session.startedByRunId) {
+          // started the command has the result in its own input. A run that yielded on this
+          // command resumes through that wake, so it is never steered.
+          if (stored && session.startedByRunId && !session.resumesYieldedRun) {
             void deliverExitToStartingRun(owed, session.startedByRunId, () => retireWake?.());
           }
         }),
