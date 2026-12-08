@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.js";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -83,6 +84,19 @@ suite.define(() => {
       await page.mouse.wheel(0, 440);
       await expect.poll(offset).toBe(440);
       await selectCollection.uncheck();
+      const usageUpdatedAt = Date.now();
+      await gateway.emitGatewayEvent("chat.metadata.changed", { agentId: "main", usageUpdatedAt });
+      await expect
+        .poll(() =>
+          evaluateControlUiContext(
+            page,
+            (app) => app.gateway.snapshot.usagePublications?.main?.usageUpdatedAt,
+          ),
+        )
+        .toBe(usageUpdatedAt);
+      expect(await isOpen()).toBe(true);
+      expect(await offset()).toBe(440);
+      expect(await selectCollection.isChecked()).toBe(false);
 
       await page.goBack();
       await launcher.waitFor();
