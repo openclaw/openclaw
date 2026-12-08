@@ -677,7 +677,7 @@ Another app on the phone, for example a car integration, can start and stop Talk
 1. Turn on **Settings > Voice > Allow other apps to control Talk** in OpenClaw. OpenClaw asks you to confirm first: an app with the permission below can turn the microphone on, and what is said during Talk goes to your agent, which can act on it with its tools.
 2. The calling app declares `<uses-permission android:name="ai.openclaw.app.permission.CONTROL_TALK" />` and you grant it that permission; Android shows the request as **control OpenClaw Talk**. Debug builds use their own application ID in the permission name (`ai.openclaw.app.debug.permission.CONTROL_TALK`).
 
-Without the permission, Android rejects the intents. With the permission but the setting off, OpenClaw ignores them, stays in the background, and shows a short hint that names the setting.
+Without the permission, Android rejects the intents. With the permission but the setting off, OpenClaw ignores the requests without coming to the foreground.
 
 Send each action as an intent with the action string and `Intent.setPackage("ai.openclaw.app")` (debug builds: `ai.openclaw.app.debug`). The permission name follows the same application ID. Send the two activity starts with `FLAG_ACTIVITY_NEW_TASK`; without it, Android runs OpenClaw's entry activity in the caller's task.
 
