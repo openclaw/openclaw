@@ -77,7 +77,6 @@ type PresetRevision = {
   weights?: {
     file: string;
     digest: string;
-    pin?: string;
     changed: AbortController;
     pending: boolean;
   };
@@ -203,7 +202,7 @@ async function resolveHuggingFaceArtifact(
   return { fileName: safeName, url, expectedSize, expectedSha256 };
 }
 
-function defaultArtifact(source: string): ModelArtifact | undefined {
+export function resolveKnownLlamaCppModelArtifact(source: string): ModelArtifact | undefined {
   const recipe = resolveLlamaCppCatalogArtifact(source) ?? resolveLlamaCppMediaArtifact(source);
   if (recipe) {
     return recipe;
@@ -250,7 +249,7 @@ async function assertGguf(filePath: string): Promise<void> {
 }
 
 async function resolveModelArtifact(source: string, signal?: AbortSignal): Promise<ModelArtifact> {
-  const known = defaultArtifact(source);
+  const known = resolveKnownLlamaCppModelArtifact(source);
   if (known) {
     return known;
   }
@@ -403,7 +402,7 @@ async function updatePreset(
     reconcileOrigin?: string;
     initialContents?: string;
     embeddingSha256?: string;
-    embeddingPinnedSource?: string;
+    embeddingPinnedSha256?: string;
   },
 ): Promise<AbortSignal | undefined> {
   return runPresetTransition(async () => {
@@ -425,28 +424,18 @@ async function updatePreset(
     const file = params.embeddingModelPath;
     const digest = params.embeddingSha256;
     const previous = revision.weights;
-    const pin = params.embeddingPinnedSource
-      ? defaultArtifact(params.embeddingPinnedSource)?.expectedSha256
-      : undefined;
-    const sameWeights =
-      previous?.file === file && previous?.digest === digest && previous?.pin === pin;
     if (
       file &&
-      (previous?.file !== file || (digest && (!sameWeights || previous?.changed.signal.aborted)))
+      (previous?.file !== file ||
+        (digest && (previous.digest !== digest || previous.changed.signal.aborted)))
     ) {
       previous?.changed.abort();
-      if (pin && previous && !sameWeights && digest !== pin) {
-        throw new Error(
-          `The cached file for ${params.embeddingPinnedSource} has different contents. Restore its pinned GGUF at ${file}, or choose a separate path for the replacement model.`,
-        );
-      }
       revision.weights = digest
         ? {
             file,
             digest,
-            pin,
             changed: await watchVerifiedLlamaFile(file, digest),
-            pending: !pin || previous !== undefined,
+            pending: digest !== params.embeddingPinnedSha256 || previous !== undefined,
           }
         : undefined;
     }
@@ -545,7 +534,7 @@ export async function prepareManagedLlamaServer(params: {
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
   embeddingSha256?: string;
-  embeddingPinnedSource?: string;
+  embeddingPinnedSha256?: string;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -677,7 +666,7 @@ export async function prepareManagedLlamaServer(params: {
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
       embeddingSha256: params.embeddingSha256,
-      embeddingPinnedSource: params.embeddingPinnedSource,
+      embeddingPinnedSha256: params.embeddingPinnedSha256,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
       mediaModels: params.mediaModels,

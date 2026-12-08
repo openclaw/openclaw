@@ -277,7 +277,7 @@ describe("llama.cpp provider plugin", () => {
         mediaModels: [],
         localService: providerConfig.localService,
         embeddingModelPath: "/models/model.gguf",
-        embeddingSha256: modelPath ? "a".repeat(64) : undefined,
+        embeddingSha256: "a".repeat(64),
       });
       expect(result.runtime?.cacheKeyData).toEqual({
         provider: "local",

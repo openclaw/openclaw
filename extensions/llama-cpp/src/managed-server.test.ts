@@ -93,14 +93,14 @@ const prepareEmbedding = async (
   port: number,
   reconcileBaseUrl?: string,
   file?: string,
-  embeddingPinnedSource?: string,
+  embeddingPinnedSha256?: string,
 ) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: file ?? "/models/embedding.gguf",
     embeddingSha256: file ? await llamaServerInstall.sha256File(file) : undefined,
-    embeddingPinnedSource,
+    embeddingPinnedSha256,
     port,
     reconcileBaseUrl,
   });
@@ -395,26 +395,21 @@ it("retires shared embedding weights when their file is replaced", async () => {
   await vi.waitFor(() => expect(next?.aborted).toBe(true));
 });
 
-it("keeps a released pinned alias resident and refuses changed bytes at its observed file", async () => {
+it("unloads a reserved cache alias only when its weights differ from the released pin", async () => {
   const { presetPath } = await createPresetFixture("pinned-alias");
   const origin = await createReloadServer();
   const file = path.join(path.dirname(presetPath), LEGACY_LLAMA_CPP_EMBEDDING_MODEL.cacheFile);
-  const prepare = async () =>
-    (
-      await prepareEmbedding(
-        origin.port,
-        origin.baseUrl,
-        file,
-        LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source,
-      )
-    ).embeddingWeightsChanged;
   await fs.writeFile(file, "GGUF-original");
+  const pin = await llamaServerInstall.sha256File(file);
+  const prepare = async () =>
+    (await prepareEmbedding(origin.port, origin.baseUrl, file, pin)).embeddingWeightsChanged;
   const original = await prepare();
   await reconcileManagedLlamaServer(origin, original);
   expect(origin.state.unloads).toBe(0);
   await fs.writeFile(file, "GGUF-different");
-  await expect(prepare()).rejects.toThrow("different contents");
+  await reconcileManagedLlamaServer(origin, await prepare());
   expect(original?.aborted).toBe(true);
+  expect(origin.state.unloads).toBe(1);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {

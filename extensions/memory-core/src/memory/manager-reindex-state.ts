@@ -248,7 +248,11 @@ function resolveConfigurationIndexIdentityState(
     !matchingModelIdentities.some((identity) => identity.providerKey === meta.providerKey)
   ) {
     const [settingsKey, weights] = params.providerKey?.split(":") ?? [];
-    if (settingsKey && weights && matchesPublishedSettings(settingsKey, meta.providerKey)) {
+    if (
+      settingsKey &&
+      matchesPublishedSettings(settingsKey, meta.providerKey) &&
+      (weights || /^[0-9a-f]{64}:[0-9a-f]{64}$/u.test(meta.providerKey ?? ""))
+    ) {
       return {
         ...openClawIndexMismatch("embedding_weights", "embedding model weights changed", "older"),
         lexicalCompatible: resolveContentScopeIdentityState(params, meta).status === "valid",

@@ -20,6 +20,7 @@ import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
+  resolveKnownLlamaCppModelArtifact,
   reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
@@ -57,23 +58,23 @@ async function prepareEmbeddingServer(
     cacheDir,
     download: true,
   });
+  const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
   const sha256 =
-    preset && !/^(?:hf|huggingface):/iu.test(embeddingSource)
+    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
       ? await sha256File(embeddingModelPath)
       : undefined;
-  const pinnedAlias = embeddingSource !== canonicalSource;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
     embeddingSha256: sha256,
-    embeddingPinnedSource: pinnedAlias ? canonicalSource : undefined,
+    embeddingPinnedSha256: pin,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return { sha256: pinnedAlias ? undefined : sha256, changed: server.embeddingWeightsChanged };
+  return { sha256: sha256 === pin ? undefined : sha256, changed: server.embeddingWeightsChanged };
 }
 
 export async function createLlamaCppEmbeddingProvider(
