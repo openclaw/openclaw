@@ -34,7 +34,6 @@ trap 'rm -rf -- "$egress_dir"' EXIT
 cat > "$egress_dir/ca.pem" <<'${delimiter}'
 ${egress.caBundle}
 ${delimiter}
-export OPENAI_API_KEY=${shellQuote(egress.sentinel)}
 export OPENAI_BASE_URL=${shellQuote(egress.baseUrl)}
 export OPENAI_MODEL=${shellQuote(egress.model)}
 export HTTPS_PROXY=http://127.0.0.1:3128 HTTP_PROXY=http://127.0.0.1:3128
@@ -94,6 +93,7 @@ export function registerCrabboxModelRunCommand({
           });
           const { id, model: modelRef, provider } = options;
           const timeoutMs = seconds * 1000;
+          const expiresAt = Date.now() + timeoutMs;
           const model = parseModelRef(modelRef, "");
           if (!modelRef.includes("/") || !model?.provider || !model.model) {
             throw new Error("--model must name an explicit provider/model");
@@ -125,19 +125,22 @@ export function registerCrabboxModelRunCommand({
               },
             });
           const help = await command(["--help"]);
+          const helpText = `${help.stdout}\n${help.stderr}`;
           if (
             help.termination !== "exit" ||
             help.code !== 0 ||
-            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(`${help.stdout}\n${help.stderr}`)
+            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(helpText) ||
+            !/(?:^|\n)\s+-{1,2}claim-env(?:\s|$)/u.test(helpText)
           ) {
             throw new Error(
-              "This Crabbox binary lacks native egress run support; update Crabbox first",
+              "This command requires Crabbox egress run with --claim-env and --upstream-proxy-env. Install a matching Crabbox binary and runtime pack.",
             );
           }
           const result = await withConfiguredModelEgress(
             {
               config,
               ...model,
+              expiresAt,
               signal,
               onOutput: (text, stream) => {
                 process[stream].write(text);
@@ -153,6 +156,8 @@ export function registerCrabboxModelRunCommand({
                   egress.allowedHosts.join(","),
                   "--upstream-proxy-env",
                   UPSTREAM_PROXY_ENV,
+                  "--claim-env",
+                  `OPENAI_API_KEY=${egress.claimUrl}`,
                   "--no-sync",
                   "--no-hydrate",
                   "--script-stdin",

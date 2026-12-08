@@ -5,6 +5,7 @@ import { createCpuTrackedWorker } from "../../infra/worker-cpu.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { copySecretSentinelDecryptionKey } from "../sentinel.js";
 import type {
+  ModelJobGrant,
   SecretEgressProcessGrant,
   SecretEgressProxyAuditEvent,
   SecretEgressSentinelBinding,
@@ -119,13 +120,20 @@ export async function startSecretEgressProxyWorker(params: {
     proxyOrigin: address.proxyOrigin,
     registerProcess: async (
       bindings: readonly SecretEgressSentinelBinding[] = [],
+      modelJob?: ModelJobGrant,
     ): Promise<SecretEgressProcessGrant> => {
       if (Atomics.load(authority, 0) !== 0) {
         throw failure ?? new Error("Secret egress proxy has stopped");
       }
       const grantAuthority = new Int32Array(new SharedArrayBuffer(4));
       const id = ++nextId;
-      const reply = await request({ kind: "register", id, bindings, authority: grantAuthority });
+      const reply = await request({
+        kind: "register",
+        id,
+        bindings,
+        authority: grantAuthority,
+        modelJob,
+      });
       if (reply.kind !== "registered" || Atomics.load(authority, 0) !== 0) {
         throw failure ?? new Error("Secret egress proxy has stopped");
       }

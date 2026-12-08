@@ -27,9 +27,9 @@ afterEach(() => {
   process.exitCode = originalExitCode;
 });
 const execFileAsync = promisify(execFile);
-const capabilityHelp = "  -upstream-proxy-env string\n";
+const capabilityHelp = "  -upstream-proxy-env string\n  -claim-env string\n";
 const egress: ConfiguredModelEgress = {
-  sentinel: "oc-sent-v2.synthetic-placeholder.end",
+  claimUrl: "https://api.example.com/.well-known/openclaw-model-job/test",
   baseUrl: "https://api.example.com/v1/",
   model: "example-model",
   allowedHosts: ["api.example.com"],
@@ -40,7 +40,7 @@ async function run(timeout = "60") {
   const program = new Command().exitOverride();
   registerCrabboxModelRunCommand({ program, config: {} });
   await program.parseAsync(
-    `crabbox run --binary crabbox-fixture --id cbx_owned --model example/example-model --timeout ${timeout} -- node test-app.js`.split(
+    `crabbox run --binary crabbox-fixture --id blue-lobster --model example/example-model --timeout ${timeout} -- node test-app.js`.split(
       " ",
     ),
     { from: "user" },
@@ -65,7 +65,7 @@ it.each(["0x10", "1e3", "0b101", "0o17"])(
   },
 );
 
-it("runs an upgraded native job with a host-only proxy grant and sentinel-only app environment", async () => {
+it("runs an upgraded native job with a host-only proxy grant and claim locator instead of a key in the uploaded script", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("crabbox-model-managed-"));
   const binary = resolveManagedCrabboxBinaryPath();
   await fs.mkdir(path.dirname(binary), { recursive: true });
@@ -77,9 +77,12 @@ it("runs an upgraded native job with a host-only proxy grant and sentinel-only a
   mocks.run.mockImplementation(async (argv: string[], params: CommandOptions) => {
     expect(argv).toEqual([
       binary,
-      ..."egress run --id cbx_owned --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY --no-sync --no-hydrate --script-stdin -- node test-app.js".split(
+      ..."egress run --id blue-lobster --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY".split(
         " ",
       ),
+      "--claim-env",
+      `OPENAI_API_KEY=${egress.claimUrl}`,
+      ..."--no-sync --no-hydrate --script-stdin -- node test-app.js".split(" "),
     ]);
     expect(params).toMatchObject({
       env: { CRABBOX_MODEL_PROXY: egress.hostEnv.HTTPS_PROXY, CRABBOX_ENV_ALLOW: "," },
@@ -107,28 +110,29 @@ it("runs an upgraded native job with a host-only proxy grant and sentinel-only a
       model: process.env.OPENAI_MODEL, proxy: process.env.HTTPS_PROXY,
       ca: fs.readFileSync(process.env.SSL_CERT_FILE, 'utf8'), path: process.env.SSL_CERT_FILE
     }));`;
+  // The uploaded script prepares trust; native egress owns credential delivery.
+  expect(remoteInput).not.toContain(egress.claimUrl);
   const child = execFileAsync("bash", ["-s", "--", process.execPath, "-e", fixture], {
-    env: { ...process.env, NODE_OPTIONS: undefined },
+    env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
   });
   child.child.stdin!.end(remoteInput);
   const observed = JSON.parse((await child).stdout);
   expect(observed).toMatchObject({
-    key: egress.sentinel,
     baseUrl: egress.baseUrl,
     model: egress.model,
     proxy: "http://127.0.0.1:3128",
     ca: `${egress.caBundle}\n`,
   });
-  await expect(execFileAsync("test", ["-e", observed.path])).rejects.toThrow();
+  expect(observed.key).toBeUndefined();
+  await expect(fs.access(observed.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("refuses lookalike native flags before credential access", async () => {
-  mocks.run
-    .mockReset()
-    .mockResolvedValue(
-      commandResult({ stdout: "  --upstream-proxy-env-name string\n per-upstream-proxy-env help" }),
-    );
-  await expect(run()).rejects.toThrow("lacks native egress run");
+it.each([
+  "  --upstream-proxy-env string\n  --claim-env-file string",
+  "  --upstream-proxy-env-name string\n  --claim-env string",
+])("rejects an incomplete native capability before credential access", async (stdout) => {
+  mocks.run.mockReset().mockResolvedValue(commandResult({ stdout }));
+  await expect(run()).rejects.toThrow("requires Crabbox egress run with --claim-env");
   expect(mocks.withEgress).not.toHaveBeenCalled();
 });
 

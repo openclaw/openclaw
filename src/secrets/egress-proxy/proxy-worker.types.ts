@@ -1,5 +1,9 @@
 import type { SecretEgressCertificateStatus } from "./certificates.js";
-import type { SecretEgressProxyAuditEvent, SecretEgressSentinelBinding } from "./proxy-server.js";
+import type {
+  ModelJobGrant,
+  SecretEgressProxyAuditEvent,
+  SecretEgressSentinelBinding,
+} from "./proxy-server.js";
 
 export type SecretEgressWorkerData = {
   caDir: string;
@@ -14,6 +18,7 @@ export type SecretEgressWorkerCommand =
       kind: "register";
       id: number;
       bindings: readonly SecretEgressSentinelBinding[];
+      modelJob?: ModelJobGrant;
       authority: Int32Array;
     }
   | { kind: "revoke" | "status" | "stop"; id: number };

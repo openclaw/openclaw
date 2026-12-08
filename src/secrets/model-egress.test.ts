@@ -20,7 +20,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 function runOptions() {
-  return { config, provider: "openai", model: "gpt-5.5" };
+  return {
+    config,
+    provider: "openai",
+    model: "gpt-5.5",
+    expiresAt: Date.now() + 60_000,
+    signal: new AbortController().signal,
+  };
 }
 
 it.each([
@@ -43,7 +49,15 @@ it.each([
       allowedHosts: [host],
       caBundle: publicCa,
     });
-    expect(resolveSecretSentinel(egress.sentinel)).toBe(credential);
+    const [bindings, job] = proxy.registerProcess.mock.calls[0]!;
+    expect(bindings).toEqual([]);
+    expect(egress.claimUrl).toBe(job!.claimUrl);
+    expect(new URL(egress.claimUrl).pathname).toMatch(
+      /^\/\.well-known\/openclaw-model-job\/[a-f0-9-]+$/u,
+    );
+    expect(resolveSecretSentinel(job!.upstreamSentinel)).toBe(credential);
+    expect(JSON.stringify(egress)).not.toContain(job!.bearer);
+    expect(JSON.stringify(egress)).not.toContain(job!.upstreamSentinel);
     expect(JSON.stringify(egress)).not.toContain(credential);
     return 17;
   });

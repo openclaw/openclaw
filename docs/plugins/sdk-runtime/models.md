@@ -82,8 +82,8 @@ for the public projection, not durable authorization or global catalog identity.
 ## Protected model egress for standalone commands
 
 `withConfiguredModelEgress` from `openclaw/plugin-sdk/secret-egress-runtime`
-runs an explicit standalone command for an official plugin with a destination-bound credential
-sentinel. It resolves the selected provider's configured API-key SecretRef
+runs an explicit standalone command for an official plugin with a bearer scoped to
+the job and its destination. It resolves the selected provider's configured API-key SecretRef
 through the normal secret resolver, including file-backed keys, and uses the
 provider's model route policy for its HTTPS endpoint on port 443. It supports
 OpenAI-compatible Responses and Completions routes. OAuth, auth-profile
@@ -91,16 +91,18 @@ references, custom request headers, and custom request transport are unsupported
 This is a private JavaScript-only host binding for bundled and separately
 published official plugins, not a third-party plugin API.
 
+Set `expiresAt` to the job’s deadline as a Unix timestamp in milliseconds. It must
+be in the future and no more than 24 hours away.
+
 ```typescript
 const { withConfiguredModelEgress } = await import("openclaw/plugin-sdk/secret-egress-runtime");
-await withConfiguredModelEgress({ config, provider, model, signal }, async (egress) => {
-  // Keep hostEnv on the credential-owning host for the authenticated bridge.
-  // Send only sentinel, baseUrl, model, and public caBundle to the remote app.
+await withConfiguredModelEgress({ config, provider, model, signal, expiresAt }, async (egress) => {
+  // Keep hostEnv on the host. Redeem claimUrl once through the job’s bridge.
   await runRemoteAppThroughBridge(egress, signal);
 });
 ```
 
-The callback receives `sentinel`, `baseUrl`, `model`, `allowedHosts`, `hostEnv`,
+The callback receives `claimUrl`, `baseUrl`, `model`, `allowedHosts`, `hostEnv`,
 and the public `caBundle` contents. Supply `onOutput(text, stream)` to receive
 live output with resolved credentials redacted, including values split between
 chunks; pass the callback's `onOutputChunk` to the command runner. The caller owns its bridge and remote
