@@ -12,7 +12,7 @@ import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-i
 import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
-  readSessionSqliteMigrationWarnings,
+  readSessionSqliteMigrationStatus,
 } from "./doctor-session-sqlite-warnings.js";
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 
@@ -81,7 +81,7 @@ it("revalidates completed migration findings without changing recovery evidence"
     Object.assign(manifest.targets[0]!, { issues, validationBeforeArchive: "passed" });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     const original = fs.readFileSync(manifestPath);
-    const warnings = readSessionSqliteMigrationWarnings(state.env);
+    const warnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(warnings).toEqual(
       [
         {
@@ -95,11 +95,11 @@ it("revalidates completed migration findings without changing recovery evidence"
 
     await closeOpenClawAgentDatabasesAsync();
     fs.renameSync(sqlitePath, `${sqlitePath}.saved`);
-    const missingStoreWarnings = readSessionSqliteMigrationWarnings(state.env);
+    const missingStoreWarnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(missingStoreWarnings).toHaveLength(issues.length);
     expect(missingStoreWarnings.join("\n")).not.toContain("Gateway stopped");
     fs.writeFileSync(sqlitePath, "not a database");
-    expect(readSessionSqliteMigrationWarnings(state.env)).toHaveLength(issues.length);
+    expect(readSessionSqliteMigrationStatus(state.env).warnings).toHaveLength(issues.length);
     expect(fs.readFileSync(manifestPath)).toEqual(original);
   });
 });
@@ -111,7 +111,7 @@ it("keeps cleanup import proof after resolved warnings disappear", async () => {
   const original = fs.readFileSync(manifestPath);
   const before = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
   expect(before.totals.candidateBytes).toBeGreaterThan(0);
-  expect(readSessionSqliteMigrationWarnings(store.env)).toEqual([]);
+  expect(readSessionSqliteMigrationStatus(store.env).warnings).toEqual([]);
   expect(await inspectSessionSqliteRecovery({ cfg: {}, env: store.env })).toEqual(before);
   expect(fs.readFileSync(manifestPath)).toEqual(original);
 });

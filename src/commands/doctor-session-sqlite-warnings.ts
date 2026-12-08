@@ -184,8 +184,9 @@ export function formatSessionSqliteMigrationWarnings(
 }
 
 /** Published updaters may predate the warning result channel; Doctor owns this durable report. */
-export function readSessionSqliteMigrationWarnings(env = process.env): string[] {
+export function readSessionSqliteMigrationStatus(env = process.env) {
   const warnings: string[] = [];
+  const historicalNotices: string[] = [];
   const seen = new Set<string>();
   for (const manifestPath of listSessionSqliteMigrationManifestPaths(env)) {
     const manifest = readSessionSqliteMigrationManifest(manifestPath);
@@ -199,31 +200,42 @@ export function readSessionSqliteMigrationWarnings(env = process.env): string[] 
         continue;
       }
       seen.add(key);
-      for (const warning of formatSessionSqliteMigrationWarnings(
-        [
-          {
-            ...target,
-            issues: currentMigrationIssues(target, env).map((issue) =>
-              issue.code === "active_sqlite_transcript_jsonl"
-                ? {
-                    code: issue.code,
-                    sessionKey: issue.sessionKey,
-                    message: issue.message.replace(
-                      /Run openclaw doctor --fix or .*$/s,
-                      "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
-                    ),
-                  }
-                : issue,
-            ),
-          },
-        ],
-        env,
-      )) {
-        warnings.push(warning);
+      const currentIssues: typeof target.issues = [];
+      const historicalIssues: typeof target.issues = [];
+      for (const issue of currentMigrationIssues(target, env)) {
+        const issues =
+          !manifest.failedAt &&
+          target.validationBeforeArchive === "passed" &&
+          (issue.code === "entry_invalid" || isHistoricalSessionSqliteMigrationIssue(issue))
+            ? historicalIssues
+            : currentIssues;
+        issues.push(
+          issue.code === "active_sqlite_transcript_jsonl"
+            ? {
+                ...issue,
+                message: issue.message.replace(
+                  /Run openclaw doctor --fix or .*$/s,
+                  "Run openclaw doctor --session-sqlite inspect to check current originals before choosing recovery.",
+                ),
+              }
+            : issue,
+        );
       }
+      warnings.push(
+        ...formatSessionSqliteMigrationWarnings(
+          [{ storePath: target.storePath, issues: currentIssues }],
+          env,
+        ),
+      );
+      historicalNotices.push(
+        ...formatSessionSqliteMigrationWarnings(
+          [{ storePath: target.storePath, issues: historicalIssues }],
+          env,
+        ),
+      );
     }
   }
-  return warnings;
+  return { warnings, historicalNotices };
 }
 
 /** Bound human presentation; manifests and warning result channels retain their evidence. */

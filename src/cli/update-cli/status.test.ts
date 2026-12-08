@@ -684,7 +684,7 @@ it.each([true, false])("unreadable migration preserves availability (JSON: %s)",
   }
 });
 
-it("reports retained session migration warnings without an update ledger", async () => {
+it("separates validated import notices from current warnings without changing retained evidence", async () => {
   const stateDir = process.env.OPENCLAW_STATE_DIR!;
   const targets = ["main", "other"].map((agentId) => ({
     agentId,
@@ -707,23 +707,40 @@ it("reports retained session migration warnings without an update ledger", async
     (target, index) =>
       `${target.storePath}: [${warnings[index]!.code}] ${warnings[index]!.message}`,
   );
-  const expectWarnings = async (expected: string[]) => {
+  const expectStatus = async (expected: string[], historical: string[]) => {
     runtime.log.mockClear();
     runtime.writeJson.mockClear();
     const result = await jsonStatus();
     expect(result.migrationWarnings).toEqual(expected);
+    expect(result.historicalMigrationNotices ?? []).toEqual(historical);
     expect(result).not.toHaveProperty("lastRun");
   };
-  await expectWarnings(expectedWarnings);
+  const original = await fs.readFile(first.manifestPath);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
+  const output = await textStatus();
+  expect(output).toContain(`Past session import: ${expectedWarnings[0]}`);
+  expect(output).not.toContain(`Warning: ${expectedWarnings[0]}`);
+  expect(output).toContain(`Warning: ${expectedWarnings[1]}`);
+  expect(await fs.readFile(first.manifestPath)).toEqual(original);
+
+  first.manifest.failedAt = first.manifest.completedAt;
+  writeMigration(first);
+  await expectStatus(expectedWarnings, []);
+  delete first.manifest.failedAt;
+  for (const validationBeforeArchive of ["not_run", "failed"] as const) {
+    updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive });
+    await expectStatus(expectedWarnings, []);
+  }
+  updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive: "passed" });
 
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
   const retry = createMigration(process.env, [targets[0]!]);
-  await expectWarnings(expectedWarnings);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
   retry.manifest.completedAt = new Date().toISOString();
   updateMigration(retry, targets[0]!, [], {
     validationBeforeArchive: "passed",
   });
-  await expectWarnings(expectedWarnings.slice(1));
+  await expectStatus(expectedWarnings.slice(1), []);
 });
 
 it("preserves readable history when reconciliation is refused", async () => {
