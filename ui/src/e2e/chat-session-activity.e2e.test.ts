@@ -513,8 +513,7 @@ suite.define(() => {
               return {
                 rule: style.borderBlockStartWidth,
                 sideBorder: style.borderInlineStartWidth,
-                spaceAbove: style.marginBlockStart,
-                spaceBelow: style.paddingBlockStart,
+                gap: body.querySelector("p")!.getBoundingClientRect().top - previewBounds.bottom,
                 inset:
                   Math.abs(original.left - previewBounds.left) < 1 &&
                   Math.abs(original.right - previewBounds.right) < 1,
@@ -523,8 +522,14 @@ suite.define(() => {
           ).toEqual({
             rule: "0px",
             sideBorder: "0px",
-            spaceAbove: "12px",
-            spaceBelow: "12px",
+            gap: await thread
+              .getByText("Later transcript paragraph 1.", { exact: true })
+              .evaluate((p) => {
+                return (
+                  p.nextElementSibling!.getBoundingClientRect().top -
+                  p.getBoundingClientRect().bottom
+                );
+              }),
             inset: true,
           });
           expect(await first.locator(".chat-reply-attribution, .chat-bubble").count()).toBe(0);
