@@ -60,7 +60,13 @@ export function captureSqliteSchemaFacts(
   validateUserVersion?: (userVersion: number) => void,
 ): SqliteSchemaFacts {
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
-  const captured = runSqliteSchemaReadSnapshotSync(database, (schemaVersion) => {
+  const captured = runSqliteSchemaReadSnapshotSync(database, () => {
+    const cookie = executeWithCachedStatement(database, "PRAGMA schema_version", [], (s) =>
+      s.get(),
+    );
+    if (!cookie) {
+      throw new Error("SQLite schema_version query returned no row");
+    }
     const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
     const userVersion = Number(version?.user_version ?? 0);
     // Validate the captured header before catalog errors can mask its refusal.
@@ -72,7 +78,7 @@ export function captureSqliteSchemaFacts(
       revision,
       userVersion,
       textEncoding,
-      schemaVersion,
+      schemaVersion: Number(cookie.schema_version),
       tables: new Set<string>(),
       views: new Set<string>(),
       tableSql: new Map<string, string | null>(),

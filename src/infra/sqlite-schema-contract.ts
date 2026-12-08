@@ -534,7 +534,7 @@ function normalizeColumns(columns: readonly SqliteColumnCatalog[]) {
     .map(({ cid: _cid, name, type, dflt_value, ...column }) => ({
       ...column,
       name: normalizeSqlIdentifier(name),
-      type: type.toUpperCase(),
+      type: column.hidden === 1 ? "" : type.toUpperCase(),
       dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
     }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
