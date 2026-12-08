@@ -481,6 +481,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-read-projection.snapshot.test.ts",
   "src/gateway/worker-environments/placement-read-projection.worker.test.ts",
   "src/gateway/worker-environments/placement-reclaim-acceptance.test.ts",
+  "src/gateway/worker-environments/placement-reclaim-disconnected.test.ts",
   "src/gateway/worker-environments/placement-reclaim-history.test.ts",
   "src/gateway/worker-environments/placement-reclaim-lifecycle.test.ts",
   "src/gateway/worker-environments/placement-repository-disk-activation.test.ts",

@@ -22,6 +22,7 @@ import {
   recoverSessionWorkspaceCheckpoint,
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -705,6 +706,12 @@ export async function recoverPendingWorkspaceResults(
             });
           } catch (error) {
             try {
+              if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+                await environments.recoverDisconnectedNode(
+                  pendingPlacement.environmentId,
+                  pendingPlacement.activeOwnerEpoch,
+                );
+              }
               await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
             } catch {
               // Reporting failure cannot revive a retired result; its durable
