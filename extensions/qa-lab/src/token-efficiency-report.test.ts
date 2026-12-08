@@ -291,15 +291,23 @@ describe("token efficiency report", () => {
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
-  it.each(["fail", "skip"] as const)(
-    "excludes %s cells from live grades and aggregates while retaining successful pairs",
-    (status) => {
+  it.each([
+    { status: "fail" },
+    { status: "skip" },
+    { status: "pass", runtimeErrorClass: "gateway-log-error" },
+    { status: "pass", transportErrorClass: "gateway-unreachable" },
+  ] as const)(
+    "excludes unsuccessful live cells while retaining successful pairs: %j",
+    (outcome) => {
       const cell = makeCell(usage(100, 20, 120, 0, 0));
-      const failed = makeRuntimeParity("unsuccessful", cell, makeCell(usage(240)));
       for (const runtime of ["openclaw", "codex"] as const) {
-        failed.cells[runtime].status = status;
+        const failed = makeRuntimeParity("unsuccessful", cell, makeCell(usage(240)));
+        Object.assign(failed.cells[runtime], outcome);
         const report = buildTokenEfficiencyReport({
-          summary: makeSummary([failed, makeRuntimeParity("successful", cell, cell)]),
+          summary: makeSummary([
+            failed,
+            makeRuntimeParity("successful", { ...cell, runtimeErrorClass: "tool-error" }, cell),
+          ]),
         });
 
         expect(report.pass).toBe(false);
@@ -311,9 +319,10 @@ describe("token efficiency report", () => {
           flaggedScenarios: [],
           savingsScenarios: [],
         });
-        expect(report.failures.join("\n")).toContain(`unsuccessful ${runtime}: status=${status}`);
+        expect(report.failures.join("\n")).toContain(
+          `unsuccessful ${runtime}: status=${outcome.status === "skip" ? "skip" : "fail"}`,
+        );
         expect(renderTokenEfficiencyMarkdownReport(report)).not.toContain("| unsuccessful |");
-        failed.cells[runtime].status = "pass";
       }
     },
   );

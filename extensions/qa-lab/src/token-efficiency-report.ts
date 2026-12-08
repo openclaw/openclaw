@@ -9,6 +9,7 @@ import {
   hasCompleteCodexYieldUsage,
   normalizeRuntimePair,
   resolveRuntimeParityUsagePolicy,
+  runtimeParityCellStatus,
 } from "./runtime-parity.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 
@@ -249,9 +250,11 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
 function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  { usage, runtimeSelection, usageRuntimes, status }: RuntimeParityResult["cells"][RuntimeId],
+  cell: RuntimeParityResult["cells"][RuntimeId],
 ): string[] {
+  const { usage, runtimeSelection, usageRuntimes } = cell;
   const failures: string[] = [];
+  const status = runtimeParityCellStatus(cell);
   if (status !== "pass") {
     failures.push(`${scenarioId} ${runtime}: status=${status}; unsuccessful pair excluded.`);
   }
