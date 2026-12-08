@@ -126,7 +126,6 @@ async function runWithSessionWorkAdmission<T>(
   const params = { ...input };
   params.signal?.throwIfAborted();
   const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
-  // Plugin session work can outlive both the triggering request root and its async work scope.
   return await runWithGatewayDetachedWorkContinuation(
     async () => {
       const memory = captureMemoryExactSessionReader(params, () => params.signal?.throwIfAborted());
