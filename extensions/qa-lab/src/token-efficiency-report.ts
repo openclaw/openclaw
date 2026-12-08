@@ -249,9 +249,12 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
 function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  { usage, runtimeSelection, usageRuntimes }: RuntimeParityCell,
+  { usage, runtimeSelection, usageRuntimes, status }: RuntimeParityResult["cells"][RuntimeId],
 ): string[] {
   const failures: string[] = [];
+  if (status !== "pass") {
+    failures.push(`${scenarioId} ${runtime}: status=${status}; unsuccessful pair excluded.`);
+  }
   if (usage.totalTokens === 0) {
     failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
   }

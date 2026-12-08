@@ -291,6 +291,33 @@ describe("token efficiency report", () => {
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
+  it.each(["fail", "skip"] as const)(
+    "excludes %s cells from live grades and aggregates while retaining successful pairs",
+    (status) => {
+      const cell = makeCell(usage(100, 20, 120, 0, 0));
+      const failed = makeRuntimeParity("unsuccessful", cell, makeCell(usage(240)));
+      for (const runtime of ["openclaw", "codex"] as const) {
+        failed.cells[runtime].status = status;
+        const report = buildTokenEfficiencyReport({
+          summary: makeSummary([failed, makeRuntimeParity("successful", cell, cell)]),
+        });
+
+        expect(report.pass).toBe(false);
+        expect(report.rows.map((row) => row.scenarioId)).toEqual(["successful"]);
+        expect(report.aggregate).toMatchObject({
+          openclaw: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
+          codex: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
+          deltaPercent: 0,
+          flaggedScenarios: [],
+          savingsScenarios: [],
+        });
+        expect(report.failures.join("\n")).toContain(`unsuccessful ${runtime}: status=${status}`);
+        expect(renderTokenEfficiencyMarkdownReport(report)).not.toContain("| unsuccessful |");
+        failed.cells[runtime].status = "pass";
+      }
+    },
+  );
+
   it("fails live reports with only usage-not-applicable captures", () => {
     const report = liveReport("local-fixture", makeCell(usage(0)), makeCell(usage(0)), {
       expectation: "not-applicable",
