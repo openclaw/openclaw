@@ -464,8 +464,6 @@ export class CodexGeneratedMediaProjection {
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    // A picture the model only looked at, such as a `view_image` result, stays private on every
-    // route; the model attaches what people should see with `MEDIA:` or the message tool.
     const generatedUrls = [...pendingMedia].flatMap(([url, generated]) => (generated ? [url] : []));
     for (const mediaUrl of generatedUrls) {
       mediaUrls.add(mediaUrl);
