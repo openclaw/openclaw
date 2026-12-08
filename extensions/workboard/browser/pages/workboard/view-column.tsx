@@ -463,6 +463,7 @@ export function WorkboardColumn(input: {
                               card={state().inlinePreviews.get(card()) ?? card()}
                               cardRefs={input.cardRefs}
                               surface={surface()}
+                              boardFilter={input.options?.boardFilter}
                             />
                           </div>
                         </Show>

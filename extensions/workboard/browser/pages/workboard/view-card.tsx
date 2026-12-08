@@ -31,6 +31,8 @@ export function WorkboardCardView(input: {
   card: WorkboardCard;
   surface: WorkboardCardSurface;
   cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
+  /** Board whose columns the move choices follow; defaults to the page's board. */
+  boardFilter?: string;
 }) {
   const state = workboardViewState(() => input.workboard);
   const action = createMemo(
@@ -73,6 +75,7 @@ export function WorkboardCardView(input: {
           busy={action().busy || !action().writable}
           options={{
             wide: widget(),
+            boardFilter: input.boardFilter,
           }}
         />
       ) : null}

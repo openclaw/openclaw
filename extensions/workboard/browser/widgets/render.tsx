@@ -318,6 +318,13 @@ export function WorkboardBoardWidget(props: WidgetProps) {
   // A widget for one board follows that board's columns, like its page.
   const state = workboardViewState(() => workboard);
   const presentation = createMemo(() => workboardColumnPresentation(state(), filter()));
+  // The board's saved empty-column default applies here too; collapse is handled per column.
+  const statuses = createMemo(() =>
+    presentation().statuses.filter(
+      (status) =>
+        presentation().emptyColumnMode !== "hide" || (byStatus().get(status)?.length ?? 0) > 0,
+    ),
+  );
   const otherCards = createMemo(() =>
     presentation().otherStatuses.flatMap((status) => byStatus().get(status) ?? []),
   );
@@ -331,7 +338,7 @@ export function WorkboardBoardWidget(props: WidgetProps) {
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-board workboard-board--compact workboard-widget-board__columns">
-          <For each={presentation().statuses} keyed={(status) => status}>
+          <For each={statuses()} keyed={(status) => status}>
             {(status) => (
               <WorkboardColumn
                 workboard={workboard}
