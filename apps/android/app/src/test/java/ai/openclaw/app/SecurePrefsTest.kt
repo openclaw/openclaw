@@ -158,7 +158,7 @@ class SecurePrefsTest {
     val legacyOrder = listOf("threads", "home", "skills", "work")
     val storedOrder = prefs.sidebarPageOrder.value
     assertEquals(legacyOrder, storedOrder.take(legacyOrder.size))
-    assertTrue("New workspace pages follow the saved order" in storedOrder.drop(legacyOrder.size))
+    assertTrue("New workspace pages follow the saved order", "terminal" in storedOrder.drop(legacyOrder.size))
     assertEquals(storedOrder.size, storedOrder.distinct().size)
     assertEquals(storedOrder, testPrefs(context).sidebarPageOrder.value)
     assertEquals(
