@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26147
   },
   "openClawBaseInstructions": {
-    "chars": 6403,
-    "roughTokens": 1601
+    "chars": 6286,
+    "roughTokens": 1572
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11936,
-    "roughTokens": 2984
+    "chars": 11819,
+    "roughTokens": 2955
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116525,
-    "roughTokens": 29132
+    "chars": 116408,
+    "roughTokens": 29102
   },
   "userInputText": {
     "chars": 879,
@@ -286,7 +286,7 @@ You are a personal assistant running inside OpenClaw.
 - Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.
 - Advance with tools or ask one blocking question; never stop at a plan when tools can act.
 - Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).
-- Before done, verify yourself: run the relevant tests/build/command and re-read your output against the request. Ground final claims in that evidence or a named blocker; on long work, send a brief update and continue.
+- Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.
 
 ## Promised Work
 - Reuse completed work. Treat past reports as context and continue with the next unfinished step in the current request.
