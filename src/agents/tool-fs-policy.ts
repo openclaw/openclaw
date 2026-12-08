@@ -1,6 +1,7 @@
 /**
  * Combines global and agent fs/tool policy into workspace-only and root-expansion decisions.
  */
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
@@ -28,11 +29,7 @@ export function resolveStoredSessionPermissionPolicy(
     ? Object.freeze({
         mode: entry.permissionMode,
         root: entry.sessionRoot ?? resolvedWorkspace,
-        ...(entry.permissionMode === "full" &&
-        entry.sessionId &&
-        entry.fullAccessConsentSessionId === entry.sessionId
-          ? { fullAccessConsentSessionId: entry.sessionId }
-          : {}),
+        fullAccessConsentSessionId: resolveSessionFullAccessConsent(entry),
       })
     : undefined;
 }

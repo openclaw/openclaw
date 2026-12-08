@@ -7,6 +7,7 @@ import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
@@ -443,10 +444,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           recordFullAccessConsent:
                             callerIsAdmin &&
                             (directPermissionSelection ||
-                              (commandSelection?.agentId === target.targetAgentId &&
-                                commandSelection?.permissionSelectionSessionId !== undefined &&
-                                commandSelection.permissionSelectionSessionId ===
-                                  existingEntry?.sessionId)),
+                              isSessionPermissionSelectionTarget(
+                                commandSelection,
+                                target.targetAgentId,
+                                existingEntry,
+                              )),
                           archivedBy: archiveActor,
                           deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,

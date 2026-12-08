@@ -10,6 +10,7 @@ import {
   hashRuntimeConfigValue,
   selectLiveRuntimeConfig,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
@@ -130,9 +131,11 @@ export function createOpenClawDelegateToolsForRun(
   // A mode can come from defaults or remembered runtime consent. Only an
   // explicit selection receipt for this incarnation supplies advance consent.
   const sessionFullAccessConsent =
-    options.sessionId !== undefined &&
-    options.sessionPermissionPolicy?.mode === "full" &&
-    options.sessionPermissionPolicy.fullAccessConsentSessionId === options.sessionId &&
+    resolveSessionFullAccessConsent({
+      sessionId: options.sessionId,
+      permissionMode: options.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined &&
     execPolicy.security === "full" &&
     execPolicy.ask === "off";
 

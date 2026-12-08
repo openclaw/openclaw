@@ -1,3 +1,4 @@
+import { isSameSessionPermissionSelection } from "../../../config/sessions/permission-selection.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
@@ -72,10 +73,7 @@ export function createEmbeddedRunPermissionChanges(
   };
   const request: NonNullable<EmbeddedRunAttemptParams["permissionChange"]>["request"] = (mode) => {
     assertAuthorized(mode);
-    if (
-      pending?.mode === mode &&
-      pending.fullAccessConsentSessionId === authority.authorized?.fullAccessConsentSessionId
-    ) {
+    if (pending && isSameSessionPermissionSelection(pending, authority.authorized)) {
       return pending.promise;
     }
     pending?.resolve(false);
