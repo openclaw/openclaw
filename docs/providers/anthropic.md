@@ -26,8 +26,9 @@ browser does not satisfy a remote Gateway's prerequisite.
 Choose a model from that account's native menu. **Verify only** tests it without
 changing your current model or connection. **Verify and switch** tests the exact
 account and model, then selects it for new chats on the chosen Claw. The switch
-sets that Claw's model fallback list to empty: a subscription failure stops rather
-than selecting an API fallback. Existing API credentials remain saved. Existing
+binds a stop-on-failure policy to that account: a subscription failure stops rather
+than selecting an API fallback. Existing configured fallback lists and API credentials
+remain saved. Existing
 chats keep their original account reference and native session history. A new
 sign-in does not repair an expired login still used by an older chat.
 

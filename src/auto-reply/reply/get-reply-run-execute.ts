@@ -25,6 +25,7 @@ import { copyChildSessionPublication } from "../../channels/message-access/child
 import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionRetainedDefaultModel } from "../../config/sessions/model-override-provenance.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
@@ -610,6 +611,7 @@ export async function executePreparedReplyRun(
       hasSessionModelOverride: runHasSessionModelOverride,
       modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
       hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
+      retainedDefaultModel: resolveSessionRetainedDefaultModel(preparedSessionState.sessionEntry),
       // Visible spawn children keep dashboard keys; declared spawn lineage routes
       // them to the subagent fallback ladder like hidden subagent sessions.
       subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,

@@ -4,7 +4,11 @@ import {
   resolveAmbientOwnerAgentId,
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
-import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
+import {
+  resolveAgentDir,
+  resolveAgentEffectiveModelPrimary,
+  resolveAgentModelFallbacksOverride,
+} from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
@@ -21,7 +25,10 @@ import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-proven
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
-import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import {
+  normalizeAgentModelRefForConfig,
+  resolveAgentModelFallbackValues,
+} from "../config/model-input.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
@@ -75,6 +82,7 @@ import {
   verifySetupHarness,
   type SetupHarnessVerification,
 } from "./setup-inference-harness.js";
+import { preserveSetupInferenceSessions } from "./setup-inference-sessions.js";
 import {
   commitSetupInferenceActivation,
   captureSetupInferenceFileUndo,
@@ -392,13 +400,16 @@ async function verifyAndActivateCandidate(
       patched = applyMergePatch(base, providerPatch) as OpenClawConfig;
     }
     const selected = !selectRequested ? patched : selectModel(patched, base);
-    if (selectRequested && staged.connection?.fallbackPolicy === "stop") {
+    if (selectRequested && staged.connection && staged.modelTarget !== "utility") {
       const target = selected.agents?.entries?.[routeAgentId];
       if (target) {
-        const role = staged.modelTarget === "utility" ? "utilityModel" : "model";
-        const model = target[role];
-        const primary = typeof model === "string" ? model : model?.primary;
-        target[role] = { primary, fallbacks: [] };
+        const primary = typeof target.model === "string" ? target.model : target.model?.primary;
+        target.model = {
+          primary,
+          fallbacks:
+            resolveAgentModelFallbacksOverride(base, routeAgentId) ??
+            resolveAgentModelFallbackValues(base.agents?.defaults?.model),
+        };
       }
     }
     return staged.pendingPluginInstalls
@@ -693,6 +704,19 @@ async function verifyAndActivateCandidate(
       requireApplied: params.automaticSetup,
       assertCurrent: () => throwIfSetupInferenceCancelled(params),
       activate: activateCredential,
+      prepareSessions:
+        selectRequested && staged.connection && staged.modelTarget !== "utility"
+          ? async (captureUndo) => {
+              await ctx.beforePersistentEffect();
+              await revalidate(await readSnapshot());
+              await preserveSetupInferenceSessions({
+                config: cfg,
+                agentId: routeAgentId,
+                assertCurrent: () => throwIfSetupInferenceCancelled(params),
+                captureUndo,
+              });
+            }
+          : undefined,
       deferCompletion: params.onActivationCompletion,
       configTarget,
       config: sourceCandidate,
@@ -741,6 +765,7 @@ async function verifyAndActivateCandidate(
             detail: staged.connection.detail,
             selected: selectRequested,
             profileId: staged.authProfileId,
+            runtimeId: staged.agentRuntimeId,
           },
         }
       : {}),

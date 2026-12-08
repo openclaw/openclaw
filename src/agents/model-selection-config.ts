@@ -98,6 +98,7 @@ export function resolveModelFallbackAvailability(params: {
   selectedModel?: ModelRef;
   modelOverrideSource?: "auto" | "user";
   hasAutoFallbackProvenance?: boolean;
+  retainedDefaultModel?: ModelRef;
   modelSelectionLocked?: boolean;
   modelFallbacksOverride?: string[];
   /** Declared child lineage includes visible sessions with dashboard keys. */
@@ -109,10 +110,16 @@ export function resolveModelFallbackAvailability(params: {
   if (params.modelFallbacksOverride !== undefined) {
     return modelFallbackAvailabilityFromModels(params.modelFallbacksOverride, "explicit");
   }
+  const retainedDefault =
+    params.modelOverrideSource === "user" &&
+    params.retainedDefaultModel !== undefined &&
+    params.retainedDefaultModel.provider === params.selectedModel?.provider &&
+    params.retainedDefaultModel.model === params.selectedModel?.model;
   const canUseConfiguredFallbacks =
     params.modelOverrideSource === "auto" ||
-    (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true);
-  let hasSessionModelOverride = params.hasSessionModelOverride;
+    (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true) ||
+    retainedDefault;
+  let hasSessionModelOverride = params.hasSessionModelOverride && !retainedDefault;
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
     if (!params.selectedModel) {
       return { kind: "disabled_by_model_override" };
@@ -140,7 +147,9 @@ export function resolveModelFallbackAvailability(params: {
     : resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
   // Auto overrides consume an explicit list, preventing a configured-primary append.
   const source =
-    fallbacksOverride !== undefined || hasSessionModelOverride ? "explicit" : "inherited";
+    fallbacksOverride !== undefined || hasSessionModelOverride || retainedDefault
+      ? "explicit"
+      : "inherited";
   return modelFallbackAvailabilityFromModels(
     fallbacksOverride ?? resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model),
     source,
@@ -155,6 +164,7 @@ export function resolveEffectiveModelFallbacks(params: {
   selectedModel?: ModelRef;
   modelOverrideSource?: "auto" | "user";
   hasAutoFallbackProvenance?: boolean;
+  retainedDefaultModel?: ModelRef;
   subagentSpawnLineage?: boolean;
 }): string[] | undefined {
   return modelFallbackOverrideFromAvailability(resolveModelFallbackAvailability(params));

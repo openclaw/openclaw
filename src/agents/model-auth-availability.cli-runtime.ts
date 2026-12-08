@@ -20,6 +20,7 @@ import type {
   ModelAuthAvailabilityRef,
   ModelAuthAvailabilityResolver,
 } from "./model-auth-availability.types.js";
+import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import {
   resolveCliRuntimeExecutionProvider,
   type CliRuntimeAuthDirectories,
@@ -120,6 +121,25 @@ export function createCliRuntimeModelAuthEvaluator(
     }
     const authPolicy =
       explicitRuntimeAuthPolicy ?? resolveBundledCliBackendAuthPolicy(runtimeProvider);
+    const nativeReference = selectedProfileId
+      ? params.authStore.profiles[selectedProfileId]
+      : undefined;
+    if (
+      nativeReference?.type === "api_key" &&
+      nativeReference.provider === normalizedRuntimeProvider &&
+      nativeReference.metadata?.nativeRuntime === normalizedRuntimeProvider &&
+      typeof nativeReference.key === "string" &&
+      isNonSecretApiKeyMarker(nativeReference.key, { includeEnvVarName: false })
+    ) {
+      return {
+        availability: true,
+        routeResolution: null,
+        selectedProfileId,
+        selectedAuthMode: "oauth",
+        evidence: "runtime",
+        runtimeAuth: { id: runtimeProvider, source: "native" },
+      };
+    }
     if (
       selectedProfileId &&
       authPolicy?.strictSelectedProfile &&

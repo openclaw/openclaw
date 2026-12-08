@@ -72,6 +72,7 @@ export function resolveModelFallbackOptions(
           hasSessionModelOverride: run.hasSessionModelOverride === true,
           modelOverrideSource: run.modelOverrideSource,
           hasAutoFallbackProvenance: run.hasAutoFallbackProvenance === true,
+          retainedDefaultModel: run.retainedDefaultModel,
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
   });

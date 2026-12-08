@@ -110,6 +110,7 @@ export async function commitSetupInferenceActivation(params: {
   preserveWorkingConnection?: boolean;
   /** First-run clients cannot complete a restart handshake, but may load a new plugin. */
   requireApplied?: true;
+  prepareSessions?: (captureUndo: (undo: () => Promise<void>) => void) => Promise<void>;
   configTarget: SetupInferenceConfigTarget;
   config: OpenClawConfig;
   activate: (
@@ -122,9 +123,9 @@ export async function commitSetupInferenceActivation(params: {
   const continuation = captureGatewayRootWorkAdmissionContinuationScope()?.run;
   let credential: SetupCredentialActivationReceipt | undefined;
   let undoConfig: SetupInferenceConfigUndo | undefined;
+  let undoSessions: (() => Promise<void>) | undefined;
   let assertApplicationCurrent = params.assertCurrent;
   let activated = false;
-  let configCommitted = false;
   let config = params.config;
   const activate = async (assertCurrent: () => void) => {
     assertApplicationCurrent = assertCurrent;
@@ -156,10 +157,9 @@ export async function commitSetupInferenceActivation(params: {
           },
         })
       : undefined;
-    const restored =
-      configCommitted && undoConfig
-        ? await undoConfig(attachRuntimeConfigWriteApplication({}, restoredApplication))
-        : { config: (await params.configTarget.read()).config, written: false };
+    const restored = undoConfig
+      ? await undoConfig(attachRuntimeConfigWriteApplication({}, restoredApplication))
+      : { config: (await params.configTarget.read()).config, written: false };
     await rollbackCredential();
     if (restoredApplication && restored.written) {
       if (!restoredApplication.claimed || (await restoredApplication.result) !== "applied") {
@@ -168,6 +168,8 @@ export async function commitSetupInferenceActivation(params: {
         );
       }
     }
+    await undoSessions?.();
+    undoSessions = undefined;
   };
   const recover = async (error: unknown): Promise<never> => {
     try {
@@ -182,6 +184,10 @@ export async function commitSetupInferenceActivation(params: {
     throw error;
   };
   try {
+    await params.prepareSessions?.((undo) => {
+      undoSessions = undo;
+    });
+    params.assertCurrent();
     config = await params.configTarget.write(params.config, {
       captureUndo: (undo) => {
         undoConfig = undo;
@@ -198,9 +204,8 @@ export async function commitSetupInferenceActivation(params: {
         application,
       ),
     });
-    configCommitted = true;
   } catch (error) {
-    if (!credential) {
+    if (!credential && !undoSessions) {
       throw error;
     }
     if (params.deferCompletion) {

@@ -148,7 +148,13 @@ export type ActivateSetupInferenceResult =
       /** The summary first; later lines are notices (audit or context-window warnings). */
       lines: string[];
       modelName?: string;
-      connection?: { label: string; detail: string; selected: boolean; profileId?: string };
+      connection?: {
+        label: string;
+        detail: string;
+        selected: boolean;
+        profileId?: string;
+        runtimeId?: string;
+      };
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {

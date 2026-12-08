@@ -1,0 +1,352 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveCommandAuthProfileSelection } from "../agents/command/attempt-auth-selection.js";
+import {
+  resolveDefaultModelForAgent,
+  resolveEffectiveModelFallbacks,
+} from "../agents/model-selection-config.js";
+import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import { resolveSessionRetainedDefaultModel } from "../config/sessions/model-override-provenance.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import * as sessions from "../config/sessions/session-accessor.js";
+import * as reads from "../config/sessions/session-entry-read-runtime.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { preserveSetupInferenceSessions } from "./setup-inference-sessions.js";
+import { commitSetupInferenceActivation } from "./setup-inference-transition.js";
+
+const roots = createTempDirTracker();
+const config: OpenClawConfig = {
+  agents: {
+    entries: { main: {}, other: {} },
+    defaults: {
+      model: { primary: "anthropic/old@anthropic:old-account", fallbacks: ["backup/model"] },
+      subagents: { model: { fallbacks: ["child/backup"] } },
+      models: { "anthropic/old": { agentRuntime: { id: "openclaw" } } },
+    },
+  },
+};
+
+beforeEach(() => {
+  const root = roots.make("setup-session-preservation-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_HOME", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", `${root}/openclaw.json`);
+});
+
+afterEach(async () => {
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  roots.cleanup();
+});
+
+async function seed(name: string, fields: Partial<SessionEntry> = {}, agentId = "main") {
+  const scope = {
+    agentId,
+    storePath: resolveSessionStorePathCore(undefined, { agentId }),
+    sessionKey: `agent:${agentId}:dashboard:${name}`,
+  };
+  await sessions.replaceSessionEntry(scope, {
+    sessionId: name,
+    updatedAt: 100,
+    modelOverrideSource: "default",
+    ...fields,
+  });
+  return scope;
+}
+
+const read = (scope: Parameters<typeof reads.readSessionEntryReadOnlyInWorker>[0]) =>
+  reads.readSessionEntryReadOnlyInWorker(scope);
+
+it("preserves old routing and activity while a new default-source conversation uses the new connection", async () => {
+  const old = await seed("old", { model: "old", modelProvider: "anthropic", contextTokens: 500 });
+  const personal = await seed("personal", {
+    authProfileOverride: "user:personal",
+    authProfileOverrideSource: "user-link",
+  });
+  const legacy = await seed("legacy", { modelOverrideSource: undefined });
+  const pinnedDefault = await seed("pinned-default", {
+    providerOverride: "anthropic",
+    modelOverride: "old",
+    modelOverrideSource: "user",
+  });
+  const explicit = await seed("explicit", {
+    providerOverride: "custom",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+  });
+  const other = await seed("other", {}, "other");
+  const beforeExplicit = await read(explicit);
+  const beforeOther = await read(other);
+  await preserveSetupInferenceSessions({
+    config,
+    agentId: "main",
+    assertCurrent: () => {},
+    captureUndo: () => {},
+  });
+  const changed: OpenClawConfig = {
+    ...config,
+    agents: {
+      ...config.agents,
+      entries: {
+        ...config.agents?.entries,
+        main: {
+          model: { primary: "claude-cli/new@claude-cli:new-account", fallbacks: ["backup/model"] },
+        },
+      },
+    },
+  };
+  const entry = await read(old);
+  assert(entry);
+  expect(entry).toMatchObject({
+    updatedAt: 100,
+    model: "old",
+    modelProvider: "anthropic",
+    contextTokens: 500,
+    modelOverrideSource: "auto",
+  });
+  const selected = resolveStoredModelOverrideCore({
+    sessionEntry: entry,
+    allowPluginNormalization: false,
+    manifestPlugins: [],
+  });
+  expect(selected).toEqual({
+    provider: "anthropic",
+    model: "old",
+    source: "session",
+    routeResolution: "resolved",
+  });
+  expect(
+    resolveEffectiveAgentRuntime({
+      cfg: changed,
+      agentId: "main",
+      provider: "anthropic",
+      modelId: "old",
+      sessionEntry: entry,
+    }),
+  ).toBe("openclaw");
+  expect(resolveCommandAuthProfileSelection({ sessionEntry: entry })).toEqual({
+    id: "anthropic:old-account",
+    source: "user",
+  });
+  expect(
+    resolveEffectiveModelFallbacks({
+      cfg: changed,
+      agentId: "main",
+      hasSessionModelOverride: true,
+      selectedModel: { provider: "anthropic", model: "old" },
+      modelOverrideSource: "auto",
+      hasAutoFallbackProvenance: true,
+    }),
+  ).toEqual(["backup/model"]);
+  expect(await read(personal)).toMatchObject({
+    authProfileOverride: "user:personal",
+    authProfileOverrideSource: "user-link",
+  });
+  expect(await read(legacy)).toMatchObject({ modelOverride: "old", modelOverrideSource: "auto" });
+  const pinned = await read(pinnedDefault);
+  expect(pinned).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "old",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "anthropic",
+    modelOverrideFallbackOriginModel: "old",
+  });
+  expect(
+    resolveEffectiveModelFallbacks({
+      cfg: changed,
+      agentId: "main",
+      hasSessionModelOverride: true,
+      selectedModel: { provider: "anthropic", model: "old" },
+      modelOverrideSource: "user",
+      hasAutoFallbackProvenance: true,
+      retainedDefaultModel: resolveSessionRetainedDefaultModel(pinned),
+      subagentSpawnLineage: true,
+    }),
+  ).toEqual(["backup/model"]);
+  expect(await read(explicit)).toEqual(beforeExplicit);
+  expect(await read(other)).toEqual(beforeOther);
+  const fresh = await seed("fresh");
+  expect(resolveStoredModelOverrideCore({ sessionEntry: await read(fresh) })).toBeNull();
+  expect(
+    resolveDefaultModelForAgent({
+      cfg: changed,
+      agentId: "main",
+      allowPluginNormalization: false,
+      manifestPlugins: [],
+    }),
+  ).toEqual({ provider: "claude-cli", model: "new" });
+});
+
+it("leaves a replaced session and a concurrent explicit selection untouched", async () => {
+  const replaced = await seed("replaced");
+  const selected = await seed("selected");
+  const originalRead = reads.readSessionEntrySummariesInWorker;
+  vi.spyOn(reads, "readSessionEntrySummariesInWorker").mockImplementationOnce(async (scope) => {
+    const entries = await originalRead(scope);
+    await sessions.patchSessionEntryCore(replaced, () => ({ sessionId: "replacement" }), {
+      skipMaintenance: true,
+    });
+    await sessions.patchSessionEntryCore(
+      selected,
+      () => ({
+        providerOverride: "custom",
+        modelOverride: "chosen",
+        modelOverrideSource: "user",
+        authProfileOverride: "custom:account",
+        agentRuntimeOverride: "custom",
+      }),
+      { skipMaintenance: true },
+    );
+    return entries;
+  });
+  await preserveSetupInferenceSessions({
+    config,
+    agentId: "main",
+    assertCurrent: () => {},
+    captureUndo: () => {},
+  });
+  expect(await read(replaced)).toMatchObject({
+    sessionId: "replacement",
+    modelOverrideSource: "default",
+  });
+  expect(await read(selected)).toMatchObject({
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+    authProfileOverride: "custom:account",
+    agentRuntimeOverride: "custom",
+  });
+});
+
+it("uses activation recovery for partial session writes and retains newer user selections", async () => {
+  const old = await seed("a-old");
+  const selected = await seed("b-selected");
+  const failed = await seed("c-failed");
+  const originalPatch = sessions.patchSessionEntryCore;
+  vi.spyOn(sessions, "patchSessionEntryCore").mockImplementation(async (scope, update, options) => {
+    if (scope.sessionKey === failed.sessionKey && options?.assertCommitAllowed) {
+      await originalPatch(
+        selected,
+        () => ({ modelOverride: "chosen", modelOverrideSource: "user", updatedAt: 200 }),
+        { skipMaintenance: true },
+      );
+      throw new Error("fixture session write failed");
+    }
+    return originalPatch(scope, update, options);
+  });
+  const write = vi.fn(async () => config);
+  await expect(
+    commitSetupInferenceActivation({
+      config,
+      configTarget: { read: async () => ({ config, write }), write },
+      prepareSessions: (captureUndo) =>
+        preserveSetupInferenceSessions({
+          config,
+          agentId: "main",
+          assertCurrent: () => {},
+          captureUndo,
+        }),
+      activate: async () => undefined,
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow("fixture session write failed");
+  expect(write).not.toHaveBeenCalled();
+  expect(await read(old)).toMatchObject({ modelOverrideSource: "default", updatedAt: 100 });
+  expect((await read(old))?.modelOverride).toBeUndefined();
+  expect(await read(selected)).toMatchObject({
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+  });
+  expect((await read(selected))?.updatedAt).toBeGreaterThan(100);
+  expect(await read(failed)).toMatchObject({ modelOverrideSource: "default" });
+});
+
+it("restores preserved sessions when config activation fails before credential promotion", async () => {
+  const old = await seed("old");
+  const before = await read(old);
+  const write = vi.fn(async () => {
+    throw new Error("fixture config rejected");
+  });
+  await expect(
+    commitSetupInferenceActivation({
+      config,
+      configTarget: { read: async () => ({ config, write }), write },
+      prepareSessions: (captureUndo) =>
+        preserveSetupInferenceSessions({
+          config,
+          agentId: "main",
+          assertCurrent: () => {},
+          captureUndo,
+        }),
+      activate: async () => undefined,
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow("fixture config rejected");
+  expect(await read(old)).toEqual(before);
+});
+
+it("undoes a config write that persisted before failing, before restoring default-following sessions", async () => {
+  const old = await seed("old");
+  let current = config;
+  const candidate: OpenClawConfig = { agents: { entries: { main: { model: "claude-cli/new" } } } };
+  await expect(
+    commitSetupInferenceActivation({
+      config: candidate,
+      configTarget: {
+        read: async () => ({ config: current, write: async () => current }),
+        write: async (next, { captureUndo }) => {
+          captureUndo(async () => {
+            current = config;
+            expect((await read(old))?.modelOverrideSource).toBe("auto");
+            return { config, written: true };
+          });
+          current = next;
+          throw new Error("fixture failed after persist");
+        },
+      },
+      prepareSessions: (captureUndo) =>
+        preserveSetupInferenceSessions({
+          config,
+          agentId: "main",
+          assertCurrent: () => {},
+          captureUndo,
+        }),
+      activate: async () => undefined,
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow("fixture failed after persist");
+  expect(current).toEqual(config);
+  expect((await read(old))?.modelOverrideSource).toBe("default");
+});
+
+it("does not replace locked or channel-owned model selections", async () => {
+  const locked = await seed("locked", { modelSelectionLocked: true, agentHarnessId: "native" });
+  const channel = await seed("channel", {
+    chatType: "direct",
+    delivery: {
+      kind: "external",
+      route: { channel: "telegram" },
+      context: { channel: "telegram" },
+      origin: { provider: "telegram" },
+    },
+  });
+  const cfg: OpenClawConfig = {
+    ...config,
+    channels: { modelByChannel: { telegram: { "*": "custom/channel" } } },
+  };
+  const before = await read(channel);
+  await preserveSetupInferenceSessions({
+    config: cfg,
+    agentId: "main",
+    assertCurrent: () => {},
+    captureUndo: () => {},
+  });
+  expect((await read(locked))?.modelOverrideSource).toBe("default");
+  expect(await read(channel)).toEqual(before);
+});

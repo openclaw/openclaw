@@ -26,6 +26,7 @@ import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveSessionRetainedDefaultModel } from "../../config/sessions/model-override-provenance.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
@@ -243,6 +244,7 @@ export function createChatSendMessageInjectionStarter(params: {
             agentId,
             sessionKey,
             selectedModel: resolvedSessionModel,
+            retainedDefaultModel: resolveSessionRetainedDefaultModel(entry),
             hasSessionModelOverride:
               entry?.modelOverrideSource !== "default" &&
               Boolean(entry?.modelOverride || entry?.providerOverride) &&

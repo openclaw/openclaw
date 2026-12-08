@@ -200,6 +200,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     hasSessionModelOverride?: boolean;
     modelOverrideSource?: "auto" | "user";
     hasAutoFallbackProvenance?: boolean;
+    retainedDefaultModel?: { provider: string; model: string };
     /** Session belongs to a spawn-owned child; applies the subagent fallback ladder. */
     subagentSpawnLineage?: boolean;
     autoFallbackPrimaryProbe?: AutoFallbackPrimaryProbe;

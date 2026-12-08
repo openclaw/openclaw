@@ -542,7 +542,10 @@ export function createModelProviderLogin(options: {
       const slash = modelRef.indexOf("/");
       completionModel = connectionOutcome.selected
         ? {
-            provider: modelRef.slice(0, slash),
+            provider: canonicalModelAuthProviderId(modelRef.slice(0, slash)),
+            ...(connectionOutcome.runtimeId
+              ? { agentRuntime: { id: connectionOutcome.runtimeId, source: "model" as const } }
+              : {}),
             id:
               modelRef.slice(slash + 1) +
               (connectionOutcome.profileId ? "@" + connectionOutcome.profileId : ""),

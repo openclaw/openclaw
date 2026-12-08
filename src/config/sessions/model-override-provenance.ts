@@ -116,3 +116,16 @@ export function hasSessionActiveAutoModelFallback(
   // them. Only a different effective selection represents provider failover to users.
   return overrideProvider !== originProvider || overrideModel !== originModel;
 }
+
+export function resolveSessionRetainedDefaultModel(
+  entry: ModelOverrideProvenanceEntry | undefined,
+): { provider: string; model: string } | undefined {
+  if (entry?.modelOverrideSource !== "user") {
+    return undefined;
+  }
+  const provider = normalizeOptionalString(entry.modelOverrideFallbackOriginProvider);
+  const model = normalizeOptionalString(entry.modelOverrideFallbackOriginModel);
+  return provider && model && provider === entry.providerOverride && model === entry.modelOverride
+    ? { provider, model }
+    : undefined;
+}

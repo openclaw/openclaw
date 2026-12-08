@@ -116,6 +116,7 @@ it.each([false, true])(
             detail: "Provider reports subscription access.",
             selected,
             profileId: "claude-cli:chosen",
+            runtimeId: "claude-cli",
           },
         },
       });
@@ -128,7 +129,11 @@ it.each([false, true])(
         button!.click();
         await waitForSolid(() =>
           expect(create).toHaveBeenCalledWith(
-            { agentId: "writer", model: "claude-cli/example-model@claude-cli:chosen" },
+            {
+              agentId: "writer",
+              model: "anthropic/example-model@claude-cli:chosen",
+              agentRuntime: "claude-cli",
+            },
             { signal: expect.any(AbortSignal) },
           ),
         );

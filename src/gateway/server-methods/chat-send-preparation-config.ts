@@ -8,6 +8,7 @@ import {
   parseModelRef,
 } from "../../agents/model-selection-normalize.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
+import { resolveSessionRetainedDefaultModel } from "../../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -37,6 +38,7 @@ export function chatSendPreparationConfig(
         agentId,
         sessionKey,
         selectedModel: selected,
+        retainedDefaultModel: resolveSessionRetainedDefaultModel(entry),
         hasSessionModelOverride: Boolean(entry?.modelOverride),
         modelOverrideSource:
           entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,

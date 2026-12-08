@@ -345,7 +345,7 @@ export async function runClaudeSubscriptionAuth(
   });
   return {
     profiles,
-    defaultModel: `anthropic/${selectedModel}`,
+    defaultModel: `claude-cli/${selectedModel}`,
     agentRuntimeId: "claude-cli",
     connection: {
       ...connection,

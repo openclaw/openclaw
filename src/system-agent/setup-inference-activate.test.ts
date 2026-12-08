@@ -15,11 +15,15 @@ import * as cliCredentials from "../agents/cli-credentials.js";
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
 import * as modelAuth from "../agents/model-auth.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
+import { resolveEffectiveModelFallbacks } from "../agents/model-selection-config.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
@@ -1004,6 +1008,20 @@ it.each([
   async ({ selected, agentId, modelTarget }) => {
     const setup = await fixture({ primaryModel: modelRef, modelTarget });
     setup.config.agents!.defaults!.modelPolicy = { allow: [modelRef] };
+    const sessionScope = {
+      agentId: "main",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      sessionKey: "agent:main:dashboard:existing-api-chat",
+    };
+    const entry = {
+      sessionId: "existing-api-chat",
+      updatedAt: 100,
+      modelOverrideSource: "default" as const,
+    };
+    const seededSession = await patchSessionEntryCore(sessionScope, () => entry, {
+      fallbackEntry: entry,
+      skipMaintenance: true,
+    });
     await writeConfig(setup, setup.config);
     setup.login.mockImplementationOnce(async () => ({
       profiles: [{ profileId: "openai:fixture", credential }],
@@ -1024,14 +1042,37 @@ it.each([
     const after = (await readSnapshot()).sourceConfig;
     if (selected) {
       const target = after.agents?.entries?.main;
-      expect(modelTarget === "utility" ? target?.utilityModel : target?.model).toMatchObject({
-        fallbacks: [],
-      });
+      if (modelTarget !== "utility") {
+        expect(target?.model).toMatchObject({ fallbacks: ["stable/fallback"] });
+      }
       if (modelTarget === "utility") {
         expect(target?.model).toEqual(setup.config.agents?.entries?.main?.model);
       }
     } else {
       expect(after.agents).toEqual(setup.config.agents);
+    }
+    const preserved = await readSessionEntryReadOnlyInWorker(sessionScope);
+    expect(preserved).toMatchObject({ updatedAt: seededSession?.updatedAt });
+    if (selected && modelTarget !== "utility") {
+      expect(preserved).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4-mini",
+        modelOverrideSource: "auto",
+        agentRuntimeOverride: "openclaw",
+      });
+      expect(
+        resolveEffectiveModelFallbacks({
+          cfg: after,
+          agentId: "main",
+          hasSessionModelOverride: true,
+          modelOverrideSource: "auto",
+          hasAutoFallbackProvenance: true,
+          selectedModel: { provider: "openai", model: "gpt-5.4-mini" },
+        }),
+      ).toEqual(["stable/fallback"]);
+    } else {
+      expect(preserved?.modelOverrideSource).toBe("default");
+      expect(preserved?.modelOverride).toBeUndefined();
     }
     expect(after.models).toEqual(setup.config.models);
     expect(after.auth).toEqual(setup.config.auth);

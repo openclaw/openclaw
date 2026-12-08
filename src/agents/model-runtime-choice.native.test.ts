@@ -324,6 +324,69 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
   }
 });
 
+it.each(["native", "api", "missing"] as const)(
+  "admits only the selected native-reference runtime (%s)",
+  async (mode) => {
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const profileId = "claude-cli:subscription";
+    const entry: ModelCatalogEntry = {
+      provider: "anthropic",
+      id: "claude-fixture",
+      name: "Claude Fixture",
+      api: "anthropic-messages",
+    };
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude-fixture@" + profileId },
+          models: { "anthropic/claude-fixture": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [entry], routeVariants: [entry] },
+      authModes: { "claude-cli": { source: "native", mode: "oauth" } },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+      }),
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles:
+          mode === "missing"
+            ? {}
+            : {
+                [profileId]: {
+                  type: "api_key",
+                  provider: "claude-cli",
+                  key: "openclaw:claude-cli-native-auth",
+                  metadata: { nativeRuntime: "claude-cli", modelFallback: "stop" },
+                },
+              },
+      },
+    });
+    published.owner = owner;
+    const result = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: entry.provider,
+      model: entry.id,
+      ...(mode === "api" ? { runtimeId: "openclaw" } : {}),
+      sessionEntry: {
+        authProfileOverride: profileId,
+        authProfileOverrideSource: "user",
+        modelProvider: "anthropic",
+      },
+    });
+    expect(result.kind).toBe(mode === "native" ? "ready" : "unavailable");
+    if (result.kind === "ready") {
+      expect(result.runtimeId).toBe("claude-cli");
+      expect(result.validate()).toBeUndefined();
+    }
+  },
+);
+
 it("points a signed-out Claude CLI route at claude auth login", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });

@@ -155,6 +155,7 @@ const WizardResultFields = {
           detail: NonEmptyString,
           selected: Type.Boolean(),
           profileId: Type.Optional(NonEmptyString),
+          runtimeId: Type.Optional(NonEmptyString),
         }),
       ),
       modelTarget: Type.Optional(Type.Literal("utility")),

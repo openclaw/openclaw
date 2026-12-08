@@ -11,7 +11,10 @@ import {
   resolveCollapsedSessionAuthPinSource,
   resolveSessionAuthProfileOverrideSource,
 } from "../../config/sessions/auth-profile-override-provenance.js";
-import { resolveSessionModelOverrideRouteResolution } from "../../config/sessions/model-override-provenance.js";
+import {
+  resolveSessionRetainedDefaultModel,
+  resolveSessionModelOverrideRouteResolution,
+} from "../../config/sessions/model-override-provenance.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import type { FollowupRun } from "./queue.js";
@@ -55,6 +58,7 @@ export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
       ? resolveSessionModelOverrideRouteResolution(params.entry)
       : params.run.requestedRouteResolution,
     autoFallbackPrimaryProbe: undefined,
+    retainedDefaultModel: resolveSessionRetainedDefaultModel(params.entry),
   };
   if (entryRef) {
     fallbackRun.hasSessionModelOverride = true;
