@@ -118,6 +118,38 @@ describe("agent tool definition adapter", () => {
     });
   });
 
+  it("carries a structured denial code from a thrown exec refusal into details", async () => {
+    const result = await executeTool(
+      toolFixture("exec", async () => {
+        throw Object.assign(new Error("exec denied: allowlist miss"), {
+          code: "SYSTEM_RUN_DENIED",
+        });
+      }),
+      "denial-call",
+    );
+
+    expect(result.details).toMatchObject({
+      status: "error",
+      tool: "exec",
+      error: "exec denied: allowlist miss",
+      code: "SYSTEM_RUN_DENIED",
+    });
+  });
+
+  it.each([
+    ["exec", "FORBIDDEN"],
+    ["read", "SYSTEM_RUN_DENIED"],
+  ])("keeps unrelated codes out of %s error details (%s)", async (name, code) => {
+    const result = await executeTool(
+      toolFixture(name, async () => {
+        throw Object.assign(new Error("fixture error"), { code });
+      }),
+      "unrelated-code",
+    );
+
+    expect(result.details).toEqual({ status: "error", tool: name, error: "fixture error" });
+  });
+
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
@@ -321,6 +353,7 @@ describe("agent tool definition adapter", () => {
       expect(result.details).toMatchObject({
         status: "error",
         error: `exec denied: host=${backend ? "sandbox" : "gateway"} security=deny`,
+        code: "SYSTEM_RUN_DENIED",
       });
       expect(validateWorkdir).not.toHaveBeenCalled();
       expect(JSON.stringify(result)).not.toContain("unavailable or not a directory");

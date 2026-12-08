@@ -245,6 +245,7 @@ export async function runExecProcess({
   requestOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
+  startedByRunId?: string;
   runtimePolicySessionKey?: string;
   agentId?: string;
   /** Start-time routing policy for detached exec system events. */
@@ -305,6 +306,7 @@ export async function runExecProcess({
         title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
+        startedByRunId: opts.startedByRunId,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,

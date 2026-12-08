@@ -2,9 +2,11 @@
  * Converts inline provider model config into runtime model definitions.
  */
 import { normalizeResolvedPricing, omitNullRequestHeaders } from "@openclaw/llm-core";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.js";
 import { normalizeGoogleApiBaseUrl } from "../../infra/google-api-base-url.js";
 import type { Api } from "../../llm/types.js";
@@ -28,7 +30,7 @@ import {
 export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindow" | "input"> & {
   api?: Api;
   contextWindow?: number;
-  input: ReturnType<typeof resolveProviderModelInput>;
+  input?: ReturnType<typeof resolveProviderModelInput>;
   provider: string;
   baseUrl?: string;
   headers?: Record<string, string>;
@@ -114,7 +116,7 @@ export function resolveProviderModelInput(params: {
 
 export function buildInlineProviderModels(
   providers: Record<string, InlineProviderConfig>,
-  options: { providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps } = {},
+  options: { providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps; useListing?: boolean } = {},
 ): InlineModelEntry[] {
   return Object.entries(providers).flatMap(([providerId, entry]) => {
     const trimmed = providerId.trim();
@@ -125,7 +127,7 @@ export function buildInlineProviderModels(
     const providerRequest = sanitizeConfiguredModelProviderRequest(entry?.request);
     // Provider defaults must not mask omissions before exact duplicate rows merge.
     const models = resolveMergedModelProviderModels({
-      models: entry?.models,
+      models: projectOmlxModelDefaults(trimmed, entry, options.useListing === true).models,
       normalizeModelId: (modelId) => modelId.trim(),
     });
     return Array.from(models.values(), (model) => {
@@ -150,19 +152,24 @@ export function buildInlineProviderModels(
         capability: "llm",
         transport: "stream",
       });
+      const { input, ...configuredRow } = model;
       const maxTokens = model.maxTokens ?? entry?.maxTokens;
       return attachModelProviderRequestRouteFacts(
         attachModelProviderLocalService(
           attachModelProviderRequestTransport(
             {
-              ...model,
+              ...configuredRow,
               ...(maxTokens !== undefined ? { maxTokens } : {}),
-              input: resolveProviderModelInput({
-                provider: trimmed,
-                modelId: model.id,
-                modelName: model.name,
-                input: model.input,
-              }),
+              ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
+                ? {}
+                : {
+                    input: resolveProviderModelInput({
+                      provider: trimmed,
+                      modelId: model.id,
+                      modelName: model.name,
+                      input,
+                    }),
+                  }),
               provider: trimmed,
               baseUrl: requestConfig.baseUrl ?? baseUrl,
               api: requestConfig.api ?? model.api,
@@ -186,6 +193,7 @@ export function completeInlineProviderModel(
   return {
     ...model,
     name: model.name || model.id,
+    input: model.input ?? ["text"],
     api: model.api ?? providerConfig.api ?? "openai-responses",
     baseUrl: model.baseUrl ?? "",
     reasoning: model.reasoning ?? false,
