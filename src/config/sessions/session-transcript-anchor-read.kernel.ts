@@ -307,9 +307,12 @@ export function readSessionTranscriptAnchorFactsInDatabase(
             if (!isPostgresSqlConnection(database.db)) {
               return transcriptEventFieldSql<unknown>(database.db, "transcript_events", path);
             }
-            const identity = sql.ref<string>("transcript_events.event_json");
+            const identity =
+              /* kysely-allow-raw: fixed literal identity column; PostgreSQL rows are never compressed. */ sql.ref<string>(
+                "transcript_events.event_json",
+              );
             const jsonPath = sql.val(path);
-            return sql`CASE WHEN ${jsonType(database.db, identity, jsonPath)} = 'string' THEN ${jsonPathValue<string>(database.db, identity, jsonPath)} END`;
+            return /* kysely-allow-raw: string-typed JSON field, matching the SQLite field reader. */ sql`CASE WHEN ${jsonType(database.db, identity, jsonPath)} = 'string' THEN ${jsonPathValue<string>(database.db, identity, jsonPath)} END`;
           };
           return iterateSqliteQuerySync(
             database.db,
