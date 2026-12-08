@@ -287,6 +287,35 @@ it("releases managed workspace admission while the helper waits for exchange com
   expect(retained).toBe(0);
 });
 
+it("rejects a sandboxed command whose abort arrives while its admission is queued", async () => {
+  const fixture = sandboxFixture();
+  const admissionQueued = createDeferred();
+  // The backend admits the exec only after its lifecycle lock frees, so it waits on the caller's signal.
+  fixture.sandbox.backend!.buildExecSpec = (params: { signal?: AbortSignal }) => {
+    admissionQueued.resolve();
+    return new Promise<never>((_resolve, reject) => {
+      params.signal?.addEventListener("abort", () => reject(new Error("admission aborted")), {
+        once: true,
+      });
+    });
+  };
+  const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});
+  const controller = new AbortController();
+  const pending = capability.sandbox!.run({ argv: ["queued"], signal: controller.signal }).then(
+    () => "completed",
+    () => "rejected",
+  );
+  await admissionQueued.promise;
+  controller.abort();
+  const outcome = await Promise.race([
+    pending,
+    new Promise<string>((resolve) => {
+      setTimeout(() => resolve("still waiting"), 500);
+    }),
+  ]);
+  expect(outcome).toBe("rejected");
+});
+
 it("selects the permitted default before execution", async () => {
   const execution = modelExecution(["default"]);
   expect(execution.cliEntryPath).toBe(path.resolve(import.meta.dirname, "../../openclaw.mjs"));

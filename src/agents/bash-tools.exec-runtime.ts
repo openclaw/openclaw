@@ -539,6 +539,7 @@ export async function runExecProcess({
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,
         env: cleanup?.env ?? shellRuntimeEnv,
         usePty: opts.usePty,
+        signal: startupSignal,
       });
       sandboxFinalizeToken = backendExecSpec.finalizeToken;
       assertSandboxCurrent = backendExecSpec.assertCurrent;

@@ -18,6 +18,7 @@ import {
   bindSandboxContainerSource,
   releaseSandboxContainerSource,
   withSandboxContainerLifecycle,
+  hasActiveSandboxContainerExec,
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
@@ -285,10 +286,15 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.persistent_custody");
       const persistent = await hasSandboxPersistentExecCustody({ containerName, containerId });
       params.assertCurrent?.();
+      // Exec admission waits on this name's lifecycle queue, so this live-exec
+      // check still holds when the removal below runs.
+      const activeExec = hasActiveSandboxContainerExec(containerId);
       let isHot =
         persistent ||
         (running &&
-          (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
+          (activeExec ||
+            typeof lastUsedAtMs !== "number" ||
+            now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
       if (isHot) {
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
         const mounts = params.requireCurrentConfig
@@ -302,6 +308,7 @@ async function ensureSandboxContainerLifecycle<T>(
         if (
           mounts === "protected-mounts-added" &&
           !persistent &&
+          !activeExec &&
           readOnlyRoot &&
           typeof lastUsedAtMs === "number" &&
           lastUsedAtMs < performance.timeOrigin

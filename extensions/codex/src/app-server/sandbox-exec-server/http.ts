@@ -103,6 +103,7 @@ async function runSandboxHttpRequest(
       workdir: execServer.sandbox.containerWorkdir,
       env: remoteExec.env,
       usePty: false,
+      signal: notifications.signal,
     });
     owner = await spawnSandboxChild({
       argv: execSpec.argv,
