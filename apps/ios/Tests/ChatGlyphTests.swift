@@ -1,6 +1,7 @@
 import OpenClawKit
 import SwiftUI
 import Testing
+import UIKit
 @testable import OpenClawChatUI
 
 struct ChatGlyphTests {
@@ -26,6 +27,25 @@ struct ChatGlyphTests {
                 #expect(try #require(ImageRenderer(content: line).uiImage).size.height == height)
             }
         }
+    }
+
+    @Test @MainActor func `inline initials release old rasters and redraw the same pixels`() throws {
+        struct Raster {
+            weak var image: UIImage?
+        }
+
+        let pixels = try #require(ChatInlineGlyph.initialsImage("Alex Bell", hue: 42, side: 17).pngData())
+        var rasters: [Raster] = []
+        for index in 0..<512 {
+            autoreleasepool {
+                let name = String(UnicodeScalar(0x4E00 + index)!)
+                let image = ChatInlineGlyph.initialsImage(name, hue: index % 360, side: 17)
+                #expect(ChatInlineGlyph.initialsImage(name, hue: index % 360, side: 17) === image)
+                rasters.append(Raster(image: image))
+            }
+        }
+        #expect(rasters.filter { $0.image != nil }.count < rasters.count)
+        #expect(ChatInlineGlyph.initialsImage("Alex Bell", hue: 42, side: 17).pngData() == pixels)
     }
 
     @Test @MainActor func `inline file glyphs identify the target path`() {
