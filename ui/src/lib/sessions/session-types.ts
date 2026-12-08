@@ -45,6 +45,7 @@ export type SessionListOptions = SchemaContract<
     | "source"
     | "activityPulseBoundaries"
     | "activeOnly"
+    | "snoozedOnly"
     | "requireLastInteraction"
     | "sortBy"
     | "includeActivitySummary"
