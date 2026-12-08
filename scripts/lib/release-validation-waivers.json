@@ -24,6 +24,132 @@
       "step": "Run Docker live gateway Google",
       "reason": "Google-only live provider entitlement is unavailable in release CI.",
       "targetSha": "061f856999ffbd7bb56c3738d6454c5ea617ab31"
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-17 (node)",
+      "reason": "Accepted incomplete Node shard after a cron test timeout and runner time limit."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-43 (bun)",
+      "reason": "Accepted failed Bun provider bootstrap assertions; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate reflects the disclosed Node and Bun outcomes."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate reflects the disclosed iOS failure."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "reason": "Accepted unverified first iOS chat after successful pairing; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Accepted unverified Telegram policy hot reload after two live timeouts."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Google model sweep found no runnable models under the CI entitlement."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "ACP binding succeeded; Gemini follow-up was denied by the provider."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Gemini Docker gateway required provider sign-in."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Accepted incomplete Google Decision and Gemini coverage; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Anthropic smoke)",
+      "reason": "Anthropic smoke passed; GitHub evidence upload timed out."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Gemini native gateway required provider sign-in."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Google image generation, editing and Research were denied by the provider."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate reflects the disclosed independent release-check failures."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (published-upgrade-survivor-2026.12.5-scenarios-2)",
+      "reason": "Runner lost communication before returning the upgrade-survivor result."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Aggregate reflects the disclosed upgrade-survivor shard failure."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate reflects the disclosed package acceptance failure."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "e00c8957642f2c1479ced58dc730fb4a9485831c",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Accepted the measured Kova Gateway RSS threshold overage; original results retained."
     }
   ]
 }
