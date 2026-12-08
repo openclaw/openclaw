@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
+import { stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
 import {
   hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
@@ -357,6 +358,13 @@ function guardGatewayServiceMutation<
     });
   };
 }
+
+export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
+  "gateway",
+  "refresh the Gateway runtime",
+  true,
+  stageLaunchAgentBunRuntime,
+);
 
 function withGatewayServiceMutationGuards(
   service: GatewayService,

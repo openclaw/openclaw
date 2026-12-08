@@ -174,6 +174,28 @@ and its `sqliteSnapshots` inventory, then run `openclaw backup verify <archive>`
 A path reported as `covered by` another asset is included through that parent;
 it has not been excluded from the archive.
 
+## Secrets in full archives
+
+Full archives preserve saved model sign-ins, including shared credentials in
+`state/openclaw.sqlite` (`config_machine_state` keys `authProfiles.store` and
+`authProfiles.state`) and agent-local profiles in
+`agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store` and
+`auth_profile_state`). Removing only the agent-local tables or legacy
+`auth-profiles.json` files leaves shared sign-ins in the copy. See the
+[credential storage map](/gateway/security/secrets-and-storage#credential-storage-map).
+
+Full archive creation and restore have **no credential-redaction option**.
+`--exclude-secrets` applies only to [Git backups](#versioned-git-backups), whose
+policy covers classified database content rather than arbitrary secrets in
+files. `--only-config` is not a secret-free export: config files can also contain
+credentials.
+
+Protect full archives and restored copies like the original state directory.
+Creating a local archive does not upload it, but copying it to another machine
+or choosing an [offsite destination](#offsite-archives) also transfers the saved
+sign-ins. For a separate installation that must not inherit them, start with a
+fresh state directory and sign in separately instead of restoring the full state.
+
 ## Offsite archives
 
 Configure a named [storage location](/concepts/storage-locations), initialize it,

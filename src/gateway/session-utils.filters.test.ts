@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -141,6 +142,35 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
       ],
     });
   }
+});
+
+it("pages snoozed sessions before counting and expires the window when any match wakes", () => {
+  const opts = { snoozedOnly: true, limit: 1 };
+  expect(validateSessionsListParams(opts)).toBe(true);
+  const projection = projectionFixture({
+    store: rows({
+      active: {},
+      expired: { snoozedUntil: now },
+      later: { snoozedUntil: now + 50 },
+      earlier: { snoozedUntil: now + 10 },
+    }),
+  });
+  const read = (at: number, offset = 0) =>
+    selectSessionEntries(
+      prepareSessionRowSelection(projection, { ...opts, offset }, { ordered: true, now: at }),
+    );
+  const first = read(now);
+  expect(first.entries.map(([key]) => key)).toEqual([sessionKey("later")]);
+  expect(first).toMatchObject({ totalCount: 2, nextOffset: 1, activityExpiresAt: now + 9 });
+  expect(read(now, 1).entries.map(([key]) => key)).toEqual([sessionKey("earlier")]);
+  expect(read(now + 10)).toMatchObject({
+    totalCount: 1,
+    hasMore: false,
+    activityExpiresAt: now + 49,
+  });
+  const expired = read(now + 50);
+  expect(expired.entries).toEqual([]);
+  expect(expired.activityExpiresAt).toBeUndefined();
 });
 
 it("stops ordered activity pages at expiry and keeps snoozed pin wakeups", () => {

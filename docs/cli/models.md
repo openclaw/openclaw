@@ -203,6 +203,12 @@ refresh warning, even when another provider needs sign-in.
 Gateway catalog on stderr; Doctor's `core/doctor/model-references` check reports
 rejected discovery as a warning and unavailable discovery as info.
 
+An unavailable discovery outcome does not prove that the server is stopped.
+Gateway-backed diagnostics direct you to the selected Gateway's provider credentials
+and base URL; they do not infer an endpoint from the CLI machine's local configuration.
+Standalone local-catalog diagnostics can name the configured HTTP(S) endpoint, with
+URL credentials, query strings, and fragments removed.
+
 Discovery diagnostics go to stderr in every output mode. JSON output also includes
 `providerOutcomes` when the Gateway or local catalog publishes them: each entry
 contains `provider`, optional `profileId`, and `status` (`ready`, `auth-rejected`,

@@ -22,6 +22,8 @@ to fork the current transcript. Thread-bound spawns follow
 Use `fork` sparingly. It is for context-sensitive delegation, not a
 replacement for writing a clear task prompt.
 
+<a id="tool-sessions-spawn" />
+
 ## Tool: `sessions_spawn`
 
 Pass optional `user` (an admitted participant's verified `requester_profile.id`)
@@ -198,7 +200,7 @@ Selecting a cloud profile or paired device is available only to Gateway-side vis
 
 An explicit default or per-agent setting always wins, including `suggest` in a main session and `prefer` elsewhere. Per-agent overrides use `agents.entries.*.subagents.delegationMode`.
 
-In either mode, internal QA, research, coding, review, and test lanes use ordinary subagents and return their results to the parent task. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
+In either mode, delegated work is work that can run in parallel with the parent or would keep its turn busy for long; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
 
 ```json5
 {
@@ -547,14 +549,11 @@ Lists native subagent runs owned by the requester session tree. A child can
 only inspect its controlled children. ACP, shell, media, and cron status remain
 with their native owners.
 
-Use `subagents` for on-demand status and debugging. Use `sessions_yield` for
-announced completions, or `action: "wait"` with returned `runIds` (1–32 IDs)
-and `timeoutSeconds` (0–60, default 30) when this turn needs a selected result.
-A zero timeout reads a snapshot. `reason` is `completed`, `attention`,
-`unavailable`, `input`, or `timeout`; `tasks` contains authorized native run snapshots.
-In the built-in runtime, admitted human input or peer mail wakes the wait with
-`reason: "input"`, so the agent can respond without waiting for the child.
-Waiting does not cancel execution or consume completion delivery.
+Use `subagents` for on-demand status, debugging, and cancellation. It has no
+wait action. To wait in this turn, spawn with `collect: true` and call
+[`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`. For
+announced children, use `sessions_yield`. A `subagents` call with
+`action: "wait"` fails schema validation, and the error names `agents_wait`.
 
 List entries include the native `runId`, child `sessionKey`, status, outcome,
 and delivery status. A yielded child remains `waiting` until its continuation.
@@ -562,8 +561,7 @@ For an external wait, its controlling parent can send a continuation with
 `sessions_send`; yielding itself does not schedule external work.
 
 A yielded child that only an external continuation can resume also reports
-`pausedForMs`, the milliseconds since it yielded, in list entries and in
-`action: "wait"` run snapshots. The list text appends it, for example
+`pausedForMs`, the milliseconds since it yielded, in list entries. The list text appends it, for example
 `waiting for external continuation, paused 1d 18h`. The age comes from the
 recorded yield time (`endedAt`). It is absent for running or finished runs,
 parents waiting on children, and collectors. It is read-only: it does not expire

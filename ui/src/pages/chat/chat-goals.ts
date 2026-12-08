@@ -360,10 +360,10 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
-): Promise<boolean | undefined> {
+): Promise<boolean | { id: string; updatedAt: number } | undefined> {
   const row = currentChatGoalSession(host);
   const goal = row?.goal;
-  if (!goal || goal.status === "complete") {
+  if (!goal) {
     return undefined;
   }
   const sessionKey = host.sessionKey;

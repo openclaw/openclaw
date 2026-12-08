@@ -42,6 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
 import { whatsappInboundLog } from "../loggers.js";
@@ -197,6 +198,27 @@ export function createWebOnMessageHandler(params: {
           })
         : route.sessionKey;
 
+    const snapshotHistory = (edit?: AdmittedWebInboundMessage) =>
+      snapshotGroupHistory(
+        params.groupHistories,
+        groupHistoryKey,
+        admission.ingress.admission === "dispatch",
+        edit,
+      );
+    using editHistory = msg.event.isEdit ? snapshotHistory(msg) : undefined;
+    if (msg.event.isEdit) {
+      if (!editHistory || !msg.event.id) {
+        return;
+      }
+      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
+        body: msg.payload.body,
+        participant: msg.platform.senderJid,
+      });
+      if (msg.wasMentioned === false) {
+        return;
+      }
+    }
+
     // Share one transcript across broadcast agents, after DM or group admission.
     // Null records a completed attempt; undefined permits a later preflight.
     let preflightAudioTranscript: string | null | undefined;
@@ -307,6 +329,9 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
+        if (msg.event.isEdit) {
+          return { shouldProcess: false } as const;
+        }
         const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
@@ -320,6 +345,7 @@ export function createWebOnMessageHandler(params: {
           limit: params.groupHistoryLimit,
           entry: {
             sender,
+            ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
             body: body ?? msg.payload.body,
             timestamp: msg.event.timestamp,
             id: msg.event.id,
@@ -544,13 +570,7 @@ export function createWebOnMessageHandler(params: {
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
       const isGroupConversation = admission.conversation.kind === "group";
-      using snapshot = isGroupConversation
-        ? snapshotGroupHistory(
-            params.groupHistories,
-            groupHistoryKey,
-            admission.ingress.admission === "dispatch",
-          )
-        : undefined;
+      using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
 
       await runGroupThread({
         cfg,
@@ -592,7 +612,7 @@ export function createWebOnMessageHandler(params: {
             : baseAgentRoute;
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
-            groupHistory: turn.round === 1 ? (snapshot ?? null) : null,
+            groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -608,6 +628,7 @@ export function createWebOnMessageHandler(params: {
     recordAcceptedConfiguredGroupRoute?.();
 
     await processForRoute(cfg, msg, route, groupHistoryKey, {
+      groupHistory: editHistory,
       ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
       ...(ackAlreadySent ? { ackAlreadySent: true } : {}),
       ...(ackReaction ? { ackReaction } : {}),

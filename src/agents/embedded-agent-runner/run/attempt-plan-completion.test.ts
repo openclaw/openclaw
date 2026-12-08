@@ -322,7 +322,7 @@ it("ends a parent turn after a child settles at its reply", async () => {
   ]);
 });
 
-it("does not settle a missing-source Scribe until its remaining source is read and checkpointed", async () => {
+it.each(["missing", "incomplete"])("finishes readable work after a %s source", async (kind) => {
   const sessionKey = replyOperation.key;
   const remaining = "agent:main:remaining";
   const missing = "agent:main:cron:removed";
@@ -333,7 +333,18 @@ it("does not settle a missing-source Scribe until its remaining source is read a
   });
   const history = vi.fn(async (_id: string, args: { sessionKey: string }) =>
     args.sessionKey === missing
-      ? result({ status: "error", error: "No session found: " + missing })
+      ? result(
+          kind === "missing"
+            ? { status: "error", error: "No session found: " + missing }
+            : {
+                sessionKey: missing,
+                offset: 0,
+                hasMore: false,
+                messages: [{ timestamp: 1, content: "clipped" }],
+                truncated: true,
+                contentTruncated: true,
+              },
+        )
       : result({
           sessionKey: remaining,
           offset: 0,
@@ -399,7 +410,14 @@ it("does not settle a missing-source Scribe until its remaining source is read a
       completionCheck,
     },
   });
-  const premature = "Scribe status: done — no further work";
+  const premature =
+    kind === "missing"
+      ? "Scribe status: done — no further work"
+      : "Scribe status: needs attention — incomplete source";
+  const final =
+    kind === "missing"
+      ? "Scribe status: done — readable source checkpointed"
+      : "Scribe status: needs attention — 1 learned, 1 incomplete";
   mockTurns(
     [toolCall("list", "sessions_list")],
     [toolCall("plan", "knowledge_plan_conversations")],
@@ -409,15 +427,13 @@ it("does not settle a missing-source Scribe until its remaining source is read a
     [toolCall("next", "sessions_history", { sessionKey: remaining })],
     premature,
     [toolCall("save", "knowledge_finish_conversation")],
-    "Scribe status: done — readable source checkpointed",
+    final,
   );
   await session.prompt(prompt);
   await prepared.subscription.waitForPendingEvents();
   expect(history.mock.calls.map(([, args]) => args.sessionKey)).toEqual([missing, remaining]);
   expect(publish).toHaveBeenCalledOnce();
-  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([
-    "Scribe status: done — readable source checkpointed",
-  ]);
+  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
 it("does not checkpoint a final history page reached across a gap", () => {
