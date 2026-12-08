@@ -502,8 +502,9 @@ fixture.describe("chat heading link presentation", () => {
               chips.map((chip) => {
                 const style = getComputedStyle(chip);
                 const icon = getComputedStyle(chip, "::before");
-                const iconCenter = parseFloat(icon.top) + parseFloat(icon.height) / 2;
-                const lineCenter = parseFloat(style.paddingTop) + parseFloat(style.lineHeight) / 2;
+                const iconCenter = Number.parseFloat(icon.top) + Number.parseFloat(icon.height) / 2;
+                const lineCenter =
+                  Number.parseFloat(style.paddingTop) + Number.parseFloat(style.lineHeight) / 2;
                 return iconCenter - lineCenter;
               }),
             );
