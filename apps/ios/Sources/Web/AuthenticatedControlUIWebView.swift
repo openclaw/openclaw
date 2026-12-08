@@ -564,10 +564,11 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         if shouldReportFailure { self.onAccessCookieBoundaryFailure?() }
     }
 
-    func installUserScripts(in controller: WKUserContentController) {
+    func installUserScripts(in controller: WKUserContentController, preparedSettingsBody: String? = nil) {
         controller.removeAllUserScripts()
         let embedScript = self.usesNativeEmbed ? Self.embedScript(url: self.url) : nil
-        for script in [self.authScript, embedScript, self.deviceSettingsBridge?.seedScript(for: self.url)] {
+        let settingsScript = self.deviceSettingsBridge?.seedScript(for: self.url, preparedBody: preparedSettingsBody)
+        for script in [self.authScript, embedScript, settingsScript] {
             guard let script else { continue }
             controller.addUserScript(WKUserScript(
                 source: script,
@@ -974,9 +975,9 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         context.coordinator.attachNativeAuthDocument(to: webView)
-        self.deviceSettingsBridge?.attach(to: webView) { [weak coordinator = context.coordinator, weak webView] in
+        self.deviceSettingsBridge?.attach(to: webView) { [weak coordinator = context.coordinator, weak webView] body in
             guard let coordinator, let webView else { return }
-            coordinator.installUserScripts(in: webView.configuration.userContentController)
+            coordinator.installUserScripts(in: webView.configuration.userContentController, preparedSettingsBody: body)
         }
         self.applyAppearance(to: webView)
         webView.navigationDelegate = context.coordinator
