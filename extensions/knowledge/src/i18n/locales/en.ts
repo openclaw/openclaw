@@ -60,10 +60,9 @@ export default {
       refreshFailed: "Couldn’t refresh Knowledge.",
       reconnecting: "Reconnecting…",
       offline: "Offline",
-      unreachableRetrying:
-        "Couldn’t reach the vault. Showing the last readable view, checked at {time}. Retrying.",
+      unreachableRetrying: "Disconnected from the Gateway. Last store check: {time}.",
       unknownTime: "an unknown time",
-      unreachable: "Couldn’t reach the vault. Reconnect to read your agent’s knowledge.",
+      unreachable: "OpenClaw isn’t connected to the Gateway.",
       storeChanged: "{agent}’s knowledge store changed to {store}. Showing it now.",
       storeChangedLink:
         "{agent}’s knowledge store changed to {store}. This link still points to the original store.",

@@ -163,7 +163,7 @@ export default {
     },
     meetingEvent: "meeting event",
     attendanceMeta: "{count} attendance connections · each with its own attribution",
-    personUnavailable: "Person unavailable",
+    personUnavailable: "Attendee name not shown",
     attended: "{names} attended",
     attendedMore: "{names} and {count} more attended",
     loadMore: "Load {count} more from this source",
