@@ -175,6 +175,58 @@ describe("chat app notification settings", () => {
     ).toBeUndefined();
   });
 
+  it("keeps the link error when linking fails", async () => {
+    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+    const statusCalls = () =>
+      request.mock.calls.filter(([method]) => method === "channels.status").length;
+    expect(statusCalls()).toBe(1);
+    request.mockImplementation(async (method: string) => {
+      if (method === "users.linkChannelIdentity") {
+        throw new Error("link refused");
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await state.linkPrompt();
+
+    expect(state.error).toContain("link refused");
+    expect(state.prompt?.senderId).toBe("42");
+    expect(statusCalls()).toBe(1);
+  });
+
+  it("keeps the link prompt when dismissal is not saved", async () => {
+    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+    request.mockImplementation(async (method: string) => {
+      if (method === "users.prefs.set") {
+        throw new Error("prefs refused");
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await state.dismissPrompt();
+
+    expect(state.error).toContain("prefs refused");
+    expect(state.prompt?.senderId).toBe("42");
+    expect(state.settings.linkPromptDismissed).toBeUndefined();
+  });
+
+  it("hides the link prompt only after dismissal is saved", async () => {
+    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+
+    await state.dismissPrompt();
+
+    expect(state.prompt).toBeNull();
+    expect(state.settings.linkPromptDismissed).toBe(true);
+    expect(request).toHaveBeenCalledWith("users.prefs.set", {
+      entries: {
+        [CHAT_APP_NOTIFICATIONS_KEY]: { linkPromptDismissed: true },
+      },
+    });
+  });
+
   it("stores the dismissal and per-account switches in the preference record", async () => {
     const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
     await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
