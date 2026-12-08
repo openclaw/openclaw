@@ -296,6 +296,35 @@ function commandSequence(): CommandInput[] {
   ];
 }
 
+it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
+  const progress = createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "quiet-edit",
+    entry: { streaming: { progress: { toolProgress: false, label: "working" } } },
+    preparedItems: true,
+    showWorkStatus: true,
+  });
+  const edit = { toolCallId: "edit-1", name: "edit" };
+  await progress.pushToolEvent({
+    ...edit,
+    phase: "start",
+    args: { path: "example.txt", oldText: "one", newText: "two\nthree" },
+  });
+  expect(progress.getSnapshot().diffStat).toBeUndefined();
+  await progress.pushItemEvent({
+    ...edit,
+    itemId: "tool:edit-1",
+    kind: "tool",
+    phase: "end",
+    status: "completed",
+  });
+  expect(progress.getSnapshot()).toMatchObject({
+    lines: [],
+    diffStat: { files: 1, added: 2, removed: 1 },
+  });
+});
+
 it("keeps one command row through failed terminal delivery", async () => {
   const commandText = "`run tests`";
   const detail = `pty · elevated · ${commandText}`;

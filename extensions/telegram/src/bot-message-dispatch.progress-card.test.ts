@@ -80,7 +80,9 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
         if (toolProgress === false) {
           expect([...new Set(previews)]).toEqual(["<b>working</b>"]);
         } else {
-          expect(previews.join("\n")).toContain("Read");
+          const text = previews.join("\n");
+          expect(text).toContain("Read");
+          expect(text).toContain("Fixture child");
         }
       } finally {
         vi.useRealTimers();

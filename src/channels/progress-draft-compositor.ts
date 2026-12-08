@@ -40,7 +40,7 @@ import {
   resolveChannelProgressDraftMaxLineChars,
   resolveChannelProgressDraftMaxLines,
   resolveChannelStreamingProgressCommentary,
-  resolveChannelStreamingPreviewToolProgress,
+  readChannelStreamingToolProgress,
   resolveChannelStreamingSuppressDefaultToolProgressMessages,
 } from "./streaming.js";
 
@@ -71,16 +71,9 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       .split("\n")
       .map((line) => line.replace(/^_(.*)_$/su, "$1"))
       .join("\n");
-  const previewToolProgressEnabled =
-    params.active &&
-    resolveChannelStreamingPreviewToolProgress(
-      params.entry,
-      params.mode !== "progress",
-      params.mode,
-    );
-  const hideWorkStatusNames =
-    params.showWorkStatus &&
-    !resolveChannelStreamingPreviewToolProgress(params.entry, true, params.mode);
+  const toolProgress = readChannelStreamingToolProgress(params.entry, params.mode);
+  // Unset keeps compact work names in progress mode, but not the detailed tool log.
+  const previewToolProgressEnabled = params.active && (toolProgress ?? params.mode !== "progress");
   const quietProgress = params.presentation === "summary" || !previewToolProgressEnabled;
   const commentaryProgressEnabled =
     params.active && resolveChannelStreamingProgressCommentary(params.entry, false, params.mode);
@@ -585,7 +578,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
             (typeof current === "object" && current.id === status.id))
         ) {
           diffStatTracker.commitItemEvent(payload);
-          if (hideWorkStatusNames) {
+          if (toolProgress === false) {
             return await noteWorkAndRender();
           }
           if (payload.kind !== "subagent") {

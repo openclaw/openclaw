@@ -633,6 +633,17 @@ export function resolveChannelStreamingPreviewChunk(
   return (chunk as BlockStreamingChunkConfig | null) ?? undefined;
 }
 
+export function readChannelStreamingToolProgress(
+  entry: StreamingCompatEntry | null | undefined,
+  mode: StreamingMode,
+): boolean | undefined {
+  const config = getChannelStreamingConfigObject(entry);
+  if (mode === "progress") {
+    return asBoolean(config?.progress?.toolProgress) ?? asBoolean(config?.preview?.toolProgress);
+  }
+  return asBoolean(config?.preview?.toolProgress);
+}
+
 /**
  * The shipped SDK default keeps tool rows visible. Bundled callers pass their
  * mode-specific default so progress drafts can stay quiet.
@@ -649,16 +660,12 @@ export function resolveChannelStreamingPreviewToolProgress(
    */
   mode?: StreamingMode,
 ): boolean {
-  const config = getChannelStreamingConfigObject(entry);
-  const effectiveMode = mode ?? resolveChannelPreviewStreamMode(entry, "partial");
-  if (effectiveMode === "progress") {
-    return (
-      asBoolean(config?.progress?.toolProgress) ??
-      asBoolean(config?.preview?.toolProgress) ??
-      defaultValue
-    );
-  }
-  return asBoolean(config?.preview?.toolProgress) ?? defaultValue;
+  return (
+    readChannelStreamingToolProgress(
+      entry,
+      mode ?? resolveChannelPreviewStreamMode(entry, "partial"),
+    ) ?? defaultValue
+  );
 }
 
 export function resolveChannelStreamingProgressCommentary(
