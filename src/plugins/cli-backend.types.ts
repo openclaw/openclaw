@@ -121,7 +121,6 @@ export type CliBackendPreparedExecution = {
   toolAvailabilityEnforced?: true;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
-  /** Plugin-owned transport with required host capabilities. */
   executeV2?: CliBackendExecuteV2;
 };
 
@@ -253,10 +252,7 @@ export type CliBackendPromptContext = {
   forkInputImages?: readonly CliBackendInputImage[];
 };
 
-/**
- * Exact prepared local process facts consumed by a plugin-owned execution transport.
- * @deprecated Register executeV2 and accept CliBackendExecuteContextV2.
- */
+/** @deprecated Register executeV2 and accept CliBackendExecuteContextV2. */
 export type CliBackendExecuteContext = {
   command: string;
   /** Preserve a verified invocation name when command resolves through a PATH shim. */
@@ -298,19 +294,16 @@ export type CliBackendExecuteContext = {
   requestUserInput: (request: CliBackendUserInputRequest) => Promise<CliBackendUserInputResult>;
 };
 
-/** Host-issued native worktree operations for one admitted local task. */
 export type CliBackendWorktreeCapability = Readonly<{
   create(request: {
     name: string;
     repository: string;
     signal?: AbortSignal;
   }): Promise<{ path: string }>;
-  /** Dirty or unpushed work is retained by the canonical worktree owner. */
   remove(request: { path: string; signal?: AbortSignal }): Promise<{ removed: boolean }>;
 }>;
 
 export type CliBackendExecuteContextV2 = CliBackendExecuteContext & {
-  /** Cannot be supplied or authorized by repository configuration or plugin state. */
   worktrees: CliBackendWorktreeCapability;
 };
 

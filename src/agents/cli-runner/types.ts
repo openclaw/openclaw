@@ -98,7 +98,6 @@ export type RunCliAgentParams = Pick<
    * background answers and must not reuse or mutate normal agent sessions.
    */
   executionMode?: CliBackendExecutionMode;
-  /** Host-generated turn input; see `CliBackendExecuteContextV2.promptOrigin`. Never authority. */
   promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;

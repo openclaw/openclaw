@@ -111,7 +111,6 @@ export async function prepareWorktreeDestination(params: {
   const { env, repository } = params;
   const configuredRoot = resolveManagedWorktreeRoot(env, params.configuredRoot);
   // Git canonicalizes checkout paths; creation and lock/adoption comparisons must agree.
-  // Resolve a missing root without creating it before operation admission.
   const root = path.join(
     await resolveIdentityPathViaExistingAncestor(configuredRoot),
     repository.fingerprint,

@@ -4,7 +4,6 @@ import type {
   ManagedWorktreeRecord,
 } from "./types.js";
 
-/** Admit the resolved destination before creation, restoration, or reuse hands it out. */
 export async function admitWorktreeCreation(
   params: Pick<CreateManagedWorktreeParams, "admitCreation" | "signal" | "commitGuard">,
   target: ManagedWorktreeCreationTarget,

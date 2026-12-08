@@ -21,7 +21,6 @@ import type { PreparedCliRunContext } from "./types.js";
 const log = createSubsystemLogger("agents/cli-worktrees");
 const admittedWorktreeApprovals = new WeakMap<AdmittedRunContext, Map<string, Promise<void>>>();
 
-/** Native worktree hooks borrow one host-issued run, never native or repository policy. */
 export function prepareCliWorktreeCapability(params: {
   context: PreparedCliRunContext;
   signal: AbortSignal;
@@ -38,7 +37,6 @@ export function prepareCliWorktreeCapability(params: {
     if (!admitted) {
       throw new Error("Native worktree creation needs an active OpenClaw run. Start a new turn.");
     }
-    // Admission freezes policy. Only the captured run binding and Stop signal remain live.
     admitted.assertScopeCurrent();
   };
   const caller = createAdmittedGatewayToolCallerIdentity({
@@ -52,7 +50,6 @@ export function prepareCliWorktreeCapability(params: {
     turnSourceAccountId: run.agentAccountId,
     turnSourceThreadId: run.currentThreadTs,
   });
-  // Repository identity is selected by the executor's cwd. It is not supplied by the plugin.
   let repository: Promise<ResolvedRepository> | undefined;
   const owned = new Map<string, { id: string; ownerId: string }>();
   let approvals = admittedWorktreeApprovals.get(run.admittedRunContext);
@@ -230,8 +227,6 @@ export function prepareCliWorktreeCapability(params: {
   return {
     capability,
     settle: async () => {
-      // The executor has stopped native input and joined its iterator. Cleanup keeps
-      // custody of exactly these issued records after the turn's admission closes.
       await Promise.allSettled(tasks.values());
       if (!owned.size) {
         return;
