@@ -1740,6 +1740,7 @@
   width: 18px;
   transform: translateX(-50%);
   cursor: col-resize;
+  touch-action: pan-y pinch-zoom;
 }
 
 .timeseries-summary__range {

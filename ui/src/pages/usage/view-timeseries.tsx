@@ -1,10 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { For, Show, onSettled } from "solid-js";
+import { For, Show } from "solid-js";
 import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { createMsFormatter, formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { listen } from "../../lib/reactive/listener.ts";
+import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import type { prepareUsageDateRange } from "./helpers.ts";
 import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
@@ -290,8 +290,7 @@ function TimeSeriesChart(props: {
 }) {
   const model = () => props.model;
   let svg!: SVGSVGElement;
-  let stopDrag: (() => void) | undefined;
-  onSettled(() => () => stopDrag?.());
+  const drag = createPointerDrag();
   const moveCursor = (
     side: "left" | "right",
     timestamp: number,
@@ -333,13 +332,14 @@ function TimeSeriesChart(props: {
     event.preventDefault();
     moveCursor(side, timestamp, props.callbacks.onTimeSeriesCursorRangeChange);
   };
-  const makeDragHandler = (side: "left" | "right") => (e: MouseEvent) => {
-    stopDrag?.();
-    e.preventDefault();
-    e.stopPropagation();
-    // Retain the callback that guards the series identity at the start of this drag.
+  const handleCursorPointerDown = (
+    event: PointerEvent & { currentTarget: HTMLDivElement },
+    side: "left" | "right",
+  ) => {
+    if (!event.isPrimary || event.button !== 0) {
+      return;
+    }
     const initialOnRangeChange = props.callbacks.onTimeSeriesCursorRangeChange;
-    // Capture rect once at mousedown to avoid re-render offset shifts
     const rect = svg.getBoundingClientRect();
     const svgWidth = rect.width;
     const initialChartLeftPx = (model().padding.left / model().width) * svgWidth;
@@ -357,31 +357,28 @@ function TimeSeriesChart(props: {
 
     const handleSvgX = side === "left" ? model().leftHandleX : model().rightHandleX;
     const handleClientX = rect.left + (handleSvgX / model().width) * svgWidth;
-    const grabOffset = e.clientX - handleClientX;
-
-    const previousCursor = document.body.style.cursor;
-    document.body.style.cursor = "col-resize";
-
-    const handleMove = (me: MouseEvent) => {
-      const adjustedX = me.clientX - grabOffset;
-      const idx = posToIdx(adjustedX);
-      const pt = model().points[idx];
-      if (!pt) {
-        return;
-      }
-      moveCursor(side, pt.timestamp, initialOnRangeChange);
+    const grabOffset = event.clientX - handleClientX;
+    const bodyStyle = event.currentTarget.ownerDocument.body.style;
+    const previousCursor = bodyStyle.cursor;
+    const restoreCursor = () => {
+      bodyStyle.cursor = previousCursor;
     };
-
-    const handleUp = () => {
-      stopDrag = undefined;
-      document.body.style.cursor = previousCursor;
-      stopMove();
-      stopUp();
-    };
-
-    stopDrag = handleUp;
-    const stopMove = listen(document, "mousemove", { handleEvent: handleMove });
-    const stopUp = listen(document, "mouseup", handleUp);
+    if (
+      drag.start(event, event.currentTarget, {
+        move: (next) => {
+          const point = model().points[posToIdx(next.clientX - grabOffset)];
+          if (point) {
+            moveCursor(side, point.timestamp, initialOnRangeChange);
+          }
+        },
+        end: restoreCursor,
+        cancel: restoreCursor,
+      })
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      bodyStyle.cursor = "col-resize";
+    }
   };
   return (
     <div class="session-timeseries-compact">
@@ -561,7 +558,7 @@ function TimeSeriesChart(props: {
                   side === "left" ? model().cursorLeft : model().cursorRight,
                 )}
                 style={{ left: `${((x() / model().width) * 100).toFixed(1)}%` }}
-                onMouseDown={makeDragHandler(side)}
+                onPointerDown={(event) => handleCursorPointerDown(event, side)}
                 onKeyDown={(event: KeyboardEvent) => handleCursorKeydown(event, side)}
               />
             );
