@@ -325,7 +325,7 @@ class NativeMenuTests(unittest.TestCase):
             def matches(self, domain, code):
                 return self.remote is None and (domain, code) == ("gio-io", "timed-out")
 
-        calls, delivered = [], []
+        calls, delivered, introspected = [], [], []
         current_id = 44
         click_count = 0
         error = BusError("Synthetic D-Bus rejection")
@@ -339,11 +339,14 @@ class NativeMenuTests(unittest.TestCase):
             nonlocal current_id, click_count
             values = arguments.value if arguments else None
             calls.append((method, values))
+            if method in ("AboutToShow", "GetLayout", "Event"):
+                self.assertEqual((service, path, interface), (":1.7", "/Menu", "com.canonical.dbusmenu"))
             if method == "ListNames":
                 result = ([":1.7", ":1.8"] if client_error else [":1.7"],)
             elif method == "GetConnectionUnixProcessID":
                 result = (app.pid,)
             elif method == "Introspect":
+                introspected.append((service, path))
                 if service == ":1.8":
                     if path == client_path:
                         missing = BusError("Synthetic client introspection failure")
@@ -351,7 +354,10 @@ class NativeMenuTests(unittest.TestCase):
                         raise missing
                     self.assertEqual(path, "/")
                     result = ('<node><node name="child"/></node>',)
+                elif path == "/":
+                    result = ('<node><node name="Menu"/></node>',)
                 else:
+                    self.assertEqual((service, path), (":1.7", "/Menu"))
                     result = ('<node><interface name="com.canonical.dbusmenu"/></node>',)
             elif method == "AboutToShow":
                 result = (False,)
@@ -388,7 +394,7 @@ class NativeMenuTests(unittest.TestCase):
         )
         glib = SimpleNamespace(Variant=variant, Error=BusError)
         modules = {"gi": SimpleNamespace(), "gi.repository": SimpleNamespace(Gio=gio, GLib=glib)}
-        self.calls, self.delivered = calls, delivered
+        self.calls, self.delivered, self.introspected = calls, delivered, introspected
         with patch.dict("sys.modules", modules), redirect_stdout(io.StringIO()):
             GatewayFixture.__new__(GatewayFixture).open_native_menu(app, "Manage Gateways…")
 
@@ -411,7 +417,7 @@ class NativeMenuTests(unittest.TestCase):
                        "org.freedesktop.DBus.Error.UnknownObject", "timeout"):
             with self.subTest(reason=reason):
                 self.open_menu(None, client_error=reason)
-                self.assertEqual(sum(method == "Introspect" for method, _ in self.calls), 2)
+                self.assertIn((":1.8", "/"), self.introspected)
                 self.assertEqual(self.delivered, [44])
 
     def test_menu_lookup_propagates_other_errors_and_nested_timeouts(self):
