@@ -3415,21 +3415,25 @@ try {
   const stageLaunchAgent = typeof service?.manualLaunchAgent === "boolean" && service.installationDrift;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
-  if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
+  if (service?.loaded !== true && !verifyDisabled) {
+    if (service?.label === "LaunchAgent" && service.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
+      if (stageLaunchAgent) console.log("stage" + port);
+      else console.log(before === "running" ? "load" : "unloaded");
+    } else console.log(service?.loaded === false ? "unloaded" : "unknown");
+  } else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
   else if (verifyDisabled) console.log("verify");
-  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (before === "running" && typeof service.manualLaunchAgent === "boolean") console.log("resume" + port);
+  else if (state === "not running" && (service.runtime.subState === "idle" || service.runtime.subState === "waiting-for-trigger")) {
+    if (before === "running") console.log("restart" + port);
+    else if (service.manualLaunchAgent && service.runtime.subState === "idle") console.log("refresh" + port);
+    else console.log(stageLaunchAgent ? "stage" + port : "stopped");
+  } else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
   else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
 }
 ' "${2:-}"
-}
-
-gateway_service_should_restart() {
-    local mode
-    read -r mode _ < <(gateway_service_refresh_plan "$@") && [[ "$mode" == restart ]]
 }
 
 report_unmanaged_gateway_service() {
@@ -3456,7 +3460,8 @@ refresh_gateway_service_if_loaded() {
             fi
             install_args+=(--stage-only)
             ;;
-        restart) ;;
+        restart|resume|refresh) ;;
+        stopped) ui_info "Leaving the stopped Gateway and its service files unchanged"; return 0 ;;
         diagnostic-only) report_unmanaged_gateway_service; return 0 ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
@@ -3468,6 +3473,7 @@ refresh_gateway_service_if_loaded() {
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
         if [[ "$refresh_output" == service-management-skipped ]]; then
             report_unmanaged_gateway_service
+            return 0
         elif [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
             ui_info "Run openclaw gateway status --deep, verify the installation owner, and restart it manually if needed."
@@ -4295,7 +4301,7 @@ main() {
     if [[ -s "$previous_status_file" ]] && gateway_was_running_before_install < "$previous_status_file"; then
         gateway_before_install=running
     fi
-    local config_present=false defer_success=false
+    local config_present=false defer_success=false verify_mode="${gateway_before_install:+resume}"
     if has_openclaw_config; then
         config_present=true
         refresh_gateway_service_if_loaded || return $?
@@ -4360,7 +4366,9 @@ main() {
         if [[ -n "$claw" ]]; then
             read -r mode _ < <(gateway_service_refresh_plan "$claw" "$gateway_before_install") || mode=unknown
         fi
-        if [[ "$gateway_before_install" == running && ( "$mode" == load || "$mode" == stage ) ]]; then
+        if [[ "$mode" == diagnostic-only ]]; then
+            verify_mode="$mode"
+        elif [[ "$gateway_before_install" == running && ( "$mode" == load || "$mode" == stage ) ]]; then
             if [[ "$mode" == stage ]]; then refresh_gateway_service_if_loaded || return $?; fi
             run_quiet_step "Resuming gateway service" "$claw" gateway start || return 1
         elif [[ "$mode" == restart || "$mode" == resume ]]; then
@@ -4377,7 +4385,7 @@ main() {
         fi
     fi
 
-    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "${gateway_before_install:+resume}"; then
+    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "$verify_mode"; then
         if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"

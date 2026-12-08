@@ -3325,6 +3325,7 @@ esac
     { initiallyRunning: false, manual: false },
     { initiallyRunning: false, manual: true },
     { initiallyRunning: true, manual: true, port: 28789 },
+    { initiallyRunning: true, manual: true, diagnosticOnly: true },
     { initiallyRunning: true, unloaded: true, manual: false, port: 28789 },
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin" },
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin", staleShim: true },
@@ -3349,6 +3350,7 @@ esac
       method = "npm",
       drift,
       unloaded,
+      diagnosticOnly,
     }) => {
       const home = tempDirs.make("install-gateway-state-");
       const bin = join(home, launcherDir);
@@ -3364,6 +3366,7 @@ esac
         service: {
           label: "LaunchAgent",
           loaded: !unloaded,
+          targetRole: diagnosticOnly ? "diagnostic-only" : undefined,
           runtime: { status: "stopped", state: "not running", subState: "idle" },
           command: {},
           manualLaunchAgent: manual,
@@ -3409,20 +3412,24 @@ esac\n`,
       main`,
         { HOME: home, FIXTURE_BIN: bin, FIXTURE_NODE: nodeExecutable },
       );
-      expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual([
-        ...(manual
-          ? [port ? `gateway install --force --port ${port}` : "gateway install --force"]
-          : []),
-        ...(drift && manual !== undefined ? ["gateway install --force --stage-only"] : []),
-        ...(initiallyRunning
-          ? [
-              unloaded ? "gateway start" : "daemon restart --preserve-definition",
-              "gateway status --deep --require-rpc",
-            ]
-          : []),
-      ]);
+      expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual(
+        diagnosticOnly
+          ? []
+          : [
+              ...(manual
+                ? [port ? `gateway install --force --port ${port}` : "gateway install --force"]
+                : []),
+              ...(drift && manual !== undefined ? ["gateway install --force --stage-only"] : []),
+              ...(initiallyRunning
+                ? [
+                    unloaded ? "gateway start" : "daemon restart --preserve-definition",
+                    "gateway status --deep --require-rpc",
+                  ]
+                : []),
+            ],
+      );
       expect(result.status, result.stdout + result.stderr).toBe(
-        initiallyRunning && !unloaded ? 1 : 0,
+        initiallyRunning && !unloaded && !diagnosticOnly ? 1 : 0,
       );
     },
   );
