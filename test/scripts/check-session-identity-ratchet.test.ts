@@ -72,6 +72,46 @@ it("accepts a presence guard without allowing additional identity comparisons", 
   expect(errors).toHaveBeenCalledWith(expect.stringContaining("src/feature/example.ts: 3 > 2"));
 });
 
+it("accepts only the bounded Stage B addition, then keeps the file shrink-only", () => {
+  const root = tempDirs.make("openclaw-session-stage-b-allowance-");
+  const { write } = fixtureFiles(root);
+  const approved = "src/agents/command/attempt-execution.continue-work.ts";
+  const unapproved = "src/feature/unapproved.ts";
+  const baseline = "config/session-identity-allowlist.txt";
+  const comparison = "const same = current.originRunId === expected.originRunId;\n";
+  write(approved, "export {};\n");
+  write(unapproved, "export {};\n");
+  write(baseline, "# initial baseline\n");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  }
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  write(approved, comparison);
+  write(baseline, `${approved}\t2\n`);
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+
+  write(approved, comparison.repeat(2));
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${approved}: 4 > 2`));
+
+  errors.mockClear();
+  write(baseline, `${approved}\t4\n`);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${approved}: 4 > 2`));
+
+  errors.mockClear();
+  write(approved, comparison);
+  write(unapproved, comparison);
+  write(baseline, `${approved}\t2\n${unapproved}\t2\n`);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${unapproved}: 2 > 0`));
+});
+
 it.each([30, 10])("funds the capped custody transfer from %s actual base pins", (baseCount) => {
   const root = tempDirs.make("openclaw-session-transfer-");
   const { write } = fixtureFiles(root);

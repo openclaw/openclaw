@@ -12,6 +12,7 @@ const BASELINE_PATH = "config/session-identity-allowlist.txt";
 const BASELINE_HEADER = [
   "# Identity class A: per-file counts of id compares, pin names and inference refusals.",
   "# Ratchet: counts may only shrink. Address chats by ChatRef; fence writers by TranscriptLease.",
+  "# Stage B continuation additions are capped per file in check-session-identity-ratchet.mts.",
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");
@@ -55,6 +56,43 @@ const EXCLUDE = [
   "*test-harness*",
   "*.e2e.ts",
 ].map((glob) => `:(exclude,glob)**/${glob}`);
+
+// Stage B's continuation cutover adds durable run and session custody to the fork.
+// Each entry is bounded to its audited current count; RESOLUTION.md records the
+// per-file owner and reason. Remove this integration allowance when the comparison
+// base contains the continuation feature.
+const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
+  ["src/agents/command/attempt-execution.continue-work.ts", 2],
+  ["src/agents/embedded-agent-runner/run/recovery-context-pressure.ts", 1],
+  ["src/agents/subagents/registry/subagent-registry-queries.ts", 5],
+  ["src/agents/subagents/registry/subagent-registry-run-launch-queued.ts", 6],
+  ["src/agents/subagents/registry/subagent-registry-run-launch-record.ts", 4],
+  ["src/agents/subagents/registry/subagent-registry-run-manager.ts", 18],
+  ["src/agents/subagents/registry/subagent-registry-spawn-acceptance-api.ts", 3],
+  ["src/agents/subagents/registry/subagent-registry-spawn-acceptance-writes.ts", 4],
+  ["src/agents/subagents/registry/subagent-registry-spawn-acceptance.ts", 6],
+  ["src/agents/subagents/registry/subagent-registry-sweep-accepted.ts", 24],
+  ["src/agents/subagents/registry/subagent-registry.types.ts", 4],
+  ["src/agents/subagents/registry/subagent-session-cleanup.ts", 13],
+  ["src/agents/subagents/spawn/subagent-spawn-acceptance.ts", 6],
+  ["src/agents/subagents/spawn/subagent-spawn-rollback.ts", 6],
+  ["src/auto-reply/continuation/context-pressure.ts", 9],
+  ["src/auto-reply/continuation/continuation-wake.ts", 4],
+  ["src/auto-reply/continuation/custody/custody-store.worker.ts", 2],
+  ["src/auto-reply/continuation/delegate-dispatch-accepted-children.ts", 2],
+  ["src/auto-reply/continuation/delegate-spawn-authority.ts", 4],
+  ["src/auto-reply/continuation/delegate-store.ts", 4],
+  ["src/auto-reply/continuation/session-reset-retention-resolve.ts", 2],
+  ["src/auto-reply/continuation/work-dispatch-execution.ts", 4],
+  ["src/auto-reply/continuation/work-replacement-store.ts", 2],
+  ["src/auto-reply/continuation/work-store.ts", 3],
+  ["src/auto-reply/reply/agent-runner-execute.ts", 1],
+  ["src/auto-reply/reply/post-compaction-source-lifecycle.ts", 3],
+  ["src/auto-reply/reply/session-system-events.ts", 4],
+  ["src/gateway/server-methods/sessions-compact.ts", 17],
+  ["src/infra/session-delivery-queue-codec.ts", 2],
+  ["src/infra/system-event-managed-delivery.ts", 9],
+]);
 
 /** Counts each pin name, id compare and inference refusal on one line. */
 export function countSessionIdentityPins(line: string) {
@@ -121,6 +159,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     approvedTransfers: new Map([
       ["src/agents/subagents/registry/subagent-requester-turn-custody.ts", 2],
     ]),
+    approvedAdditions: STAGE_B_CONTINUATION_ALLOWANCES,
     collectCurrent: ({ staged }) => collectCurrent(root, staged),
     countAtRef: (ref, filePath) =>
       OWNER.test(filePath)

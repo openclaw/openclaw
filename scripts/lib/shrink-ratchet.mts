@@ -282,6 +282,9 @@ type PerFileCountRatchetOptions = {
   renameSourceRoots: string[];
   // Reviewed owner cutovers only; additions must be funded by a smaller total baseline.
   approvedTransfers?: ReadonlyMap<string, number>;
+  // A branch integration may explicitly grandfather bounded, source-audited additions.
+  // Current source must still fit its checked-in baseline; later source growth is refused.
+  approvedAdditions?: ReadonlyMap<string, number>;
   collectCurrent: (options: { staged: boolean }) => ReadonlyMap<string, number>;
   // Throws when the file is missing at ref.
   countAtRef: (ref: string, filePath: string) => number;
@@ -414,6 +417,14 @@ export function runPerFileCountRatchet(
       baseRef && allowedBaseline
         ? allowanceWithExistingBaseCounts(baseRef, baseline, allowedBaseline, options.countAtRef)
         : allowedBaseline;
+    if (expansionAllowance && options.approvedAdditions) {
+      for (const [filePath, cap] of options.approvedAdditions) {
+        if (!Number.isSafeInteger(cap) || cap < 1) {
+          throw new Error(`Invalid approved ratchet addition for ${filePath}`);
+        }
+        expansionAllowance.set(filePath, Math.max(expansionAllowance.get(filePath) ?? 0, cap));
+      }
+    }
     const increases = compareRatchetCounts(current, currentAllowance).increased;
     const expanded = expansionAllowance
       ? compareRatchetCounts(baseline, expansionAllowance).increased

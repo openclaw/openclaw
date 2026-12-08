@@ -1,5 +1,6 @@
 # Identity class A: per-file counts of id compares, pin names and inference refusals.
 # Ratchet: counts may only shrink. Address chats by ChatRef; fence writers by TranscriptLease.
+# Stage B continuation additions are capped per file in check-session-identity-ratchet.mts.
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
 extensions/acpx/index.ts	6
 extensions/acpx/src/harness-attempt.ts	1
@@ -297,6 +298,7 @@ src/agents/code-mode-swarm.runtime.ts	2
 src/agents/code-mode-wait-errors.ts	4
 src/agents/command/acp-execution.ts	2
 src/agents/command/assistant-transcript-repair.ts	7
+src/agents/command/attempt-execution.continue-work.ts	2
 src/agents/command/attempt-execution.shared.ts	2
 src/agents/command/attempt-execution.ts	8
 src/agents/command/cli-compaction.ts	2
@@ -337,6 +339,7 @@ src/agents/embedded-agent-runner/run/model-setup.ts	7
 src/agents/embedded-agent-runner/run/permission-change.ts	1
 src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	17
 src/agents/embedded-agent-runner/run/provider-review-run.ts	1
+src/agents/embedded-agent-runner/run/recovery-context-pressure.ts	1
 src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts	2
 src/agents/embedded-agent-runner/run/run-settlement.ts	1
 src/agents/embedded-agent-runner/run/session-bootstrap.ts	31
@@ -458,15 +461,21 @@ src/agents/subagents/registry/subagent-registry-lifecycle.ts	5
 src/agents/subagents/registry/subagent-registry-memory.ts	13
 src/agents/subagents/registry/subagent-registry-persistence.ts	1
 src/agents/subagents/registry/subagent-registry-public-api.ts	3
-src/agents/subagents/registry/subagent-registry-queries.ts	4
+src/agents/subagents/registry/subagent-registry-queries.ts	5
 src/agents/subagents/registry/subagent-registry-read.ts	8
 src/agents/subagents/registry/subagent-registry-requester-claim.ts	2
 src/agents/subagents/registry/subagent-registry-requester-wake-mutation.ts	1
 src/agents/subagents/registry/subagent-registry-requester-yield.ts	6
-src/agents/subagents/registry/subagent-registry-run-launch.ts	14
-src/agents/subagents/registry/subagent-registry-run-manager.ts	8
+src/agents/subagents/registry/subagent-registry-run-launch-queued.ts	6
+src/agents/subagents/registry/subagent-registry-run-launch-record.ts	4
+src/agents/subagents/registry/subagent-registry-run-launch.ts	8
+src/agents/subagents/registry/subagent-registry-run-manager.ts	18
 src/agents/subagents/registry/subagent-registry-run-pause.ts	1
 src/agents/subagents/registry/subagent-registry-run-recovery.ts	30
+src/agents/subagents/registry/subagent-registry-spawn-acceptance-api.ts	3
+src/agents/subagents/registry/subagent-registry-spawn-acceptance-writes.ts	4
+src/agents/subagents/registry/subagent-registry-spawn-acceptance.ts	6
+src/agents/subagents/registry/subagent-registry-sweep-accepted.ts	24
 src/agents/subagents/registry/subagent-registry-sweep-cleanup.ts	2
 src/agents/subagents/registry/subagent-registry-sweep-kill.ts	6
 src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
@@ -474,10 +483,11 @@ src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
 src/agents/subagents/registry/subagent-registry-typing.ts	1
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
+src/agents/subagents/registry/subagent-registry.types.ts	4
 src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
 src/agents/subagents/registry/subagent-requester-turn-custody.ts	2
 src/agents/subagents/registry/subagent-run-generation.ts	7
-src/agents/subagents/registry/subagent-session-cleanup.ts	8
+src/agents/subagents/registry/subagent-session-cleanup.ts	13
 src/agents/subagents/registry/subagent-session-read-scope.ts	8
 src/agents/subagents/requester-cron-authority-admission.ts	4
 src/agents/subagents/requester-cron-authority.ts	18
@@ -485,9 +495,11 @@ src/agents/subagents/requester-final-attachment.ts	5
 src/agents/subagents/spawn/acp-spawn.ts	1
 src/agents/subagents/spawn/spawn-parent-lineage.ts	3
 src/agents/subagents/spawn/subagent-session-store.ts	2
+src/agents/subagents/spawn/subagent-spawn-acceptance.ts	6
 src/agents/subagents/spawn/subagent-spawn-cleanup.ts	38
 src/agents/subagents/spawn/subagent-spawn-collector.ts	2
 src/agents/subagents/spawn/subagent-spawn-gateway.ts	2
+src/agents/subagents/spawn/subagent-spawn-rollback.ts	6
 src/agents/subagents/swarm/swarm-collector-capability.ts	1
 src/agents/subagents/swarm/swarm-collector.ts	4
 src/agents/tools/ask-user-tool.ts	1
@@ -545,6 +557,16 @@ src/audit/execution-decision-facts.ts	3
 src/audit/execution-identity-admission.ts	2
 src/audit/execution-identity-context.ts	3
 src/audit/message-execution-binding.ts	2
+src/auto-reply/continuation/context-pressure.ts	9
+src/auto-reply/continuation/continuation-wake.ts	4
+src/auto-reply/continuation/custody/custody-store.worker.ts	2
+src/auto-reply/continuation/delegate-dispatch-accepted-children.ts	2
+src/auto-reply/continuation/delegate-spawn-authority.ts	4
+src/auto-reply/continuation/delegate-store.ts	4
+src/auto-reply/continuation/session-reset-retention-resolve.ts	2
+src/auto-reply/continuation/work-dispatch-execution.ts	4
+src/auto-reply/continuation/work-replacement-store.ts	2
+src/auto-reply/continuation/work-store.ts	3
 src/auto-reply/reply-payload.ts	11
 src/auto-reply/reply/abort-operation.ts	8
 src/auto-reply/reply/abort.acknowledgment.cases.ts	1
@@ -556,6 +578,7 @@ src/auto-reply/reply/agent-runner-compaction-accounting.ts	4
 src/auto-reply/reply/agent-runner-completion.ts	6
 src/auto-reply/reply/agent-runner-core.ts	6
 src/auto-reply/reply/agent-runner-embedded-candidate.ts	2
+src/auto-reply/reply/agent-runner-execute.ts	1
 src/auto-reply/reply/agent-runner-execution.ts	2
 src/auto-reply/reply/agent-runner-memory-runtime.ts	4
 src/auto-reply/reply/agent-runner-result-accounting.ts	2
@@ -587,6 +610,7 @@ src/auto-reply/reply/get-reply-run-helpers.ts	3
 src/auto-reply/reply/goal-continuation-return.ts	20
 src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
+src/auto-reply/reply/post-compaction-source-lifecycle.ts	3
 src/auto-reply/reply/queue/drain.ts	3
 src/auto-reply/reply/queue/state.ts	4
 src/auto-reply/reply/reply-agent-turn-preparation.ts	20
@@ -607,6 +631,7 @@ src/auto-reply/reply/session-event-policy-inheritance.ts	2
 src/auto-reply/reply/session-event-target.ts	4
 src/auto-reply/reply/session-initialization-admission.ts	1
 src/auto-reply/reply/session-reset-cleanup.ts	8
+src/auto-reply/reply/session-system-events.ts	4
 src/auto-reply/reply/session-writer-delivery-authority.ts	9
 src/auto-reply/reply/session.ts	23
 src/auto-reply/reply/steering-delivery-preparation.ts	4
@@ -919,7 +944,7 @@ src/gateway/server-methods/session-repository-workspace-access.ts	6
 src/gateway/server-methods/session-rewind-repository-entries.ts	4
 src/gateway/server-methods/session-unread-ack.ts	4
 src/gateway/server-methods/sessions-abort.ts	17
-src/gateway/server-methods/sessions-compact.ts	13
+src/gateway/server-methods/sessions-compact.ts	17
 src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
 src/gateway/server-methods/sessions-fork-runtime-guard.ts	4
@@ -1241,7 +1266,7 @@ src/infra/session-cost-usage-reporting.ts	8
 src/infra/session-cost-usage-worker-overview.ts	1
 src/infra/session-cost-usage-worker-refresh.ts	2
 src/infra/session-cost-usage-worker-report.ts	2
-src/infra/session-delivery-queue.records.ts	1
+src/infra/session-delivery-queue-codec.ts	2
 src/infra/session-sqlite-migration-artifact.ts	1
 src/infra/sqlite-database-admission-descriptor.ts	1
 src/infra/sqlite-database-admission-read.ts	1
@@ -1274,6 +1299,7 @@ src/infra/state-migrations.snapshot.worker.ts	1
 src/infra/state-migrations.source-backup.ts	2
 src/infra/state-migrations.source-snapshot.ts	2
 src/infra/state-migrations.workspace-setup.ts	3
+src/infra/system-event-managed-delivery.ts	9
 src/infra/system-run-approval-binding.ts	1
 src/infra/system-run-cwd-binding.ts	1
 src/infra/update-candidate-predecessor-stop.ts	3
