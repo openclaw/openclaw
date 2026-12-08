@@ -10,6 +10,7 @@ import { requestContinuationWake } from "../../../auto-reply/continuation/contin
 import { enqueueContinuationReturnDeliveries } from "../../../auto-reply/continuation/targeting.js";
 import * as sessionEventHandoff from "../../../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
@@ -46,8 +47,14 @@ vi.mock("../../../auto-reply/continuation/targeting.js", { spy: true });
 vi.mock("../../../auto-reply/continuation/continuation-wake.js", { spy: true });
 
 export const parent = "agent:main:main";
+const requesterOperatorSource: QueuedOperatorRecoverySource = {
+  kind: "channel-owner",
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+};
+const restartConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
 const gatewayContext = {
   resolveGatewayContext: () => gatewayContext,
+  getRuntimeConfig: () => restartConfig,
 } as unknown as GatewayRequestContext;
 export const resolveGateway = () => gatewayContext;
 
@@ -196,6 +203,7 @@ export function useRestartCustodyWorld() {
       requesterDisplayKey: "main",
       // Spawn records the requester's agent; restart completion recovery admits by it.
       requesterAgentId: "main",
+      requesterOperatorSource,
       task: `[continuation:chain-hop:1] Delegated task (turn 1/5): ${runId}`,
       cleanup: "keep",
       expectsCompletionMessage: true,
@@ -227,7 +235,7 @@ export function useRestartCustodyWorld() {
       for (const row of live) {
         expect(isSubagentRunLive(row)).toBe(true);
       }
-      await persistRunningSessionsForRestart({ cfg: {} });
+      await persistRunningSessionsForRestart({ cfg: restartConfig });
       await terminateLiveSubagentsForShutdown(resolveGateway);
     } finally {
       live.forEach((row, index) => releaseAgentRunContext(row.runId, claims[index]));
@@ -264,7 +272,7 @@ export function useRestartCustodyWorld() {
   /** Startup's root resume, then the sweeps that would follow it. */
   async function resumeRoots() {
     const warn = vi.fn();
-    const context = createContext();
+    const context = createContext([], () => restartConfig);
     // Restart completion recovery re-admits custody through the Gateway that resumes the root.
     context.resolveGatewayContext = () => context;
     await resumeMarkedSessions({ context, signal: new AbortController().signal, log: { warn } });
