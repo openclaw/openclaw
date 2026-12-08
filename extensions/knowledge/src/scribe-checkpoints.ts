@@ -1,4 +1,3 @@
-/** Scribe checkpoints: per-source progress in the Knowledge store's own database, outside the vault's pages. */
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -18,14 +17,10 @@ type Owner = { scope: string; agentId: string };
 
 const PAGE = 200;
 const DAY_MS = 86_400_000;
-// Above every character a checkpoint key may contain, so `prefix + END` bounds a prefix read.
 const END = "~";
 
-// Midnight UTC after the given date, so an entry lasts through the day it names.
 const endOfDay = (date: string) => Date.parse(`${date}T00:00:00Z`) + DAY_MS;
 
-/** Read, record or remove one scribe's entries for one agent and scope. Expired entries are
- * never returned; a record also deletes that scribe's expired entries. */
 export function scribeCheckpoint(
   db: DatabaseSync,
   owner: Owner,
@@ -80,7 +75,6 @@ export function scribeCheckpoint(
       );
       return Number(swept.numAffectedRows ?? 0n);
     });
-    // An entry recorded already past its date is swept in the same write.
     const recorded = entries.filter(
       (entry) => !entry.expiresAt || endOfDay(entry.expiresAt) > now,
     ).length;

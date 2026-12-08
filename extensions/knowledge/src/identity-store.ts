@@ -103,8 +103,7 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 
 // Additive operational tables and indexes outside the versioned schema, so
 // older plugin versions keep opening the store and ignore what they do not use.
-// Lifecycle guards and keyword withdrawals are durable safeguards, and scribe
-// checkpoints are durable per-source progress that lives and is backed up with the store; keyword
+// Lifecycle guards and keyword withdrawals are durable safeguards; keyword
 // state, the recent_* projection and session activity are derived caches their
 // readers repair. Per-binding FTS tables are created by keyword search, since
 // their names depend on the binding. The activity projection joins exact

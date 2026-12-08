@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { scribeCheckpoint } from "./scribe-checkpoints.js";
 
-// The Knowledge store database the storage worker opens, with its additive tables installed.
 let dir: string;
 let store: SqliteIdentityStore;
 beforeEach(async () => {
@@ -61,7 +60,6 @@ it("separates scribes, agents and scopes in one store", () => {
   ] as const) {
     expect(run({ operation: "read", scribe }, now, owner)).toEqual({ entries: [] });
   }
-  // A scribe whose ID extends another's is not read as its prefix.
   expect(run({ operation: "read", scribe: "slack-2" }).entries).toEqual([]);
 });
 
@@ -75,7 +73,6 @@ it("hides an entry after its expiry date, sweeps it on the next record, and repl
       { key: "t3", state: { outcome: "ingested" }, expiresAt: "2026-12-06" },
     ],
   });
-  // An already past date is swept in the same write.
   expect(recorded).toEqual({ recorded: 2, removed: 1 });
   const read = (at: number) => run({ operation: "read", scribe: "mail" }, at);
   expect(read(now).entries!.map((e) => [e.key, e.expiresAt])).toEqual([

@@ -1,6 +1,5 @@
 import { Type } from "typebox";
 
-// Keys sort as written; "~" is reserved as the upper bound of a prefix read.
 const Key = Type.String({ pattern: "^[^~]{1,200}$" });
 const State = Type.Record(
   Type.String({ maxLength: 40 }),
@@ -8,8 +7,6 @@ const State = Type.Record(
   { maxProperties: 12 },
 );
 
-/** One flat object keeps the model-visible schema small; the storage operation checks each
- * operation's fields. */
 export const ScribeCheckpointInput = Type.Object(
   {
     operation: Type.Union([Type.Literal("read"), Type.Literal("record"), Type.Literal("remove")]),
@@ -45,7 +42,6 @@ export const ScribeCheckpointOutput = Type.Object({
       }),
     ),
   ),
-  /** Pass as `after` to read the next page. */
   next: Type.Optional(Type.String()),
   recorded: Type.Optional(Type.Integer()),
   removed: Type.Optional(Type.Integer()),
