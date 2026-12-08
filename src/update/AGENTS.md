@@ -14,5 +14,6 @@
 | `gateway-trial.ts`                     | The Gateway after the switch records the outcome.                                                      |
 | `convert-service.ts`                   | The first update of a shipped install rebinds its service to the launcher one time.                    |
 
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) in the updater. Preserve wire records used as inputs and expectations in the [frozen launcher contract tests](frozen-contract.test.ts).
 - Fix release-update behavior here, not in the legacy update code. The legacy code and its limits are in [the bridge rules](../cli/update-cli/AGENTS.md).
 - When you fix the legacy code for a behavior that release updates also have, fix it here in the same PR. For example, a node service holding the state database can block both update paths.

@@ -11,6 +11,7 @@ This directory, `src/infra/update-*` and `src/infra/package-update-*` hold the i
 
 ## Rules
 
+- Follow the [source-comment rule](../../../AGENTS.md#runtime-and-code-safeguards) in the bridge. Preserve capability strings, flag names and exports consumed by shipped updaters.
 - Add no features here. A change names the route above that it serves.
 - A fix to a behavior that release updates also have lands in `src/update/` in the same PR.
 - A fix to the steps a shipped updater runs before the new release starts reaches its users only through a backport to their stable line. On `main` alone it changes only the routes above. Name the target stable line in the PR.
