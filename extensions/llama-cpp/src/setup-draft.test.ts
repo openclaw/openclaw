@@ -56,6 +56,12 @@ it.each([
         ],
       },
     });
+    if (scenario === "first-setup") {
+      mocks.hardware.mockResolvedValue({
+        ...(await mocks.hardware()),
+        availableDiskBytes: 6 * GIB,
+      });
+    }
     const ctx = authContext(scenario !== "declined");
     if (scenario !== "first-setup") {
       ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
@@ -80,7 +86,8 @@ it.each([
       if (companion && download && scenario === "failed-download") {
         throw new Error("checksum mismatch");
       }
-      if (!download && !(companion && scenario === "cached")) {
+      const cachedTarget = scenario === "first-setup" && source === model.params?.modelPath;
+      if (!download && !(companion && scenario === "cached") && !cachedTarget) {
         throw new Error("not cached");
       }
       return path.join(
