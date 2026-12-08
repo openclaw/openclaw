@@ -174,6 +174,7 @@ function resolveLazyProviderConfig(
   voiceModel?: VoiceModelRef,
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
+  isModelFallback = false,
 ): SpeechProviderConfig {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
@@ -227,7 +228,7 @@ function resolveLazyProviderConfig(
     const hasExplicitModel =
       normalizeOptionalString(providerConfig.model) ||
       normalizeOptionalString(providerConfig.modelId);
-    if (hasExplicitModel) {
+    if (hasExplicitModel && !isModelFallback) {
       return providerConfig;
     }
     return {
@@ -287,6 +288,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   provider: SpeechProviderPlugin;
   cfg: OpenClawConfig;
   voiceModel?: VoiceModelRef;
+  isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
 }): SpeechProviderConfig {
   const registry = params.registry ?? defaultProviderRegistry;
@@ -297,6 +299,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.voiceModel,
     params.provider,
     registry,
+    params.isModelFallback,
   );
 }
 
