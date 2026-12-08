@@ -133,6 +133,7 @@ export function BoardModal(props: {
   let disposed = false;
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
+  const [validationError, setValidationError] = createSignal<string>();
   const presentSaving = action(function* (pending: Promise<void>) {
     setSaving(true);
     yield pending;
@@ -183,13 +184,14 @@ export function BoardModal(props: {
     );
   const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
-  const persist = async (initialDraft: BoardDraft, client: GatewayBrowserClient) => {
+  const persist = async (
+    initialDraft: BoardDraft,
+    client: GatewayBrowserClient,
+    sessions: WorkboardSessionsBoardSpec | undefined,
+  ) => {
     busy = true;
     const isCurrent = () => !disposed && props.client === client;
     try {
-      const sessions = initialDraft.sessions
-        ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
-        : undefined;
       const input: Record<string, unknown> = { id: initialDraft.id };
       if (initialDraft.unlinkAutomation) {
         input.automationJobId = null;
@@ -275,13 +277,24 @@ export function BoardModal(props: {
     if (!props.client || !props.canWrite || busy || !draft().name.trim()) {
       return;
     }
+    void setValidationError(undefined);
     const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
     if (invalid) {
       openDetail({ columnId: invalid.id, invalid: true }, addButton);
       return;
     }
     props.onSaveError();
-    await presentSaving(persist(draft(), props.client));
+    const initialDraft = draft();
+    let sessions: WorkboardSessionsBoardSpec | undefined;
+    try {
+      if (initialDraft.sessions) {
+        sessions = normalizeWorkboardSessionsBoardSpec(initialDraft.sessions);
+      }
+    } catch (error) {
+      void setValidationError(formatUiError(error, t("workboard.unknownError")));
+      return;
+    }
+    await presentSaving(persist(initialDraft, props.client, sessions));
   };
   return (
     <Dialog
@@ -604,9 +617,9 @@ export function BoardModal(props: {
             </Show>
           </div>
           <div class="workboard-board-draft__footer">
-            {props.pageError && (
+            {(validationError() ?? props.pageError) && (
               <div class="workboard-sessions__warning" role="alert">
-                {props.pageError}
+                {validationError() ?? props.pageError}
               </div>
             )}
             <openclaw-modal-actions
