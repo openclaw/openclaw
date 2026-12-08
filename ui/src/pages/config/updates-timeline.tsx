@@ -261,7 +261,7 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
       text(steps.find(text))
     );
   };
-  // The summary above already shows the run's next action.
+  // The summary above already shows the run's next action and a finished run's plugin retry.
   const next = props.run.origin.nextAction;
   const facts = () =>
     failed().flatMap((step) =>
@@ -269,7 +269,8 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
         (fact) =>
           fact.message &&
           !output()?.includes(fact.message) &&
-          !(next && fact.message.includes(next)),
+          !(next && fact.message.includes(next)) &&
+          !(props.run.status === "succeeded" && fact.code === "plugin-maintenance-retry"),
       ),
     );
   return (
@@ -445,6 +446,10 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
   // Core can succeed while a follow-up step such as plugin maintenance fails.
   const partial = () =>
     run().status === "succeeded" && run().steps.some((step) => step.status === "failed");
+  const pluginRetry = () =>
+    run()
+      .steps.flatMap((step) => step.failureFacts ?? [])
+      .find((fact) => fact.code === "plugin-maintenance-retry")?.message;
   const from = () => {
     const { before, after, target, status } = run();
     return before.version === (status === "succeeded" ? after.version : target.version)
@@ -508,7 +513,7 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
         <p class="updates-event__body">
           {run().origin.nextAction
             ? t("updates.history.partialNext", { next: run().origin.nextAction! })
-            : t("updates.history.partial")}
+            : (pluginRetry() ?? t("updates.history.partial"))}
         </p>
       </Show>
       <p class="updates-event__meta">

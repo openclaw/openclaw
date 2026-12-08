@@ -458,6 +458,8 @@ describe("production lint suppressions", () => {
         "src/transcripts/library.query-budget.test-support.ts|typescript/unbound-method|1",
         "src/utils.ts|typescript/no-unnecessary-type-parameters|1",
         "src/utils/run-with-concurrency.ts|typescript/prefer-promise-reject-errors|1",
+        // The hello-write observer restores WebSocket.send and invokes it with the actual socket via .call.
+        "src/worker/worker.runtime-imports.test-support.mjs|typescript/unbound-method|1",
         // Native host bridges are not EventTargets or Window.postMessage endpoints.
         "ui/src/app/native-bridge.ts|unicorn/require-post-message-target-origin|1",
         "ui/src/app/native-gateway-auth.ts|unicorn/prefer-add-event-listener|1",

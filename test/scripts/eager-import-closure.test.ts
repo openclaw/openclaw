@@ -130,6 +130,11 @@ it("keeps legacy lease inspection out of the file-lock heartbeat", () => {
   expect(files).not.toContain("src/infra/node-sqlite.ts");
 });
 
+it("keeps oMLX default projection independent of bundled thinking-profile ownership", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), ["src/config/omlx-model-defaults.ts"]);
+  expect(files).not.toContain("src/plugins/provider-manifest-defaults.ts");
+});
+
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();

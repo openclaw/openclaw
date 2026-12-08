@@ -76,7 +76,10 @@ final class GatewayOperatorFleet {
     }
 
     func retire(origin: CloudflareAccessOrigin) async {
-        let matching = self.runtimes.filter { $0.value.config.ingressAuthorization?.origin == origin }
+        let matching = self.runtimes.filter {
+            $0.value.config.ingressAuthorization?.requiresForegroundSignIn == true &&
+                $0.value.config.ingressAuthorization?.origin == origin
+        }
         for (key, runtime) in matching {
             self.runtimes.removeValue(forKey: key)
             runtime.task?.cancel()
