@@ -152,8 +152,6 @@ async function runWithModelFallbackInternal<T>(
     params.userLockedAuthProfileId?.trim() ||
     params.resolveConfiguredAuthProfileId?.(params.provider, params.model);
   if (selectedProfileId) {
-    // A connection's stop policy applies before preparation, cooldown and sticky
-    // fallback routing. Read its saved policy without selecting or refreshing auth.
     const runtime = await modelFallbackAuthRuntimeLoader.load();
     const store = await runtime.loadAuthProfileStoreForRuntimeAsync(params.agentDir, {
       readOnly: true,
