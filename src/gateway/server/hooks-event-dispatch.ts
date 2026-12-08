@@ -21,6 +21,7 @@ import {
 } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { captureSessionMutationRouting } from "../session-sharing-routing.js";
 import { HookWakeUnavailableError } from "./hooks-request-handler-response.js";
 
 export type HookEventTarget = {
@@ -118,6 +119,11 @@ export function createHookWakeDispatcher(
           (!value.sessionKey ||
             target.eventSessionKey ===
               resolveHookEventTarget({ cfg, resolvedAgentId: agentId }).eventSessionKey);
+        const assertRoute = defaultMain
+          ? captureSessionMutationRouting(cfg, () => changedConfig, [
+              { agentId: target.agentId, sessionKey: target.eventSessionKey },
+            ])
+          : undefined;
         return await deferHookEvent(deferHookWake, {
           text: value.text,
           agentId: target.agentId,
@@ -125,20 +131,12 @@ export function createHookWakeDispatcher(
           createIfMissing: true,
           commitGuard: () => {
             assertAcceptanceCurrent();
-            const current = getRuntimeConfig();
-            if (
-              defaultMain &&
-              current !== cfg &&
-              resolveHookEventTarget({ cfg: current, resolvedAgentId: agentId }).eventSessionKey !==
-                target.eventSessionKey
-            ) {
-              throw changedConfig;
-            }
+            assertRoute?.(getRuntimeConfig());
           },
         });
       }
     } catch (error) {
-      if (error === changedConfig) {
+      if (configChanged) {
         return null;
       }
       throw new HookWakeUnavailableError(formatErrorMessage(error));

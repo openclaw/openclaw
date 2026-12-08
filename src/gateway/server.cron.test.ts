@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate as setImmediatePromise } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
@@ -11,20 +12,20 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createCronTool } from "../agents/tools/cron-tool.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
-import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
 import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
+import * as admission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
@@ -377,27 +378,28 @@ describe("gateway server cron", () => {
     } finally {
       db.exec("DROP TRIGGER reject_deferred_notice");
     }
-    const target = resolveSqliteTargetFromSessionStorePath(testState.sessionStorePath, {
-      agentId: "main",
-    });
-    const agentDb = openOpenClawAgentDatabase({ agentId: "main", path: target.path }).db;
-    agentDb.exec(`CREATE TRIGGER reject_main BEFORE INSERT ON session_nodes
-      WHEN NEW.session_key = 'agent:main:main'
-      BEGIN SELECT RAISE(ABORT, 'synthetic session write failure'); END`);
-    try {
-      expect((await wake("No destination")).error?.message).toContain(
-        "synthetic session write failure",
-      );
+    const savedNotice = db.prepare(
+      "SELECT 1 FROM plugin_state_entries WHERE plugin_id = 'core:cron-deferred-notices' AND json_extract(value_json, '$.text') = ?",
+    );
+    {
+      let refused = false;
+      using _ = sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+        if (
+          request.stage === "commit" &&
+          isRecord(request.facts) &&
+          isRecord(request.facts.publication) &&
+          request.facts.publication.kind === "session-entry-replacements" &&
+          savedNotice.get("No destination")
+        ) {
+          refused = true;
+          throw new Error("synthetic session commit refusal");
+        }
+        admit(request, grant);
+      });
+      expect((await wake("No destination")).ok).toBe(false);
+      expect(refused).toBe(true);
+      expect(savedNotice.get("No destination")).toBeUndefined();
       expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
-      expect(
-        db
-          .prepare(
-            "SELECT 1 FROM plugin_state_entries WHERE plugin_id = ? AND json_extract(value_json, '$.text') = ?",
-          )
-          .get("core:cron-deferred-notices", "No destination"),
-      ).toBeUndefined();
-    } finally {
-      agentDb.exec("DROP TRIGGER reject_main");
     }
     expect(
       (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,

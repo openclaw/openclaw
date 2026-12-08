@@ -267,6 +267,18 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
         const afterCommitted = afterSourceCommit
           ? (context: SessionEntryCommitContext) => afterSourceCommit(created.entry, context)
           : undefined;
+        const assertCreationAllowed = () => {
+          try {
+            assertCurrent();
+            if (source.kind === "native") {
+              assertSessionCreationLabelAvailable(source.database, normalizedKey, options.label);
+            }
+          } catch (error) {
+            throw options.certifyNotCommitted
+              ? new SessionEntryCreationNotCommittedError(error)
+              : error;
+          }
+        };
         if (source.kind === "native") {
           // Native lifecycle replacement retires an old SID; canonical alias adoption rehomes it.
           await applySessionEntryLifecycleMutation({
@@ -277,16 +289,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
             upserts: [{ sessionKey: normalizedKey, entry: created.entry }],
             skipMaintenance: true,
             withCommit,
-            beforeCommitInTransaction: () => {
-              try {
-                assertCurrent();
-                assertSessionCreationLabelAvailable(source.database, normalizedKey, options.label);
-              } catch (error) {
-                throw options.certifyNotCommitted
-                  ? new SessionEntryCreationNotCommittedError(error)
-                  : error;
-              }
-            },
+            beforeCommitInTransaction: assertCreationAllowed,
             creation: {
               receipt: options.creationOperation
                 ? {
@@ -304,7 +307,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           return { ok: true, entry: created.entry, sessionFile: normalizedKey };
         }
         try {
-          assertCurrent();
+          assertCreationAllowed();
           await applySessionEntryCreationReplacement({
             certifyNotCommitted: options.certifyNotCommitted,
             scope,
