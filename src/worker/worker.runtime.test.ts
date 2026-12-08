@@ -59,7 +59,7 @@ import { listRunningSessions, waitForExecScope } from "../agents/bash-process-re
 import { runExecProcess } from "../agents/bash-tools.exec-runtime.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
-import * as agentSessionSdk from "../agents/sessions/sdk.js";
+import { AgentSession } from "../agents/sessions/agent-session.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { createToolSurfacePresentationForTest } from "../agents/tool-surface-plan.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -199,6 +199,7 @@ const USAGE = createUsageFixture(2, 3, 5);
 
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
   onFirstTranscript?: (accept: () => void, reject: () => void) => void;
+  onTurnAdmission?: (reply: (outcome: "allow" | "block") => void) => void;
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -345,10 +346,22 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         this.applicationOrder.push("admission");
         const lastTranscript = this.acceptedTranscriptRequests.at(-1);
         // This fixture starts with admitted input; only worker output advances its leaf.
-        this.reply(socket, parsed.id, {
-          outcome: "allow",
-          baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
-        });
+        const reply = (outcome: "allow" | "block") =>
+          this.reply(
+            socket,
+            parsed.id,
+            outcome === "block"
+              ? { outcome }
+              : {
+                  outcome,
+                  baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
+                },
+          );
+        if (this.options.onTurnAdmission) {
+          this.options.onTurnAdmission(reply);
+        } else {
+          reply("allow");
+        }
         return;
       }
       if (this.handleExecApproval(parsed, (id, payload) => this.reply(socket, id, payload))) {
@@ -929,6 +942,63 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
 
+it.for(["allow", "block"] as const)(
+  "overlaps tool preparation with admission but waits for %s before inference",
+  async (outcome, context) => {
+    const admission = createDeferred<(outcome: "allow" | "block") => void>();
+    const browserStarted = createDeferred();
+    const browserReady = createDeferred();
+    const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+    launch.assignment.browser = {
+      cdpUrl: "http://127.0.0.1:9222",
+      launcherPath: "/synthetic/browser",
+    };
+    launch.assignment.toolAuthority.allowedToolNames.push("browser");
+    const dispose = vi.fn(async () => {});
+    const controller = new AbortController();
+    browserRuntimeMocks.createWorkerBrowserToolRuntime.mockImplementationOnce(async () => {
+      browserStarted.resolve();
+      await browserReady.promise;
+      return {
+        tool: {
+          name: "browser",
+          label: "Browser",
+          description: "Fixture browser",
+          parameters: Type.Object({}),
+          execute: async () => ({ content: [] }),
+        },
+        dispose,
+      };
+    });
+    const running = runWorkerDescriptor(launch, { signal: controller.signal });
+    let reply: ((outcome: "allow" | "block") => void) | undefined;
+    try {
+      await withinTest(browserStarted.promise, context.signal);
+      reply = await withinTest(admission.promise, context.signal);
+      expect(gateway.inferenceRequests).toEqual([]);
+      expect(gateway.transcriptRequests).toEqual([]);
+      expect(gateway.liveEventRequests).toEqual([]);
+      browserReady.resolve();
+      reply(outcome);
+      expect(await running).toMatchObject({ status: "completed" });
+      expect(gateway.inferenceRequests).toHaveLength(outcome === "allow" ? 1 : 0);
+      expect(dispose).toHaveBeenCalledOnce();
+      if (outcome === "allow") {
+        expect(
+          gateway.inferenceRequests[0]?.context.tools?.some((tool) => tool.name === "browser"),
+        ).toBe(true);
+      } else {
+        expect(gateway.transcriptRequests).toEqual([]);
+      }
+    } finally {
+      browserReady.resolve();
+      reply?.(outcome);
+      controller.abort();
+      await running.catch(() => {});
+    }
+  },
+);
+
 it.for(["accepted", "failed"] as const)(
   "pipelines initial input before its ACK (%s commit)",
   async (outcome, context) => {
@@ -1062,11 +1132,11 @@ it.each(["error", "setup"] as const)(
     });
     launch.assignment.toolAuthority.allowedToolNames = ["browser"];
     launch.assignment.browser = { ...BROWSER };
-    const createSession =
+    const setupFailure =
       outcome === "setup"
-        ? vi
-            .spyOn(agentSessionSdk, "createAgentSession")
-            .mockRejectedValueOnce(new Error("fixture setup failed"))
+        ? vi.spyOn(AgentSession.prototype, "replaceCustomTools").mockImplementationOnce(() => {
+            throw new Error("fixture setup failed");
+          })
         : undefined;
     browserRuntimeMocks.dispose.mockRejectedValueOnce(new Error("fixture browser cleanup failed"));
     try {
@@ -1090,7 +1160,7 @@ it.each(["error", "setup"] as const)(
       }
       expect(browserRuntimeMocks.dispose).toHaveBeenCalledOnce();
     } finally {
-      createSession?.mockRestore();
+      setupFailure?.mockRestore();
     }
   },
 );

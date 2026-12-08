@@ -120,6 +120,10 @@ export function isXaiReferenceImageRole(role: string | undefined): boolean {
 }
 
 const XAI_VIDEO_15_CAPABILITIES = {
+  generate: {
+    ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
+    resolutions: ["480P", "720P", "1080P"],
+  },
   imageToVideo: {
     ...XAI_VIDEO_GENERATION_MODE,
     ...XAI_FIRST_FRAME_MODE,
@@ -154,7 +158,7 @@ export function createXaiVideoGenerationProviderMetadata(
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {
         capabilities: XAI_VIDEO_15_CAPABILITIES,
-        modes: ["imageToVideo"],
+        modes: ["generate", "imageToVideo"],
       },
     },
     isConfiguredAsync: (ctx) =>

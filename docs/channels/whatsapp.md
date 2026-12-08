@@ -408,7 +408,7 @@ A liveness check sent to your own number can therefore become agent input with `
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
-    If a mention is refused because another member’s turn is still running, unread group messages remain available for the next mention.
+    If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
 
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`

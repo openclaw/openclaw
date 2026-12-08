@@ -222,7 +222,7 @@ export async function revealOriginalMessage(
       if (route.hash.startsWith("#hit=")) {
         route.hash = "";
       }
-      pane.context.replace("chat", route);
+      pane.context.replace(pane.routeFace ?? "chat", route);
     }
   }
 }

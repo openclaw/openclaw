@@ -509,8 +509,8 @@ retention, including its transcript copy after consumption. They are excluded fr
 display history and model input. A transcript copy cannot authorize recovery;
 only the exact unconsumed pending input can be re-admitted.
 
-- **Fire-and-forget:** set `timeoutSeconds: 0` to return after input admission without waiting for a reply.
-- **Wait for reply:** set a timeout and get the response inline.
+- **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after input admission without waiting for a reply.
+- **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
 - **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
 - **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
 
@@ -546,7 +546,7 @@ and their existing explicit resume and cancellation controls. Newly registered
 tasks record their store and can use automatic continuation.
 
 `timeoutSeconds` limits only the reply wait after acceptance, not the receiver's
-execution budget. The default reply wait is 30 seconds; `timeoutSeconds: 0` skips it.
+execution budget. By default a send does not wait (`timeoutSeconds: 0`).
 A separate fixed 30-second admission ceiling covers target lookup, preparation and
 admission for every send. The sending tool declares
 an upper deadline of its start time plus the admission ceiling plus the reply wait

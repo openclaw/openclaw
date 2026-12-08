@@ -953,6 +953,7 @@ describe("executeNodeHostCommand", () => {
     const result = reviewNode(autoReviewer, { warnings });
 
     await expect(result).rejects.toThrow("exec denied: user-denied");
+    await expect(result).rejects.toHaveProperty("code", "SYSTEM_RUN_DENIED");
     expectCall(registerApprovalMock, { approvalId: "approval-1", host: "node" });
     expectNoSystemRun();
     expect(warnings).toEqual([
@@ -1224,6 +1225,8 @@ describe("executeNodeHostCommand", () => {
     });
 
     await expect(result).rejects.toThrow("exec denied: request-failed");
+    await expect(result).rejects.not.toHaveProperty("code");
+    expectNoSystemRun();
     expect(registerApprovalMock).toHaveBeenCalledTimes(1);
     expect(requireRegisteredApprovalRequest().env).toBeUndefined();
     const evalEnvs = allowlistMock.mock.calls.map(([raw]) => (raw as ShellAllowlistMockParams).env);

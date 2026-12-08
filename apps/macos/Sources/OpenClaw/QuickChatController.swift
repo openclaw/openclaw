@@ -91,7 +91,9 @@ final class QuickChatController: NSObject {
         allowsHotkeyRegistrationInTests: Bool = false)
     {
         self.enableUI = enableUI
-        self.model = model ?? QuickChatModel()
+        self.model = model ?? QuickChatModel(
+            gatewayID: MacChatTranscriptCache.currentGatewayID,
+            draftStore: { MacChatTranscriptCache.makeContext(gatewayID: $0)?.store })
         self.dictation = dictation
         self.replyBinding = QuickChatReplyBinding(viewModelFactory: replyViewModelFactory)
         self.monitoringEnabled = monitoringEnabled ?? (enableUI && !ProcessInfo.processInfo.isRunningTests)
@@ -586,6 +588,7 @@ final class QuickChatController: NSObject {
                 selected: agent.id == self.model.selectedAgentID)
             { [weak self] in
                 guard let self else { return }
+                self.stopDictation()
                 self.model.selectAgent(agent.id)
                 if let route = self.model.routingTarget {
                     self.replyBinding.rebindIfActive(route: route)
@@ -665,6 +668,7 @@ final class QuickChatController: NSObject {
             if index == 1 { menu.addItem(.separator()) }
             menu.addItem(quickChatMenuItem(title: recent.title, selected: recent.isSelected) { [weak self] in
                 guard let self else { return }
+                self.stopDictation()
                 self.model.selectSessionOverride(recent.target)
                 if let route = self.model.routingTarget {
                     self.replyBinding.rebindIfActive(route: route)

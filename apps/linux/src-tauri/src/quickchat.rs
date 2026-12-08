@@ -911,7 +911,6 @@ fn reply_recovery_candidate(
                 &user_key,
             )?
         {
-            reject_incomplete_history_message(message)?;
             if anchor.is_some_and(|(previous, value)| {
                 previous.id != position.id
                     || previous.raw_seq != position.raw_seq
@@ -1793,6 +1792,55 @@ mod tests {
         assert!(retry.await.unwrap().is_ok());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let first = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let original = request["params"].clone();
+        let run = original["idempotencyKey"].as_str().unwrap();
+        drop(reply);
+        assert!(first.await.unwrap().is_err());
+        fixture.reconnect().await;
+
+        let retry = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"], original);
+        reply
+            .send(Ok(json!({
+                "runId": run, "status": "timeout", "summary": "aborted",
+            })))
+            .unwrap();
+        fixture
+            .request("chat.history")
+            .await
+            .1
+            .send(Ok(history_page(
+                json!([history_anchor(run, 1)]),
+                "physical",
+                false,
+                None,
+            )))
+            .unwrap();
+        let (request, reply) = fixture.request("agent.wait").await;
+        assert_eq!(request["params"]["runId"], run);
+        reply
+            .send(Ok(json!({
+                "runId": run, "status": "error", "stopReason": "rpc",
+            })))
+            .unwrap();
+        let recovered = retry.await.unwrap().unwrap().recovered_messages.unwrap();
+        assert_eq!(
+            recovered[0]["openclawAbort"],
+            json!({"aborted": true, "runId": run})
+        );
+        fixture.no_request().await;
+        assert_eq!(fixture.chat_frames().len(), 2);
     }
 
     #[tokio::test]
@@ -2836,7 +2884,11 @@ mod tests {
                     anchor.clone(),
                 ];
             }
-            "anchor-truncated" => messages[0]["__openclaw"]["truncated"] = json!(true),
+            "anchor-display-clipped" => {
+                messages[0]["content"] = json!("Long prompt\n...(truncated)...");
+                messages[0]["__openclaw"]["truncated"] = json!(true);
+                messages[0]["__openclaw"]["reason"] = json!("display-cap");
+            }
             "reply-truncated" => messages[2]["__openclaw"]["truncated"] = json!(true),
             "placeholder" => {
                 messages[2]["content"] = json!("[chat.history omitted: message too large]");
@@ -2885,7 +2937,7 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped"
+            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -2974,7 +3026,14 @@ mod tests {
 
     #[tokio::test]
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
-        for case in ["recent", "length", "two-page", "injected", "stopped"] {
+        for case in [
+            "recent",
+            "length",
+            "two-page",
+            "injected",
+            "stopped",
+            "anchor-display-clipped",
+        ] {
             assert_anchor_recovery_case(case).await;
         }
     }
@@ -2992,7 +3051,6 @@ mod tests {
             "wrong-final",
             "before-anchor",
             "split",
-            "anchor-truncated",
             "reply-truncated",
             "placeholder",
             "source-drift",

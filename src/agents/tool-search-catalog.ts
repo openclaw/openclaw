@@ -675,9 +675,13 @@ export function applyToolCatalogCompaction(
   const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
     bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
   );
-  const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
+  const controlToolNames = new Set(
+    params.enabled
+      ? tools.filter((tool) => params.isVisibleControlTool(tool)).map((tool) => tool.name)
+      : [],
+  );
   const catalogRef = params.catalogRef;
-  if (!hasControlTool || !catalogRef) {
+  if (controlToolNames.size === 0 || !catalogRef) {
     return {
       tools: params.enabled
         ? tools.filter((tool) => !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
@@ -719,6 +723,7 @@ export function applyToolCatalogCompaction(
       const directVisible =
         isDirectVisible(tool) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          !controlToolNames.has(tool.name) &&
           classifyAgentToolSource(tool).source !== "mcp");
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
