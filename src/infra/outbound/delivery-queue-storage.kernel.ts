@@ -141,7 +141,12 @@ export function readOutboundDeliveriesInDatabase(
       base
         .clearSelect()
         .select(["queue_name", "id"])
-        .where(matchesSessionGeneration(database, input.sessionGeneration))
+        .where((eb) =>
+          eb.or([
+            matchesSessionGeneration(database, input.sessionGeneration)(eb),
+            eb.not(jsonNativeFieldsValid(database.db, eb.ref("entry_json"))),
+          ]),
+        )
         .orderBy("enqueued_at", "asc")
         .orderBy("id", "asc"),
     ).rows;
@@ -164,9 +169,7 @@ export function readOutboundDeliveriesInDatabase(
     if (input.ids.length === 0) {
       return [];
     }
-    query = query
-      .where("id", "in", input.ids)
-      .where(matchesSessionGeneration(database, input.sessionGeneration));
+    query = query.where("id", "in", input.ids);
   } else if (id !== undefined) {
     query = query.where("id", "=", id);
   }
@@ -174,6 +177,17 @@ export function readOutboundDeliveriesInDatabase(
   const entries = executeSqliteQuerySync(database.db, query).rows.flatMap((row) => {
     const entry = inflateDeliveryQueueRow(row);
     if (!entry) {
+      return [];
+    }
+    const sessionGeneration =
+      // SAFETY: Persisted outbound entry JSON carries sessionGeneration beyond the generic queue row type.
+      (entry as typeof entry & { sessionGeneration?: { agentId?: string; sessionKey?: string } })
+        .sessionGeneration;
+    if (
+      "ids" in input &&
+      (sessionGeneration?.agentId !== input.sessionGeneration.agentId ||
+        sessionGeneration.sessionKey !== input.sessionGeneration.sessionKey)
+    ) {
       return [];
     }
     if (seen.has(entry.id)) {

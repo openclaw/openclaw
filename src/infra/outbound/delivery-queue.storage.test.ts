@@ -17,6 +17,7 @@ import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { ackDeliveryInDatabase } from "./delivery-queue-ack.kernel.js";
 import { releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
+import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
 import { renewDeliveryPlatformSendLease } from "./delivery-queue-platform-lease.js";
 import {
   ackDelivery,
@@ -280,10 +281,51 @@ describe("delivery-queue storage", () => {
     expect(await loadPendingDelivery(deleted, stateDir)).toBeNull();
   });
 
-  it("compiles deleted-session ID selection with PostgreSQL JSON operators", () => {
+  it("matches JSONB-exceptional delivery bodies during deleted-session cleanup", () => {
     const database = openDb();
     const anchor = requireNativeSqliteDatabase(database.db);
-    let compiledSql = "";
+    const generation = (sessionKey: string) =>
+      chatRef({ agentId: "main", storePath: "/store", sessionKey });
+    const matchingId = "matching-exceptional";
+    const unrelatedId = "unrelated-exceptional";
+    const rows = [
+      {
+        queue_name: outboundDeliveryQueueName({
+          sessionGeneration: generation("agent:main:deleted"),
+        }),
+        id: matchingId,
+        entry_json: JSON.stringify({
+          id: matchingId,
+          sessionGeneration: generation("agent:main:deleted"),
+          payloads: [{ text: "exceptional\u0000\uD800" }],
+        }),
+        enqueued_at: 1,
+        retry_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        platform_send_started_at: null,
+        recovery_state: null,
+      },
+      {
+        queue_name: outboundDeliveryQueueName({ sessionGeneration: generation("agent:main:kept") }),
+        id: unrelatedId,
+        entry_json: JSON.stringify({
+          id: unrelatedId,
+          sessionGeneration: generation("agent:main:kept"),
+          payloads: [{ text: "unrelated\u0000\uD800" }],
+        }),
+        enqueued_at: 2,
+        retry_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        platform_send_started_at: null,
+        recovery_state: null,
+      },
+    ];
+    expect(rows[0]!.entry_json).toContain("\\u0000");
+    expect(rows[0]!.entry_json).toContain("\\ud800");
+
+    const compiledQueries: string[] = [];
     const postgres = {
       [Symbol.for("openclaw.postgres-sync-connection")]: true,
       anchor,
@@ -292,12 +334,26 @@ describe("delivery-queue storage", () => {
       isOpen: true,
       isTransaction: false,
       query(sql: string) {
-        compiledSql = sql;
-        return {
-          rows: [],
-          rowCount: 0,
-          columns: [{ name: "queue_name" }, { name: "id" }],
-        };
+        compiledQueries.push(sql);
+        const resultRows =
+          compiledQueries.length === 1
+            ? rows.map(({ queue_name, id }) => ({ queue_name, id }))
+            : rows;
+        const columns =
+          compiledQueries.length === 1
+            ? [{ name: "queue_name" }, { name: "id" }]
+            : [
+                { name: "id" },
+                { name: "entry_json" },
+                { name: "enqueued_at" },
+                { name: "retry_count" },
+                { name: "last_attempt_at" },
+                { name: "last_error" },
+                { name: "platform_send_started_at" },
+                { name: "recovery_state" },
+                { name: "queue_name" },
+              ];
+        return { rows: resultRows, rowCount: resultRows.length, columns };
       },
       exec() {},
       prepare() {
@@ -309,21 +365,25 @@ describe("delivery-queue storage", () => {
         return operation();
       },
     } satisfies PostgresSqlConnection;
+    const sessionGeneration = generation("agent:main:deleted");
 
     const ids = readOutboundDeliveriesInDatabase(
       { db: postgres },
-      {
-        mode: "pending",
-        sessionGeneration: { agentId: "main", sessionKey: "agent:main:deleted" },
-        idsOnly: true,
-      },
+      { mode: "pending", sessionGeneration, idsOnly: true },
+    );
+    const deliveries = readOutboundDeliveriesInDatabase(
+      { db: postgres },
+      { mode: "pending", sessionGeneration, ids: ids.map(({ id }) => id) },
     );
 
-    expect(ids).toEqual([]);
-    expect(compiledSql).toContain("pg_input_is_valid");
-    expect(compiledSql).toContain("#>>");
-    expect(compiledSql).not.toContain("json_valid");
-    expect(compiledSql).not.toContain("json_extract");
+    expect(ids.map(({ id }) => id).toSorted()).toEqual([matchingId, unrelatedId].toSorted());
+    expect(compiledQueries[0]).toContain("pg_input_is_valid");
+    expect(compiledQueries[0]).not.toContain("json_valid");
+    expect(compiledQueries[0]).not.toContain("json_extract");
+    expect(deliveries.map(({ entry }) => entry.id)).toEqual([matchingId]);
+    expect(compiledQueries[0]).toMatch(/\bor\b/i);
+    expect(compiledQueries[1]).not.toContain("pg_input_is_valid");
+    expect(compiledQueries[1]).not.toContain("#>>");
   });
 
   it("lists matching session IDs without hydrating delivery bodies", async () => {
