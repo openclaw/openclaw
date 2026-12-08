@@ -600,8 +600,6 @@ function visitNode(
   return childContext;
 }
 
-// Only accept bytes covered by literal argument spans in the original source. Gaps
-// matter: the Bash grammar can silently consume control characters between tokens.
 function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): boolean {
   const command = root.firstNamedChild;
   if (root.hasError || root.childCount !== 1 || command?.type !== "command") {
