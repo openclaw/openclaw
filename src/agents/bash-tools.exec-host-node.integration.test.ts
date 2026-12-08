@@ -965,16 +965,18 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
-it.each(["allowed", "denied"] as const)(
+it.each(["allowed", "denied", "canonical"] as const)(
   "keeps remote absolute-path matching independent of Gateway aliases (%s)",
   async (policy) => {
-    const command = "/usr/bin/printf";
+    const command = policy === "canonical" ? "/usr/bin/./printf" : "/usr/bin/printf";
     const realpath = fs.realpath;
     let nodeFilesystem = false;
     using launches = vi.spyOn(nodeCommand, "runCommand");
     using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
       const resolved = await realpath(target, options);
-      return !nodeFilesystem && target === command ? "/synthetic-gateway/bin/printf" : resolved;
+      return policy !== "canonical" && !nodeFilesystem && target === command
+        ? "/synthetic-gateway/bin/printf"
+        : resolved;
     });
     const invoke = rpc.getMockImplementation();
     if (!invoke) {
@@ -992,7 +994,10 @@ it.each(["allowed", "denied"] as const)(
       }
     });
     resolveDecision({ decision: "deny" });
-    saveRules(policy === "allowed" ? [{ pattern: command }] : []);
+    saveRules(policy !== "denied" ? [{ pattern: "/usr/bin/printf" }] : [], {
+      security: "allowlist",
+      ask: policy === "canonical" ? "off" : "on-miss",
+    });
     const tool = createExecTool({
       host: "node",
       node: "node-1",
@@ -1006,7 +1011,7 @@ it.each(["allowed", "denied"] as const)(
     const execution = tool.execute("remote-path-proof", {
       command: `${quoteCliArg(command)} remote-path-proof`,
     });
-    if (policy === "allowed") {
+    if (policy !== "denied") {
       expect((await execution).details).toMatchObject({
         status: "completed",
         aggregated: "remote-path-proof",
@@ -1015,8 +1020,8 @@ it.each(["allowed", "denied"] as const)(
       await expect(execution).rejects.toThrow(/exec denied/);
     }
     expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
-    expect(invokeCount).toBe(policy === "allowed" ? 1 : 0);
-    expect(launches).toHaveBeenCalledTimes(policy === "allowed" ? 1 : 0);
+    expect(invokeCount).toBe(policy !== "denied" ? 1 : 0);
+    expect(launches).toHaveBeenCalledTimes(policy !== "denied" ? 1 : 0);
   },
 );
 

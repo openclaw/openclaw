@@ -454,10 +454,8 @@ async function resolveSegmentAllowlistMatch(params: {
     path.posix.isAbsolute(rawExecutable)
       ? rawExecutable
       : undefined;
-  const candidatePath =
-    remoteAbsolutePath ?? resolvePolicyTargetCandidatePath(matchResolution, params.context.cwd);
-  const trustPath =
-    remoteAbsolutePath ?? (await resolvePolicyTargetTrustPath(matchResolution, params.context.cwd));
+  const candidatePath = resolvePolicyTargetCandidatePath(matchResolution, params.context.cwd);
+  const trustPath = await resolvePolicyTargetTrustPath(matchResolution, params.context.cwd);
   const candidateResolution =
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
@@ -478,13 +476,26 @@ async function resolveSegmentAllowlistMatch(params: {
   );
   let executableMatch = isPositionalCarrierInvocation
     ? null
-    : matchAllowlist(
+    : (matchAllowlist(
         params.context.allowlist,
         candidateResolution,
         matchArgv,
         params.context.platform,
         params.context.cwd,
-      );
+      ) ??
+      (remoteAbsolutePath && executableResolution
+        ? matchAllowlist(
+            params.context.allowlist,
+            {
+              ...executableResolution,
+              resolvedPath: remoteAbsolutePath,
+              resolvedRealPath: remoteAbsolutePath,
+            },
+            matchArgv,
+            params.context.platform,
+            params.context.cwd,
+          )
+        : null));
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;
