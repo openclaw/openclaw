@@ -64,6 +64,7 @@ async function runModelsListCommand(
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
   );
+  let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
       opts.refresh
@@ -128,7 +129,7 @@ async function runModelsListCommand(
           async (snapshot) => {
             const owner = resolvePublishedModelCatalogOwner(snapshot);
             // Complete row projection and its final readiness reads before releasing a temporary owner.
-            return await buildModelsListResult({
+            const localResult = await buildModelsListResult({
               source: {
                 kind: "published",
                 owner: {
@@ -139,6 +140,8 @@ async function runModelsListCommand(
               agentId,
               params,
             });
+            warnings = getModelCatalogWarnings(localResult, owner.config);
+            return localResult;
           },
         );
       } finally {
@@ -174,7 +177,7 @@ async function runModelsListCommand(
     }
   }
   signal?.throwIfAborted();
-  for (const warning of getModelCatalogWarnings(result, cfg)) {
+  for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
   if (result.refreshFailed) {

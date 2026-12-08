@@ -857,6 +857,7 @@ describe("modelsStatusCommand auth overview", () => {
   it("reports rejected and unavailable provider catalog outcomes", async () => {
     mocks.loadConfig.mockReturnValue({
       ...statusConfig("anthropic/claude-opus-4-6"),
+      gateway: { mode: "remote", remote: { url: "wss://selected-gateway.example" } },
       models: {
         providers: {
           ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
@@ -864,7 +865,7 @@ describe("modelsStatusCommand auth overview", () => {
         },
       },
     });
-    vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(true);
+    vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(false);
     vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
       pid: 123,
       port: 19568,
@@ -882,8 +883,8 @@ describe("modelsStatusCommand auth overview", () => {
     const { runtime: localRuntime, payload } = await jsonStatus();
     expect(localRuntime.error.mock.calls.flat()).toEqual([
       "Model discovery authentication was rejected for xai (profile xai:work). Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh.",
-      "Model discovery is unavailable for offline. Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
-      "Model discovery is unavailable for ollama. Check provider credentials and models.providers.ollama.baseUrl (http://127.0.0.1:11599/). If you host the server, make sure it’s running. Then run openclaw models list --refresh.",
+      "Model discovery is unavailable for offline. Check provider credentials and models.providers.offline.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
+      "Model discovery is unavailable for ollama. Check provider credentials and models.providers.ollama.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
     ]);
     expect(localRuntime.log).toHaveBeenCalledOnce();
     expect(payload).not.toHaveProperty("providerOutcomes");

@@ -84,6 +84,7 @@ it("reports model findings on a multi-agent roster without a system agent", asyn
 });
 
 it("uses only prepared Gateway warnings in Doctor", async () => {
+  vi.mocked(gateway.isImplicitLocalGatewayTarget).mockResolvedValue(false);
   const call = vi.spyOn(gateway, "callGateway").mockResolvedValue({
     models: [],
     providerOutcomes: [
@@ -94,6 +95,7 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     ],
   });
   const findings = await detect({
+    gateway: { mode: "remote", remote: { url: "wss://selected-gateway.example" } },
     models: {
       providers: {
         ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
@@ -121,7 +123,7 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     target: "offline",
     message: "Model discovery is unavailable for offline.",
     fixHint:
-      "Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
+      "Check provider credentials and models.providers.offline.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
   });
   expect(findings[3]).toMatchObject({
     checkId: "core/doctor/model-references",
@@ -129,7 +131,7 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     target: "ollama",
     message: "Model discovery is unavailable for ollama.",
     fixHint:
-      "Check provider credentials and models.providers.ollama.baseUrl (http://127.0.0.1:11599/). If you host the server, make sure it’s running. Then run openclaw models list --refresh.",
+      "Check provider credentials and models.providers.ollama.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
   });
   expect(call).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

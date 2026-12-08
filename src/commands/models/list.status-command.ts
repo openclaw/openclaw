@@ -226,7 +226,7 @@ async function runModelsStatusCommand(
     kind: "read",
   });
   const gatewayCatalog = await readModelCatalog(cfg, workspaceAgentId, signal);
-  for (const warning of getModelCatalogWarnings(gatewayCatalog, cfg)) {
+  for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
     runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
   }
   // Only an explicit --agent narrows the reported model/fallback overrides; an inferred
