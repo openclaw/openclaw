@@ -972,11 +972,9 @@ it.each(["allowed", "denied"] as const)(
     const realpath = fs.realpath;
     let nodeFilesystem = false;
     using launches = vi.spyOn(nodeCommand, "runCommand");
-    using gatewayRealpath = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+    using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
       const resolved = await realpath(target, options);
-      return !nodeFilesystem && target === command
-        ? "/synthetic-gateway/bin/printf"
-        : resolved;
+      return !nodeFilesystem && target === command ? "/synthetic-gateway/bin/printf" : resolved;
     });
     const invoke = rpc.getMockImplementation();
     if (!invoke) {
