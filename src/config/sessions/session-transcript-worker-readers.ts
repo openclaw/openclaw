@@ -300,9 +300,12 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus, filterCandidates) {
+  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
     return this.runRequest(
-      () => ({ kind: "transcript-search", params }),
+      () => {
+        onDispatch?.();
+        return { kind: "transcript-search", params };
+      },
       JSON.stringify(params).length * 2,
       (value) => value.result,
       undefined,

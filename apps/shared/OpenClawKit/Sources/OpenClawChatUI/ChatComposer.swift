@@ -219,6 +219,7 @@ struct OpenClawChatComposer: View {
             ChatComposerAddSheet(
                 viewModel: self.viewModel,
                 isAttachmentInputEnabled: self.isAttachmentInputEnabled,
+                onCloseButton: { self.closeAddSheet(self.addSheetReturnsFocus ? .focusDraft : nil) },
                 onAttachPhotos: { assets in
                     guard self.isAttachmentInputEnabled, !assets.isEmpty else { return }
                     self.viewModel.addRecentPhotos(
