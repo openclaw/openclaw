@@ -228,6 +228,9 @@ Twilio media frames can be forwarded directly.
     `models.providers.deepgram`. Audio-wide bearers require a base URL because
     they can apply to multiple providers. Models can override the path on that origin.
     A different origin requires its own bearer.
+    Local CLI commands resolve inherited bearer references using the local
+    configuration. To use a Gateway-only reference with the CLI, set the bearer
+    explicitly on the selected model.
     If you also set `headers.Authorization`, that header takes precedence.
   </Accordion>
   <Accordion title="Output behavior">

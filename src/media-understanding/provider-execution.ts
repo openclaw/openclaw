@@ -1,8 +1,5 @@
 // Media provider credentials, availability, and per-attempt execution authority.
-import {
-  findNormalizedProviderKey,
-  findNormalizedProviderValue,
-} from "@openclaw/model-catalog-core/provider-id";
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
   collectProviderApiKeysForExecution,
@@ -38,63 +35,71 @@ type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 
 export type ResolveAudioBearerToken = (
   token: SecretInput,
-  ownerPath: string[],
+  modelIndex?: number,
 ) => Promise<SecretInput>;
+
+function assertMediaBearerOrigin(sourceBaseUrl: string | undefined, baseUrl: string | undefined) {
+  const source = URL.parse(sourceBaseUrl ?? "");
+  const target = URL.parse(baseUrl ?? "");
+  if (
+    !source ||
+    !target ||
+    !["http:", "https:", "ws:", "wss:"].includes(source.protocol) ||
+    source.protocol !== target.protocol ||
+    source.origin !== target.origin
+  ) {
+    throw new Error("Set baseUrl and request.auth together for this media endpoint.");
+  }
+}
 
 export async function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
-  capability: MediaUnderstandingCapability;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
   configuredModelIndex?: number;
   resolveAudioBearerToken?: ResolveAudioBearerToken;
 }) {
-  const providers = params.cfg.models?.providers;
-  const providerKey = findNormalizedProviderKey(providers, params.providerId);
-  const providerConfig = providerKey ? providers?.[providerKey] : undefined;
-  const capabilityBaseUrl = params.config?.baseUrl ?? providerConfig?.baseUrl;
-  const baseUrl = params.entry.baseUrl ?? capabilityBaseUrl;
-  // Choose the credential with its endpoint and secret owner before resolving any references.
-  let auth = providerConfig?.request?.auth;
-  let authBaseUrl = providerConfig?.baseUrl;
-  let ownerPath = providerKey ? ["models", "providers", providerKey] : undefined;
-  if (params.config?.request?.auth) {
-    auth = params.config.request.auth;
-    // A capability default is shared across providers; only its own URL binds its bearer.
-    authBaseUrl = params.config.baseUrl;
-    ownerPath = ["tools", "media", params.capability];
-  }
-  if (params.entry.request?.auth) {
-    auth = params.entry.request.auth;
-    authBaseUrl = baseUrl;
-    ownerPath =
-      params.configuredModelIndex === undefined
-        ? undefined
-        : ["tools", "media", "models", String(params.configuredModelIndex)];
-  }
-  if (auth?.mode === "authorization-bearer") {
-    if (!params.entry.request?.auth) {
-      const sourceUrl = URL.parse(authBaseUrl ?? "");
-      if (
-        !sourceUrl ||
-        (sourceUrl.protocol !== "https:" && sourceUrl.protocol !== "http:") ||
-        URL.parse(baseUrl ?? "")?.origin !== sourceUrl.origin
-      ) {
-        throw new Error("Set baseUrl and request.auth together for this media endpoint.");
-      }
-    }
-    if (ownerPath && params.resolveAudioBearerToken) {
-      auth = { ...auth, token: await params.resolveAudioBearerToken(auth.token, ownerPath) };
-    }
-  }
+  const providerConfig = findNormalizedProviderValue(
+    params.cfg.models?.providers,
+    params.providerId,
+  );
+  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const scopes = [providerConfig, params.config, params.entry];
   const mergedHeaders: Record<string, string> = {};
-  for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
-    for (const [key, value] of Object.entries(headers ?? {})) {
+  let callerAuthorization: { value: string; owner: (typeof scopes)[number] } | undefined;
+  for (const scope of scopes) {
+    for (const [key, value] of Object.entries(scope?.headers ?? {})) {
       // Literal marker-shaped headers are valid here; discovery sanitizes its own headers.
-      if (typeof value === "string") {
+      if (typeof value !== "string") {
+        continue;
+      }
+      if (key.trim().toLowerCase() === "authorization") {
+        callerAuthorization = { value, owner: scope };
+        mergedHeaders.Authorization = value;
+      } else {
         mergedHeaders[key] = value;
       }
+    }
+  }
+  const authOwner = scopes.findLast((scope) => scope?.request?.auth);
+  let auth = authOwner?.request?.auth;
+  if (callerAuthorization) {
+    // Caller Authorization wins at the adapter. Never resolve a shadowed bearer.
+    const token = /^Bearer +(.+)$/i.exec(callerAuthorization.value.trim())?.[1];
+    if (token && callerAuthorization.owner !== params.entry) {
+      assertMediaBearerOrigin(callerAuthorization.owner?.baseUrl, baseUrl);
+    }
+    if (auth?.mode === "authorization-bearer") {
+      auth = token ? { mode: "authorization-bearer", token } : undefined;
+    }
+  } else if (auth?.mode === "authorization-bearer") {
+    if (authOwner !== params.entry) {
+      assertMediaBearerOrigin(authOwner?.baseUrl, baseUrl);
+    }
+    if (params.resolveAudioBearerToken) {
+      const modelIndex = authOwner === params.entry ? params.configuredModelIndex : undefined;
+      auth = { ...auth, token: await params.resolveAudioBearerToken(auth.token, modelIndex) };
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
