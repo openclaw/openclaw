@@ -89,6 +89,7 @@ import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
+import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
@@ -697,6 +698,7 @@ async function prepareCliRunContextWithinReadFence(
   // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
   // loopback server, no plugin/user servers. A selectable backend also removes
   // its native tools, leaving only this openclaw stdio server.
+  const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe);
   const systemAgentMcpConfig = internalParams.systemAgentTool
     ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
     : undefined;
@@ -969,6 +971,7 @@ async function prepareCliRunContextWithinReadFence(
         ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
+        observeMemoryImport: memoryScribe?.observe,
         turnAudience: mcpProjection.grantAudience,
       },
     );
@@ -1474,9 +1477,16 @@ async function prepareCliRunContextWithinReadFence(
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
+    const forkSource =
+      isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
     const cliHistoryAdmission = !isSideQuestion
-      ? await admitCliHistoryAccount(historyParams, historyIdentity)
+      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
+    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
+      throw new Error(
+        "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
+      );
+    }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is
     // the session transcript, and its raw-reseed opt-in still decides delivery.
@@ -1652,6 +1662,7 @@ async function prepareCliRunContextWithinReadFence(
     });
     const buildPreparedContext = (preparedParams: PreparedCliRunContext["params"]) => ({
       params: preparedParams,
+      memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
       effectiveAuthProfileId,

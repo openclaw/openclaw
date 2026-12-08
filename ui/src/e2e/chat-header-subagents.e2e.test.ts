@@ -171,6 +171,7 @@ suite.define(() => {
         };
         const waitingParent: GatewaySessionRow = {
           ...runningParent,
+          yieldWaitReasons: ["children"],
           hasActiveRun: false,
           activeRunIds: [],
           endedAt: now + 3,
