@@ -529,14 +529,27 @@ function readCanonicalIndexDefinition(index: SqliteIndexContract): string {
   return definition;
 }
 
+/** Normalizes one table_xinfo row for schema comparison; hidden virtual-table columns keep no type. */
+export function normalizeSqliteColumnForComparison({
+  cid: _cid,
+  name,
+  type,
+  dflt_value,
+  ...column
+}: SqliteColumnCatalog) {
+  return {
+    ...column,
+    name: normalizeSqlIdentifier(name),
+    // SQLite 3.55 reports FTS5 hidden columns as BLOB (3.54 reported ""). The virtual
+    // table definition owns those columns, so their reported type is not comparable.
+    type: column.hidden !== 0 ? "" : type.toUpperCase(),
+    dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
+  };
+}
+
 function normalizeColumns(columns: readonly SqliteColumnCatalog[]) {
   return columns
-    .map(({ cid: _cid, name, type, dflt_value, ...column }) => ({
-      ...column,
-      name: normalizeSqlIdentifier(name),
-      type: type.toUpperCase(),
-      dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
-    }))
+    .map(normalizeSqliteColumnForComparison)
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 

@@ -14,6 +14,7 @@ import type { SqliteSchemaCatalog } from "./sqlite-schema-catalog-types.js";
 import {
   collectSqliteNamedIndexContract,
   createSqliteTableContractReader,
+  normalizeSqliteColumnForComparison,
 } from "./sqlite-schema-contract.js";
 import {
   assertSqliteSchemaContains,
@@ -92,6 +93,26 @@ it("ignores unloaded unrelated vector tables but requires facts for declared vir
   } finally {
     reader.close();
   }
+});
+
+it("ignores the declared type SQLite reports for hidden virtual-table columns", () => {
+  const hidden = {
+    cid: 1,
+    name: "standing_intents_fts",
+    type: "",
+    notnull: 0,
+    dflt_value: null,
+    pk: 0,
+    hidden: 1,
+  };
+  // SQLite 3.55 reports BLOB here; 3.54 reported an empty type for the same table.
+  expect(normalizeSqliteColumnForComparison({ ...hidden, type: "BLOB" })).toEqual(
+    normalizeSqliteColumnForComparison(hidden),
+  );
+  const ordinary = { ...hidden, name: "value", hidden: 0, type: "BLOB" };
+  expect(normalizeSqliteColumnForComparison(ordinary)).not.toEqual(
+    normalizeSqliteColumnForComparison({ ...ordinary, type: "" }),
+  );
 });
 
 it("includes virtual column facts when a shared reader reaches a later declared fragment", () => {
