@@ -111,6 +111,7 @@
     <string name="notification_title">OpenClaw reply</string>
     <string name="notification_reply_failed_title">Reply not sent</string>
     <string name="notification_reply_failed_text">Tap Send again to retry your message.</string>
+    <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation">Reconnect this chat’s Gateway on your phone.</string>
     <string name="notification_phone_changed_title">Open OpenClaw to reply</string>
     <string name="notification_phone_changed_text">Your preferred phone changed. Open the app to reload the session before replying.</string>
     <string name="tile_label">OpenClaw</string>

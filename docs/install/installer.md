@@ -178,7 +178,7 @@ checks also default to five minutes.
     - For a configured install, runs repair Doctor and refreshes the Gateway service when the install owns it, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
     - After refreshing a running macOS or Linux service, the installer uses `openclaw gateway start` to wait for readiness before Doctor. This does not add another restart. Doctor and the final restart keep their normal maintenance waits.
-    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
+    - When `--verify` runs, it checks the installed version. If a config exists, it checks Gateway health only when that config selects the service. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
 </Steps>
@@ -203,21 +203,29 @@ Bun launcher, and gives Bun's global bin directory priority in the shell PATH.
 A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
-Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration. A stopped Linux service is re-pinned without starting it if the installed CLI supports file-only refresh.
+Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins the
+existing Gateway service selected by the active config without resetting configuration. On macOS, it updates the saved launch
+command, keeping the port and launchd settings. It resumes and checks a Gateway that was running
+before package replacement. A stopped Gateway stays stopped. Custom launchers are left in place.
+With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
+It starts and checks that service only if it was running before replacement. On Linux, refreshing a
+stopped service also requires a CLI that supports file-only refresh.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
-manual PATH setup commands; existing Gateway services are still re-pinned.
+manual PATH setup commands. The selected service is still re-pinned.
 Service setup receives the caller's original temporary-directory environment,
 so the service never retains the installer's disposable scratch directory.
 
 On macOS, the installer uses `OPENCLAW_SQLITE_LIBRARY` when set; otherwise it
 ensures Homebrew SQLite is installed and exports `HOMEBREW_PREFIX`. It validates
-SQLite before installing OpenClaw. Fresh interactive onboarding receives
-`--install-daemon --daemon-runtime bun`, followed by a Gateway install with the
-exact Bun runtime path. `--no-onboard` leaves a fresh installation without a
-service; existing installed services are still re-pinned.
+SQLite before installing OpenClaw. When a fresh interactive install sets up the
+Gateway service, onboarding uses `--install-daemon --daemon-runtime bun` and the
+installer pins the service to the exact Bun runtime path. If onboarding is enabled
+and `OPENCLAW_CONFIG_PATH` points to a missing custom config, the macOS installer prints
+`openclaw onboard --skip-daemon` so you can finish setup for that config.
+`--no-onboard` skips service setup on a fresh install and
+still allows the installer to re-pin the selected service on an upgrade.
 
 `--bun-path` accepts an absolute, executable OpenClaw fork path whose filename is
 `bun` or `bun.exe` (case-insensitive), matching the Gateway runtime-pin contract.

@@ -106,8 +106,7 @@ export function projectSessionTree(params: {
     resolveAttention,
     toSidebarSession,
   } = params;
-  const childKeysByParent =
-    params.childKeysByParent ?? collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
+  let childKeysByParent = params.childKeysByParent;
 
   const hasGroupRoot = (row: GatewaySessionRow | undefined) =>
     grouping === "category" && row?.category?.trim() && !isSubagentSessionKey(row.key);
@@ -122,7 +121,11 @@ export function projectSessionTree(params: {
     const childSessionKeys =
       row.archived === true
         ? []
-        : (childKeysByParent.get(normalizeDefaultMainSessionAliasForUi(row.key)) ?? []).filter(
+        : (
+            (childKeysByParent ??= collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys)).get(
+              normalizeDefaultMainSessionAliasForUi(row.key),
+            ) ?? []
+          ).filter(
             (key) =>
               !hasGroupRoot(rowsByKey.get(key)) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),

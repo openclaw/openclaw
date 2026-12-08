@@ -493,6 +493,7 @@ function supportsNoReferences(location: string[], deadline: number) {
 /** Read-only proof of another retained copy; the stage owner still owns disposal. */
 export async function verifySourceWitness(params: {
   source: FrozenSource;
+  directories?: string[];
   witness: SourceWitness;
   payloadRoot: string;
   signal?: AbortSignal;
@@ -577,6 +578,11 @@ export async function verifySourceWitness(params: {
       const saved = entries.get(entry.path);
       if (saved?.mode !== entry.mode || saved.blob !== entry.blob) {
         throw new Error(`source witness does not preserve ${JSON.stringify(entry.path)}`);
+      }
+    }
+    for (const path of params.directories ?? []) {
+      if (entries.get(sourcePath(path))?.mode !== "040000") {
+        throw new Error(`source witness does not preserve directory ${JSON.stringify(path)}`);
       }
     }
     for (const path of params.source.deleted) {

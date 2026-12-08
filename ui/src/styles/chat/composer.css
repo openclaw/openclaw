@@ -2910,6 +2910,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   overflow: hidden;
 }
 
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
+}
+
 .chat-controls__reasoning-fill {
   position: absolute;
   inset: 0;

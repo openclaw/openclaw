@@ -134,9 +134,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     // A live reply can keep the viewport mounted before a matching page arrives.
                     pendingReveal = undefined;
-                    const { range, clip } = first;
-                    let { rect } = first;
-                    if (clip) {
+                    const { range } = first;
+                    let { rect, clip } = first;
+                    while (clip) {
                       const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);
                       if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
@@ -146,6 +146,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       if (clip.classList.contains("markdown-table__viewport")) {
                         tablePans.preview(clip, before);
                       }
+                      clip = clip.parentElement?.closest(".markdown-table__viewport") ?? null;
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.
