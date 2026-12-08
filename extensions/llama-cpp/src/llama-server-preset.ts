@@ -212,20 +212,20 @@ function removeManagedDraft(section: string): string {
 // can finish while the router is loading the candidate.
 export function resolveLlamaCppDraftChange(preset: string, id: string) {
   if (!preset.includes(CATALOG_DRAFT_MARKER)) {
-    return;
+    return undefined;
   }
   const prepared = readModelSections(preset).sections;
   const name = resolveModelSectionName(prepared, id);
   const drafted = prepared.get(name)?.replace(/[\r\n]+$/u, "");
   if (!drafted?.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER)) {
-    return;
+    return undefined;
   }
   const targetOnly = removeManagedDraft(drafted).replace(/[\r\n]+$/u, "");
   return (current: string, enabled: boolean) => {
     const { headers, sections } = readModelSections(current);
     const start = headers.findLast((match) => match[1] === name)?.index;
     if (start === undefined || resolveModelSectionName(sections, id) !== name) {
-      return;
+      return undefined;
     }
     const section = sections.get(name)?.replace(/[\r\n]+$/u, "");
     const expected = enabled ? targetOnly : drafted;

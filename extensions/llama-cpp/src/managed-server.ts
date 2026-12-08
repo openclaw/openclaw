@@ -411,12 +411,12 @@ async function updatePreset(
     }
     const { reconcileOrigin, chatModel } = params;
     if (!reconcileOrigin) {
-      return;
+      return undefined;
     }
     // A revision becomes applied only after llama.cpp acknowledges reload; failures stay dirty.
     presetState.desiredRevisions.set(reconcileOrigin, `${presetPath}\0${next}`);
     if (chatModel.mode !== "configure" || !chatModel.draft) {
-      return;
+      return undefined;
     }
     let changeDraft: ReturnType<typeof resolveLlamaCppDraftChange>;
     return (enabled) =>
@@ -714,7 +714,7 @@ export async function ensureManagedLlamaServerForChat(params: {
   signal?: AbortSignal;
 }): Promise<ManagedLlamaServer["setDraftEnabled"]> {
   if (!params.provider.localService || !params.provider.baseUrl) {
-    return;
+    return undefined;
   }
   const cacheDir = resolveLlamaCppModelCacheDir(params.provider);
   let chatModelPath = resolveCachedLlamaCppModelPath({
