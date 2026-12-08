@@ -492,7 +492,7 @@ const enSettings = {
       notReady: "Not configured",
       unavailable: "Unavailable",
       unavailableHint: "Connect to the Gateway to check Talk readiness.",
-      catalogFailedHint: "Couldn’t check Talk readiness.",
+      catalogFailedHint: "Couldn’t check whether Talk is ready.",
     },
     provider: {
       custom: "Custom…",
@@ -513,8 +513,7 @@ const enSettings = {
       description: "Locked once a call starts",
       default: "Provider default",
       unsupported: "unsupported",
-      unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+      unsupportedDefault: "OpenClaw couldn’t verify the saved voice for this route.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -524,7 +523,7 @@ const enSettings = {
     transcription: {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
-      failedHint: "Couldn’t check speech-to-text readiness.",
+      failedHint: "Couldn’t check whether speech to text is ready.",
       readyWithoutProvider: "A local transcription model is ready.",
       localModels: "Local audio models",
       talkVoiceCall: "{provider} live transcription, set in Voice Call settings.",
@@ -1296,7 +1295,8 @@ const enSettings = {
       clearConfigOrderHint:
         "Remove auth.order.{provider} from the Gateway configuration for all agents. An agent with its own custom order keeps it. Accounts stay connected.",
       clearConfigOrderNote: "Removed auth.order.{provider}.",
-      clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
+      clearConfigOrderChanged:
+        "OpenClaw couldn’t find an account order for {provider} in the configuration it read.",
       addAccount: "Add account",
       signInAgain: "Sign in again",
       signInAgainFor: "Sign in again as {account}",
@@ -1487,7 +1487,7 @@ const enSettings = {
       note: "Update installed agents from the OpenClaw app",
       enabled: "{name} is enabled.",
       sessionExpired:
-        "This setup session ended. Close this dialog and check the installed agent status.",
+        "This setup session ended. Close this dialog, then check the agent’s status under Installed agents.",
     },
     readOnly: {
       disconnected: "Reconnect to change model settings.",
@@ -1802,7 +1802,7 @@ const enSettings = {
     deviceTalk: {
       wakeEnabled: "Voice wake",
       unsupported:
-        "Voice wake is unavailable on this Mac. It requires macOS 26 or newer and on-device recognition for the selected language.",
+        "Voice wake needs macOS 26 or later and on-device speech recognition for your primary language.",
       unsupportedDevice: "Voice wake is unavailable on this device.",
       talkEnabled: "Talk mode",
       talkButtonEnabled: "Show Talk button",
@@ -2049,7 +2049,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
-      chatAppsUnreachable: "Not delivered: {reason}",
+      chatAppsUnreachable: "Notification issue reported: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
