@@ -1,9 +1,11 @@
 import "../../styles/base.css";
+import "../../styles/components.css";
+import "../../styles/identity-avatar.css";
 import "../../styles/settings-controls.css";
 import "../../styles/settings.css";
 import { createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { applyControlUiFaviconImage } from "../../app/control-ui-environment-presentation.runtime.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
@@ -80,17 +82,20 @@ it("groups three equally sized, platform-labeled masks that use artwork independ
   expect(rounded.src).toBe(selected);
 });
 
-it("balances the start inset against the visible close glyph, not its button box", () => {
+it.each([
+  [1280, 24],
+  [400, 38],
+])("balances the visible close inset at viewport width %i", async (viewport, hitSize) => {
+  await page.viewport(viewport, 900);
+  onTestFinished(() => page.viewport(1280, 900));
   const { container } = setup();
-  const shell = container.querySelector(".settings-tab-icon__browser-edge")!;
-  const shellStyle = getComputedStyle(shell);
-  expect(shellStyle.paddingInlineStart).toBe(shellStyle.paddingInlineEnd);
-
   const tab = container.querySelector(".settings-tab-icon__browser-tab")!;
   const style = getComputedStyle(tab);
   const bounds = tab.getBoundingClientRect();
   const favicon = tab.querySelector("img")!.getBoundingClientRect();
   const x = tab.querySelector("button svg")!;
+  const hitArea = x.closest("button")!.getBoundingClientRect();
+  expect([hitArea.width, hitArea.height]).toEqual([hitSize, hitSize]);
   const stroke = Number.parseFloat(x.getAttribute("stroke-width") ?? "0");
   const xBounds = x.getBoundingClientRect();
   const paths = [...x.querySelectorAll("path")].map((path) => path.getBBox());

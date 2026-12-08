@@ -10,6 +10,7 @@ import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
 import type { LobsterPetPalette } from "../../components/lobster-pet-contract.ts";
 import { canonicalLobsterLook, lobsterLookStyle } from "../../components/lobster-pet-identity.ts";
 import { lobsterPaletteName } from "../../components/lobster-pet-lore.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
   IdentityAvatarImage,
@@ -47,34 +48,27 @@ function FallbackArtwork(props: { fallbackUrl: string }) {
   );
 }
 
-function TabIconAvatar(props: {
-  imageUrl: string | null;
-  shape?: "circle";
-  fallbackUrl: string;
-  fallbackOnly?: boolean;
-}) {
+function TabIconAvatar(props: { imageUrl: string | null; shape?: "circle"; fallbackUrl: string }) {
   const view = createMemo(() => ({ imageUrl: props.imageUrl, pending: false }));
   const presentation = createIdentityAvatarPresentation(view);
   return (
-    <Show when={!props.fallbackOnly} fallback={<FallbackArtwork fallbackUrl={props.fallbackUrl} />}>
-      <span
-        data-avatar-state={presentation.state()}
-        class={["identity-avatar--agent settings-tab-icon__preview", presentation.classes()]}
-        data-avatar-shape={props.shape ?? "square"}
-        aria-hidden="true"
-      >
-        <Show when={Boolean(view().imageUrl)}>
-          <IdentityAvatarImage
-            view={view()}
-            onStateChange={presentation.onStateChange}
-            class="identity-avatar__image"
-          />
-        </Show>
-        <span class="identity-avatar__fallback">
-          <FallbackArtwork fallbackUrl={props.fallbackUrl} />
-        </span>
+    <span
+      data-avatar-state={presentation.state()}
+      class={["identity-avatar--agent settings-tab-icon__preview", presentation.classes()]}
+      data-avatar-shape={props.shape ?? "square"}
+      aria-hidden="true"
+    >
+      <Show when={Boolean(view().imageUrl)}>
+        <IdentityAvatarImage
+          view={view()}
+          onStateChange={presentation.onStateChange}
+          class="identity-avatar__image"
+        />
+      </Show>
+      <span class="identity-avatar__fallback">
+        <FallbackArtwork fallbackUrl={props.fallbackUrl} />
       </span>
-    </Show>
+    </span>
   );
 }
 
@@ -82,7 +76,7 @@ function LobsterPreview(props: { palette: LobsterPetPalette }) {
   const look = createMemo(() => canonicalLobsterLook(props.palette));
   return (
     <span
-      class={["lobster-pet settings-tab-icon__lobster", `lobster-pet--palette-${props.palette.id}`]}
+      class={["settings-tab-icon__lobster", `lobster-pet--palette-${props.palette.id}`]}
       style={lobsterLookStyle(look())}
       aria-hidden="true"
     >
@@ -223,7 +217,7 @@ function IconPreviews() {
   const previews = controlUiIconPreviewsProjection;
   const homeArtwork = () =>
     previews().appleTouch ?? inferControlUiPublicAssetPath("apple-touch-icon.png");
-  let tab: HTMLDivElement | undefined;
+  let tab: HTMLElement | undefined;
   let shake: Animation | undefined;
   const closePreview = () => {
     shake?.cancel();
@@ -251,27 +245,26 @@ function IconPreviews() {
         control={
           <dl class="settings-tab-icon__preview-list">
             <div class="settings-tab-icon__preview-item">
-              <dt>{t("configView.appearance.tabIcon.browserTabPreview")}</dt>
-              <dd class="settings-tab-icon__browser-edge">
-                <div class="settings-tab-icon__browser-tab" ref={(element) => (tab = element)}>
-                  <PreviewIcon
-                    src={previews().favicon ?? inferControlUiPublicAssetPath("favicon-32.png")}
-                    label={t("configView.appearance.tabIcon.faviconPreview")}
-                  />
-                  <span>OpenClaw</span>
-                  <button
-                    type="button"
-                    class="settings-tab-icon__browser-close"
-                    aria-label={t("configView.appearance.tabIcon.closePreviewTab")}
-                    onClick={closePreview}
-                  >
-                    <Icon name="x" />
-                  </button>
-                </div>
+              <dt class="settings-row__desc">
+                {t("configView.appearance.tabIcon.browserTabPreview")}
+              </dt>
+              <dd class="settings-tab-icon__browser-tab" ref={(element) => (tab = element)}>
+                <PreviewIcon
+                  src={previews().favicon ?? inferControlUiPublicAssetPath("favicon-32.png")}
+                  label={t("configView.appearance.tabIcon.faviconPreview")}
+                />
+                <span class="text-ellipsis">OpenClaw</span>
+                <IconButton
+                  class="settings-tab-icon__browser-close"
+                  label={t("configView.appearance.tabIcon.closePreviewTab")}
+                  icon="x"
+                  tooltip={false}
+                  onClick={closePreview}
+                />
               </dd>
             </div>
             <div class="settings-tab-icon__preview-item">
-              <dt class="settings-tab-icon__home-screen-title">
+              <dt class="settings-row__desc settings-tab-icon__home-screen-title">
                 <span>{t("configView.appearance.tabIcon.homeScreenPreview")}</span>
                 <Tooltip content={t("configView.appearance.tabIcon.homeScreenHint")} openOnClick>
                   <button
