@@ -58,15 +58,13 @@ function resolveCronRunScheduleOwnership(params: {
     : "current";
 }
 
-/** Keeps trigger state owned by the exact script/once definition that evaluated it. */
 function resolveCronRunTriggerOwnership(params: {
   admittedJob: CronJob;
   currentJob: CronJob;
   activeJobMarker?: Pick<CronActiveJobMarker, "triggerMutated">;
 }): CronTriggerOwnership {
   return params.activeJobMarker?.triggerMutated === true ||
-    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script ||
-    params.admittedJob.trigger?.once !== params.currentJob.trigger?.once
+    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script
     ? "stale"
     : "current";
 }

@@ -334,6 +334,29 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     expect(native.launchctl).not.toHaveBeenCalled();
   });
 
+  it("switches a stopped Gateway from a removed nvm installation to Bun", async () => {
+    mockPlutil();
+    const { env, label, plistPath, home } = fixture("removed-nvm-bun", {});
+    const prefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const oldEntry = path.join(prefix, "lib/node_modules/openclaw/dist/index.js");
+    await writePlist(plistPath, {
+      label,
+      programArguments: ["/opt/homebrew/bin/node", oldEntry, "gateway"],
+      environment: { ...env, OPENCLAW_SERVICE_MARKER: "openclaw" },
+    });
+    await seedCompletedRuntimePinMigration(env);
+    const entry = "/opt/openclaw/dist/index.js";
+    vi.spyOn(gatewayEntrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(entry);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    await writeFile(oldEntry, "console.log('custom launcher')", 0o644);
+    expect(await refresh()).toBe(false);
+    await fs.rm(prefix, { recursive: true });
+    await refresh();
+    const saved = await readLaunchAgentProgramArguments(env);
+    expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", entry, "gateway"]);
+  });
+
   const actions = [
     ["started", false],
     ["started", true],

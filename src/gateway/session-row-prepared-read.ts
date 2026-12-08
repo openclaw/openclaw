@@ -67,6 +67,7 @@ export function projectPreparedSessionRunState(
 
 export function toProjectedSessionSharingTarget(
   record: records.SelectionRow,
+  membership?: ReadonlySet<string>,
 ): SessionSharingTarget {
   return {
     agentId: record.agentId,
@@ -75,6 +76,7 @@ export function toProjectedSessionSharingTarget(
     storeKey: record.key,
     storeKeys: [record.key],
     storePath: record.storeTarget.storePath,
+    ...(membership && { membership }),
   };
 }
 
@@ -160,9 +162,10 @@ export function prepareSessionRowSharing(
     cfg: state.policyConfig,
     client: client ?? null,
     memberAccess: (value, id) => projection.memberAccess(value.storePath, value.storeKey, id),
-    isMember: ({ agentId, storePath, storeKey }, identityId) =>
-      projection.describe({ agentId, storePath, key: storeKey })?.membership.has(identityId) ??
-      false,
+    isMember: ({ agentId, storePath, storeKey, membership }, identityId) =>
+      (membership ?? projection.describe({ agentId, storePath, key: storeKey })?.membership)?.has(
+        identityId,
+      ) ?? false,
   });
   return { state, sharing };
 }

@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Manuell Gateway",
     "native.android.e79f32b0af7b8ab2": "Publika Gateways kräver wss:// eller Tailscale Serve. ws:// är tillåtet för localhost, .local-värdar, Android-emulatorn och privata LAN-IP-adresser.",
     "native.android.e7e32633960b9a05": "Rå",
+    "native.android.e7eaeee76840b1ea": "Välj den ursprungliga chatten och skriv ditt svar igen.",
     "native.android.e811d66091630de4": "Pausa ljud",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Läslista",
