@@ -21,7 +21,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import {
-  captureBillingRoutesBeforeCredentialWrite,
+  captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
 } from "../../config/mutate.billing-route.js";
 import {
@@ -186,7 +186,7 @@ export async function saveModelProviderApiKey(params: {
   const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
   const previousRoutes =
     !keyExists || reactivatesKey
-      ? await captureBillingRoutesBeforeCredentialWrite(config)
+      ? await captureBillingRoutesBeforeAuthStoreWrite(config)
       : undefined;
   let changedEligibility = false;
   await withCurrentCredentials(async () => {
@@ -210,7 +210,7 @@ export async function saveModelProviderApiKey(params: {
           reportCommittedBillingRouteChanges({
             before: config,
             after: config,
-            credentialChange: { before: previousRoutes, profileId },
+            authStoreChange: { before: previousRoutes, profileId },
           })
       : undefined;
   const application = createRuntimeConfigWriteApplication(

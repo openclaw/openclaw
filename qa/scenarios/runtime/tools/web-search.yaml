@@ -51,6 +51,7 @@ scenario:
         action: hard gate searchable discovery and call/result proof in live Codex plus the core runtime-pair lane
         reason: web_search is deferred behind the OpenClaw namespace for Codex and must be discovered before its target call/result can count as live proof.
       promptSnippet: "target=web_search"
+      happyPrompt: "tool search qa check target=web_search. Call web_search exactly once with query OpenClaw and then summarize the result."
       failurePrompt: "tool search qa failure target=web_search. Call web_search exactly once with query OPENCLAW_QA_WEB_SEARCH_DENIED_INPUT and then summarize the failure."
       failurePromptSnippet: "failure target=web_search"
 
