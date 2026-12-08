@@ -4,6 +4,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { resolveStaleCronDeliveryError } from "./isolated-agent/delivery-dispatch-policy.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import type { CronEvent } from "./service.js";
@@ -102,20 +103,34 @@ it("disables a retained one-shot after success and does not replay it when re-en
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
 });
 
-it("runs a failed one-shot once more when explicitly re-enabled", async () => {
-  let now = atMs;
-  const run = vi
-    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-    .mockResolvedValueOnce({ status: "error", error: "command failed" })
-    .mockResolvedValue({ status: "ok" });
-  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
-  const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
-  await f.cron.update(job.id, { enabled: true });
-  await f.restart();
-  await f.tick(++now);
-  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
-  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
-});
+it.each([120_000, 4 * 60 * 60_000])(
+  "measures re-enabled one-shot delivery from enable across restart (delay %s)",
+  async (delayMs) => {
+    let now = atMs;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "error", error: "command failed" })
+      .mockImplementation(async ({ job }) => {
+        const deliveryError = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt: now,
+          cfgWithAgentDefaults: {},
+        });
+        return { status: "ok", delivered: !deliveryError, deliveryError };
+      });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false }));
+    now += 4 * 60 * 60_000;
+    expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(now);
+    now += delayMs;
+    await f.restart();
+    now = f.cron.getJob(job.id)!.state.nextRunAtMs!;
+    await f.tick(++now);
+    expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+    expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);
+    expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+  },
+);
 
 it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as const)(
   "does not replay a stopped %s one-shot when enabled",
@@ -240,6 +255,11 @@ it.each([
     expectRetained();
     expect(run).toHaveBeenCalledOnce();
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+    if (completion !== "succeeded") {
+      await f.cron.update(job.id, { enabled: true });
+      await f.tick(atMs + 60_001);
+      expect(f.history(job.id)).toHaveLength(completion === "failed" ? 2 : 1);
+    }
   },
 );
 

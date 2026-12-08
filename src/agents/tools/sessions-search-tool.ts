@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
@@ -44,7 +45,7 @@ import {
   resolveDisplaySessionKey,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
 
@@ -260,7 +261,8 @@ export function createSessionsSearchTool(opts?: {
           restrictToSpawned,
           sessionVisibility: visibility,
           a2aPolicy,
-        } = resolveSessionToolContext(opts);
+          creatorReads,
+        } = await resolveSessionReadToolContext(opts, gatewayCall);
         // Host-bound and self scopes already identify the complete search universe.
         // Reuse targeted authorization instead of enumerating unrelated sessions.
         const requestedSessionKey =
@@ -350,6 +352,7 @@ export function createSessionsSearchTool(opts?: {
             requesterOwned,
             visibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           });
           if (!access.allowed) {
@@ -474,6 +477,9 @@ export function createSessionsSearchTool(opts?: {
               : sessionKey === requesterDisplayKey,
           )
             ? "These matches are all from the current session. They don't rule out earlier work. To find another session, retry with distinctive topic words instead of the whole question, or use sessions_list and sessions_history if available."
+            : undefined,
+          !sessionTarget && creatorReads?.privateAudience === false
+            ? renderCreatorReadAudienceRefusal("search")
             : undefined,
         ].filter(Boolean);
         return jsonResult({

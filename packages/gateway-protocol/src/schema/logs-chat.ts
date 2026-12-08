@@ -39,6 +39,9 @@ export const LogsTailResultSchema = closedObject({
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
   // Receipts are useful only with the exact retained fields, not the transcript cursor alone.
   knownState: Type.Optional(
@@ -370,6 +373,8 @@ export const ChatAttachmentSchema = Type.Object(
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    // Only an admitted chat.send can claim a video staged on this connection.
+    videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),

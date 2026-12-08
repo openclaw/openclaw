@@ -911,6 +911,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0
+    var hasSavedActiveGateway: Bool {
+        self.savedChatGatewayKey != nil
+    }
+
     private var savedChatGatewayKey: GatewayStableIdentifier.Key?
     @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []
@@ -3626,6 +3630,7 @@ extension NodeAppModel {
             deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
             allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: nextConfig.ingressAuthorization?.principal,
+            hasBasicProxyLogin: nextConfig.ingressAuthorization?.basicLogin != nil,
             personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
@@ -3749,7 +3754,8 @@ extension NodeAppModel {
     }
 
     func retireGatewayIngress(for origin: CloudflareAccessOrigin) async {
-        guard self.activeGatewayConnectConfig?.ingressAuthorization?.origin == origin else { return }
+        guard self.activeGatewayConnectConfig?.ingressAuthorization?.requiresForegroundSignIn == true,
+              self.activeGatewayConnectConfig?.ingressAuthorization?.origin == origin else { return }
         // Keep Gateway keys and the pending connection generation. Renewal is an
         // ingress boundary, not a user disconnect, forget, or pairing reset.
         self.disconnectGateway(disablePersistedAutoConnect: false, invalidateConnectAttempts: false)
@@ -4073,6 +4079,7 @@ extension NodeAppModel {
         deviceAuthGatewayID: String,
         allowStoredDeviceAuth: Bool = true,
         ingressPrincipal: CloudflareAccessPrincipal? = nil,
+        hasBasicProxyLogin: Bool = false,
         personalTailscaleAuthentication: Bool,
         deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
     {
@@ -4093,8 +4100,9 @@ extension NodeAppModel {
             bootstrapToken: bootstrapToken,
             password: password,
             hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            // Tailscale sign-in connects without a shared secret: the Gateway admits the person or refuses.
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication)
+            // Ingress authentication can connect without a Gateway secret; the Gateway still owns admission.
+            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication,
+            hasBasicProxyLogin: hasBasicProxyLogin)
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4102,14 +4110,15 @@ extension NodeAppModel {
         bootstrapToken: String?,
         password: String?,
         hasStoredOperatorToken: Bool,
-        hasVerifiedIngressPrincipal: Bool = false) -> Bool
+        hasVerifiedIngressPrincipal: Bool = false,
+        hasBasicProxyLogin: Bool = false) -> Bool
     {
         if self.hasSharedGatewayCredential(token: token, password: password) { return true }
         let trimmedBootstrapToken = bootstrapToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedBootstrapToken.isEmpty {
             return false
         }
-        return hasStoredOperatorToken || hasVerifiedIngressPrincipal
+        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin
     }
 
     private nonisolated static func hasSharedGatewayCredential(token: String?, password: String?) -> Bool {
@@ -4221,6 +4230,7 @@ extension NodeAppModel {
                    deviceAuthGatewayID: deviceAuthGatewayID,
                    allowStoredDeviceAuth: true,
                    ingressPrincipal: config.ingressAuthorization?.principal,
+                   hasBasicProxyLogin: config.ingressAuthorization?.basicLogin != nil,
                    personalTailscaleAuthentication: config.personalTailscaleAuthentication,
                    deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
             {
@@ -4502,7 +4512,7 @@ extension NodeAppModel {
         shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
     {
         guard let config = self.activeGatewayConnectConfig,
-              config.ingressAuthorization == nil
+              config.ingressAuthorization?.requiresForegroundSignIn != true
         else { return }
         do {
             try await ShareGatewayRelaySettings.prepareDeviceAuth(
@@ -4510,11 +4520,14 @@ extension NodeAppModel {
                 url: config.url,
                 gatewayStableID: config.nodeOptions.deviceAuthGatewayID ?? stableID,
                 sessionBox: ShareGatewayRelaySettings.webSocketSessionBox(
-                    tlsFingerprintSHA256: config.tls?.expectedFingerprint),
+                    tlsFingerprintSHA256: config.tls?.expectedFingerprint,
+                    requiresSystemTrust: config.ingressAuthorization?.basicLogin != nil),
                 extraHeadersProvider: {
                     try await MainActor.run {
                         guard shouldContinue() else { throw CancellationError() }
-                        return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
+                        let headers = GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
+                        return try config.ingressAuthorization?.basicLogin?.headers(
+                            for: config.url, customHeaders: headers) ?? headers
                     }
                 })
         } catch {
@@ -4567,7 +4580,8 @@ extension NodeAppModel {
             UserDefaults.standard.set(true, forKey: "gateway.autoconnect")
         }
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
-        let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization != nil
+        let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization?
+            .requiresForegroundSignIn == true
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
             gatewayURLString: url.absoluteString,
             gatewayStableID: nodeOptions.deviceAuthGatewayID,
@@ -4581,7 +4595,8 @@ extension NodeAppModel {
             tlsFingerprintSHA256: requiresForegroundSignIn
                 ? nil : self.activeGatewayConnectConfig?.tls?.expectedFingerprint,
             customHeaders: requiresForegroundSignIn ? nil : GatewaySettingsStore.loadGatewayCustomHeaders(
-                gatewayStableID: stableID)))
+                gatewayStableID: stableID),
+            basicProxyLogin: self.activeGatewayConnectConfig?.ingressAuthorization?.basicLogin))
         GatewayDiagnostics.log(
             "gateway connected host=\(url.host ?? "?") scheme=\(url.scheme ?? "?")")
 
@@ -5182,6 +5197,7 @@ extension NodeAppModel {
             scopes: scopes,
             scopesAreExplicit: forceExplicitScopes,
             caps: [
+                OpenClawGatewayClientCapability.chatVideoUpload,
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
@@ -5538,7 +5554,8 @@ extension NodeAppModel {
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: relay.requiresForegroundSignIn,
             tlsFingerprintSHA256: relay.tlsFingerprintSHA256,
-            customHeaders: relay.customHeaders))
+            customHeaders: relay.customHeaders,
+            basicProxyLogin: relay.basicProxyLogin))
     }
 
     func recordShareEvent(_ text: String) {
@@ -9490,6 +9507,7 @@ extension NodeAppModel {
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: cfg.ingressAuthorization?.principal,
+            hasBasicProxyLogin: cfg.ingressAuthorization?.basicLogin != nil,
             personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
             deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
         guard canStartReconnectLoop else {

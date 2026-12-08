@@ -184,9 +184,9 @@ export async function drainAgentExecProcesses(
 
 /**
  * Session reset and delete end everything the session still runs: in-flight
- * commands, `background: true` services and adopted survivors. After a reset
- * nothing would manage them. Durable processes deliberately survive. `startedBy`
- * leaves processes a later incarnation of the same key started after that time.
+ * commands, `background: true` services (durable ones too) and adopted survivors.
+ * After a reset nothing would manage them. `startedBy` leaves processes a later
+ * incarnation of the same key started after that time.
  */
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
@@ -200,7 +200,6 @@ export async function stopSessionExecProcesses(
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
-        !session.durable &&
         (!session.exited || session.finalizing),
     ),
     assertCurrent,
@@ -280,7 +279,7 @@ export function captureExecRequestCancellation(
         session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
       );
       for (const owner of stoppedOwners) {
-        for (const settlement of owner.pendingProcesses) {
+        for (const settlement of owner.pendingProcesses.keys()) {
           pending.push(settlement);
         }
       }

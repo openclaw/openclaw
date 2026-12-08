@@ -51,6 +51,9 @@ const diagnosticTaskKinds = new Set([
   "session-cleanup",
   "session-memory-capture",
   "history-page",
+  "transcript-hydration",
+  "transcript-maintenance",
+  "compaction-preparation",
   "historical-eviction-candidates",
   "usage-cost",
   "model-context",
@@ -91,6 +94,8 @@ export function createWorkerTaskHost(
       createWorkerPoolMemoryBudget(pool, url, maxWorkers, !owner.nativeResource),
     requiresReady: owner.retainedTransport,
     isSharedWorker: isHostedWorkerEndpoint,
+    sharedReader: (worker) =>
+      isHostedWorkerEndpoint(worker) && worker.kind === "state-read" ? worker : undefined,
     createWorker(url, options) {
       const workerOptions = { execArgv: resolveRuntimeWorkerThreadExecArgv(url), ...options };
       if (workerOptions.env === undefined) {
@@ -105,7 +110,7 @@ export function createWorkerTaskHost(
           stackSizeMb: limits?.stackSizeMb,
         };
       }
-      // Lean: the first slot of a core kind is a logical endpoint of the shared host.
+      // Lean: every lane of a core kind is a logical endpoint of the shared host.
       if (!owner.nativeResource && claimsSharedHostSlot(url)) {
         const hosted = createHostedWorker(url, workerOptions, {
           ready: owner.retainedTransport === true,
@@ -213,7 +218,6 @@ export function createWorkerTaskHost(
     workerStarted(worker, pool, cap, options, policyOwner) {
       if (isHostedWorkerEndpoint(worker)) {
         // The physical host owns admission tracking and the worker census entry.
-        worker.pool = pool;
         return;
       }
       // Read-only connections also retain admission references until their worker exits.

@@ -30,6 +30,8 @@ struct QuickChatControllerTests {
         #expect(controller.isVisible)
         #expect(createdRoutes == [OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: nil)])
         #expect(controller.replyBinding.route == createdRoutes.first)
+        model.selectSessionOverride(.init(key: "agent:main:notes", displayName: "Notes"))
+        #expect(controller.replyBinding.route?.sessionKey == "agent:main:notes")
         controller.stop()
     }
 

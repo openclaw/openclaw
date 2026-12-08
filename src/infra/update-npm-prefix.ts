@@ -7,6 +7,7 @@ import { pathExists } from "./fs-safe.js";
 import { applyPathPrepend } from "./path-prepend.js";
 import { resolveRuntimeDependencyEntrypointUrlFromDirectory } from "./runtime-process-dependency-url.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
+import { globalPackageManagerProbeOptions } from "./update-global-env.js";
 
 /** npm prefix layout paths needed to install, stage, and expose global bins. */
 export type NpmGlobalPrefixLayout = {
@@ -90,14 +91,9 @@ export async function probeNpmGlobalPrefix(
   const argv = cliUrl
     ? [process.execPath, fileURLToPath(cliUrl), "prefix", "-g"]
     : [command, "prefix", "-g"];
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) {
-      env[key] = value;
-    }
-  }
-  applyPathPrepend(env, [path.dirname(process.execPath)]);
-  const result = await runCommand(argv, { timeoutMs, env }).catch(() => null);
+  const options = globalPackageManagerProbeOptions(timeoutMs);
+  applyPathPrepend(options.env, [path.dirname(process.execPath)]);
+  const result = await runCommand(argv, options).catch(() => null);
   const prefix = result?.code === 0 ? readPackageManagerProbeValue(result.stdout) : "";
   diagnostics.push(`${argv.join(" ")}: ${prefix || "unavailable"}`);
   return prefix && path.isAbsolute(prefix) ? resolveNpmGlobalPrefixLayoutFromPrefix(prefix) : null;

@@ -149,7 +149,7 @@ it("keeps nested causes behind the debug gate", () => {
   );
 });
 
-it.each(["gateway", "gateway run", "node run"])(
+it.each(["gateway", "gateway run", "gateway start", "daemon start", "node run"])(
   "prints the redacted service startup reason without debug: %s",
   (args) => {
     const token = "sk-abcdefghijklmnopqrstuv";

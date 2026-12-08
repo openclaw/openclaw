@@ -3,6 +3,7 @@ import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { NODE_SERVICE_KIND } from "./constants.js";
 import { parseLaunchctlJob } from "./launchctl-job.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
@@ -68,6 +69,7 @@ function readLaunchAgentPidForCleanupSync(serviceTarget: string): number {
 }
 
 export async function repairLaunchAgentBootstrap(args: {
+  repairMissingNode?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
   env?: Record<string, string | undefined>;
   warn?: (message: string) => void;
@@ -95,7 +97,13 @@ export async function repairLaunchAgentBootstrap(args: {
   // Rewrite first so legacy inline environment secrets move into the private
   // env file before the plist becomes world-readable for launchd.
   const warn = args.warn ?? ((message: string) => console.warn(formatLine("Warning", message)));
-  await rewriteLaunchAgentPlistForRestart({ env, label, plistPath, warn });
+  await rewriteLaunchAgentPlistForRestart({
+    env,
+    label,
+    plistPath,
+    warn,
+    repairMissingNode: args.repairMissingNode,
+  });
   let status: "repaired" | "already-loaded" = "already-loaded";
   try {
     const bootstrap = await bootstrapLaunchAgentOrThrow({
@@ -444,6 +452,7 @@ export async function restartLaunchAgent(
         env: serviceEnv,
         label,
         plistPath,
+        repairMissingNode: serviceEnv.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND,
         stdout,
         warn,
       }))) ||

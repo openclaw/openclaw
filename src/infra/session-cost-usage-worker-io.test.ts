@@ -136,6 +136,55 @@ it("refuses unvalidated legacy session keys before assigning usage ownership", a
   });
 });
 
+it("summarizes a SQLite transcript with an oversized legacy tool result", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const agentId = "main";
+    const database = openOpenClawAgentDatabase({ agentId });
+    const scope = resolveSqliteTranscriptScope({
+      agentId,
+      sessionKey: "agent:main:oversized-usage",
+      sessionId: "oversized-usage",
+      storePath: database.path,
+    });
+    const sessionFile = formatSqliteSessionFileMarker({ ...scope, storePath: database.path });
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        writeSessionEntry(owner, scope.sessionKey, { sessionId: scope.sessionId, updatedAt: 1 });
+        appendTranscriptEventsInTransaction(
+          owner,
+          scope,
+          [
+            { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+            { type: "message", id: "tool", parentId: null, message: { role: "toolResult" } },
+            { ...assistantEntry(7, { cost: 0.125 }), id: "reply", parentId: "tool" },
+          ],
+          { scheduleProjectionReconcile: false },
+        );
+        // Legacy imports can carry identity TEXT larger than the compression limit. The
+        // array is about 54 MiB on disk and expands to millions of JS objects if parsed.
+        owner.db
+          .prepare(`
+          UPDATE transcript_events
+          SET event_json = json_set(event_json, '$.message.details', json(
+            '[' || rtrim(replace(hex(zeroblob(?)), '00', '[],') , ',') || ']'
+          )), event_utf8_bytes = NULL
+          WHERE session_id = ? AND seq = 1
+        `)
+          .run(18 * 1024 * 1024, scope.sessionId);
+      },
+      { agentId, path: database.path },
+    );
+    await refreshUsage({ agentId, sessionFiles: [sessionFile] });
+    expect(
+      await loadCached({ agentId, sessions: [{ sessionFile }], requestRefresh: false }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 7, totalCost: 0.125, messageCounts: { toolResults: 1 } }],
+      cacheStatus: { status: "fresh" },
+    });
+  });
+}, 30_000);
+
 it("reads recorded usage across append, rewrite, and rollup replacement without transcript scans", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const probe = await observeUsageWorkerReads(state.stateDir, []);

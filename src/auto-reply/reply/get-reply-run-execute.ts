@@ -26,6 +26,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -51,6 +52,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
   buildPersistedMediaImageLayout,
+  resolveProviderFailureAudience,
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
@@ -64,7 +66,9 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
@@ -129,6 +133,7 @@ export async function executePreparedReplyRun(
     extraSystemPromptParts,
     extraSystemPromptTurnContext,
     sourceConversationContextByMode,
+    assessedConversationContextByMode,
     sourceConversationContextPromptOffset,
     extraSystemPromptStatic,
     cliSessionBindingFacts,
@@ -140,6 +145,7 @@ export async function executePreparedReplyRun(
     shouldInjectGroupIntro,
     typingMode,
     terminalReplyExpectation,
+    groupParticipation,
   } = context;
   const {
     ctx,
@@ -310,7 +316,14 @@ export async function executePreparedReplyRun(
     sourceTurnId ?? (opts?.internalEventExecution ? sourceMessageId : undefined);
   // Retrying an occurrence changes dispatch identity, not its durable input bytes.
   const transportMessageId = opts?.internalEventExecution ? inputIdempotencyKey : sourceMessageId;
+  const senderTimeZone =
+    !opts?.internalEventExecution &&
+    !ctx.SenderIsBot &&
+    (!inputProvenance || inputProvenance.kind === "external_user")
+      ? resolveReportedTimeZone(ctx.SenderTimeZone)
+      : undefined;
   const transport = {
+    ...(senderTimeZone ? { senderTimeZone } : {}),
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
@@ -389,7 +402,10 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   if (userTurnTranscriptRecorder) {
-    await opts?.internalEventExecution?.prepareInput?.(userTurnTranscriptRecorder);
+    await opts?.internalEventExecution?.prepareInput?.(
+      userTurnTranscriptRecorder,
+      readReplySourceInput(opts)?.abortSignal,
+    );
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??
@@ -447,6 +463,10 @@ export async function executePreparedReplyRun(
         ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
         : undefined,
     ),
+    groupParticipation:
+      groupParticipation && !hasInboundAudio(sessionCtx)
+        ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
+        : undefined,
     prompt: queuedBody,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
@@ -455,6 +475,7 @@ export async function executePreparedReplyRun(
       ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
     }),
     personalBootstrapEligible,
+    providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
     operatorAuthority: opts?.operatorAuthority,
     sessionPrincipalTurn: opts?.sessionPrincipalTurn,
     transcriptPrompt: transcriptCommandBody,
@@ -673,6 +694,9 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
+  if (!groupTurn || groupTurn.round === 1) {
+    bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);
+  }
   const sourceReplyDeliveryRuntimeOptions = opts as SourceReplyDeliveryRuntimeOptions | undefined;
   if (!inputProvenance || inputProvenance.kind === "external_user") {
     transferRequesterProfile(ctx, followupRun, followupRun.run);
@@ -685,14 +709,14 @@ export async function executePreparedReplyRun(
   if (channelOwnerAuthority) {
     bindCommandOwnerAuthority(followupRun.run, channelOwnerAuthority);
   }
-  if (sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin) {
+  if (sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin || groupParticipation) {
     const sourceReplyDeliveryRuntime = createSourceReplyDeliveryRuntime({
-      origin: sourceReplyDeliveryRuntimeOptions.sourceReplyDeliveryModeOrigin,
+      origin: sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin ?? "stable_policy",
       initialMode: sourceReplyDeliveryMode ?? "automatic",
       projections: [followupRun.run, ...(opts ? [opts] : [])],
       promptComponentByMode: sourceConversationContextByMode,
       promptComponentOffset: sourceConversationContextPromptOffset,
-      onModeResolved: sourceReplyDeliveryRuntimeOptions.onSourceReplyDeliveryModeResolved,
+      onModeResolved: sourceReplyDeliveryRuntimeOptions?.onSourceReplyDeliveryModeResolved,
     });
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }

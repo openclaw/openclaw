@@ -135,7 +135,7 @@ async function loadSkillsStatusReport(
 }
 
 async function runSkillsAction(
-  render: (report: SkillStatusReport) => string,
+  render: (report: SkillStatusReport, agentId?: string) => string,
   agentId: string | undefined,
 ): Promise<void> {
   const signal = getAsyncWorkSignal();
@@ -143,7 +143,7 @@ async function runSkillsAction(
     try {
       const report = await loadSkillsStatusReport(agentId, signal);
       if (!signal?.aborted) {
-        defaultRuntime.writeStdout(render(report));
+        defaultRuntime.writeStdout(render(report, agentId));
       }
     } catch (error) {
       if (!signal?.aborted) {
@@ -207,7 +207,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
     (format: typeof formatSkillsList) =>
     (opts: Parameters<typeof formatSkillsList>[1], command: Command) =>
       runSkillsAction(
-        (report) => format(report, { ...opts, json: hasJsonOutput(opts) }),
+        (report, agentId) => format(report, { ...opts, json: hasJsonOutput(opts) }, agentId),
         resolveOptionFromCommand<string>(command, "agent"),
       );
   const runSkillsList = reportAction(formatSkillsList);
@@ -571,12 +571,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
       const signal = getAsyncWorkSignal();
       let skillFound = false;
       await runSkillsAction(
-        (report) => {
+        (report, agentId) => {
           skillFound = resolveSkillStatusEntry(report.skills, name) !== null;
-          return formatSkillInfo(report, name, {
-            ...opts,
-            json: hasJsonOutput(opts),
-          });
+          return formatSkillInfo(report, name, { json: hasJsonOutput(opts) }, agentId);
         },
         resolveOptionFromCommand<string>(command, "agent"),
       );
@@ -647,10 +644,13 @@ async function registerSkillsPluginSubcommands(
     return;
   }
   const { hasFlag } = await import("./argv.js");
-  const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
-  const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");
   const parentHelp =
     commandPath.length === 1 && (hasFlag([...argv], "--help") || hasFlag([...argv], "-h"));
+  if (commandPath.length === 1 && !parentHelp) {
+    return; // Bare skills runs the built-in inventory, just like skills list.
+  }
+  const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
+  const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");
   await withConsoleLogsRoutedToStderrForJson(
     argv,
     async () =>

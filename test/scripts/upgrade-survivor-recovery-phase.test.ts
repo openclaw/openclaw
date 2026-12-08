@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const source = readFileSync(resolve("scripts/e2e/lib/upgrade-survivor/run.sh"), "utf8");
@@ -345,8 +346,11 @@ it.skipIf(process.platform === "win32").each([
   { fault: "initial-command", code: 17, stage: "", checks: [] },
 ])(
   "preserves recovery outcome and capture ordering for $fault",
-  ({ fault, code, stage, checks }) => {
+  async ({ fault, code, stage, checks }) => {
     const root = dirs.make("survivor-recovery-phase-");
+    const build = { version: "2026.9.7", buildId: "recovery-build" };
+    const archive = await packUpgradeCandidate(root, "candidate.tgz", build);
+    writeFileSync(join(root, "serving.json"), JSON.stringify({ rpc: { ok: true, server: build } }));
     const initial = fault === "initial-command";
     const phase = initial ? "update-candidate" : outer;
     const expectedPhase = stage ? `recovery-update-${stage}` : phase;
@@ -356,6 +360,8 @@ it.skipIf(process.platform === "win32").each([
         "-c",
         `set -euo pipefail
 exec 3>&1
+source scripts/lib/openclaw-e2e-instance.sh
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 ARTIFACT_ROOT="$1"
 SUMMARY_JSON="$1/summary.json"
 FAULT="$2"
@@ -391,6 +397,7 @@ read_installed_version() {
   if [ "$FAULT" = version ]; then printf 'wrong'; else printf '2026.9.7'; fi
 }
 openclaw_e2e_maybe_timeout() {
+  if [ "$2" = openclaw ] && [ "$3" = gateway ]; then cat "$ARTIFACT_ROOT/serving.json"; return; fi
   if [ "$2" = openclaw ]; then printf 'validate\n' >&3; return 0; fi
   printf 'command\n' >&3
   case "$FAULT" in
@@ -402,6 +409,7 @@ openclaw_e2e_maybe_timeout() {
 node() {
   if [ "$1" = -e ] && [ "$2" = 'process.stdout.write(String(Date.now()))' ]; then printf '1000'; return 0; fi
   case "$2" in
+    assert-status-json) command node "$@" ;;
     assert-successful-update-json)
       printf 'check\tassertion\n' >&3
       [ "$5" = "$last_update_observation_root" ] || return 92
@@ -420,13 +428,14 @@ assert_update_restart_service_replaced() {
   if [ "$FAULT" = signal-replacement ]; then kill -TERM $$; fi
   [ "$FAULT" != replacement ]
 }
+${source.slice(source.indexOf("check_gateway_status() {"), source.indexOf("run_live_models() {"))}
 ${lifecycle}
 ${update}
 update_and_observe() {
   update_candidate "$@" || return "$?"
   printf 'restored\t%s\n' "$CURRENT_PHASE" >&3
 }
-phase "$3" update_and_observe "$4" file:synthetic 2026.9.7 || exit "$?"
+phase "$3" update_and_observe "$4" "file:$5" 2026.9.7 || exit "$?"
 printf 'returned\t%s\n' "$CURRENT_PHASE" >&3
 run_completed=1
 `,
@@ -435,6 +444,7 @@ run_completed=1
         fault,
         phase,
         initial ? "0" : "1",
+        archive,
       ],
       {
         env: { PATH: process.env.PATH, HOME: root },

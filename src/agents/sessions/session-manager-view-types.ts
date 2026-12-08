@@ -11,10 +11,14 @@ export const sessionManagerReadTranscriptBranch = Symbol.for(
 export const sessionManagerReadTranscriptEntry = Symbol.for(
   "openclaw.session-manager.read-transcript-entry",
 );
+export const sessionManagerReadCacheTtlTimestamp = Symbol.for(
+  "openclaw.session-manager.read-cache-ttl-timestamp",
+);
 export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
   "openclaw.session-manager.read-tool-result-projection-entries",
 );
 
+export type CacheTtlContext = { provider?: string; modelId?: string };
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;
 export type SessionManagerBoundedContextLimits = SessionTranscriptContextSelection;
 export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration;

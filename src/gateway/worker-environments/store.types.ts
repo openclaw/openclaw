@@ -139,6 +139,14 @@ export type WorkerEnvironmentMutationMethods = {
     profileSnapshot: WorkerProfile;
     assertCurrent?: () => void;
   }): WorkerEnvironmentRecord;
+  refreshIdlePreparedProject(input: {
+    environmentId: string;
+    ownerEpoch: number;
+    preparationKey: string;
+    profileSnapshot: WorkerProfile;
+    phase: "begin" | "complete";
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord | undefined;
   requestPreparedDestroy(input: {
     environmentId: string;
     ownerEpoch: number;

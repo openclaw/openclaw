@@ -1,10 +1,12 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { type Page, webkit } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessages,
   patchSessionEntryCore,
 } from "../../../src/config/sessions/session-accessor.ts";
@@ -71,9 +73,11 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-async function holdOlderHistory(page: Page, key: string) {
+async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
   let heldId: string | undefined;
+  let refreshId: string | undefined;
   const held = Promise.withResolvers<() => void>();
+  const refresh = Promise.withResolvers<() => void>();
   await page.routeWebSocket("**/*", (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((data) => {
@@ -84,9 +88,20 @@ async function holdOlderHistory(page: Page, key: string) {
         frame?.method === "chat.history" &&
         typeof frame.id === "string" &&
         params?.sessionKey === key &&
-        params.cursor
+        (params.cursor || (holdRefresh && params.messageId)) &&
+        !params.knownState
       ) {
         heldId = frame.id;
+      } else if (
+        holdRefresh &&
+        heldId &&
+        !refreshId &&
+        frame?.method === "chat.history" &&
+        typeof frame.id === "string" &&
+        params?.sessionKey === key &&
+        params.knownState
+      ) {
+        refreshId = frame.id;
       }
       server.send(data);
     });
@@ -94,15 +109,108 @@ async function holdOlderHistory(page: Page, key: string) {
       const frame = asOptionalRecord(JSON.parse(data.toString()));
       if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
         held.resolve(() => socket.send(data));
+      } else if (refreshId && frame?.id === refreshId && frame.type === "res" && frame.ok) {
+        refresh.resolve(() => socket.send(data));
       } else {
         socket.send(data);
       }
     });
   });
-  return { received: held.promise };
+  return { received: held.promise, refreshReceived: refresh.promise };
 }
 
 suite.define(() => {
+  it("returns to a reply original after a tail refresh interrupts older history", async () => {
+    const key = "agent:main:reply-refresh-proof";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Field trip planning",
+    });
+    const original = "Travel budget approved: reserve $480 for the field trip.";
+    const latest = "I will reserve the vans within that budget.";
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          { eventId: "trip-budget", message: { role: "user", content: [text(original)] } },
+          ...Array.from({ length: 96 }, (_, i) => ({
+            message: {
+              role: i % 2 ? "assistant" : "user",
+              content: [
+                text("Field trip planning note " + (i + 1) + ": confirm the route and supplies."),
+              ],
+            },
+          })),
+          {
+            eventId: "trip-reply",
+            message: {
+              role: "user",
+              content: [text(latest)],
+              __openclaw: { replyToId: "trip-budget" },
+            },
+          },
+        ],
+      },
+    );
+    const context = await suite.newBrowserContext({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    await pairFixture(page, instance);
+    const history = await holdOlderHistory(page, key, true);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+    await waitForControlUiGatewayReady(page);
+    await assertServedUi(page, suite.server.baseUrl);
+    const { pane } = chatControls(page);
+    await pane.getByText(latest, { exact: true }).waitFor();
+    await pane
+      .locator('[data-entry-id="trip-reply"] .chat-reply-attribution--inline')
+      .getByRole("button")
+      .click();
+    const releaseOlder = await withTimeout(history.received, 10_000);
+    expect(new URL(page.url()).searchParams.get("message")).toBe("trip-budget");
+    await client.request("chat.inject", {
+      sessionKey: key,
+      message: "The route map is now ready.",
+    });
+    const releaseRefresh = await withTimeout(history.refreshReceived, 10_000);
+    if (captureMedia) {
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "reply-refresh-interrupted.png"),
+      });
+    }
+    releaseRefresh();
+    releaseOlder();
+    const selected = pane.locator('[data-entry-id="trip-budget"].chat-bubble--reply-target');
+    try {
+      await selected.waitFor({ timeout: 5000 });
+      await expect
+        .poll(() =>
+          selected.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const thread = el.closest(".chat-thread")!.getBoundingClientRect();
+            return rect.top >= thread.top && rect.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      expect(new URL(page.url()).searchParams.has("message")).toBe(false);
+    } finally {
+      if (captureMedia) {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          pane,
+          [pane.getByRole("textbox", { name: "Chat composer", exact: true })],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "reply-refresh-after-retry.png"), frame.png);
+      }
+    }
+  });
+
   it("recovers a newly completed turn when returning to the retained conversation", async () => {
     const key = "agent:main:retained-completion";
     const other = "agent:main:retained-neighbor";
@@ -489,6 +597,105 @@ suite.define(() => {
         await browser.close();
       }
     }
+  });
+
+  it("keeps background delivery in work details without hiding a blocked reply", async () => {
+    const key = "agent:main:dashboard:delivery-history";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Release notes review",
+    });
+    const scope = { agentId: "main", sessionKey: key, sessionId, env: instance.env };
+    const append = (id: string, role: string, content: string) =>
+      appendTranscriptMessages(scope, {
+        messages: [
+          { eventId: id, message: { role, content: [text(content)], __openclaw: { runId: id } } },
+        ],
+      });
+    const report = (runId: string, content: string, childRunId?: string) =>
+      appendSessionTranscriptReport(scope, {
+        kind: "custom",
+        customTypes: ["run-failed-before-reply"],
+        selectReport: () => ({
+          customType: "run-failed-before-reply",
+          display: true,
+          content,
+          details: { runId, ...(childRunId ? { childRunId } : {}) },
+        }),
+      });
+    await append("review", "user", "Which changes are in the release notes?");
+    const findings = ["Composer layout is documented.", "Sidebar navigation is documented."];
+    for (const [i, finding] of findings.entries()) {
+      const child = "review-" + i;
+      expect(
+        (
+          await report(
+            "subagent-delivery-failure:" + child + ":1",
+            "The child result couldn't be delivered to this conversation.\n\n" + finding,
+            child,
+          )
+        ).ok,
+      ).toBe(true);
+    }
+    const releaseSummary = "The release notes cover the composer layout and sidebar navigation.";
+    await append("review-answer", "assistant", releaseSummary);
+    await append("follow-up", "user", "Can you check the mobile changes too?");
+    expect((await report("follow-up", "The AI service is temporarily unavailable.")).ok).toBe(true);
+    await suite.withPage(
+      { viewport, colorScheme: "dark", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const { pane, composer } = chatControls(page);
+        const reply = pane.getByText(releaseSummary, { exact: true });
+        await reply.waitFor();
+        const errors = pane.locator(".chat-run-failure__toggle");
+        const blocked = pane.locator('[data-run-failure="follow-up"] .chat-run-failure__toggle');
+        await blocked.waitFor();
+        const capture = async (stage: string, selector: string) => {
+          if (!captureMedia) {
+            return;
+          }
+          const target = pane.locator(selector).first();
+          const frame = await takeControlUiScreenshotFrame(page, pane, [target], {
+            elements: [pane, target],
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, stage + ".png"), frame.png);
+          await writeFile(
+            path.join(suite.artifactDir, stage + ".json"),
+            JSON.stringify(frame.elements.map((e) => e.bounds)),
+          );
+        };
+        await capture(
+          "conversation",
+          (await errors.count()) > 1
+            ? ".chat-run-failure__toggle"
+            : ".chat-activity-group__summary",
+        );
+        expect(await errors.count()).toBe(1);
+        await composer.fill("Keep my follow-up draft");
+        const work = pane.locator(".chat-activity-group__summary").first();
+        await work.click();
+        for (const finding of findings) {
+          await pane.getByText(finding, { exact: false }).last().waitFor();
+        }
+        await capture("work-details", ".chat-tool-card__block-content");
+        await work.click();
+        await blocked.click();
+        await pane
+          .getByText("The AI service is temporarily unavailable.", { exact: true })
+          .waitFor();
+        await capture("blocked-reply", ".chat-run-failure__log");
+        expect(await composer.inputValue()).toBe("Keep my follow-up draft");
+        await page.reload();
+        await blocked.waitFor();
+        expect(await errors.count()).toBe(1);
+        await reply.waitFor();
+      },
+    );
   });
 
   it("restores completed history on reload without empty replies or lost drafts", async () => {

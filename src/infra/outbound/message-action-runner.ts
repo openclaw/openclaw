@@ -24,6 +24,7 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { hasPollCreationParams } from "../../poll-params.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY } from "../../shared/clawhub-recommendations.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
@@ -431,7 +432,7 @@ async function handleInternalSourceReplySendAction(
     await beforeMessageDeliveryAttempt(input);
   }
   if (!dryRun && input.sessionId) {
-    const sessionKey = input.sourceReplySessionKey ?? input.sessionKey;
+    const sessionKey = input.sourceReplySessionKey;
     if (!sessionKey) {
       throw new Error("Internal source reply requires a session key");
     }
@@ -516,14 +517,21 @@ async function handleInternalSourceReplySendAction(
   );
 }
 
-export async function runMessageAction(input: MessageActionInput): Promise<MessageActionResult> {
+export async function runMessageAction(
+  actionInput: MessageActionInput,
+): Promise<MessageActionResult> {
+  // Settle the run session once; `sessionKey` can be a narrower policy key for this turn.
+  const input = {
+    ...actionInput,
+    sourceReplySessionKey: actionInput.sourceReplySessionKey ?? actionInput.sessionKey,
+  };
   throwIfAborted(input.abortSignal);
   const cfg = input.cfg;
   let params = { ...input.params };
   const resolvedAgentId =
     input.agentId ??
-    (input.sessionKey
-      ? resolveSessionAgentId({ sessionKey: input.sessionKey, config: cfg })
+    (input.sourceReplySessionKey
+      ? resolveSessionAgentId({ sessionKey: input.sourceReplySessionKey, config: cfg })
       : undefined);
   parseJsonMessageParam(params, "presentation");
   requirePresentationTableCaptions(params);
@@ -545,7 +553,12 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
   if (action === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  if (await shouldUseInternalSourceReplySink(input, params)) {
+  if (
+    await shouldUseInternalSourceReplySink(
+      { ...input, sessionKey: input.sourceReplySessionKey },
+      params,
+    )
+  ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
   if (params.clawhub !== undefined) {
@@ -554,6 +567,29 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
     );
   }
 
+  const source = input.messageActionAuthorization?.channelReadSource;
+  const requestedChannel = normalizeOptionalLowercaseString(params.channel);
+  if (
+    source &&
+    isFencedProviderReadAction(action) &&
+    (!requestedChannel || requestedChannel === source.toolContext.currentChannelProvider)
+  ) {
+    const account = readToolStringParam(params, "accountId") ?? input.defaultAccountId;
+    if (
+      account &&
+      normalizeOptionalAccountId(account) !== normalizeOptionalAccountId(source.requesterAccountId)
+    ) {
+      throw new Error("Explicit account does not match the trusted current account.");
+    }
+    // Both target resolution and the provider gate use this read's admitted source.
+    params.accountId = source.requesterAccountId;
+    input.toolContext = { ...source.toolContext };
+    input.messageActionAuthorization = {
+      ...input.messageActionAuthorization,
+      ...source,
+      toolContext: input.toolContext,
+    };
+  }
   const route = await prepareMessageRoute({
     input,
     actionParams: params,

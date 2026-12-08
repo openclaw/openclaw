@@ -1,5 +1,6 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { zaloPlugin } from "./channel.js";
 import {
   createLifecycleMonitorSetup,
   createTextUpdate,
@@ -103,6 +104,37 @@ describe("Zalo reply-once lifecycle", () => {
       });
     },
   );
+
+  it("gives a group turn a reply address that routes back to the group session", async () => {
+    dispatchReply.mockImplementation(async ({ replyOptions }) => {
+      await replyOptions.turnAdoptionLifecycle?.onAdopted();
+    });
+    const monitor = await startMonitor();
+
+    await withStoppedMonitor(monitor, async () => {
+      await replayLifecycleWebhook(monitor, {
+        ...textUpdate,
+        message: {
+          ...textUpdate.message,
+          chat: { id: "group-chat-1", chat_type: "GROUP" as const },
+        },
+      });
+
+      const recorded = recordSession.mock.calls[0]?.[0];
+      expect(recorded?.sessionKey).toBe("agent:main:zalo:group:group-chat-1");
+      // A message-tool send without a target uses this address; under the default dmScope a
+      // direct-chat reading of it would be the agent's main session.
+      const route = await zaloPlugin.messaging?.resolveOutboundSessionRoute?.({
+        cfg: {},
+        agentId: "main",
+        target: String(recorded?.ctx?.To),
+      });
+      expect(route).toMatchObject({
+        sessionKey: recorded?.sessionKey,
+        to: recorded?.ctx?.To,
+      });
+    });
+  });
 
   it.each([undefined, " \t "])(
     "logs unsupported events with no usable text (%j) without sending a reply",

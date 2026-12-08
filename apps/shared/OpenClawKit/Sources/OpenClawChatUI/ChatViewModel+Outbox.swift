@@ -578,7 +578,7 @@ extension OpenClawChatViewModel {
     func enqueueOutboxCommand(
         id: String = UUID().uuidString,
         text: String,
-        draftInput: String,
+        draftInput: String?,
         draftRevision: UInt64,
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
@@ -646,10 +646,14 @@ extension OpenClawChatViewModel {
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
         guard await self.validateAttachmentBudgetForSend(draftAttachments, session: session) else { return false }
-        let draftConsumption = await self.composerDraftConsumption(
-            key: draftComposerKey,
-            revision: draftRevision,
-            attachments: draftAttachments)
+        let draftConsumption: OpenClawChatComposerDraftConsumption? = if draftInput != nil {
+            await self.composerDraftConsumption(
+                key: draftComposerKey,
+                revision: draftRevision,
+                attachments: draftAttachments)
+        } else {
+            nil
+        }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {
@@ -667,7 +671,7 @@ extension OpenClawChatViewModel {
         // (shipped behavior predating this path); the stored command delivers
         // on the next flush trigger, e.g. returning here or a health event.
         guard self.isCurrentSession(session) else { return true }
-        if self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
+        if let draftInput, self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
             self.input = ""
         }
         if let draftConsumption {
@@ -1232,6 +1236,57 @@ extension OpenClawChatViewModel {
             return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
         }
         self.setOutboxState(.sending, forCommandID: command.id)
+        let attachments: [OpenClawChatAttachmentPayload]
+        do {
+            if isReplayingUnconfirmedSend, command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") }) {
+                // A lost chat.send ACK can outlive the upload reservation. Ask the original
+                // route about this input before reserving or transmitting its bytes again.
+                let history = try await routeLease.requestHistory(
+                    sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
+                let rows = await Self.decodeMessages(history.messages ?? [])
+                let key = Self.outboxUserIdempotencyKey(command.id)
+                if history.cancelledInputRunIDs.contains(command.id) || rows
+                    .contains(where: { $0.idempotencyKey == key })
+                {
+                    await self.confirmOutboxCommandsNow(
+                        in: rows,
+                        cancelledRunIDs: history.cancelledInputRunIDs.intersection([command.id]))
+                    return .continueFlush
+                }
+                if history.hasInputReceipt(for: command.id) {
+                    return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
+                }
+            }
+            attachments = try await routeLease.attachments(for: command)
+        } catch where isReplayingUnconfirmedSend {
+            // Neither a failed history read nor a failed re-upload disproves the first send.
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+        } catch {
+            // No chat request was made. Keep the complete command for an explicit retry.
+            let update = await self.failOutboxCommand(
+                command,
+                outbox: outbox,
+                retryCount: command.retryCount,
+                reason: error.localizedDescription)
+            return update == .unavailable ? .stop : .continueFlush
+        }
+        return await self.sendPreparedOutboxCommand(
+            command,
+            attachments: attachments,
+            outbox: outbox,
+            routeLease: routeLease,
+            isRecent: isRecent,
+            isReplayingUnconfirmedSend: isReplayingUnconfirmedSend)
+    }
+
+    private func sendPreparedOutboxCommand(
+        _ command: OpenClawChatOutboxCommand,
+        attachments: [OpenClawChatAttachmentPayload],
+        outbox: any OpenClawChatCommandOutbox,
+        routeLease: OpenClawChatTransportRouteLease,
+        isRecent: Bool,
+        isReplayingUnconfirmedSend: Bool) async -> OutboxFlushDisposition
+    {
         do {
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
@@ -1252,13 +1307,7 @@ extension OpenClawChatViewModel {
                     agentID: command.agentID,
                     sessionRoutingContract: command.routingContract),
                 idempotencyKey: command.id,
-                attachments: command.attachments.map {
-                    OpenClawChatAttachmentPayload(
-                        type: $0.type,
-                        mimeType: $0.mimeType,
-                        fileName: $0.fileName,
-                        content: $0.data.base64EncodedString())
-                })
+                attachments: attachments)
             if response.status == "error" || response.status == "timeout" {
                 if isReplayingUnconfirmedSend {
                     return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)

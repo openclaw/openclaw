@@ -186,6 +186,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     yieldAborted: boolean;
     transcriptLeafId: string | null;
     promptStartedAt: number;
+    deferCompletionHooks?: boolean;
     beforeAgentFinalizeRevisionReason?: string;
   },
 ): Promise<void> {
@@ -342,6 +343,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     attempt.operation !== "settled-tool-finalization" &&
     attempt.sessionPersistence !== "detached" &&
     !beforeAgentFinalizeRevisionReason &&
+    !prompt.deferCompletionHooks &&
     // A refresh continues this logical turn; agent_end fires once, after its final attempt.
     !(
       executionState.terminal.kind === "ok" &&

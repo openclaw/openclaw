@@ -20,7 +20,12 @@ type QaGatewayRpcRequestOptions = {
 };
 
 type QaGatewayRpcClient = {
-  readonly evidenceIdentity: { protocol: number; version: string; bootSequence?: number } | null;
+  readonly evidenceIdentity: {
+    protocol: number;
+    version: string;
+    buildId?: string;
+    bootSequence?: number;
+  } | null;
   request(method: string, rpcParams?: unknown, opts?: QaGatewayRpcRequestOptions): Promise<unknown>;
   stop(): Promise<void>;
 };
@@ -90,7 +95,7 @@ export async function startQaGatewayRpcClient(params: {
     mode: "backend",
     scopes: params.scopes ?? ["operator.admin"],
     onHelloOk: (hello: QaGatewayHello) => {
-      const { bootId, version } = hello.server;
+      const { bootId, version, buildId } = hello.server;
       if (!bootId) {
         bootSequence = undefined;
       } else if (lastBoot && lastBoot !== bootId && bootSequence !== undefined) {
@@ -100,6 +105,7 @@ export async function startQaGatewayRpcClient(params: {
       evidenceIdentity = {
         protocol: hello.protocol,
         version,
+        ...(buildId ? { buildId } : {}),
         ...(bootSequence !== undefined ? { bootSequence } : {}),
       };
       connection.connected = true;

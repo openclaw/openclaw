@@ -11,6 +11,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -516,7 +517,10 @@ export function handleTranscriptPointerUp(
   });
 }
 
-function selectionIntersectsElement(selection: Selection | null, element: Element): boolean {
+function selectionIntersectsElement(
+  selection: Selection | null,
+  element: Element,
+): selection is Selection {
   if (!selection || selection.isCollapsed) {
     return false;
   }
@@ -554,6 +558,28 @@ export function transcriptRewindOptions(
   };
 }
 
+export function handleTranscriptCopy(event: ClipboardEvent) {
+  if (
+    event.defaultPrevented ||
+    !event.clipboardData ||
+    usesNativeContextMenu(event.composedPath())
+  ) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (
+    !(event.currentTarget instanceof Element) ||
+    !selectionIntersectsElement(selection, event.currentTarget)
+  ) {
+    return;
+  }
+  const parts = selectedRenderedMathParts(selection);
+  if (parts) {
+    event.clipboardData.setData("text/plain", parts.join(""));
+    event.preventDefault();
+  }
+}
+
 export function handleTranscriptContextMenu(
   event: MouseEvent,
   props: TranscriptInteractionProps,
@@ -583,13 +609,17 @@ export function handleTranscriptContextMenu(
   const contentCopy = resolveChatContextCopy(target);
   const selection = window.getSelection();
   const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? selection?.toString()
+    ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
     : "";
   // The menu and footer consume the same target, including attachment-only replies.
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
   const messageId = bubble?.dataset.messageId?.trim() ?? "";
-  const isUserMessage = group?.classList.contains("user") && Boolean(entryId);
+  // Another session's message shares the peer bubble but is not a prompt to rewind or fork.
+  const isUserMessage =
+    group?.classList.contains("user") &&
+    !group.classList.contains("chat-group--inter-session") &&
+    Boolean(entryId);
   // Grouped rows can contain several bubbles. Match the clicked bubble to its
   // own action owner so copy never targets a sibling message.
   const actionOwner = group && getMessageActionElements(group, messageId);

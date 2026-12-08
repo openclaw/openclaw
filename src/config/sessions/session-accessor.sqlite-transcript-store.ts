@@ -10,6 +10,7 @@ import {
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { applyTranscriptEventUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
@@ -61,6 +62,10 @@ import {
   writableSessionActorNavigation,
 } from "./session-actor-transaction.js";
 import type { PriorWorkspaceRewriteRows } from "./session-prior-workspace-boundary.js";
+import {
+  publishForwardTranscriptAppendFromActor,
+  publishIndeterminateTranscriptAppend,
+} from "./session-transcript-authority.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { TranscriptWindowUpdate } from "./session-transcript-index-postgres.js";
 import {
@@ -318,6 +323,14 @@ export function appendTranscriptEventInTransaction(
         touchWindow(deferWindowTouch);
         return false;
       }
+      applyTranscriptEventUsageInTransaction(
+        database.db,
+        scope,
+        seq,
+        persistedEvent,
+        (cursor.usage ??= {}),
+        () => readTranscriptGenerationInTransaction(database, scope.sessionId),
+      );
       if (projectionNeedsRebuild) {
         withoutSqliteDatabaseWriteScope(database.db, () => options.onProjectionReconcileNeeded?.());
       }
@@ -414,8 +427,15 @@ export function appendTranscriptEventInTransaction(
             persistActorMutation: options.persistActorMutation,
             writeActorMutation: flushProjectionWithMutation,
             projectionReady: !projectionNeedsRebuild,
+            forwardSearchAppend: !projectionNeedsRebuild,
           });
         });
+      } else if (projectionNeedsRebuild && !batch) {
+        publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+      } else if (actor && !batch) {
+        // A turn suppresses the mutation touch because it advances its own watermark, but the
+        // projection still has to learn that this commit only appended to the searched rows.
+        publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);
       }
       scheduleTranscriptProjectionReconcile(
         database,
@@ -528,7 +548,10 @@ export function replaceSqliteTranscriptEventsInTransaction(
             database,
             resolved.sessionId,
             preservedTranscriptUpdatedAt,
-            true,
+            {
+              projectionReady: true,
+              destructiveRewrite: deleted,
+            },
           );
         }
         return;
@@ -640,7 +663,10 @@ export function replaceSqliteTranscriptEventsInTransaction(
           database,
           resolved.sessionId,
           preservedTranscriptUpdatedAt,
-          rebuildSynchronously,
+          {
+            projectionReady: rebuildSynchronously,
+            destructiveRewrite: deleted,
+          },
         );
       }
     },

@@ -486,26 +486,39 @@ describe("ordinary chat input admission", () => {
     },
   );
 
-  it.each(["worker-turn", "remote-exec"] as const)(
-    "holds an idle %s browser input in custody while its workspace is syncing",
-    async (executionMode) => {
-      await using fixture = await createBrowserFollowupFixture({ active: false });
+  it.each([
+    { executionMode: "worker-turn", state: "requested" },
+    { executionMode: "remote-exec", state: "requested" },
+    { executionMode: "worker-turn", state: "syncing" },
+    { executionMode: "remote-exec", state: "syncing" },
+  ] as const)(
+    "holds an idle $executionMode input in durable custody while placement is $state",
+    async ({ executionMode, state }) => {
+      await using fixture = await createBrowserFollowupFixture({
+        active: false,
+        emptyTranscript: state === "requested",
+      });
+      if (state === "requested") {
+        fixture.params.expectedLeafEntryId = null;
+      }
       const placements = createWorkerSessionPlacementStore();
       const requested = await placements.startDispatch({ ...fixture.scope, executionMode });
-      const provisioning = await placements.transition({
-        sessionId: fixture.scope.sessionId,
-        from: "requested",
-        to: "provisioning",
-        expectedGeneration: requested.generation,
-        patch: { environmentId: "setup-environment" },
-      });
-      await placements.transition({
-        sessionId: fixture.scope.sessionId,
-        from: "provisioning",
-        to: "syncing",
-        expectedGeneration: provisioning.generation,
-        patch: { workerBundleHash: "a".repeat(64) },
-      });
+      if (state === "syncing") {
+        const provisioning = await placements.transition({
+          sessionId: fixture.scope.sessionId,
+          from: "requested",
+          to: "provisioning",
+          expectedGeneration: requested.generation,
+          patch: { environmentId: "setup-environment" },
+        });
+        await placements.transition({
+          sessionId: fixture.scope.sessionId,
+          from: "provisioning",
+          to: "syncing",
+          expectedGeneration: provisioning.generation,
+          patch: { workerBundleHash: "a".repeat(64) },
+        });
+      }
       fixture.context.workerSessionPlacementService = placements;
       const sql = observeHostDataSql();
       try {
@@ -518,8 +531,86 @@ describe("ordinary chat input admission", () => {
           total: 1,
           items: [{ state: "queued", runId: fixture.params.idempotencyKey }],
         });
+        expectInFlight(await fixture.send(), fixture.params.idempotencyKey);
+        expect((await pending(fixture)).total).toBe(1);
       } finally {
         sql.restore();
+      }
+    },
+  );
+
+  it.each(["abort", "failure"] as const)(
+    "retains a staged first cloud input after startup %s",
+    async (outcome) => {
+      await using fixture = await createBrowserFollowupFixture({
+        active: false,
+        emptyTranscript: true,
+      });
+      fixture.params.expectedLeafEntryId = null;
+      const placements = createWorkerSessionPlacementStore();
+      await placements.startDispatch({ ...fixture.scope, executionMode: "worker-turn" });
+      fixture.context.workerSessionPlacementService = placements;
+      const failure = new Error(
+        "Cloud device enrollment failed. Stop the cloud device, then retry your message.",
+      );
+      if (outcome === "failure") {
+        dispatchInboundMessageMock.mockRejectedValueOnce(failure);
+      }
+      expectStarted(await fixture.send());
+      if (outcome === "abort") {
+        const source = rpcSourceTesting.get(fixture.params.idempotencyKey);
+        if (!source) {
+          throw new Error("Expected the staged input's cancellation owner");
+        }
+        source.input.abortSignal.addEventListener("abort", fixture.releaseDispatch, { once: true });
+        const params = {
+          sessionKey: fixture.scope.sessionKey,
+          runId: fixture.params.idempotencyKey,
+          userInitiated: true,
+        };
+        const respond = vi.fn<RespondFn>();
+        await handleGatewayRequest({
+          req: { type: "req", id: "stop-startup", method: "chat.abort", params },
+          client: fixture.client,
+          context: fixture.context,
+          respond,
+          isWebchatConnect: () => true,
+        });
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+      }
+      await fixture.finishDispatch();
+      if (outcome === "abort") {
+        expect(await pending(fixture)).toMatchObject({
+          total: 1,
+          items: [
+            {
+              state: "cancelled",
+              endCause: "user-stop",
+              runId: fixture.params.idempotencyKey,
+              message: { content: fixture.params.message },
+            },
+          ],
+        });
+        expect(fixture.readTranscript()).toEqual([]);
+      } else {
+        expect(await pending(fixture)).toEqual({ total: 0, items: [] });
+        expect(fixture.readTranscript()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "message",
+              message: expect.objectContaining({
+                role: "user",
+                content: fixture.params.message,
+                idempotencyKey: `${fixture.params.idempotencyKey}:user`,
+              }),
+            }),
+          ]),
+        );
+        expect(fixture.context.broadcast).toHaveBeenCalledWith(
+          "chat",
+          expect.objectContaining({ state: "error", errorMessage: `Error: ${failure.message}` }),
+          expect.anything(),
+        );
       }
     },
   );
