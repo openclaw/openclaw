@@ -1,15 +1,20 @@
 import { onSettled } from "solid-js";
-import { revealInlineInScrollRegion } from "../../../components/scroll-state.ts";
+import {
+  revealInlineInScrollRegion,
+  revealInScrollRegion,
+} from "../../../components/scroll-state.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
+import { SearchTablePans } from "./chat-search-table-pans.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
+  const tablePans = new SearchTablePans();
   let pendingReveal: (() => void) | undefined;
   onSettled(() => {
     const search = props.search;
@@ -76,6 +81,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             const query = value.trim();
             const search = props.search;
             const changed = query !== search.snapshot.query.trim();
+            if (changed && query) {
+              props.chat.transcript.trackSearchTables(tablePans);
+            }
             search.setQuery(compileTranscriptSearch(value));
             if (!query) {
               pendingReveal = undefined;
@@ -121,17 +129,24 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     if (!first) {
+                      matcher.onNextMatch(revealWhenReady);
                       return;
                     }
                     // A live reply can keep the viewport mounted before a matching page arrives.
                     pendingReveal = undefined;
-                    const { rect, range, clip } = first;
-                    if (clip) {
+                    const { range } = first;
+                    let { rect, clip } = first;
+                    while (clip) {
                       const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);
-                      if (clip.classList.contains("markdown-table__viewport")) {
-                        transcript.rememberTablePan(clip, before);
+                      if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
+                        revealInScrollRegion(clip, range);
+                        rect = range.getBoundingClientRect();
                       }
+                      if (clip.classList.contains("markdown-table__viewport")) {
+                        tablePans.preview(clip, before);
+                      }
+                      clip = clip.parentElement?.closest(".markdown-table__viewport") ?? null;
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.

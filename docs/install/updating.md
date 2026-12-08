@@ -50,6 +50,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+An explicitly selected compatible release can have a lower version than the
+config's recorded writer. Only that launcher's selected trial may pass the
+writer-version startup check. After handoff, the target validates and writes
+the config through its normal writer, preserving the original for rollback.
+Ordinary older-binary startup and incompatible database schemas still refuse.
+
 On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
 release instead of the resident launcher, the update refuses before it builds or
 stages anything. Restore the launcher path shown in the error in the unit or its
@@ -86,6 +92,8 @@ Before another update can proceed, restart the Gateway service with
 `openclaw gateway restart`. If you run the Gateway yourself, start it with
 `openclaw gateway run` instead, after stopping it if it is running. Either path
 settles the prepared release; waiting alone does not start a Gateway.
+When no Gateway service is installed, the update says the release is prepared
+but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -135,6 +143,8 @@ starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
+After two rollbacks of the same version, automatic updates stop trying it; a
+newer version or `openclaw update` tries again.
 
 Remove both variables from the Gateway service environment, including any
 drop-ins or service-manager environment. For the usual systemd user service, run
@@ -257,10 +267,17 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -339,8 +356,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 
@@ -455,6 +473,13 @@ keep these invariants. Implementation details and rationale are
 - **Let the launcher settle trials.** Commit only when the selected target
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
+  The rollback reason lists the last startup phase the launcher observed for each
+  candidate attempt, or `unknown` if it saw no matching phase. A candidate the
+  launcher stops before it is ready also names its failing readiness checks; the
+  recorded startup output lists every startup phase still open. When available,
+  it includes the child PID, elapsed time, and exit code or signal. Find these
+  details in the launcher log, `openclaw update status`, or `openclaw doctor`.
+  The app alert explains the rollback and how to retry instead.
   State preparation and startup share the twenty-minute ceiling, with at most
   ten minutes after state preparation. Owners: `src/update/launcher.ts`,
   `src/update/launcher.test.ts`.
@@ -751,8 +776,10 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
-actual supervisor. Doctor still checks for active state writers before migrations.
+restart. If an update rolls back and leaves your terminal Gateway stopped, retry
+the same update before starting it again with `openclaw gateway`. For a supervised
+Gateway, use its actual supervisor. Doctor still checks for active state writers
+before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
 runtime files. When native service discovery misses a live or unverifiable owner,
@@ -898,6 +925,11 @@ The retained shutdown code includes restart-marker persistence and subagent
 settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
 so after an in-place replacement such as `openclaw update --no-restart` they can
 fail that shutdown without recording which interrupted sessions to resume.
+
+If a running older Gateway logs `retained npm generation cleanup failed` after
+npm replaces its package, start the updated Gateway through its usual service
+owner. Its idle cleanup reclaims retired plugin files that are no longer in
+use. You don't need to delete plugin directories by hand.
 
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the
@@ -1955,7 +1987,10 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and only the data backed up for the trial. Other explicit package specs
+npm installation and only the data backed up for the trial. The first switch builds the
+current dev commit only. If that commit does not build, does not support release updates,
+or cannot read the package's databases, the switch refuses with the next command to run
+and the package stays installed. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

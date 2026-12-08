@@ -79,7 +79,6 @@ export function createEmptyPluginRegistry(): PluginRegistry {
     httpRoutes: [],
     plugins: [],
     pluginRuntimeArtifacts: new Map(),
-    compactionProviders: [],
     contextEngines: new Map(),
     gatewayHandlers: {},
     gatewayMethodDescriptors: [],

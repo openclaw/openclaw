@@ -19,7 +19,12 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "./kysely-sync.js";
-import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
+import {
+  boundedUsageCacheColumn,
+  boundedUsagePayload,
+  USAGE_CACHE_READ_BYTES,
+  usageCacheJsonText,
+} from "./session-cost-usage-expressions.js";
 import {
   USAGE_COST_PARTITION_SCOPE,
   readUsageCostPartitionKey,
@@ -820,41 +825,50 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
   key: string,
 ): { blob: Uint8Array | null; partitions: UsageCostPartition[] } | undefined {
   assertUsagePartitionWorker();
-  const rows = executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<CacheDatabase>(db)
-      .selectFrom("cache_entries")
-      .select(["scope", "key", "value_json", "blob"])
-      .where((eb) =>
-        eb.or([
-          eb.and([eb("scope", "=", USAGE_COST_ROLLUP_SCOPE), eb("key", "=", key)]),
-          eb.and([
-            eb("scope", "=", USAGE_COST_PARTITION_SCOPE),
-            eb("key", ">=", usageCostPartitionKey(key, "")),
-            eb("key", "<=", usageCostPartitionKey(key, "\uffff")),
-          ]),
+  const query = getNodeSqliteKysely<CacheDatabase>(db)
+    .selectFrom("cache_entries")
+    .select(["scope", "key"])
+    .select((eb) => {
+      const header = eb.fn<number>("octet_length", ["value_json"]);
+      const body = eb.fn<number>("length", ["blob"]);
+      return [
+        boundedUsagePayload(eb.ref("value_json"), header).as("value_json"),
+        boundedUsagePayload(eb.ref("blob"), body).as("blob"),
+        header.as("header_bytes"),
+        body.as("body_bytes"),
+      ];
+    })
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("scope", "=", USAGE_COST_ROLLUP_SCOPE), eb("key", "=", key)]),
+        eb.and([
+          eb("scope", "=", USAGE_COST_PARTITION_SCOPE),
+          eb("key", ">=", usageCostPartitionKey(key, "")),
+          eb("key", "<=", usageCostPartitionKey(key, "\uffff")),
         ]),
-      )
-      .orderBy("key", "asc"),
-  ).rows;
-  const body = rows.find((row) => row.scope === USAGE_COST_ROLLUP_SCOPE);
-  if (!body) {
-    return undefined;
+      ]),
+    )
+    .orderBy("key", "asc");
+  const partitions: UsageCostPartition[] = [];
+  let blob: Uint8Array | null | undefined;
+  let bytes = 0;
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    bytes += 2 * (row.header_bytes ?? 0) + (row.body_bytes ?? 0);
+    if (bytes > USAGE_CACHE_READ_BYTES) {
+      // The refresh can scan the source without loading the old checkpoint.
+      return undefined;
+    }
+    if (row.scope === USAGE_COST_ROLLUP_SCOPE) {
+      blob = row.blob;
+    } else if (row.value_json !== null && row.blob !== null) {
+      partitions.push({
+        date: readUsageCostPartitionKey(row.key).date,
+        valueJson: row.value_json,
+        blob: row.blob,
+      });
+    }
   }
-  return {
-    blob: body.blob,
-    partitions: rows.flatMap((row) =>
-      row.scope === USAGE_COST_PARTITION_SCOPE && row.value_json !== null && row.blob !== null
-        ? [
-            {
-              date: readUsageCostPartitionKey(row.key).date,
-              valueJson: row.value_json,
-              blob: row.blob,
-            },
-          ]
-        : [],
-    ),
-  };
+  return blob === undefined ? undefined : { blob, partitions };
 }
 
 export function pruneSessionCostUsagePartitionsInDatabase(

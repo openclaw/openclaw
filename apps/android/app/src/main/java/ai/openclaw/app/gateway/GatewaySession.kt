@@ -1266,6 +1266,8 @@ class GatewaySession(
         hostname = hostname,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1284,6 +1286,8 @@ class GatewaySession(
         agentId = agentId,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1917,16 +1921,13 @@ class GatewaySession(
       val deviceToken = authObj?.get("deviceToken").asStringOrNull()
       val authRole = authObj?.get("role").asStringOrNull() ?: target.options.role
       val authSessionCap = authObj?.get("sessionCap").asStringOrNull()
-      // Image reads retain proxy Authorization; Gateway Bearer must never replace that login.
+      // Resource credentials belong to the accepted physical socket. The HTTP composer
+      // preserves the separately admitted proxy login, including on older Gateways.
       controlUiReadCredentials =
-        if (hasBasicProxyAuthorization) {
-          emptyList()
-        } else {
-          listOfNotNull(deviceToken, selectedAuth.authDeviceToken, selectedAuth.authToken, selectedAuth.authPassword)
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-        }
+        listOfNotNull(deviceToken, selectedAuth.authDeviceToken, selectedAuth.authToken, selectedAuth.authPassword)
+          .map(String::trim)
+          .filter(String::isNotEmpty)
+          .distinct()
       val authScopes = authObj?.get("scopes").asStringList()
       val persistedRoles = mutableMapOf<String, Boolean>()
       if (!deviceToken.isNullOrBlank()) {
@@ -2133,6 +2134,7 @@ class GatewaySession(
                 recommendedNextStep = it["recommendedNextStep"].asStringOrNull(),
                 pauseReconnect = it["pauseReconnect"].asBooleanOrNull(),
                 reason = it["reason"].asStringOrNull() ?: it["authReason"].asStringOrNull(),
+                endCause = it["endCause"].asStringOrNull(),
                 method = it["method"].asStringOrNull(),
                 requestId = normalizeGatewayApprovalRequestId(it["requestId"].asStringOrNull()),
                 retryable = it["retryable"].asBooleanOrNull() == true || wireError.retryable == true,

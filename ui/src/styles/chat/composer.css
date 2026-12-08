@@ -246,6 +246,12 @@
   max-height: 100%;
 }
 
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
+}
+
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -2902,6 +2908,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
+}
+
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
 }
 
 .chat-controls__reasoning-fill {

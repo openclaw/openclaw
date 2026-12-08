@@ -3775,17 +3775,13 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^\.github\/workflows\/security-review\.yml$/u,
     ["security-review-workflow", "security-review-event", "security-review-script", workflowGuards],
   ],
-  [
-    /^scripts\/github\/(?:security-review|security-review-rollout)\.mjs$/u,
-    ["security-review-script", "security-review-rollout"],
-  ],
+  [/^scripts\/github\/security-review\.mjs$/u, ["security-review-script"]],
   [
     /^scripts\/(?:github\/(?:dependency-manifests|guard-review|security-review-policy)|lib\/release-version)\.mjs$/u,
     [
       "dependency-guard-script",
       "security-sensitive-guard-script",
       "security-review-script",
-      "security-review-rollout",
       "security-review-admission",
       "security-review-workflow",
       "pr-merge-prior-ci",

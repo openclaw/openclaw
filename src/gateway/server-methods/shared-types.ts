@@ -202,6 +202,8 @@ type GatewayKernelContext = {
   /** Instance-owned startup observation; never lends preparation or write authority. */
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
   restartResumeWindows?: import("../../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
+  /** The restart-loop breaker tripped for this boot; crashed runs settle instead of resuming. */
+  restartLoopBreakerTripped?: boolean;
   channelAdmissionAudit?: import("../../channels/message-access/admission-evidence.js").ChannelAdmissionAudit;
   /** Last serving policy committed by this Gateway, excluding tentative secret activation. */
   getCommittedRuntimeConfig?: () => OpenClawConfig;
@@ -284,6 +286,7 @@ type GatewayKernelContext = {
   readChatMetadata: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
   readPreparedModelsList?: (
     params: import("./models-list-context.js").PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ) => Promise<
     | import("../../../packages/gateway-protocol/src/schema/model-catalog.js").ModelsListResult
     | undefined

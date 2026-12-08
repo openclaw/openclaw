@@ -7,6 +7,7 @@ describe("LaTeX", () => {
   it.each([
     ["\\(x^2\\)", false],
     ["$$x^2$$", true],
+    ["$$\nx\n=\ny\n$$", true],
     ["\\[x^2\\]", true],
     ["$$\nx^2\n\n+ y^2\n$$", true],
     ["\\[\nx^2\n\n+ y^2\n\\]", true],

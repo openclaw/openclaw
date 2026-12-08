@@ -378,6 +378,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       if (claudeStreamJson) {
+        // The failed result repeats this diagnostic. Keep it out of live and mirrored replies.
+        if (parsed.error === "authentication_failed") {
+          params.onAssistantMessage?.(parsed.message);
+          return;
+        }
         const messageId = typeof parsed.message.id === "string" ? parsed.message.id : undefined;
         if (messageId && currentClaudeMessageId && messageId !== currentClaudeMessageId) {
           beginClaudeMessage(messageId);
@@ -481,7 +486,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
         finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText: result.text,
+        resultText: result.text.trim(),
       });
       const nextText = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
@@ -520,7 +525,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       // The result envelope carries the final message when present.
-      output = withCliRawFinalText(output, result.text?.trim() || finalStreamedMessageText());
+      output = withCliRawFinalText(output, result.text || finalStreamedMessageText());
       if (
         parsed.openclaw_interim_result === true &&
         completedText &&

@@ -1,5 +1,6 @@
 /** Completes a canonical job edit before authority rebinding and persistence. */
 import { isDeepStrictEqual } from "node:util";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
@@ -12,6 +13,7 @@ import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
@@ -58,6 +60,7 @@ export function finalizeUpdatedJob(params: {
   explicitTriggerState?: CronJobPatch["state"];
   streamRestartExhaustedRequested?: boolean;
   isJobActive?: (id: string) => boolean;
+  userTimezone?: string;
 }) {
   const { job, nextJob, now } = params;
   if (params.scheduleChanged && nextJob.schedule.kind === "every") {
@@ -123,6 +126,15 @@ export function finalizeUpdatedJob(params: {
     (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
       (job.idleOnly && !nextJob.idleOnly))
   ) {
+    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+      deferred.activeHoursEligibleAtMs =
+        firstCronActiveTimeInRange(
+          job.activeHours,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
+          now,
+          params.userTimezone,
+        ) ?? now;
+    }
     deferred.retryAtMs = now;
   }
 
@@ -202,6 +214,15 @@ export function finalizeUpdatedJob(params: {
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
+  }
+  // A changed trigger gets its first evaluation now, like a new one; edits rerun it.
+  const firstCheckAtMs = isDeepStrictEqual(job.trigger, nextJob.trigger)
+    ? undefined
+    : resolveFirstTriggerCheckAtMs(nextJob, now, params.userTimezone);
+  if (firstCheckAtMs !== undefined) {
+    delete nextJob.state.admissionDeferred;
+    nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
+    nextJob.state.nextRunAtMs = firstCheckAtMs;
   }
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {
     delete nextJob.state.runningReceiptId;

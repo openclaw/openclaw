@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { REASONING_DISABLED_ERROR_CODE } from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
@@ -191,15 +190,16 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  // A pending child or tool handoff still owes this turn's result, even after authored silence.
   const replyRecoverySuppressed =
-    !authoredSilenceRequiresResult &&
-    // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
-    ((replyExpectation === "optional" &&
-      !textToolCallAttempt &&
-      !isRejectedBeforeDispatch(attempt)) ||
-      emptyAssistantReplyIsSilent ||
-      continuationPending ||
-      input.prepared.replyDeliveryState !== "missing");
+    continuationPending ||
+    (!authoredSilenceRequiresResult &&
+      // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
+      ((replyExpectation === "optional" &&
+        !textToolCallAttempt &&
+        !isRejectedBeforeDispatch(attempt)) ||
+        emptyAssistantReplyIsSilent ||
+        input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed
@@ -306,8 +306,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     : undefined;
   if (
     replyRecoveryAllowed &&
-    (input.attemptCompactionCount > 0 ||
-      isCompactionReplayCheckpoint(input.attemptAssistant?.providerReplay)) &&
+    input.attemptCompactionCount > 0 &&
     terminalFacts.payloadCount === 0 &&
     !terminalInterrupted &&
     !promptError &&

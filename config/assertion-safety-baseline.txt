@@ -93,7 +93,6 @@ extensions/clickclack/src/setup-surface.ts	8
 extensions/codex/harness.ts	1
 extensions/codex/index.ts	5
 extensions/codex/src/app-server/attempt-notifications.ts	1
-extensions/codex/src/app-server/attempt-startup.ts	1
 extensions/codex/src/app-server/auth-bridge.ts	1
 extensions/codex/src/app-server/client-runtime.ts	1
 extensions/codex/src/app-server/client.ts	2
@@ -905,7 +904,6 @@ packages/ai/src/providers/simple-options.ts	1
 packages/ai/src/providers/tool-result-text.ts	2
 packages/ai/src/providers/tool-schema-json-projection.ts	2
 packages/ai/src/stream.ts	1
-packages/ai/src/transports/anthropic-compaction-replay.ts	2
 packages/ai/src/transports/anthropic-payload-policy.ts	4
 packages/ai/src/transports/anthropic-transport-stream.ts	3
 packages/ai/src/transports/openai-compatible-conversation-turn.ts	2
@@ -914,14 +912,13 @@ packages/ai/src/transports/openai-completions-params.ts	3
 packages/ai/src/transports/openai-completions-replay.ts	1
 packages/ai/src/transports/openai-completions-stream.ts	8
 packages/ai/src/transports/openai-completions-transport.ts	5
-packages/ai/src/transports/openai-responses-client.ts	8
-packages/ai/src/transports/openai-responses-compact-request.ts	2
+packages/ai/src/transports/openai-responses-client.ts	7
 packages/ai/src/transports/openai-responses-contracts.ts	1
 packages/ai/src/transports/openai-responses-debug.ts	8
 packages/ai/src/transports/openai-responses-params-internal.ts	1
 packages/ai/src/transports/openai-responses-payload-policy.ts	2
 packages/ai/src/transports/openai-responses-prompt-observer-internal.ts	2
-packages/ai/src/transports/openai-responses-replay-internal.ts	10
+packages/ai/src/transports/openai-responses-replay-internal.ts	5
 packages/ai/src/transports/openai-responses-replay-messages-internal.ts	6
 packages/ai/src/transports/openai-responses-stream-observer-internal.ts	1
 packages/ai/src/transports/openai-responses-stream-slots-internal.ts	2
@@ -992,7 +989,7 @@ src/acp/runtime/registry.ts	2
 src/acp/server.ts	2
 src/acp/session-mapper.ts	1
 src/acp/tool-status.ts	1
-src/acp/translator.agent-events.ts	11
+src/acp/translator.agent-events.ts	9
 src/acp/translator.prompt-stream.ts	5
 src/acp/translator.replay.ts	1
 src/acp/translator.session-state.ts	1
@@ -1001,7 +998,6 @@ src/agents/agent-bundle-mcp-combined.ts	1
 src/agents/agent-bundle-mcp-materialize.ts	2
 src/agents/agent-bundle-mcp-runtime-shared.ts	2
 src/agents/agent-command.ts	1
-src/agents/agent-hooks/compaction-safeguard.ts	3
 src/agents/agent-project-settings-snapshot.ts	3
 src/agents/agent-run-terminal-delivery.ts	1
 src/agents/agent-run-terminal-receipt.ts	1
@@ -1052,7 +1048,6 @@ src/agents/cli-runner/session-history.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
 src/agents/code-mode.ts	2
-src/agents/codex-mcp-config.ts	1
 src/agents/command/attempt-execution.helpers.ts	1
 src/agents/compaction-real-conversation.ts	4
 src/agents/compaction-usage.ts	1
@@ -1065,7 +1060,6 @@ src/agents/embedded-agent-helpers/openai.ts	8
 src/agents/embedded-agent-live-edit-diff.ts	1
 src/agents/embedded-agent-messaging-extraction.ts	1
 src/agents/embedded-agent-messaging.ts	1
-src/agents/embedded-agent-runner/cli-backend-dispatch.ts	1
 src/agents/embedded-agent-runner/compact.hooks.harness.ts	7
 src/agents/embedded-agent-runner/delivery-evidence.ts	1
 src/agents/embedded-agent-runner/extensions.ts	1
@@ -1093,7 +1087,7 @@ src/agents/embedded-agent-runner/run/attempt-session-prepare.ts	1
 src/agents/embedded-agent-runner/run/attempt-sessions-yield.ts	1
 src/agents/embedded-agent-runner/run/attempt-setup.ts	1
 src/agents/embedded-agent-runner/run/attempt-stop-reason-recovery.ts	1
-src/agents/embedded-agent-runner/run/attempt-stream.ts	3
+src/agents/embedded-agent-runner/run/attempt-stream.ts	2
 src/agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.ts	1
 src/agents/embedded-agent-runner/run/attempt-tool-call-stream-normalization.ts	2
 src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.ts	2
@@ -1113,7 +1107,6 @@ src/agents/embedded-agent-runner/run/terminal-preparation.ts	1
 src/agents/embedded-agent-runner/run/terminal-resolution.ts	1
 src/agents/embedded-agent-runner/run/tool-activity-heartbeat.ts	1
 src/agents/embedded-agent-runner/stream-resolution.ts	2
-src/agents/embedded-agent-runner/thinking-replay-repair.ts	1
 src/agents/embedded-agent-runner/thinking.ts	3
 src/agents/embedded-agent-runner/tool-call-argument-decoding.ts	3
 src/agents/embedded-agent-runner/tool-result-char-estimator.ts	7
@@ -1818,7 +1811,7 @@ src/infra/git-commit.ts	1
 src/infra/install-package-dir.ts	2
 src/infra/json-utf8-bytes.ts	4
 src/infra/kysely-sync.ts	7
-src/infra/net/fetch-guard.ts	2
+src/infra/net/fetch-guard.ts	1
 src/infra/net/form-data.ts	2
 src/infra/net/proxy-fetch.ts	2
 src/infra/net/proxy/proxy-validation.ts	1
@@ -2205,7 +2198,7 @@ src/trajectory/runtime-store.sqlite.ts	1
 src/trajectory/runtime.ts	2
 src/transcripts/config.ts	2
 src/transcripts/store-export-ownership.ts	2
-src/transcripts/store-sqlite.ts	2
+src/transcripts/store-sqlite.ts	1
 src/tts/openai-compatible-speech-provider.ts	1
 src/tts/tts-config.ts	4
 src/tts/tts-core.ts	1

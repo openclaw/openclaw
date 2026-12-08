@@ -821,13 +821,10 @@ describe("worker turn launcher terminal results", () => {
         sessionId: fx.SESSION_ID,
         sessionKey: fx.SESSION_KEY,
       });
-      // The read-only turn still reports the session's Code Mode wrappers and direct tools.
       expect(result.meta.systemPromptReport?.tools.entries.map(({ name }) => name)).toEqual([
         "exec",
         "wait",
-        "github_publish",
         "openclaw",
-        "progress_card",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

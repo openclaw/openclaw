@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { resetHeartbeatEventsForTest } from "../../../infra/heartbeat-events.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
 import {
@@ -33,10 +34,11 @@ function publishCommittedRecords(row: SubagentRunRecord): void {
 }
 
 it.each([false, true])(
-  "settles an unreachable yielded task only after custody retires (%s)",
+  "settles a non-notifying unreachable yielded task only after custody retires (%s)",
   async (retired) => {
     using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const { subagent } = records();
+    subagent.expectsCompletionMessage = false;
     await upsertSessionEntryCore(
       {
         agentId: "main",
@@ -51,6 +53,9 @@ it.each([false, true])(
       },
     );
     markSubagentRunPausedAfterYield({ entry: subagent });
+    subagent.execution.lifecycleGeneration = retired
+      ? "previous-gateway"
+      : getAgentEventLifecycleGeneration();
     subagentRuns.set(subagent.runId, subagent);
     if (retired) {
       subagentRuns.retireCompletionAuthority(subagent);
@@ -89,6 +94,26 @@ it.each([false, true])(
     }
   },
 );
+
+it("retains a restored yielded child until fresh requester admission can deliver its notice", async () => {
+  using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+  const { subagent } = records();
+  markSubagentRunPausedAfterYield({ entry: subagent });
+  subagentRuns.set(subagent.runId, subagent);
+  subagentRuns.retireCompletionAuthority(subagent);
+  const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+    async () => {},
+  );
+  expect(
+    await settleUnreachableYieldedSubagentRun({
+      runId: subagent.runId,
+      entry: subagent,
+      complete,
+    }),
+  ).toBe(false);
+  expect(warning).not.toHaveBeenCalled();
+  expect(complete).not.toHaveBeenCalled();
+});
 
 it("retains a restored running child until fresh requester admission can deliver its notice", async () => {
   using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});

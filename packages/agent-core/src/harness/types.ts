@@ -16,13 +16,6 @@ export class CompactionError extends Error {
   }
 }
 
-/** Internal typed signal for a completed summary response with no usable text. */
-export class InvalidSummaryOutputError extends CompactionError {
-  constructor(message: string) {
-    super("summarization_failed", message);
-  }
-}
-
 /** The provider failed the summary request; hosts classify the failed response, not this text. */
 export class SummaryProviderError extends CompactionError {
   constructor(
@@ -37,17 +30,6 @@ export class SummaryProviderError extends CompactionError {
 /** Recognizes the error by name: duplicated module copies break `instanceof`. */
 export function isSummaryProviderError(error: unknown): error is SummaryProviderError {
   return error instanceof Error && error.name === "SummaryProviderError" && "response" in error;
-}
-
-/**
- * The summary request cannot fit its budget: a length stop with no visible
- * summary, or a summarizer window too small for the request. Either result is
- * deterministic for an unchanged request, so callers do not retry it.
- */
-export class SummaryOutputBudgetError extends CompactionError {
-  constructor(message: string) {
-    super("summarization_failed", message);
-  }
 }
 
 type BranchSummaryErrorCode = "aborted" | "summarization_failed" | "invalid_session";
