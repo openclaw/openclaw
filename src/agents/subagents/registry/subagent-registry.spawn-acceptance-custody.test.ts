@@ -92,6 +92,7 @@ beforeEach(async () => {
   setRuntimeConfigSnapshot({});
   stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acceptance-custody-"));
   setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+  await resetSubagentRegistryForTests({ persist: false });
   abortCalls.length = 0;
   successfulAborts.length = 0;
   abortSucceeds = true;
