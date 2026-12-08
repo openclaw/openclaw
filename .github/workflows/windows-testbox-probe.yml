@@ -223,7 +223,7 @@ jobs:
           $text = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE "scripts/diagnostics/doctor-root-refresh-proof.ps1")).Replace("`r`n", "`n")
           [IO.File]::WriteAllText($harness, $text, [Text.UTF8Encoding]::new($false))
           $harnessHash = (Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($harnessHash -cne "4d4293497f0c60a3b4eef3846663d943cb17d226c59d2a2ced2109f114e08bf2") {
+          if ($harnessHash -cne "d1e16c996a80ea25c4b508ef2654d7e9def32da1997a3ccfbb008bb3dfd52c1d") {
             throw "The native harness differs from the retained proof."
           }
           @{ controller = $controller; workflow = $env:WORKFLOW_SHA; product = "b0656f89e059aab76c542c8b7bb8edc1a777d4ed"; harnessSha256 = $harnessHash } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "binding.json")

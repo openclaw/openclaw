@@ -182,6 +182,19 @@ try {
     Save 'profile-config.json' (@{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token='doctor-root-refresh-isolated-proof-token'}}} | ConvertTo-Json -Depth 6)
     Copy-Item (Join-Path $root 'profile-config.json') (Join-Path $state 'openclaw.json')
     Require 'gateway-install' (Invoke-ProofCli 'gateway-install' $oldPackage @('gateway','install','--force','--port',"$port"))
+    $bootWait = [Diagnostics.Stopwatch]::StartNew()
+    $bootSeen = $false
+    $bootPids = ''
+    while ($true) {
+        $updaters = @(Processes | Where-Object { $_.CommandLine -match [regex]::Escape($oldPackage) -and $_.CommandLine -match ' update plugins-on-boot ' })
+        $pids = ($updaters | ForEach-Object { $_.ProcessId }) -join ','
+        if ($pids -ne $bootPids) { Step "BOOT-UPDATERS pids=[$pids] seconds=$([int]$bootWait.Elapsed.TotalSeconds)"; $bootPids = $pids }
+        if ($updaters.Count) { $bootSeen = $true }
+        if ($bootSeen -and -not $updaters.Count) { break }
+        if ($bootWait.Elapsed.TotalSeconds -ge 600) { throw 'Boot plugin updater did not start and settle within its ten-minute budget; setup is not a product verdict' }
+        Start-Sleep -Seconds 2
+    }
+    Step "BOOT-UPDATERS-SETTLED seconds=$([int]$bootWait.Elapsed.TotalSeconds)"
     $before = $null
     for ($i=0;$i -lt 8;$i++) {
         $before = Status "before-status-$i" $oldPackage
