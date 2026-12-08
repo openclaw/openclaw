@@ -426,6 +426,10 @@ describe("runReplyAgent :: pressure warning to post-compaction handoff", () => {
       ...run.config.agents.defaults.continuation,
       contextPressureThreshold: 0.8,
     } as typeof run.config.agents.defaults.continuation;
+    // Upstream #204111 compacts an in-budget session at the request boundary; a compaction
+    // model keeps token maintenance at reply level, the owner these rows drive.
+    const compaction = { model: `${run.followupRun.run.provider}/${run.followupRun.run.model}` };
+    Object.assign(run.config.agents.defaults, { compaction });
     Object.assign(run.sessionEntry, {
       contextTokens: WINDOW,
       totalTokens: trigger - 20_000,
@@ -439,6 +443,7 @@ describe("runReplyAgent :: pressure warning to post-compaction handoff", () => {
     const sessionStore = { [sessionKey]: run.sessionEntry };
     return {
       run,
+      compaction,
       storePath,
       sessionStore,
       queueKey: resolveSystemEventQueueKey(sessionKey, "main"),
@@ -446,7 +451,8 @@ describe("runReplyAgent :: pressure warning to post-compaction handoff", () => {
   }
 
   it.each([
-    { branch: "the 0.75 cap", reserveTokensFloor: undefined, trigger: 150_000 },
+    // Upstream #204210: the built-in trigger is 85% of the window when the reserve allows.
+    { branch: "the 0.85 cap", reserveTokensFloor: undefined, trigger: 170_000 },
     { branch: "a memory plan's reserve", reserveTokensFloor: 90_000, trigger: 110_000 },
   ])(
     "warns, stages, compacts at $branch, then hands off",
@@ -543,11 +549,15 @@ describe("runReplyAgent :: pressure warning to post-compaction handoff", () => {
   const refused = { ok: false, compacted: false, reason: "fixture refused" };
 
   /** A session past the trigger, with a delegate staged and a refresh its workspace supplies. */
-  async function armPreflight(compaction?: object, inRunCompactions = 0, tokens = 150_000) {
-    const armed = await createPressureRun(ARMED_KEY, 150_000);
+  async function armPreflight(compaction?: object, inRunCompactions = 0, tokens = 170_000) {
+    const armed = await createPressureRun(ARMED_KEY, 170_000);
     const { run, sessionStore, storePath } = armed;
     Object.assign(run.config.agents.defaults, {
-      compaction: { postCompactionSections: ["Session Startup"], ...compaction },
+      compaction: {
+        ...armed.compaction,
+        postCompactionSections: ["Session Startup"],
+        ...compaction,
+      },
     });
     const workspaceDir = (run.followupRun.run.workspaceDir = custodyState.stateDir());
     await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), `## Session Startup\n\n${REFRESH}\n`);
@@ -655,7 +665,7 @@ describe("runReplyAgent :: pressure warning to post-compaction handoff", () => {
         await (await prepareCommandForegroundRun(command)).admission.finish();
         expect(countEvents(REFRESH)).toBe(1);
         expect(countEvents("Queued 1 post-compaction")).toBe(1);
-        await crossTrigger(storePath, ARMED_KEY, 150_000);
+        await crossTrigger(storePath, ARMED_KEY, 170_000);
       }
       const followupRun = createCommandMaintenanceFollowup({
         ...command,
