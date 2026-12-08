@@ -122,7 +122,6 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
-  /** Exec exit only: true when its owed row owns retries, false for live-only delivery. */
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
@@ -212,7 +211,6 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
-  /** Host-owned launching run for an exec exit, never user-supplied input provenance. */
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   /** Live completion originated in a scheduled run; never confers its authority. */

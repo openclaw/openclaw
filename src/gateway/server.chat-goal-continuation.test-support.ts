@@ -381,7 +381,6 @@ export function registerGoalAutomaticContinuationCases(
     let refusals = 0;
     try {
       await start("Finish after the refused transfer");
-      // Retry delivery can be queued after active work drains.
       await completed.promise;
       await expectDrained();
       refusals = refusedPreparation.mock.calls.length;
