@@ -7,6 +7,7 @@ import {
   clearMemoryArtifactProvenance,
   normalizeMemoryArtifactRelativePath,
   recordMemoryArtifactWriteProvenance,
+  reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 
 export type MemoryWriteProvenanceObserver = {
@@ -147,21 +148,24 @@ export function createMemoryWriteProvenanceObserver(params: {
       const { relativePath } = address;
       if (resolveHostPath) {
         const before = await readHostContent(address.hostPath);
+        const reservation = await reserveMemoryArtifactWriteProvenance({
+          workspaceDir: address.workspaceDir,
+          relativePath,
+          contentBefore: before ?? new Uint8Array(),
+          contentAfter,
+          originClass: params.resolveOriginClass(),
+          observedAt: now(),
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+        });
         try {
           await commit();
         } finally {
           const after = await readHostContent(address.hostPath);
           if (after && !before?.equals(after)) {
-            await recordMemoryArtifactWriteProvenance({
-              workspaceDir: address.workspaceDir,
-              relativePath,
-              contentBefore: before ?? new Uint8Array(),
-              contentAfter: after,
-              originClass: params.resolveOriginClass(),
-              observedAt: now(),
-              sessionId: params.sessionId,
-              sessionKey: params.sessionKey,
-            });
+            await reservation?.commit(after);
+          } else {
+            await reservation?.rollback();
           }
         }
         return;

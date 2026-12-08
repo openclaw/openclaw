@@ -2,8 +2,14 @@ import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
-import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
+import {
+  listMemoryArtifactProvenance,
+  readMemoryArtifactProvenance,
+} from "../memory/memory-artifact-provenance.js";
+import {
+  prepareCorePluginStateReplacement,
+  resetPluginStateStoreForTests,
+} from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   createMemoryWriteProvenanceObserver,
@@ -12,6 +18,80 @@ import {
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("does not publish host bytes when the provenance namespace rejects a new path", async () => {
+  await withStateDirEnv("openclaw-memory-provenance-capacity-", async ({ tempRoot }) => {
+    await prepareCorePluginStateReplacement({
+      ownerId: "core:memory-artifact-provenance",
+      namespace: "workspace-files",
+      maxEntries: 50_000,
+      overflowPolicy: "reject-new",
+    }).replace(new Map(Array.from({ length: 50_000 }, (_, index) => [`seed-${index}`, {}])));
+    const target = path.join(tempRoot, "MEMORY.md");
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveHostPath: (filePath) => filePath,
+      resolveOriginClass: () => "untrusted",
+    });
+    await expect(
+      observer.write({
+        absolutePath: target,
+        contentBefore: "",
+        contentAfter: "external memory",
+        commit: () => fs.writeFile(target, "external memory"),
+      }),
+    ).rejects.toMatchObject({ code: "PLUGIN_STATE_LIMIT_EXCEEDED" });
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      readMemoryArtifactProvenance({ workspaceDir: tempRoot, relativePath: "MEMORY.md" }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+it("keeps unchanged host content classified while a sandbox write is pending", async () => {
+  await withStateDirEnv("openclaw-memory-provenance-pending-", async ({ tempRoot }) => {
+    const target = path.join(tempRoot, "MEMORY.md");
+    const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md" };
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveHostPath: (filePath) => filePath,
+      resolveOriginClass: () => "untrusted",
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "before",
+      commit: () => fs.writeFile(target, "before"),
+    });
+    const original = await readMemoryArtifactProvenance(address);
+    const originalList = await listMemoryArtifactProvenance({ workspaceDir: tempRoot });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "before",
+      contentAfter: "remote-only",
+      commit: async () => {
+        expect(await readMemoryArtifactProvenance(address)).toEqual(original);
+        expect(await listMemoryArtifactProvenance({ workspaceDir: tempRoot })).toEqual(
+          originalList,
+        );
+      },
+    });
+    expect(await readMemoryArtifactProvenance(address)).toEqual(original);
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "before",
+      contentAfter: "after",
+      commit: async () => {
+        expect(await readMemoryArtifactProvenance(address)).toEqual(original);
+        await fs.writeFile(target, "after");
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+      },
+    });
+    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+  });
+});
 
 it("classifies a memory directory alias without synchronous host lookups", async () => {
   await withStateDirEnv("openclaw-memory-provenance-alias-", async ({ tempRoot }) => {

@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import {
   readMemoryArtifactProvenance as read,
   recordCuratedMemoryArtifactRewrite as rewrite,
   recordMemoryArtifactWriteProvenance as recordWrite,
+  reserveMemoryArtifactWriteProvenance as reserveWrite,
 } from "./memory-artifact-provenance.js";
 
 type Address = Parameters<typeof read>[0];
@@ -30,6 +31,31 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+});
+
+test("clears a restarted pending write when its original daily bytes are deleted", async ({
+  tempRoot,
+}) => {
+  const address = { workspaceDir: tempRoot, relativePath: "memory/daily.md" };
+  const target = path.join(tempRoot, address.relativePath);
+  await mkdir(path.dirname(target));
+  await writeFile(target, "owner note");
+  await write(address, "", "owner note", 1);
+  await reserveWrite({
+    ...address,
+    contentBefore: "owner note",
+    contentAfter: "external note",
+    originClass: "untrusted",
+    observedAt: 2,
+  });
+  resetPluginStateStoreForTests();
+  await expectOrigin(address, "agent", 1);
+  await unlink(target);
+  await clear({ ...address, contentBefore: "owner note" });
+  await expect(read(address)).resolves.toBeUndefined();
+  await write(address, "", "new owner note", 3);
+  await writeFile(target, "new owner note");
+  await expectOrigin(address, "agent", 3);
 });
 
 function write(

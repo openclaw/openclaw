@@ -27,6 +27,10 @@ type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
+  pendingWrite?: {
+    beforeHash: string;
+    previous?: MemoryArtifactProvenance;
+  };
 };
 
 type MemoryArtifactAddress = {
@@ -113,15 +117,27 @@ function normalizeStoredProvenance(
     value?.version !== 1 ||
     value.workspaceKey !== address.workspaceKey ||
     value.relativePath !== address.relativePath ||
-    !/^[a-f0-9]{64}$/u.test(value.fileHash) ||
-    (value.originClass !== "agent" && value.originClass !== "untrusted") ||
-    !Number.isSafeInteger(value.observedAt) ||
+    !isMemoryArtifactProvenance(value) ||
     typeof value.reservationId !== "string" ||
-    value.reservationId.length === 0
+    value.reservationId.length === 0 ||
+    (value.pendingWrite !== undefined &&
+      (!value.pendingWrite ||
+        !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||
+        (value.pendingWrite.previous !== undefined &&
+          !isMemoryArtifactProvenance(value.pendingWrite.previous))))
   ) {
     return undefined;
   }
   return value;
+}
+
+function isMemoryArtifactProvenance(value: MemoryArtifactProvenance | undefined): boolean {
+  return (
+    value != null &&
+    /^[a-f0-9]{64}$/u.test(value.fileHash) &&
+    (value.originClass === "agent" || value.originClass === "untrusted") &&
+    Number.isSafeInteger(value.observedAt)
+  );
 }
 
 function toPublicProvenance(stored: StoredMemoryArtifactProvenance): MemoryArtifactProvenance {
@@ -134,7 +150,7 @@ function toPublicProvenance(stored: StoredMemoryArtifactProvenance): MemoryArtif
   };
 }
 
-export async function recordMemoryArtifactWriteProvenance(params: {
+type MemoryArtifactWriteParams = {
   workspaceDir: string;
   relativePath: string;
   contentBefore: string | Uint8Array;
@@ -143,7 +159,22 @@ export async function recordMemoryArtifactWriteProvenance(params: {
   observedAt: number;
   sessionId?: string;
   sessionKey?: string;
-}): Promise<(() => Promise<void>) | undefined> {
+};
+
+export async function recordMemoryArtifactWriteProvenance(
+  params: MemoryArtifactWriteParams,
+): Promise<(() => Promise<void>) | undefined> {
+  return (await reserveMemoryArtifactWrite(params, false))?.rollback;
+}
+
+export async function reserveMemoryArtifactWriteProvenance(params: MemoryArtifactWriteParams) {
+  return reserveMemoryArtifactWrite(params, true);
+}
+
+async function reserveMemoryArtifactWrite(
+  params: MemoryArtifactWriteParams,
+  preservePrevious: boolean,
+) {
   const address = resolveAddress(params);
   if (!address) {
     return undefined;
@@ -153,35 +184,37 @@ export async function recordMemoryArtifactWriteProvenance(params: {
   const beforeHash = sha256Hex(params.contentBefore);
   const afterHash = sha256Hex(params.contentAfter);
   let previous: StoredMemoryArtifactProvenance | undefined;
+  let reserved: StoredMemoryArtifactProvenance;
   let observation = await store.observe(address.storeKey);
   for (;;) {
     previous = normalizeStoredProvenance(observation.value, address);
     // A stale curated record means an unrecorded writer (Control UI, editor,
     // sync) replaced the bytes it certified; classify as if no record exists.
     // Daily files keep the record sticky so flush quarantine survives edits.
-    const certified =
-      isCuratedMemoryArtifactPath(address.relativePath) && previous?.fileHash !== beforeHash
-        ? undefined
-        : previous;
+    const certified = previous && provenanceForHash(previous, beforeHash);
     const originClass =
       params.originClass === "agent" &&
       (!certified || (certified.originClass === "agent" && certified.fileHash === beforeHash))
         ? "agent"
         : "untrusted";
+    reserved = {
+      version: 1,
+      workspaceKey: address.workspaceKey,
+      relativePath: address.relativePath,
+      fileHash: afterHash,
+      originClass,
+      observedAt: params.observedAt,
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+      reservationId,
+      ...(preservePrevious
+        ? { pendingWrite: { beforeHash, ...(certified ? { previous: certified } : {}) } }
+        : {}),
+    };
     const result = await store.compareAndApply(address.storeKey, observation.comparison, {
       operation: "update",
       action: "set",
-      value: {
-        version: 1,
-        workspaceKey: address.workspaceKey,
-        relativePath: address.relativePath,
-        fileHash: afterHash,
-        originClass,
-        observedAt: params.observedAt,
-        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-        reservationId,
-      },
+      value: reserved,
     });
     if (result.status !== "conflict") {
       break;
@@ -189,15 +222,15 @@ export async function recordMemoryArtifactWriteProvenance(params: {
     observation = result.current;
   }
 
-  return async () => {
+  const settle = async (value: StoredMemoryArtifactProvenance | undefined) => {
     const rollbackStore = openStore();
     let current = await rollbackStore.observe(address.storeKey);
     while (current.value?.reservationId === reservationId) {
       const result = await rollbackStore.compareAndApply(
         address.storeKey,
         current.comparison,
-        previous
-          ? { operation: "update", action: "set", value: previous }
+        value
+          ? { operation: "update", action: "set", value }
           : { operation: "delete", action: "delete" },
       );
       if (result.status !== "conflict") {
@@ -206,6 +239,30 @@ export async function recordMemoryArtifactWriteProvenance(params: {
       current = result.current;
     }
   };
+  return {
+    rollback: () => settle(previous),
+    commit: (contentAfter: string | Uint8Array) => {
+      const { pendingWrite: _pendingWrite, ...committed } = reserved;
+      return settle({ ...committed, fileHash: sha256Hex(contentAfter) });
+    },
+  };
+}
+
+function provenanceForHash(
+  stored: StoredMemoryArtifactProvenance,
+  currentHash: string | undefined,
+): MemoryArtifactProvenance | undefined {
+  if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
+    return stored.pendingWrite.previous;
+  }
+  if (
+    isCuratedMemoryArtifactPath(stored.relativePath) &&
+    currentHash &&
+    currentHash !== stored.fileHash
+  ) {
+    return undefined;
+  }
+  return toPublicProvenance(stored);
 }
 
 /**
@@ -267,7 +324,10 @@ export async function clearMemoryArtifactProvenance(params: {
   const expectedHash = sha256Hex(params.contentBefore);
   const store = openStore();
   let observation = await store.observe(address.storeKey);
-  while (observation.value?.fileHash === expectedHash) {
+  while (
+    observation.value?.fileHash === expectedHash ||
+    observation.value?.pendingWrite?.beforeHash === expectedHash
+  ) {
     const result = await store.compareAndApply(address.storeKey, observation.comparison, {
       operation: "delete",
       action: "delete",
@@ -292,7 +352,7 @@ export async function readMemoryArtifactProvenance(params: {
   if (!stored) {
     return undefined;
   }
-  if (isCuratedMemoryArtifactPath(address.relativePath)) {
+  if (stored.pendingWrite || isCuratedMemoryArtifactPath(address.relativePath)) {
     // An unreadable file keeps its recorded class.
     const currentHash =
       params.fileHash ??
@@ -300,10 +360,7 @@ export async function readMemoryArtifactProvenance(params: {
         sha256Hex,
         () => undefined,
       ));
-    // The record certifies only the bytes it hashed; other bytes are owner-controlled.
-    if (currentHash && currentHash !== stored.fileHash) {
-      return undefined;
-    }
+    return provenanceForHash(stored, currentHash);
   }
   return toPublicProvenance(stored);
 }
@@ -320,15 +377,27 @@ export async function listMemoryArtifactProvenance(params: {
     order: "asc",
   });
   // Stable sorting preserves the store's key order when creation times tie.
-  return entries
-    .toSorted((left, right) => left.createdAt - right.createdAt)
-    .flatMap((entry) => {
-      const stored = normalizeStoredProvenance(entry.value, {
-        workspaceKey,
-        relativePath: entry.value.relativePath,
-      });
-      return stored
-        ? [{ relativePath: stored.relativePath, provenance: toPublicProvenance(stored) }]
-        : [];
+  const selected = [];
+  for (const entry of entries.toSorted((left, right) => left.createdAt - right.createdAt)) {
+    const stored = normalizeStoredProvenance(entry.value, {
+      workspaceKey,
+      relativePath: entry.value.relativePath,
     });
+    if (!stored) {
+      continue;
+    }
+    const provenance = stored.pendingWrite
+      ? provenanceForHash(
+          stored,
+          await readCurrentBytes(params.workspaceDir, stored.relativePath).then(
+            sha256Hex,
+            () => undefined,
+          ),
+        )
+      : toPublicProvenance(stored);
+    if (provenance) {
+      selected.push({ relativePath: stored.relativePath, provenance });
+    }
+  }
+  return selected;
 }
