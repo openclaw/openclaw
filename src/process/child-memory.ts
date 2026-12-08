@@ -23,14 +23,14 @@ const reuseReadBuffer =
   ((nodeVersion.major === 24 && nodeVersion.minor >= 19) ||
     (nodeVersion.major === 26 && nodeVersion.minor >= 4 && nodeVersion.minor < 8));
 const nativeReadFile: (file: string) => Promise<Buffer> = promisify(readFileCallback);
-const readKernelFile: (file: string, scratch?: Buffer<ArrayBuffer>) => Promise<Buffer> =
-  reuseReadBuffer ? readSmallKernelFile : nativeReadFile;
+const readKernelFile: (file: string) => Promise<Buffer> = reuseReadBuffer
+  ? readSmallKernelFile
+  : nativeReadFile;
 
 // procfs reports size zero: readFile allocates 64 KiB even for empty children.
-// Each traversal owns its scratch buffer; independent watches never share it.
-function readSmallKernelFile(file: string, buffer = Buffer.allocUnsafe(4096)): Promise<Buffer> {
+function readSmallKernelFile(file: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    readFileCallback(file, { buffer }, (error, content) => {
+    readFileCallback(file, { buffer: Buffer.allocUnsafe(4096) }, (error, content) => {
       if (hasErrnoCode(error, "ERR_INVALID_ARG_VALUE")) {
         // A large thread child list must remain complete; Node already closed it.
         nativeReadFile(file).then(resolve, reject);
@@ -209,31 +209,50 @@ export async function readCgroupMemoryUsage(directory: string): Promise<HostExec
 }
 
 async function readChildren(pid: number): Promise<number[]> {
+  const taskDirectory = `/proc/${pid}/task`;
+  const tids = await readdir(taskDirectory);
+  const options = reuseReadBuffer ? { buffer: Buffer.allocUnsafe(4096) } : undefined;
   const pids: number[] = [];
-  const buffer = reuseReadBuffer ? Buffer.allocUnsafe(4096) : undefined;
-  // Complete one PID's shared discovery even if a consumer stops.
-  for (const tid of await readdir(`/proc/${pid}/task`)) {
-    try {
-      const children = await readKernelFile(`/proc/${pid}/task/${tid}/children`, buffer);
-      let childPid = 0;
-      for (let offset = 0; offset <= children.length; offset++) {
-        const digit = children[offset];
-        if (digit !== undefined && digit >= 48 && digit <= 57) {
-          childPid = childPid * 10 + digit - 48;
-        } else {
-          if (childPid > 0) {
+  return new Promise((resolve, reject) => {
+    let index = 0;
+    let file: string;
+    const onRead = (error: NodeJS.ErrnoException | null, children: Buffer) => {
+      if (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
+          reject(error);
+          return;
+        }
+      } else {
+        let childPid = 0;
+        for (let offset = 0; offset <= children.length; offset++) {
+          const digit = children[offset];
+          if (digit !== undefined && digit >= 48 && digit <= 57) {
+            childPid = childPid * 10 + digit - 48;
+          } else if (childPid > 0) {
             pids.push(childPid);
+            childPid = 0;
           }
-          childPid = 0;
         }
       }
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
-        throw error;
+      next();
+    };
+    const onBufferedRead: typeof onRead = (error, children) => {
+      if (hasErrnoCode(error, "ERR_INVALID_ARG_VALUE")) {
+        readFileCallback(file, onRead);
+      } else {
+        onRead(error, children);
       }
-    }
-  }
-  return pids;
+    };
+    const next = () => {
+      if (index === tids.length) {
+        resolve(pids);
+        return;
+      }
+      file = `${taskDirectory}/${tids[index++]}/children`;
+      readFileCallback(file, options, options ? onBufferedRead : onRead);
+    };
+    next();
+  });
 }
 
 /** Follow every thread's children, including native-worker subprocesses. */
