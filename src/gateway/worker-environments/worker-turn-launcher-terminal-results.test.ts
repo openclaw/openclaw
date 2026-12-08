@@ -827,7 +827,6 @@ describe("worker turn launcher terminal results", () => {
         "exec",
         "wait",
         "openclaw",
-        "progress_card",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);
