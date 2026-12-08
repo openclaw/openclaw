@@ -15,6 +15,7 @@ export type SessionSharingTarget = {
   storeKey: string;
   storeKeys: string[];
   storePath: string;
+  membership?: ReadonlySet<string>;
   /** Physical source selected by the store reader, independent of its configured locator. */
   readSource?: CapturedSessionEntryReadSource;
 };

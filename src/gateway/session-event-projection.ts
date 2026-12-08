@@ -248,20 +248,13 @@ export function prepareSessionEventProjection(
         const ancestorRowIds: number[] | undefined = reuseEnvelope ? [] : undefined;
         const ancestorRows = ancestors?.every((ancestor) => projection.isCurrent(ancestor))
           ? ancestors.flatMap((ancestor) => {
-              const target = presentation.target({
-                key: ancestor.key,
-                agentId: ancestor.agentId,
-                storePath: ancestor.storeTarget.storePath,
-              });
-              if (!target || !presentation.sharing.canReadTarget(target)) {
+              const presented = presentation.present(ancestor, enrichment, "readable");
+              if (!presented) {
                 hiddenAncestors.push({ key: ancestor.key, histories: new Map() });
                 return [];
               }
-              const presented = presentation.present(ancestor, enrichment);
-              if (presented) {
-                ancestorRowIds?.push(sessionRowId(presented));
-              }
-              return presented ? [prepareSessionAncestor(presented)] : [];
+              ancestorRowIds?.push(sessionRowId(presented));
+              return [prepareSessionAncestor(presented)];
             })
           : undefined;
         // Different identities can receive identical immutable rows. Share delivery work

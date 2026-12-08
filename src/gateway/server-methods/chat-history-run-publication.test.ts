@@ -18,6 +18,7 @@ import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import * as artifactReads from "../session-transcript-readers.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
   disposeSessionReadContexts,
@@ -31,10 +32,10 @@ const delivery = getReplacementPublicationDelivery();
 
 afterEach(() => vi.restoreAllMocks());
 
-it(
-  "serves a member's history while a run lifecycle write is still publishing",
+it.for(["chat.history", "artifacts.list"] as const)(
+  "serves a member's %s while a run lifecycle write is still publishing",
   { timeout: 60_000 },
-  ({ signal }) =>
+  (method, { signal }) =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
       const scopes = ["operator.read" as const, "operator.write" as const];
       const cfg: OpenClawConfig = {
@@ -59,7 +60,14 @@ it(
         createdActor: { type: "human", source: "profile", id: "creator" },
       });
       await appendTranscriptMessage(scope, {
-        message: { role: "user", content: "Run publication message", timestamp: 1 },
+        message:
+          method === "chat.history"
+            ? { role: "user", content: "Run publication message", timestamp: 1 }
+            : {
+                role: "assistant",
+                content: [{ type: "file", title: "result.txt", data: "cmVzdWx0" }],
+                timestamp: 1,
+              },
       });
       await addSessionMember(scope, { identityId: member, addedBy: "creator" });
       const context = await createHistoryReadContext({
@@ -69,16 +77,26 @@ it(
       // Hold the page read: request-start access is prepared, presentation has not run yet.
       const pageRead = createDeferred();
       const releasePage = createDeferred();
-      const readPage = historyPages.readSessionHistoryPageInWorker;
-      vi.spyOn(historyPages, "readSessionHistoryPageInWorker").mockImplementation(
-        async (request, abort) => {
-          if (request.kind === "rpc") {
-            pageRead.resolve();
-            await releasePage.promise;
-          }
-          return readPage(request, abort);
-        },
-      );
+      if (method === "chat.history") {
+        const readPage = historyPages.readSessionHistoryPageInWorker;
+        vi.spyOn(historyPages, "readSessionHistoryPageInWorker").mockImplementation(
+          async (request, abort) => {
+            if (request.kind === "rpc") {
+              pageRead.resolve();
+              await releasePage.promise;
+            }
+            return readPage(request, abort);
+          },
+        );
+      } else {
+        const readArtifacts = artifactReads.readSessionArtifacts;
+        vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementation(async (...args) => {
+          const result = await readArtifacts(...args);
+          pageRead.resolve();
+          await releasePage.promise;
+          return result;
+        });
+      }
       const committed = createDeferred();
       const releaseWrite = createDeferred();
       delivery.afterResult = async () => {
@@ -92,7 +110,7 @@ it(
         req: {
           type: "req",
           id: "history",
-          method: "chat.history",
+          method,
           params: { sessionKey: scope.sessionKey },
         },
         client,
@@ -132,9 +150,11 @@ it(
         const [ok, payload, error] = respond.mock.calls[0]!;
         expect(error).toBeUndefined();
         expect(ok).toBe(true);
-        expect(payload).toMatchObject({
-          messages: [expect.objectContaining({ content: "Run publication message" })],
-        });
+        expect(payload).toMatchObject(
+          method === "chat.history"
+            ? { messages: [expect.objectContaining({ content: "Run publication message" })] }
+            : { artifacts: [expect.objectContaining({ title: "result.txt", sizeBytes: 6 })] },
+        );
       } finally {
         releasePage.resolve();
         releaseWrite.resolve();

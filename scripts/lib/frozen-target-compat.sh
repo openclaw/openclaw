@@ -103,10 +103,10 @@ openclaw_resolve_frozen_upgrade_skill_library_contract() {
 }
 
 openclaw_resolve_frozen_update_channel_switch_contract() {
-  local source_root="${1:?missing selected source root}" legacy current normalized in_place detached owner_guard
+  local source_root="${1:?missing selected source root}" legacy current normalized in_place detached first_switch_preflight release_route owner_guard
   export OPENCLAW_FROZEN_TARGET_UPDATE_MAIN_TAG=MAIN
-  export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=detached
-  export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=refuse
+  export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=detached-preflight
+  export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=release
   [ -n "${OPENCLAW_SELECTED_SHA:-}" ] || return 0
   legacy="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-target.ts 'updateInstallKind === "package" && explicitTag === "main"')" || return 2
   current="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-target.ts 'updateInstallKind === "package" && isMainPackageTarget(explicitTag)')" || return 2
@@ -122,12 +122,21 @@ openclaw_resolve_frozen_update_channel_switch_contract() {
   detached="$(openclaw_frozen_target_source_flag contains "$source_root" "$git_route" 'await updateGitRelease({')" || return 2
   case "$in_place:$detached" in
     1:0) export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=in-place ;;
-    0:1) ;;
+    0:1)
+      first_switch_preflight="$(openclaw_frozen_target_source_flag contains "$source_root" src/update/run.ts 'checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,')" || return 2
+      [ "$first_switch_preflight" = 1 ] || export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=detached
+      ;;
     *) echo "unsupported selected package-to-Git updater contract" >&2; return 2 ;;
   esac
-  # Resident-owned targets refuse installer-kind switches; older cuts still switch.
   owner_guard="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-admission-report.ts 'The resident launcher owns this installation.')" || return 2
-  [ "$owner_guard" = 1 ] || export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=switch
+  release_route="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-admission-report.ts '(prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable")')" || return 2
+  if [ "$release_route" = 1 ]; then
+    export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=release
+  elif [ "$owner_guard" = 1 ]; then
+    export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=refuse
+  else
+    export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=switch
+  fi
 }
 
 openclaw_resolve_frozen_upgrade_survivor_capabilities() {

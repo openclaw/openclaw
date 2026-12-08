@@ -178,7 +178,7 @@ type SystemEventOptions = {
   replace?: boolean;
 };
 
-type ReceiptOptions = { allowDuplicate?: boolean };
+type ReceiptOptions = { allowDuplicate?: boolean; occurrenceId?: string };
 
 function requireSessionKey(key?: string | null): string {
   const trimmed = normalizeOptionalString(key) ?? "";
@@ -296,6 +296,12 @@ function enqueueOwnedSystemEventEntry(
   if (!cleaned) {
     return null;
   }
+  if (
+    receiptOptions?.occurrenceId &&
+    entry.queue.some((event) => event.id === receiptOptions.occurrenceId)
+  ) {
+    return null;
+  }
   const normalizedContextKey = normalizeContextKey(options.contextKey);
   const normalizedDeliveryContext = normalizeDeliveryContext(options.deliveryContext);
   const matches = (event: SystemEvent) =>
@@ -358,7 +364,7 @@ function enqueueOwnedSystemEventEntry(
   }
   const event: SystemEvent = withExecRequestOwners(
     {
-      id: generateSecureUuid(),
+      id: receiptOptions?.occurrenceId ?? generateSecureUuid(),
       text: cleaned,
       ts: Date.now(),
       ...(options.inputProvenance ? { inputProvenance: options.inputProvenance } : {}),

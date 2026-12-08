@@ -21,6 +21,27 @@ it("replays user and assistant text without unsupported roles, empty text, or no
   ]);
 });
 
+it("replays an oversized legacy preview and the surrounding ID-less messages", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "Question" },
+        {
+          role: "user",
+          content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          __openclaw: { truncated: true },
+        },
+        { role: "assistant", content: "Answer" },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Question" },
+    { sessionUpdate: "user_message_chunk", text: "[chat.history omitted: message too large]" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+  ]);
+});
+
 it.each([
   [undefined, false],
   [undefined, true],

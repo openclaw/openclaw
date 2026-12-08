@@ -3223,7 +3223,7 @@ EOF
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
 
-  it("fails verification and names the selected binary when the Gateway cannot answer", () => {
+  it("requires an RPC reply only when the visible Gateway is the install target", () => {
     const tmp = tempDirs.make("openclaw-install-gateway-guidance-");
     const currentBin = join(tmp, "current bin");
     const staleBin = join(tmp, "stale-bin");
@@ -3234,7 +3234,8 @@ EOF
       openclawBin,
       `#!/bin/sh
 case "$*" in
-  'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"active"}}}' ;;
+  'daemon status --no-probe --json') printf '{"service":{"loaded":true,"targetRole":"%s","runtime":{"state":"active"}}}' "$SERVICE_ROLE" ;;
+  'gateway install '*) touch "$0.$SERVICE_ROLE" ;;
   'daemon status --json') exec sleep 10 ;;
   'gateway status --deep --require-rpc') exit 1 ;;
 esac
@@ -3244,7 +3245,9 @@ esac
     chmodSync(openclawBin, 0o755);
     chmodSync(join(staleBin, "openclaw"), 0o755);
 
-    const result = runInstallShell(`
+    const verify = (role: string) =>
+      runInstallShell(
+        `
       set -euo pipefail
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
@@ -3253,12 +3256,19 @@ esac
       OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS=1
       refresh_gateway_service_if_loaded
       verify_installation true
-    `);
+    `,
+        { SERVICE_ROLE: role },
+      );
 
+    const result = verify("target");
     const quotedBin = openclawBin.replace(/ /g, "\\ ");
     expect(result.status).toBe(1);
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
+
+    const diagnostic = verify("diagnostic-only");
+    expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
+    expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
   it.runIf(process.platform === "linux").each([
@@ -4111,6 +4121,31 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     expect(result.status).toBe(0);
     const stdinState = readFileSync(marker, "utf8").trim();
     expect(stdinState).toBe("ISOLATED");
+  });
+});
+
+describe("install.sh final Gateway readiness", () => {
+  it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
+    const result = runInstallShell(
+      [
+        "source " + JSON.stringify(SCRIPT_PATH),
+        'VERIFY_INSTALL=1; OPENCLAW_BIN=openclaw; GUM=""',
+        'gateway_service_refresh_plan() { printf "%s\\n" "$TEST_MODE"; }',
+        "openclaw() {",
+        '  case "$*" in',
+        "    --version) return 0 ;;",
+        '    "gateway start") touch "$HOME/ready" ;;',
+        '    "gateway status --deep --require-rpc") [[ "$TEST_MODE" == verify || -f "$HOME/ready" ]] ;;',
+        "    *) return 77 ;;",
+        "  esac",
+        "}",
+        "verify_installation true",
+        'if [[ -f "$HOME/ready" ]]; then echo readiness-waited; else echo not-started; fi',
+      ].join("\n"),
+      { TEST_MODE: mode },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain(mode === "restart" ? "readiness-waited" : "not-started");
   });
 });
 

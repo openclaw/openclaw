@@ -402,7 +402,11 @@ type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { da
 
 type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database"> : never;
 /** `pointRead` places an access check on the worker pool's reserved class-0 lane. */
-export type SessionHistoryWorkerRequestOptions = { timeoutMs?: number; pointRead?: true };
+export type SessionHistoryWorkerRequestOptions = {
+  timeoutMs?: number;
+  pointRead?: true;
+  diagnosticOperation?: string;
+};
 
 export type SessionHistoryWorkerPreparedInput =
   PreparedHistoryInput<SessionHistoryDatabaseWorkerInput>;
@@ -673,6 +677,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       continuation?: CanonicalSessionReaderContinuation,
       expectedIdentity?: SessionEntryListWorkerInput["expectedIdentity"],
       ifRevision?: string,
+      signal?: AbortSignal,
     ) => Promise<SessionEntryListWorkerResult>;
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (
