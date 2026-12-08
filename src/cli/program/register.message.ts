@@ -30,6 +30,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../../shared/monotonic-time.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
+import { formatCliCommand } from "../command-format.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
@@ -49,6 +50,11 @@ const requiredOptions = {
   messageId: ["--message-id <id>", "Message id"],
   message: ["-m, --message <text>", "Message body"],
 } as const;
+
+const formatChannelActionSupportHint = () =>
+  `${theme.muted("Channel support:")} actions vary by channel. Run ${formatCliCommand(
+    "openclaw channels capabilities",
+  )} to list the actions each configured channel supports.`;
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
 const STRICT_POSITIVE_INTEGER_OPTIONS = new Map([
@@ -146,6 +152,8 @@ ${formatHelpExamples([
     "React to a message.",
   ],
 ])}
+
+${formatChannelActionSupportHint()}
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/message")}`,
     );
@@ -524,6 +532,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   for (const command of message.commands) {
     if (command.commands.length > 0) {
       applyParentDefaultHelpAction(command);
+    }
+    for (const leaf of command.commands.length > 0 ? command.commands : [command]) {
+      leaf.addHelpText("after", () => `\n${formatChannelActionSupportHint()}`);
     }
   }
   applyParentDefaultHelpAction(message);

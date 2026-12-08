@@ -1,5 +1,7 @@
+import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMessageCliProgram, messageCliMocks } from "./message/command.test-support.js";
+import { registerMessageCommands } from "./register.message.js";
 
 const runMessageAction = messageCliMocks.command;
 
@@ -62,6 +64,32 @@ describe("registerMessageCommands", () => {
       } finally {
         process.exitCode = originalExitCode;
       }
+    },
+  );
+
+  it.each([{ path: [] }, { path: ["read"] }, { path: ["member", "info"] }, { path: ["poll"] }])(
+    "points message $path help at per-channel action discovery",
+    async ({ path }: { path: string[] }) => {
+      let output = "";
+      const program = new Command()
+        .name("openclaw")
+        .exitOverride()
+        .configureOutput({
+          writeOut: (text) => {
+            output += text;
+          },
+          writeErr() {},
+        });
+      registerMessageCommands(program, {
+        programVersion: "test",
+        messageChannelOptions: "slack|whatsapp",
+        agentChannelOptions: "last|slack|whatsapp",
+      });
+      await expect(
+        program.parseAsync(["message", ...path, "--help"], { from: "user" }),
+      ).rejects.toMatchObject({ code: "commander.helpDisplayed" });
+      expect(output).toContain("openclaw channels capabilities");
+      expect(runMessageAction).not.toHaveBeenCalled();
     },
   );
 });
