@@ -143,6 +143,9 @@ native user systemd supplies independent running and stopped snapshots. The
 running upgrade must serve the candidate build by RPC on the original port,
 pass readiness, and report no restart failure; the headless stopped upgrade
 must install the candidate without changing enablement or ever starting the unit.
+Unpublished candidates use the matching companion registry. The fixture verifies
+its source, version, manifest hash, and package hashes before installing; invalid
+registry artifacts fail the check.
 
 The published driver version is resolved once. Main uses npm `latest`; frozen
 `extended-stable/` targets use the existing release upgrade-baseline resolver and
