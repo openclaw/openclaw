@@ -26,6 +26,9 @@ import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.j
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
+// Lifecycle and agent.wait may report the same yield on either side of its settlement.
+const closedMessageWaits = new WeakSet<object>();
+
 /** Admit terminal evidence before transport-specific grace or deadline reconciliation. */
 export async function prepareSubagentTerminalObservation(params: {
   entry: SubagentRunRecord;
@@ -48,7 +51,12 @@ export async function prepareSubagentTerminalObservation(params: {
         if (!current || !isSameSubagentRunOwner(current, entry)) {
           throw new Error("Subagent yield lost its original run");
         }
-        if (current.collect || current.killIntent || current.killReconciliation) {
+        if (
+          current.collect ||
+          current.killIntent ||
+          current.killReconciliation ||
+          closedMessageWaits.has(getSubagentRunRuntimeKey(current))
+        ) {
           return { value: undefined };
         }
         const draft = structuredClone(current);
@@ -286,6 +294,9 @@ export function createSubagentRegistryCompletionRuntime(config: {
         isHostCurrent,
         onPublished: (published: SubagentRunRecord) => {
           if (ownedParams.settleYielded) {
+            if (entry.waitForMessage) {
+              closedMessageWaits.add(getSubagentRunRuntimeKey(entry));
+            }
             settledYielded = published;
             // The pause is gone after our commit. Retry normal idempotent effects,
             // not the yield transition; isHostCurrent still rejects any replacement.
