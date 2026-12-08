@@ -39,6 +39,7 @@ export class TranscriptOffsetState {
   maintenanceScrollOffset: number | null = null;
   pendingInteractionAnchor: ChatTranscriptInteractionAnchor | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
+  readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
   recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
     null;
@@ -438,6 +439,8 @@ export function observeTranscriptOffset(
     }
   };
   owner.state.syncNativeOffset = syncOffset;
+  owner.state.readNativeOffset = () =>
+    element && element === owner.getScrollElement() ? nativeOffset : null;
   owner.prependAnchor.syncBeforeCapture = () => syncOffset(true);
   const finishTouch = (event: TouchEvent) => {
     const wasTouchActive = owner.state.touchActive;
@@ -675,6 +678,7 @@ export function observeTranscriptOffset(
     }
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
+      owner.state.readNativeOffset = null;
       owner.prependAnchor.syncBeforeCapture = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {

@@ -4124,6 +4124,31 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   });
 });
 
+describe("install.sh final Gateway readiness", () => {
+  it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
+    const result = runInstallShell(
+      [
+        "source " + JSON.stringify(SCRIPT_PATH),
+        'VERIFY_INSTALL=1; OPENCLAW_BIN=openclaw; GUM=""',
+        'gateway_service_refresh_plan() { printf "%s\\n" "$TEST_MODE"; }',
+        "openclaw() {",
+        '  case "$*" in',
+        "    --version) return 0 ;;",
+        '    "gateway start") touch "$HOME/ready" ;;',
+        '    "gateway status --deep --require-rpc") [[ "$TEST_MODE" == verify || -f "$HOME/ready" ]] ;;',
+        "    *) return 77 ;;",
+        "  esac",
+        "}",
+        "verify_installation true",
+        'if [[ -f "$HOME/ready" ]]; then echo readiness-waited; else echo not-started; fi',
+      ].join("\n"),
+      { TEST_MODE: mode },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain(mode === "restart" ? "readiness-waited" : "not-started");
+  });
+});
+
 describe("install.sh doctor cancellation and dashboard guard", () => {
   const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
 
