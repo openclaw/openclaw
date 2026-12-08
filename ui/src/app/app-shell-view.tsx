@@ -32,6 +32,7 @@ import { DevicePairSetup } from "./app-shell-device-pair-setup.tsx";
 import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
+import { trackMainPaneScroll } from "./main-pane-scroll.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -86,6 +87,7 @@ export function ApplicationShell(props: {
   host: ShellViewHost & { commitRenderedPresentation(view: ShellView): void };
 }): SolidJSX.Element {
   let content!: HTMLElement;
+  let mainScroll: ReturnType<typeof trackMainPaneScroll> | undefined;
   let releaseNavDrawer: (() => void) | undefined;
   onSettled(() => {
     const stops = [
@@ -108,6 +110,17 @@ export function ApplicationShell(props: {
     props.host.viewportRevision();
     pluginRevision();
     return readShellView(props.host);
+  });
+  onSettled(() => {
+    if (!view().nativeEmbed) {
+      mainScroll = trackMainPaneScroll(
+        view().runtime.history,
+        content,
+        () => props.host.routeOutlet,
+      );
+      return mainScroll.stop;
+    }
+    return undefined;
   });
   // A page with a sidebar opens it at once after a page without one. Its next collapse
   // change clears this, so the explicit toggle keeps its motion.
@@ -520,6 +533,7 @@ export function ApplicationShell(props: {
               retryContext={view().context}
               retryEnabled={view().gatewayConnected}
               retentionScope={view().presentationScope}
+              onPresentationCommit={() => mainScroll?.present()}
               onNotFound={() => props.host.shellNavigation.recoverNotFoundRoute()}
               notFoundRecoveryReady={view().gatewayConnected}
             />

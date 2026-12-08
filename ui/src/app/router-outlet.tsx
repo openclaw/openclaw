@@ -220,6 +220,7 @@ export type RouterOutletProps = {
   router?: ApplicationRouter;
   retryContext?: ApplicationContext;
   onNotFound?: () => boolean | void;
+  onPresentationCommit?: () => void;
   notFoundRecoveryReady?: boolean;
   retryEnabled?: boolean;
   retentionScope?: object;
@@ -554,6 +555,7 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
     committedSettled = value.settled;
     committedGeneration = generation;
     notify();
+    props.onPresentationCommit?.();
   });
 
   const isSettled = () =>

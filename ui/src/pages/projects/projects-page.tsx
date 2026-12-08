@@ -35,6 +35,7 @@ import {
   type ConfiguredRole,
   type RoleProjectAccess,
 } from "./project-access.ts";
+import { projectsInventoryScrollRef } from "./projects-inventory-scroll.ts";
 import { ProjectsModel } from "./projects-model.ts";
 
 const PROJECTS_DOCS_URL =
@@ -262,7 +263,13 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                   when={filtered().length > 0}
                   fallback={<SettingsEmpty message={emptyMessage()} />}
                 >
-                  <div class="data-table-container">
+                  <div
+                    class="data-table-container"
+                    ref={projectsInventoryScrollRef(
+                      model.context.historyEntries,
+                      () => search().trim() === "",
+                    )}
+                  >
                     <table class="data-table">
                       <thead>
                         <tr>

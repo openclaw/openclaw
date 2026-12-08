@@ -63,6 +63,63 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("restores each Projects inventory history entry when its rows are ready", () =>
+    suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const records = Array.from({ length: 36 }, (_, index) => {
+        const id = `repo-${String(index + 1).padStart(2, "0")}`;
+        return { id, displayName: id, source: "registered", repoRoot: `/srv/projects/${id}` };
+      });
+      const projectList = { projects: records };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "projects.list", "worktrees.list"],
+        methodResponses: { "projects.list": projectList, "worktrees.list": { worktrees: [] } },
+      });
+      const inventory = page.locator("openclaw-projects-page .data-table-container");
+      const rows = inventory.locator("tbody tr");
+      const worktrees = page.locator("openclaw-worktrees-page");
+      const offset = () => inventory.evaluate((element) => element.scrollTop);
+      async function expectOffset(top: number) {
+        await expect.poll(() => rows.count()).toBe(records.length);
+        await expect.poll(offset).toBe(top);
+      }
+      async function scrollInventory(top: number) {
+        await inventory.hover();
+        await page.mouse.wheel(0, top);
+        await expectOffset(top);
+      }
+
+      await page.goto(`${suite.server.baseUrl}projects`);
+      await expectOffset(0);
+      await scrollInventory(550);
+      await page.getByRole("tab", { name: "Worktrees" }).click();
+      await worktrees.waitFor();
+
+      const paused = await gateway.deferNext("projects.list");
+      await page.goBack();
+      await gateway.waitForRequest("projects.list", { after: paused });
+      await page.locator("openclaw-projects-page").waitFor();
+      expect(await rows.count()).toBe(0);
+      await page.goForward();
+      await worktrees.waitFor();
+      await gateway.resolveDeferred("projects.list", projectList);
+      await page.goBack();
+      await expectOffset(550);
+
+      await page.goForward();
+      await worktrees.waitFor();
+      await page.getByRole("tab", { name: "Projects" }).click();
+      await expectOffset(0);
+      await scrollInventory(335);
+      await page.goBack();
+      await worktrees.waitFor();
+      await page.goForward();
+      await expectOffset(335);
+      await page.goBack();
+      await worktrees.waitFor();
+      await page.goBack();
+      await expectOffset(550);
+    }));
+
   it("lists projects, shares one with a role, and explains locked roles", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
