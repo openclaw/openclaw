@@ -8,9 +8,9 @@ const renderedSources = new WeakMap<Node, { source: string; literal: string; tex
 
 async function loadMath() {
   try {
-    const { renderMarkdownMath, readMarkdownMathText, typesetMarkdownMath } =
+    const { getMarkdownMathText, renderMarkdownMath, typesetMarkdownMath } =
       await import("./markdown-math.runtime.ts");
-    loadedRuntime = { renderMarkdownMath, readMarkdownMathText, typesetMarkdownMath };
+    loadedRuntime = { getMarkdownMathText, renderMarkdownMath, typesetMarkdownMath };
     notifyListeners(readyListeners, undefined);
     return loadedRuntime;
   } catch {

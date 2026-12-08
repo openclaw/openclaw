@@ -1,15 +1,17 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
 
 type SearchTarget = Text | HTMLElement;
-type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
+type BlockText = {
+  text: string;
+  nodes: SearchTarget[];
+  starts: number[];
+  ends: number[];
+  rendered?: BlockText;
+};
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
 type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
-export type HighlightBlockMatches = {
-  content: BlockText;
-  rendered?: BlockText;
-  nodes: NodeMatches[];
-};
+export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
 
 // Adjacent block elements need the same phrase separator as the Markdown projection.
 const BLOCK_SELECTOR =
@@ -37,11 +39,7 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(
-  container: HTMLElement,
-  acceptNode = readableNode,
-  renderedMath = false,
-): BlockText {
+function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -52,6 +50,7 @@ function readBlock(
   const ends: number[] = [];
   const parts: string[] = [];
   let length = 0;
+  let hasMath = false;
   let block: Element | null | undefined;
   const append = (text: string) => {
     parts.push(text);
@@ -67,7 +66,8 @@ function readBlock(
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
       target = node;
-      text = renderedMath ? math.text : math.source;
+      text = math.source;
+      hasMath = true;
     } else {
       append(
         node instanceof Element && node.localName === "br"
@@ -88,7 +88,19 @@ function readBlock(
     append(text);
     ends.push(length);
   }
-  return { text: parts.join(""), nodes, starts, ends };
+  const content: BlockText = { text: parts.join(""), nodes, starts, ends };
+  if (hasMath) {
+    const rendered: BlockText = { text: "", nodes, starts: [], ends: [] };
+    for (const [index, node] of nodes.entries()) {
+      rendered.text += content.text.slice(ends[index - 1] ?? 0, starts[index]);
+      rendered.starts.push(rendered.text.length);
+      rendered.text +=
+        getRenderedMarkdownMathSource(node)?.text ?? content.text.slice(starts[index], ends[index]);
+      rendered.ends.push(rendered.text.length);
+    }
+    content.rendered = rendered;
+  }
+  return content;
 }
 
 function textViewportBounds(
@@ -149,7 +161,12 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchText(
+  content: BlockText,
+  pattern: RegExp,
+  reveal?: Range,
+  matched = new Map<SearchTarget, NodeMatches>(),
+): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -179,7 +196,14 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
     }
     return segment.index + (offset === normalizedPart.length || end ? segment.segment.length : 0);
   };
-  const matched = new Map<SearchTarget, NodeMatches>();
+  const previous = matched.size
+    ? new Map(
+        [...matched].map(([node, entry]) => [
+          node,
+          new Set(entry.matches.map(({ from, to }) => `${from}:${to}`)),
+        ]),
+      )
+    : undefined;
   let first = 0;
   for (const match of normalized.matchAll(pattern)) {
     const start = sourceOffset(match.index, false);
@@ -207,7 +231,9 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
         matched.set(node, entry);
       }
       if (node instanceof Text) {
-        entry.matches.push({ from, to });
+        if (!previous?.get(node)?.has(`${from}:${to}`)) {
+          entry.matches.push({ from, to });
+        }
       } else if (!entry.matches.length) {
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
@@ -230,7 +256,11 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
 function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
-  const matches = matchText(content, pattern, reveal);
+  const matched = new Map<SearchTarget, NodeMatches>();
+  let matches = matchText(content, pattern, reveal, matched);
+  if (!reveal && content.rendered) {
+    matches = matchText(content.rendered, pattern, undefined, matched);
+  }
   // A phrase spanning math and prose already has its outer endpoints.
   if (reveal && matches.length !== 1) {
     return matches;
@@ -273,10 +303,7 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     },
     firstMatch(element: HTMLElement) {
       const content = readBlock(element);
-      const projections = [content];
-      if (content.nodes.some((node) => node instanceof HTMLElement)) {
-        projections.push(readBlock(element, readableNode, true));
-      }
+      const projections = content.rendered ? [content, content.rendered] : [content];
       let first: { range: Range; clip: Element | null } | null = null;
       for (const projection of projections) {
         const range = element.ownerDocument.createRange();
@@ -292,33 +319,13 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
-      const rendered =
-        previous?.rendered ??
-        (content.nodes.some((node) => node instanceof HTMLElement)
-          ? readBlock(element, readableNode, true)
-          : undefined);
-      const matched = new Map(matchesFor(content, pattern).map((entry) => [entry.node, entry]));
-      for (const entry of rendered ? matchesFor(rendered, pattern) : []) {
-        const existing = matched.get(entry.node);
-        if (existing) {
-          for (const match of entry.matches) {
-            if (
-              !existing.matches.some((other) => other.from === match.from && other.to === match.to)
-            ) {
-              existing.matches.push(match);
-            }
-          }
-        } else {
-          matched.set(entry.node, entry);
-        }
-      }
-      const nodes = [...matched.values()];
+      const nodes = matchesFor(content, pattern);
       if (nodes.length && pendingMatch) {
         const notify = pendingMatch;
         pendingMatch = undefined;
         notify();
       }
-      return { content, rendered, nodes };
+      return { content, nodes };
     },
     visibleBounds: textViewportBounds,
   };

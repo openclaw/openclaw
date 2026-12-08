@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { renderToString } from "katex";
+import { LruCache } from "../../../src/infra/lru-cache.ts";
 import { rememberRenderedMarkdownMathSource } from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
 import mathStyles from "katex/dist/katex.min.css?raw";
@@ -108,12 +109,16 @@ const sanitizeOptions = {
   ALLOWED_ATTR: ["class", "title", ...markdownMathSanitizer.attrs],
 };
 
-function renderMath(source: string, displayMode: boolean): string {
+function renderMath(
+  source: string,
+  displayMode: boolean,
+  output: "htmlAndMathml" | "mathml" = "htmlAndMathml",
+): string {
   try {
     return (
       renderToString(source, {
         displayMode,
-        output: "htmlAndMathml",
+        output,
         strict: "ignore",
         throwOnError: false,
         trust: false,
@@ -130,16 +135,39 @@ function renderMath(source: string, displayMode: boolean): string {
   }
 }
 
+const mathTexts = new LruCache<{ key: string; text: string }>(2048, {
+  maxBytes: 1_000_000,
+  sizeOf: ({ key, text }) => (key.length + text.length) * 2,
+});
+
 export function renderMarkdownMath(source: string, displayMode: boolean): DocumentFragment {
   return sanitizer.sanitize(renderMath(source, displayMode), sanitizeOptions);
 }
 
-export function readMarkdownMathText(fragment: DocumentFragment, displayMode: boolean) {
+export function getMarkdownMathText(
+  source: string,
+  displayMode: boolean,
+  fragment?: DocumentFragment,
+): string {
+  const key = `${Number(displayMode)}${source}`;
+  const cached = mathTexts.get(key);
+  if (cached) {
+    return cached.text;
+  }
   const katex = displayMode
-    ? fragment.firstElementChild?.firstElementChild
-    : fragment.firstElementChild;
-  const mathml = katex?.firstElementChild;
-  if (!mathml?.classList.contains("katex-mathml")) {
+    ? fragment?.firstElementChild?.firstElementChild
+    : fragment?.firstElementChild;
+  const mathml = fragment
+    ? katex?.firstElementChild
+    : sanitizer.sanitize(renderMath(source, displayMode, "mathml"), sanitizeOptions)
+        .firstElementChild;
+  const text = readMarkdownMathText(mathml) ?? source;
+  mathTexts.set(key, { key, text });
+  return text;
+}
+
+function readMarkdownMathText(mathml: Element | null | undefined) {
+  if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
   const walker = document.createTreeWalker(mathml, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
@@ -193,7 +221,7 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   }
   // Only sanitized generated nodes enter the light DOM. Source remains readable
   // when rendering fails.
-  const text = readMarkdownMathText(fragment, displayMode) ?? source;
+  const text = getMarkdownMathText(source, displayMode, fragment);
   element.replaceChildren(fragment);
   rememberRenderedMarkdownMathSource(element, { source, literal, text });
 }

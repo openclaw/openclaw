@@ -36,7 +36,7 @@ const visibleTexts = new WeakMap<
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     texts: readonly string[];
-    mathReady: boolean;
+    mathPending: boolean;
   }
 >();
 
@@ -116,15 +116,13 @@ export function markdownVisibleTexts(
     sourceOwner !== null && typeof sourceOwner === "object" ? sourceOwner : undefined;
   const document = options.mode === "document";
   const assistant = options.assistant === true;
-  const mathRuntime = getLoadedMarkdownMath();
-  const mathReady = mathRuntime !== undefined;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
     cached.assistant === assistant &&
-    cached.mathReady === mathReady &&
+    !(cached.mathPending && getLoadedMarkdownMath()) &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.texts;
@@ -132,6 +130,7 @@ export function markdownVisibleTexts(
   let raw = markdown;
   let tree: string | undefined;
   const rendered: string[] = [];
+  let mathPending = false;
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
@@ -165,17 +164,17 @@ export function markdownVisibleTexts(
       const math: [number, Token][] = [];
       collectVisibleText(parser.parse(source, environment), parts, trees, math);
       raw = parts.join("");
-      const mathParts = math.length && mathRuntime ? [...parts] : undefined;
+      const mathRuntime = math.length ? getLoadedMarkdownMath() : undefined;
+      const mathParts = mathRuntime ? [...parts] : undefined;
       if (mathParts && mathRuntime) {
         for (const [index, token] of math) {
-          const displayMode = token.markup !== "\\)";
-          const fragment = mathRuntime.renderMarkdownMath(token.content, displayMode);
           mathParts[index] =
-            (mathRuntime.readMarkdownMathText(fragment, displayMode) ?? token.content) +
+            mathRuntime.getMarkdownMathText(token.content, token.markup !== "\\)") +
             (token.block ? "\n" : "");
         }
         rendered.push(mathParts.join(""));
       } else if (math.length && typeof window !== "undefined") {
+        mathPending = true;
         void loadMarkdownMath();
       }
       if (trees?.length) {
@@ -211,7 +210,7 @@ export function markdownVisibleTexts(
       assistant,
       userSkillCommands: options.userSkillCommands,
       texts,
-      mathReady,
+      mathPending,
     });
   }
   return texts;

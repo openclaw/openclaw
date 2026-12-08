@@ -207,11 +207,12 @@ describe("Control UI lazy LaTeX rendering", () => {
     ["⟹", String.raw`P \implies Q`],
     ["≠", String.raw`a \neq b`],
     ["≠", String.raw`a \ne b`],
+    ["x ≤ y", String.raw`x \leq y`],
   ])("finds %s rendered by %s", async (symbol, equation) => {
     const markdown = `\\(${equation}\\)`;
     const host = mount(markdown);
     await typeset(host);
-    expect(host.querySelector("math")!.textContent).toContain(symbol);
+    expect(host.querySelector("math")!.textContent).toContain(symbol.replaceAll(" ", ""));
     const search = compileTranscriptSearch(symbol);
     expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const match = search.highlightMatcher!.firstMatch(host)!;
@@ -219,13 +220,17 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("finds and highlights a visible phrase across equation markup", async () => {
+    const ready = mount(String.raw`\(ready\)`);
+    await typeset(ready);
+    ready.remove();
     for (const [source, command] of [
       [String.raw`\(25\text{ ms}\)`, String.raw`\text{ ms}`],
       [String.raw`\(25\quad\text{ms}\)`, String.raw`\quad`],
     ] as const) {
+      const message = { role: "assistant", content: source };
+      expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(true);
       const host = mount(source);
       await typeset(host);
-      const message = { role: "assistant", content: source };
       for (const query of ["25 ms", "25", command]) {
         const search = compileTranscriptSearch(query);
         expect(search.matches!(message), query).toBe(true);
