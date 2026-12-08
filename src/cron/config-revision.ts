@@ -14,7 +14,13 @@ export class CronJobConfigRevisionConflictError extends Error {
 }
 
 function configRevisionDefinition(projected: CronStoredJob) {
-  const { updatedAtMs: _updatedAtMs, state: _state, ...definition } = projected;
+  // An offer is not a change to the running definition, its approvals, or due occurrences.
+  const {
+    pendingOwnerProfileId: _offer,
+    updatedAtMs: _updatedAtMs,
+    state: _state,
+    ...definition
+  } = projected;
   return definition;
 }
 

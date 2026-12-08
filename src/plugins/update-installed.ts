@@ -109,12 +109,14 @@ async function runInstalledPluginUpdate(
   const normalizedPluginConfig = params.skipDisabledPlugins
     ? normalizePluginsConfig(params.config.plugins)
     : undefined;
-  const bundled = resolveBundledPluginSources({});
-  const sourceBundledIds = resolveSourceCheckoutBundledPluginIds({
-    config: params.config,
-    installRecords: installs,
-    bundledSources: bundled,
-  });
+  const bundled = targets.size > 0 ? resolveBundledPluginSources({}) : undefined;
+  const sourceBundledIds = bundled
+    ? resolveSourceCheckoutBundledPluginIds({
+        config: params.config,
+        installRecords: installs,
+        bundledSources: bundled,
+      })
+    : undefined;
   const outcomes: PluginUpdateOutcome[] = [];
   const installOwnerMigrations: Record<string, string> = {};
   let next = params.config;
@@ -151,7 +153,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    if (sourceBundledIds.has(pluginId)) {
+    if (sourceBundledIds?.has(pluginId)) {
       const message = formatSourceBundledPluginNotice(pluginId);
       outcomes.push({ pluginId, status: "unchanged", code: "source-bundled-plugin", message });
       logger.warn?.(message);
@@ -233,8 +235,9 @@ async function runInstalledPluginUpdate(
     }
     const clawhubSpecs =
       record.source === "clawhub"
-        ? resolveClawHubUpdateSpecs({
+        ? await resolveClawHubUpdateSpecs({
             record,
+            timeoutMs: params.timeoutMs,
             officialSpec: trustedOfficialClawHubInstall?.clawhubSpec,
             officialSpecOverride: officialClawHubSpec,
             updateChannel,
@@ -297,7 +300,7 @@ async function runInstalledPluginUpdate(
     }
 
     if (record.source === "clawhub" || record.source === "marketplace") {
-      const bundledSource = bundled.get(pluginId);
+      const bundledSource = bundled?.get(pluginId);
       if (
         bundledSource?.version &&
         record.version &&
@@ -513,6 +516,7 @@ async function runInstalledPluginUpdate(
           timeoutMs: params.timeoutMs,
           workTimeoutMs: params.workTimeoutMs,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: stableVersion.beforeCommit(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),

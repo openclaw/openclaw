@@ -1,6 +1,8 @@
 // Correlated CLI tool results already carry their started args; display-only
 // results must not duplicate that potentially large payload.
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { runCliAgentWithLifecycle } from "../../auto-reply/reply/agent-runner-cli-dispatch.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -19,6 +21,8 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
+import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
+import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -103,7 +107,63 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
   });
 }
 
+function recallFixture(runId: string) {
+  const context = buildContext(runId);
+  const taint = vi.fn();
+  context.params.onToolResultTaint = taint;
+  const tracking = createCliToolTracking(context);
+  tracking.beginGatewayCapture(runId, () => {});
+  onTestFinished(() => tracking.finalizeCapture(() => {}));
+  const call = { captureKey: runId, toolName: "memory_get", args: {} };
+  const capture = () =>
+    expectDefined(markMcpLoopbackToolCallStarted(call), "Missing loopback capture");
+  const finish = (captureHandle: ReturnType<typeof capture>, classified: boolean) => {
+    const result = jsonResult({ text: "note" });
+    recordMcpLoopbackToolCallResult({
+      ...call,
+      captureHandle,
+      outcome: "completed",
+      result: classified
+        ? attachInternalToolResultContentSource(result, "untrusted-memory")
+        : result,
+    });
+    markMcpLoopbackToolCallFinished(captureHandle);
+  };
+  const { start, emitResult, data } = eventFixture(context, tracking);
+  const sources = () => data("tool", "result").map((event) => event.resultContentSource);
+  return { start, emitResult, sources, tracking, taint, capture, finish };
+}
+
 describe("cli tool result events", () => {
+  const recallName = "mcp__openclaw__memory_get";
+
+  it("retains turn-level quarantine without attributing identical calls", () => {
+    for (const classified of [false, true]) {
+      const cli = recallFixture(classified ? "mixed-recall" : "clean-recall");
+      cli.start("a", recallName);
+      cli.start("b", recallName);
+      const first = cli.capture();
+      const second = cli.capture();
+      cli.finish(first, classified);
+      cli.finish(second, false);
+      for (const id of ["a", "b"]) {
+        expect(cli.tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
+        cli.emitResult(id, recallName);
+      }
+      expect(cli.sources()).toEqual([undefined, undefined]);
+      expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
+    }
+  });
+
+  it("uses the host recall source, not the CLI echo or a prior call", () => {
+    const cli = recallFixture("conditional-recall");
+    for (const id of ["quarantined", "clean"]) {
+      cli.start(id, recallName);
+      cli.finish(cli.capture(), id === "quarantined");
+      cli.emitResult(id, recallName, false, { text: "note", resultContentSource: "network" });
+    }
+    expect(cli.sources()).toEqual(["untrusted-memory", undefined]);
+  });
   it.each([
     "host",
     "host-blocks",
@@ -625,6 +685,64 @@ describe("CLI plan channel bridge", () => {
 });
 
 describe("CLI prepared live output", () => {
+  it.each([
+    { prior: "", commentary: false, deltaFirst: true },
+    { prior: "Earlier answer.", commentary: false, deltaFirst: false },
+    { prior: "Earlier answer.", commentary: true, deltaFirst: false },
+  ])(
+    "retracts only the rejected live draft before Stop (%j)",
+    ({ prior, commentary, deltaFirst }) => {
+      const { handlers, data } = eventFixture(buildContext("stop-hook-abort"));
+      const parser = createCliJsonlStreamingParser({
+        providerId: "claude-cli",
+        backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
+        onAssistantDelta: handlers.emitCliAssistantDelta,
+        ...(commentary ? { onCommentaryText: handlers.emitCliCommentaryText } : {}),
+      });
+      const push = (record: unknown) => parser.push(JSON.stringify(record) + "\n");
+      const snapshot = (id: string, text: string) =>
+        push({
+          type: "assistant",
+          uuid: id,
+          session_id: "native",
+          message: { id, role: "assistant", stop_reason: null, content: [{ type: "text", text }] },
+        });
+      if (prior) {
+        snapshot("earlier", prior);
+      }
+      if (deltaFirst) {
+        push({
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Rejected draft." },
+          },
+        });
+      }
+      snapshot("draft", "Rejected draft.");
+      push({
+        type: "stream_event",
+        event: { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      });
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const draft = data("assistant").at(-1);
+      expect(draft?.text).toContain("Rejected draft.");
+      push(claudeStopHookFeedback);
+      expect(data("assistant").at(-1)).toMatchObject({
+        itemId: draft?.itemId,
+        text: prior,
+        delta: "",
+        replace: true,
+      });
+      snapshot("rewrite", "Accepted rewrite.");
+      push({ type: "stream_event", event: { type: "message_stop" } });
+      const repaired = String(data("assistant").at(-1)?.text);
+      expect(repaired).not.toContain("Rejected draft.");
+      expect(repaired.startsWith(prior) && repaired.endsWith("Accepted rewrite.")).toBe(true);
+    },
+  );
+
   it("uses the current output replacements for commentary, streaming, and completion", () => {
     const context = buildContext("cli-live-output-policy");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "first" }] };

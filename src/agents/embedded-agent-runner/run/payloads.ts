@@ -114,6 +114,7 @@ function renderNativeAssistantReply(
  */
 export function buildEmbeddedRunPayloads(params: {
   assistantTexts: string[];
+  cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
@@ -131,7 +132,7 @@ export function buildEmbeddedRunPayloads(params: {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode for billing copy (#80877). */
+  /** Credential auth mode for billing copy. */
   authMode?: string;
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;
@@ -307,6 +308,11 @@ export function buildEmbeddedRunPayloads(params: {
                 providerFailure: {
                   reason: classifyAssistantFailoverReason(assistantForPayload, errorContext),
                   rawError: rawErrorMessage,
+                  ...(typeof assistantForPayload.retryAfterMs === "number" &&
+                  Number.isFinite(assistantForPayload.retryAfterMs) &&
+                  assistantForPayload.retryAfterMs > 0
+                    ? { rateLimitResetAt: Date.now() + assistantForPayload.retryAfterMs }
+                    : {}),
                   rateLimitRetriesExhausted,
                 },
               }
@@ -428,9 +434,16 @@ export function buildEmbeddedRunPayloads(params: {
         ) {
           continue;
         }
+        const waitingCommentary =
+          params.cleanYield &&
+          !assistantForPayload &&
+          !mediaUrls?.length &&
+          !mediaFailures?.length &&
+          !delivery.audioAsVoice;
         const replyPayload = withAssistantReplySource(
           {
             text: cleanedText,
+            ...(waitingCommentary ? { isCommentary: true } : {}),
             ...(mediaUrls?.[0] ? { mediaUrl: mediaUrls[0] } : {}),
             ...(mediaUrls?.length ? { mediaUrls } : {}),
             ...(delivery.audioAsVoice ? { audioAsVoice: true } : {}),

@@ -22,7 +22,11 @@ import { ModelAccountConnectAuthorityError } from "../model-account-connect-erro
 import { getNodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import { projectRequesterForClient } from "../project-access.js";
+import {
+  hasFullProjectAccess,
+  projectRequesterForClient,
+  resolveRequesterProjectByGitUrl,
+} from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
@@ -51,7 +55,7 @@ import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
-import { isAttendedSessionCreator } from "./gateway-personal-caller.js";
+import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
@@ -311,7 +315,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let requestedCwd = normalizeOptionalString(p.cwd);
     const requestedExecNode = normalizeOptionalString(p.execNode);
     let requestedProjectId = normalizeOptionalString(p.projectId);
-    const requestedProjectGitUrl = p.projectGitUrl;
+    let requestedProjectGitUrl = p.projectGitUrl;
     const projectPreparationError = validateSessionProjectPreparation({
       cwd: requestedCwd,
       execNode: requestedExecNode,
@@ -321,6 +325,29 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     });
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
+    }
+    // Cloning by URL uses the Gateway's GitHub identity. Other callers may name a
+    // registered project by its URL; the request then continues as that projectId.
+    const projectRequester = projectRequesterForClient(client, cfg);
+    if (requestedProjectGitUrl && !hasFullProjectAccess(projectRequester)) {
+      const project = await resolveRequesterProjectByGitUrl(
+        cfg,
+        requestedProjectGitUrl,
+        projectRequester,
+      );
+      if (!project) {
+        return respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "This repository isn't a project this session can open. Pass the projectId of a registered project, or ask a Gateway admin to register the repository.",
+          ),
+        );
+      }
+      // resolveRequestedSessionProject below reads the request's projectId.
+      p.projectId = project.id;
+      requestedProjectGitUrl = p.projectGitUrl = undefined;
     }
     const clientScopes = Array.isArray(client?.connect?.scopes) ? [...client.connect.scopes] : [];
     const preparedCwd = await prepareSessionCreateRequestedCwd({
@@ -525,6 +552,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
       applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      recordFullAccessConsent:
+        p.permissionMode === "full" &&
+        client !== null &&
+        clientScopes.includes(ADMIN_SCOPE) &&
+        !isSyntheticGatewayCaller(client),
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,

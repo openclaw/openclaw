@@ -8,7 +8,7 @@ private enum SidebarTitleCenter: AlignmentID {
 }
 
 extension VerticalAlignment {
-    fileprivate static let sidebarTitleCenter = VerticalAlignment(SidebarTitleCenter.self)
+    static let sidebarTitleCenter = VerticalAlignment(SidebarTitleCenter.self)
 }
 
 /// Value equality isolates the session button from unrelated roster changes.
@@ -56,8 +56,8 @@ struct RootSidebarSessionButton: View, Equatable {
                         .font(OpenClawType.subheadMedium)
                         .foregroundStyle(OpenClawSidebarPalette.textStrong)
                         .lineLimit(1)
-                        .modifier(RootSidebarApprovalLabel(isVisible: self.needsApproval))
                         .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                        .modifier(RootSidebarApprovalLabel(isVisible: self.needsApproval))
                     if let subtitle = Self.activityLine(for: session, isWorking: mark == .working) {
                         Text(verbatim: subtitle)
                             .font(OpenClawType.caption2Medium)
@@ -148,42 +148,45 @@ private struct SessionRowWorkingRing: View {
     }
 }
 
-/// Overlay the title rather than changing the width of the row or its other controls.
 struct RootSidebarApprovalLabel: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let isVisible: Bool
 
     func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .mask {
-                if self.isVisible {
-                    HStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 22)
-                        self.badge.opacity(0)
-                    }
-                } else {
-                    Color.black
-                }
+        let title = content.frame(maxWidth: .infinity, alignment: .leading)
+        if self.isVisible {
+            let layout = self.dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                title
+                // AX2 is the largest full badge that fits in the Main chat title column.
+                RootSidebarApprovalBadge()
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .layoutPriority(1)
             }
-            .overlay(alignment: .trailing) {
-                if self.isVisible {
-                    self.badge
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                }
-            }
+        } else {
+            title
+        }
     }
+}
 
-    private var badge: some View {
+private struct RootSidebarApprovalBadge: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var badgeInset: CGFloat = 7
+
+    var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self.dynamicTypeSize))
         Text("Needs approval")
-            .font(OpenClawType.caption2Medium)
+            .font(OpenClawType.caption2Medium(compatibleWith: traits))
             .lineLimit(1)
-            .padding(.horizontal, 7)
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, self.dynamicTypeSize.isAccessibilitySize ? self.badgeInset : 7)
             .padding(.vertical, 3)
             .foregroundStyle(OpenClawSidebarPalette.text)
             .background(OpenClawBrand.warn.opacity(0.16), in: Capsule())
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 

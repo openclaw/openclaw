@@ -216,7 +216,9 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     };
     Object.assign(row, { retainedDatabaseFacts: facts, pendingDatabaseFacts: facts });
     const rows = new Map([[records.identity(row), row]]);
-    const revisions = createSessionRowProjectionRevisions(rows, new Map());
+    const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+      context.subagentRuns.atTime(at),
+    );
     const sharing = revisions.sharing();
     const put = vi.fn((next: records.Row) => {
       rows.set(records.identity(next), next);

@@ -102,10 +102,9 @@ enum GatewaySettingsStore {
         }
     }
 
-    static func currentInstanceID(defaults: UserDefaults = .standard) -> String {
-        self.bootstrapPersistence()
-        return defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
-            ?? self.loadStableInstanceID() ?? ""
+    static func currentInstanceID() -> String {
+        UserDefaults.standard.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
+            ?? self.ensureStableInstanceID()
     }
 
     static func loadStableInstanceID() -> String? {
@@ -222,27 +221,100 @@ enum GatewaySettingsStore {
     /// Custom proxy headers are per-gateway credentials (Cloudflare Access-style service
     /// tokens). They live in the Keychain like the other gateway secrets and are read at
     /// connect time; never log their values.
+    private struct GatewayProxySettings: Codable {
+        var headers: [String: String] = [:]
+        var basicLogin: GatewayBasicProxyLogin?
+    }
+
+    private static func loadGatewayProxySettings(
+        stableID: String, service: String) -> GatewayProxySettings
+    {
+        let account = self.customHeadersAccount(stableID: stableID)
+        let legacyAccount = self.legacyCustomHeadersAccount(stableID: stableID)
+        let canonicalJSON = GenericPasswordKeychainStore.loadString(service: service, account: account)
+        let legacyJSON = canonicalJSON == nil && self.canSafelyReadLegacyRawStorageKey(stableID)
+            ? GenericPasswordKeychainStore.loadString(service: service, account: legacyAccount) : nil
+        guard let json = canonicalJSON ?? legacyJSON else { return GatewayProxySettings() }
+        let data = Data(json.utf8)
+        let settings: GatewayProxySettings
+        if let saved = try? JSONDecoder().decode(GatewayProxySettings.self, from: data) {
+            settings = saved
+        } else if let headers = try? JSONDecoder().decode([String: String].self, from: data) {
+            settings = GatewayProxySettings(headers: GatewayCustomHeaders.sanitized(headers))
+        } else {
+            return GatewayProxySettings()
+        }
+        if canonicalJSON == nil,
+           GenericPasswordKeychainStore.saveString(json, service: service, account: account)
+        {
+            _ = GenericPasswordKeychainStore.delete(service: service, account: legacyAccount)
+        }
+        return settings
+    }
+
+    private static func persistGatewayProxySettings(
+        _ settings: GatewayProxySettings, stableID: String, service: String) -> Bool
+    {
+        guard let data = try? JSONEncoder().encode(settings),
+              let json = String(data: data, encoding: .utf8),
+              GenericPasswordKeychainStore.saveString(
+                  json, service: service, account: self.customHeadersAccount(stableID: stableID))
+        else { return false }
+        if self.canSafelyReadLegacyRawStorageKey(stableID) {
+            _ = GenericPasswordKeychainStore.delete(
+                service: service, account: self.legacyCustomHeadersAccount(stableID: stableID))
+        }
+        if service == self.gatewayCustomHeadersService {
+            self.invalidateShareRelayTransport(gatewayStableID: stableID)
+        }
+        return true
+    }
+
     static func loadGatewayCustomHeaders(
         gatewayStableID: String,
         service: String = GatewaySettingsStore.gatewayCustomHeadersService) -> [String: String]
     {
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         guard !stableID.isEmpty else { return [:] }
-        let account = self.customHeadersAccount(stableID: stableID)
-        let legacyAccount = self.legacyCustomHeadersAccount(stableID: stableID)
-        let canonicalJSON = GenericPasswordKeychainStore.loadString(service: service, account: account)
-        let legacyJSON = self.canSafelyReadLegacyRawStorageKey(stableID)
-            ? GenericPasswordKeychainStore.loadString(service: service, account: legacyAccount)
-            : nil
-        guard let json = canonicalJSON ?? legacyJSON,
-              let headers = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))
-        else { return [:] }
-        if canonicalJSON == nil,
-           GenericPasswordKeychainStore.saveString(json, service: service, account: account)
-        {
-            _ = GenericPasswordKeychainStore.delete(service: service, account: legacyAccount)
+        return GatewayCustomHeaders.sanitized(
+            self.loadGatewayProxySettings(stableID: stableID, service: service).headers)
+    }
+
+    static func loadGatewayBasicProxyLogin(
+        gatewayStableID: String,
+        service: String = GatewaySettingsStore.gatewayCustomHeadersService) -> GatewayBasicProxyLogin?
+    {
+        let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
+        guard !stableID.isEmpty else { return nil }
+        return self.loadGatewayProxySettings(stableID: stableID, service: service).basicLogin
+    }
+
+    static func saveGatewayBasicProxyLogin(
+        _ login: GatewayBasicProxyLogin,
+        gatewayStableID: String,
+        convertingExistingHeader: Bool = false,
+        service: String = GatewaySettingsStore.gatewayCustomHeadersService) throws
+    {
+        let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
+        guard !stableID.isEmpty else { throw GatewayProxyLoginError.invalidDestination }
+        var settings = self.loadGatewayProxySettings(stableID: stableID, service: service)
+        if let previous = settings.basicLogin, !previous.username.utf8.elementsEqual(login.username.utf8) {
+            throw GatewayProxyLoginError.accountLocked
         }
-        return GatewayCustomHeaders.sanitized(headers)
+        let authorizations = settings.headers.filter {
+            $0.key.caseInsensitiveCompare("Authorization") == .orderedSame
+        }
+        if !authorizations.isEmpty {
+            guard convertingExistingHeader, authorizations.count == 1,
+                  authorizations.values.first.flatMap(GatewayBasicProxyLogin.decodeHeader) != nil
+            else { throw GatewayProxyLoginError.authorizationConflict }
+            settings.headers = settings.headers.filter {
+                $0.key.caseInsensitiveCompare("Authorization") != .orderedSame
+            }
+        }
+        settings.basicLogin = login
+        guard self.persistGatewayProxySettings(settings, stableID: stableID, service: service)
+        else { throw GatewayProxyLoginError.storageFailed }
     }
 
     @discardableResult
@@ -253,24 +325,13 @@ enum GatewaySettingsStore {
     {
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         guard !stableID.isEmpty else { return false }
-        if service == self.gatewayCustomHeadersService {
-            self.invalidateShareRelayTransport(gatewayStableID: stableID)
-        }
+        var settings = self.loadGatewayProxySettings(stableID: stableID, service: service)
         let sanitized = GatewayCustomHeaders.sanitized(headers)
-        guard !sanitized.isEmpty else {
-            return self.clearGatewayCustomHeaders(gatewayStableID: stableID, service: service)
-        }
-        let account = self.customHeadersAccount(stableID: stableID)
-        guard let data = try? JSONEncoder().encode(sanitized),
-              let json = String(data: data, encoding: .utf8)
-        else { return false }
-        guard GenericPasswordKeychainStore.saveString(json, service: service, account: account) else { return false }
-        if self.canSafelyReadLegacyRawStorageKey(stableID) {
-            _ = GenericPasswordKeychainStore.delete(
-                service: service,
-                account: self.legacyCustomHeadersAccount(stableID: stableID))
-        }
-        return true
+        guard settings.basicLogin == nil || !sanitized.keys.contains(where: {
+            $0.caseInsensitiveCompare("Authorization") == .orderedSame
+        }) else { return false }
+        settings.headers = sanitized
+        return self.persistGatewayProxySettings(settings, stableID: stableID, service: service)
     }
 
     @discardableResult
@@ -492,16 +553,6 @@ enum GatewaySettingsStore {
                 _ = GenericPasswordKeychainStore.delete(service: self.gatewayService, account: account)
             }
         }
-    }
-
-    private static func gatewayRegistryMutationsAllowed() -> Bool {
-        guard let json = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
-        else { return true }
-        guard let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8))
-        else { return false }
-        return (1...2).contains(registry.version)
     }
 
     private static func normalizedGatewayRegistry(_ registry: GatewayRegistry) -> GatewayRegistry {
@@ -805,24 +856,26 @@ enum GatewaySettingsStore {
             account: "gateway-credential-metadata.\(instanceId)")
     }
 
-    private static func ensureStableInstanceID() {
+    @discardableResult
+    private static func ensureStableInstanceID() -> String {
         let defaults = UserDefaults.standard
 
         if let existing = defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty {
             if self.loadStableInstanceID() == nil {
                 self.saveStableInstanceID(existing)
             }
-            return
+            return existing
         }
 
         if let stored = self.loadStableInstanceID() {
             defaults.set(stored, forKey: self.instanceIdDefaultsKey)
-            return
+            return stored
         }
 
         let fresh = UUID().uuidString
         self.saveStableInstanceID(fresh)
         defaults.set(fresh, forKey: self.instanceIdDefaultsKey)
+        return fresh
     }
 
     private static func ensureGatewayStableID(defaultsKey: String, account: String) {
@@ -882,18 +935,21 @@ extension GatewaySettingsStore {
     }
 
     static func saveGatewayRegistry(_ registry: GatewayRegistry) -> Bool {
-        guard self.gatewayRegistryMutationsAllowed() else { return false }
+        let stored = GenericPasswordKeychainStore.loadString(
+            service: self.gatewayService,
+            account: self.gatewayRegistryAccount)
+        if let stored {
+            guard let existing = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(stored.utf8)),
+                  (1...2).contains(existing.version)
+            else { return false }
+        }
         let normalized = self.normalizedGatewayRegistry(registry)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(normalized),
               let json = String(data: data, encoding: .utf8)
         else { return false }
-        if let stored = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount),
-            stored.utf8.elementsEqual(json.utf8)
-        {
+        if let stored, stored.utf8.elementsEqual(json.utf8) {
             return true
         }
         guard GenericPasswordKeychainStore.saveString(

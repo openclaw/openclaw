@@ -27,15 +27,8 @@ export type QuestionDraft = {
   freeText: string;
 };
 
-export type QuestionPrompt = Pick<
-  QuestionRecord,
-  "id" | "message" | "questions" | "createdAtMs" | "expiresAtMs" | "resolvedBy"
-> & {
-  agentId?: string;
-  sessionKey?: string;
-  runId?: string;
+export type QuestionPrompt = Omit<QuestionRecord, "status"> & {
   status: QuestionRecord["status"] | "unavailable";
-  answers?: QuestionAnswers;
   submittedAnswers?: QuestionAnswers;
   answeredElsewhere: boolean;
   localResolutionConfirmed: boolean;

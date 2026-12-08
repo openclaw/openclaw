@@ -68,7 +68,11 @@ data class ChatMessage(
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
+  /** Canonical content for cache writes and connection retirement. */
+  @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {
+  internal fun retiringPrivateCommandDisplay(): ChatMessage = privateCommandRedactedContent?.let { copy(content = it, privateCommandRedactedContent = null) } ?: this
+
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
   internal val canReadFullMessage: Boolean
@@ -145,6 +149,7 @@ data class ChatTranscriptMarker(
   val id: String? = null,
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
+  val projectName: String? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -639,6 +644,7 @@ data class ChatHistory(
   val thinkingLevel: String?,
   val messages: List<ChatMessage>,
   val sessionInfo: ChatSessionEntry? = null,
+  internal val stoppedInputIds: Set<String> = emptySet(),
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
   val deltaCursor: String? = null,

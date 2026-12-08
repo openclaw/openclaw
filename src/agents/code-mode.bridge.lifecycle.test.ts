@@ -359,7 +359,13 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           awaiting: expectedAwaiting("preparing"),
         });
         if (stopPhase !== "running") {
-          await vi.advanceTimersByTimeAsync(900_001);
+          if ("background" in args) {
+            // Abort before the watchdog captures this still-pending service preparation.
+            vi.setSystemTime(Date.now() + 900_001);
+            harness.runAbortController.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(900_001);
+          }
           await operation.watchdog.tick(Date.now());
           await vi.waitFor(() =>
             expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),

@@ -6,6 +6,7 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   type SessionTranscriptTree,
+  type SessionTranscriptTreeNode,
 } from "../config/sessions/transcript-tree.js";
 import type { ParsedTranscriptEntry, UsageRollupTiming } from "./session-cost-usage.types.js";
 
@@ -52,75 +53,106 @@ type BilledTranscriptPaths<T> = {
   visibleLeafId: string | undefined;
 };
 
+/** Only in-place cuts preserve the bill for the branch they actually displaced. */
+export function billedDisplacedLeafId(
+  node: SessionTranscriptTreeNode<unknown>,
+): string | null | undefined {
+  return isSessionTranscriptLeafControl(node.entry) && node.entry.billsDisplaced === true
+    ? node.displacedLeafId
+    : undefined;
+}
+
+/** The billing order is independent of where the navigation and claims are stored. */
+export function claimUsageBillingPaths<T>(params: {
+  leafId: string | null;
+  hasLeafControl: boolean;
+  displaced: Iterable<string | null>;
+  inherited: Iterable<string>;
+  claim: (leafId: string | null, order: number) => T;
+  maskSuperseded: () => boolean;
+  markInherited: (leafId: string) => void;
+}): { active: T; flat: boolean } {
+  // Only branches that were actually active keep a bill after an in-place cut.
+  const active = params.claim(params.leafId, 0);
+  let order = 1;
+  for (const id of params.displaced) {
+    params.claim(id, order++);
+  }
+  // A rewrite supersedes even an inherited bill, so build the mask over the full union.
+  const hasSelected = params.maskSuperseded();
+  const flat = !params.hasLeafControl && !hasSelected;
+  for (const id of params.inherited) {
+    params.markInherited(id);
+  }
+  return { active, flat };
+}
+
 function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
   records: readonly T[],
   isUserTurn: (record: T) => boolean,
 ): BilledTranscriptPaths<T> {
   const tree = scanSessionTranscriptTree(records);
-  const selected: T[] = [];
+  let selected: T[] = [];
   const seen = new Set<T>();
+  const inherited = new Set<T>();
   const userTurnOf = tree.hasLeafControl ? new Map<T, T>() : undefined;
-  const addPath = (leafId: string | null) => {
-    let userTurn: T | undefined;
-    for (const node of selectSessionTranscriptTreePathNodes(tree, leafId)) {
-      if (!seen.has(node.entry)) {
-        seen.add(node.entry);
-        selected.push(node.entry);
+  function* displacedLeaves() {
+    for (const node of tree.nodes) {
+      const displaced = billedDisplacedLeafId(node);
+      if (displaced !== undefined) {
+        yield displaced;
       }
-      if (!userTurnOf) {
-        continue;
-      }
-      // Ancestry is unique per row, so one visit settles its user turn.
-      if (userTurn !== undefined && !userTurnOf.has(node.entry)) {
-        userTurnOf.set(node.entry, userTurn);
-      }
-      if (isUserTurn(node.entry)) {
-        userTurn = node.entry;
-      }
-    }
-    return userTurn;
-  };
-  // Billed: the active path, plus the canonical branch each in-place cut
-  // displaced (the navigation scan resolves it in file order). An in-place cut
-  // marks its control `billsDisplaced`: that branch was billed while active, and
-  // before in-place cuts a retired copy kept billing it. Unmarked controls
-  // (written before this, or by in-session navigation) keep the active-path
-  // accounting they always had, so copied history never gains a second bill. A
-  // sibling that was never active stays unbilled. Emission order carries no meaning.
-  const activeUserTurn = addPath(tree.leafId);
-  for (const node of tree.nodes) {
-    if (
-      isSessionTranscriptLeafControl(node.entry) &&
-      node.entry.billsDisplaced === true &&
-      node.displacedLeafId !== undefined
-    ) {
-      addPath(node.displacedLeafId);
     }
   }
-  // A transcript rewrite re-appends a turn as a copy carrying `supersedesEntryId`
-  // and publishes its own leaf control, so both the copy and the original become
-  // reachable. They are one spend, not two: drop every selected row that another
-  // selected row supersedes, which also collapses a chain of rewrites. A rewind
-  // and regenerate bills twice, because the regenerated turn supersedes nothing.
-  const superseded = new Set(
-    selected.flatMap((record) => readNonBlankString(record.supersedesEntryId) ?? []),
-  );
-  const billed =
-    superseded.size === 0
-      ? selected
-      : selected.filter((record) => {
+  const { active: activeUserTurn, flat } = claimUsageBillingPaths({
+    ...tree,
+    displaced: displacedLeaves(),
+    inherited: readInheritedThrough(records.find((record) => record.type === "session")),
+    claim(leafId) {
+      let userTurn: T | undefined;
+      for (const node of selectSessionTranscriptTreePathNodes(tree, leafId)) {
+        if (!seen.has(node.entry)) {
+          seen.add(node.entry);
+          selected.push(node.entry);
+        }
+        if (userTurnOf) {
+          if (userTurn !== undefined && !userTurnOf.has(node.entry)) {
+            userTurnOf.set(node.entry, userTurn);
+          }
+          if (isUserTurn(node.entry)) {
+            userTurn = node.entry;
+          }
+        }
+      }
+      return userTurn;
+    },
+    maskSuperseded() {
+      const superseded = new Set(
+        selected.flatMap((record) => readNonBlankString(record.supersedesEntryId) ?? []),
+      );
+      if (superseded.size > 0) {
+        selected = selected.filter((record) => {
           const id = readNonBlankString(record.id);
           return !id || !superseded.has(id);
         });
-  // Rows an older appender wrote without an id carry no navigation, so no path
-  // reaches them. Without a leaf control the whole transcript is still one
-  // branch, and `selectVisibleTranscriptEventEntries` bills it flat; keep that.
-  const selection = dropInheritedTranscriptEvents(
-    records,
-    billed.length === 0 && !tree.hasLeafControl ? [...records] : billed,
-    tree,
-  );
-  return { billed: selection, userTurnOf, activeUserTurn, visibleLeafId: tree.leafId ?? undefined };
+      }
+      return selected.length > 0;
+    },
+    markInherited(leafId) {
+      for (const node of selectSessionTranscriptTreePathNodes(tree, leafId)) {
+        inherited.add(node.entry);
+      }
+    },
+  });
+  // Some legacy appenders emitted no IDs. With no reachable path or controls,
+  // fall back to file order rather than dropping the transcript's usage.
+  const billed = flat ? [...records] : selected;
+  return {
+    billed: inherited.size > 0 ? billed.filter((record) => !inherited.has(record)) : billed,
+    userTurnOf,
+    activeUserTurn,
+    visibleLeafId: tree.leafId ?? undefined,
+  };
 }
 
 /** Billed rows alone, for diagnostics that report counted history. */

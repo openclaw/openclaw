@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installWorkboardPage } from "./workboard-page.test-support.ts";
+import { installEmptyBoard, makeWorkingDoneColumns } from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Workboard board-editor error recovery",
   startServerBeforeBrowser: true,
@@ -20,15 +20,7 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width, height }, locale: "en-US", serviceWorkers: "block" },
         async ({ page }) => {
-          const columns = [
-            {
-              id: "working",
-              label: "Working",
-              description: "Active work",
-              match: { run: ["active"] },
-            },
-            { id: "done", label: "Done", description: "Completed work", fallback: true },
-          ];
+          const columns = makeWorkingDoneColumns();
           const board = {
             id: "ops",
             name: "Operations",
@@ -41,11 +33,7 @@ suite.define(() => {
             byStatus: {},
             ...(kind === "sessions" ? { sessions: { columns } } : {}),
           };
-          const gateway = await installWorkboardPage(page, suite.server.baseUrl, "ops", {
-            "workboard.boards.list": { boards: [board] },
-            "workboard.cards.list": { boards: [board], cards: [] },
-            "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
-          });
+          const gateway = await installEmptyBoard(page, suite.server.baseUrl, board, columns);
           await page.goto(suite.server.baseUrl + "workboard/ops");
           await page.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
           await page.locator(".workboard-page-title").hover();

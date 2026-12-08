@@ -1,5 +1,5 @@
 {
-  "commit": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0",
+  "commit": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -96,6 +96,7 @@
       "AgentHarnessResetParams",
       "AgentHarnessResultClassification",
       "AgentHarnessRuntimeArtifactBinding",
+      "AgentHarnessRuntimeUpdateRequiredError",
       "AgentHarnessSessionCleanupError",
       "AgentHarnessSessionDeletionMutation",
       "AgentHarnessSessionDeletionParams",
@@ -216,6 +217,7 @@
       "classifyAgentHarnessTerminalOutcome",
       "classifyEmbeddedAgentRunResultForModelFallback",
       "clearActiveEmbeddedRun",
+      "compactCatalogForSkillRead",
       "compactContextEngineWithSafetyTimeout",
       "compactWithSafetyTimeout",
       "consumeAdjustedParamsForToolCall",
@@ -1690,10 +1692,15 @@
       "ControlUiChannelSettingsView",
       "ControlUiComponentHandle",
       "ControlUiComponents",
+      "ControlUiComposerHandle",
+      "ControlUiComposerTask",
+      "ControlUiComposerTaskStep",
       "ControlUiConnection",
       "ControlUiDashboardProps",
       "ControlUiDialogProps",
       "ControlUiDisposer",
+      "ControlUiDraftProposal",
+      "ControlUiDraftProposalOutcome",
       "ControlUiHost",
       "ControlUiNavigationItem",
       "ControlUiPage",
@@ -2266,10 +2273,12 @@
       "GatewayMethodDispatchResponse",
       "dispatchGatewayMethod"
     ],
+    "gateway-request-authority": ["GatewayRequestAuthorityV1", "getGatewayRequestAuthorityV1"],
     "gateway-runtime": [
       "DEFAULT_PLUGIN_NODE_CAPABILITY_TTL_MS",
       "ErrorCodes",
       "GatewayClient",
+      "GatewayPublicationReaderV1",
       "GatewayRequestHandlerOptions",
       "GatewayRequestHandlers",
       "GatewayRpcOpts",
@@ -2301,9 +2310,11 @@
       "isLoopbackHost",
       "isNodeCommandAllowed",
       "isSessionAccessRefreshingError",
+      "loadGatewayReaderIdentityV1",
       "mintPluginNodeCapabilityToken",
       "normalizePluginNodeCapabilityScopedUrl",
       "parseTimeoutMsWithFallback",
+      "prepareGatewayPublicationReaderV1",
       "prepareGitHubPublicationRequesterV2",
       "preparePersonalGitHubSessionActionV2",
       "redactSensitiveUrlLikeString",
@@ -2422,6 +2433,7 @@
       "ReplyPayloadDelivery",
       "ReplyPayloadDeliveryPin",
       "adaptMessagePresentationForChannel",
+      "agentControlText",
       "applyPresentationActionLimits",
       "hasInteractiveReplyBlocks",
       "hasLegacyInteractiveReplyBlocks",
@@ -2448,7 +2460,9 @@
       "resolveMessagePresentationActionValue",
       "resolveMessagePresentationButtonAction",
       "resolveMessagePresentationControlValue",
-      "resolveMessagePresentationOptionAction"
+      "resolveMessagePresentationOptionAction",
+      "stampAgentControlValue",
+      "stampAgentControls"
     ],
     "json-schema-validator": ["JsonSchemaValidatorProvider", "createJsonSchemaValidatorProvider"],
     "json-store": ["loadJsonFile", "saveJsonFile", "writeJsonFileAtomically"],
@@ -2778,6 +2792,7 @@
       "listChatCommands",
       "listNativeCommandSpecs",
       "listNativeCommandSpecsForConfig",
+      "loadCommandArgMenuModelCatalog",
       "mergeNativeCommandSpecs",
       "parseCommandArgs",
       "resolveCommandArgChoices",
@@ -2902,6 +2917,8 @@
       "PluginHookBeforeChannelIngressContext",
       "PluginHookBeforeChannelIngressEvent",
       "PluginHookBeforeChannelIngressResult",
+      "PluginHookBeforeModelRequestEvent",
+      "PluginHookBeforeModelRequestResult",
       "PluginHookInboundClaimContext",
       "PluginHookInboundClaimEvent",
       "PluginHookInboundClaimResult",
@@ -2915,6 +2932,10 @@
       "PluginHookSkillContext",
       "PluginJsonValue",
       "PluginLogger",
+      "PluginMetricFamily",
+      "PluginMetricFamilyDeclaration",
+      "PluginMetricLabels",
+      "PluginMetrics",
       "PluginNextTurnInjection",
       "PluginNextTurnInjectionEnqueueResult",
       "PluginNextTurnInjectionRecord",
@@ -3080,6 +3101,9 @@
       "OpenAICodexAuthIdentity",
       "OpenClawConfig",
       "ProviderAuthContext",
+      "ProviderAuthFailure",
+      "ProviderAuthFailureReason",
+      "ProviderAuthRecovery",
       "ProviderAuthResult",
       "SecretInput",
       "SecretInputMode",
@@ -3124,6 +3148,7 @@
       "normalizeSecretInput",
       "omitEnvKeysCaseInsensitive",
       "promptSecretRefForSetup",
+      "providerAuthFailureFromOAuthError",
       "readClaudeCliCredentialsCached",
       "readCodexCliCredentialsCached",
       "removeProviderAuthProfilesWithLock",
@@ -3207,7 +3232,6 @@
       "dispatchReplyWithDispatcher",
       "finalizeInboundContext",
       "generateConversationLabel",
-      "hasReplyRestartResume",
       "resolveChunkMode"
     ],
     "reply-history": [
@@ -3317,6 +3341,7 @@
       "getReplyFromConfig",
       "isAbortRequestText",
       "isBtwRequestText",
+      "isReplySessionInitConflictError",
       "isSilentReplyText",
       "normalizeGroupActivation",
       "parseActivationCommand",
@@ -3326,6 +3351,7 @@
       "resolveTextChunkLimit",
       "settleReplyDispatcher"
     ],
+    "resource-profile": ["ResourceProfile", "getResourceProfile", "onResourceProfileChange"],
     "root-walk": ["RootWalkEntry", "RootWalkOptions", "walkRootDirectory"],
     "routing": [
       "DEFAULT_ACCOUNT_ID",
@@ -3570,10 +3596,12 @@
       "SessionCatalogListProviderParams",
       "SessionCatalogLocator",
       "SessionCatalogNodeHostBindingsOptions",
+      "SessionCatalogProfileRelation",
       "SessionCatalogProvider",
       "SessionCatalogPullRequestSummary",
       "SessionCatalogReadProviderParams",
       "SessionCatalogSession",
+      "SessionCatalogSourceProfileRelation",
       "SessionCatalogStartTerminalProviderParams",
       "SessionCatalogTerminalPlan",
       "SessionCatalogTranscriptItem",
@@ -3615,6 +3643,8 @@
       "SessionDiscussionProvider",
       "SessionDiscussionState",
       "buildControlUiSessionPath",
+      "parseControlUiSessionPath",
+      "prepareStoredSessionControlUiPathResolver",
       "registerSessionDiscussionProvider"
     ],
     "session-store-runtime": [
@@ -4152,6 +4182,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.11.13",
+  "release": "v2026.12.3",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

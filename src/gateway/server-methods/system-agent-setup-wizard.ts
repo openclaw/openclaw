@@ -27,6 +27,7 @@ type SetupActivation = Pick<
   | "workspace"
   | "nativeSessionCatalogsEnabled"
   | "selectModel"
+  | "requireUnconfiguredPrimary"
 >;
 type AuthWizardRequest = {
   ownerKey: string;
@@ -191,10 +192,13 @@ export async function runSetupActivation(params: {
   signal.throwIfAborted();
   if (!result.ok) {
     if (result.disposition === "rejected-before-promotion") {
-      runnerSession.setActivationRejection({
-        disposition: result.disposition,
-        status: result.status,
-      });
+      runnerSession.setActivationRejection(
+        {
+          disposition: result.disposition,
+          status: result.status,
+        },
+        result.activationRecovery,
+      );
     }
     throw new Error(result.error);
   }

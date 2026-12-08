@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/gateway-client",
-  "version": "2026.11.13",
+  "version": "2026.12.4",
   "description": "Reference WebSocket client for the OpenClaw Gateway protocol",
   "keywords": [
     "client",
@@ -68,7 +68,7 @@
     "@noble/hashes": "2.4.0",
     "@openclaw/gateway-protocol": "workspace:*",
     "ipaddr.js": "2.5.0",
-    "ws": "8.22.0"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@openclaw/normalization-core": "workspace:*"

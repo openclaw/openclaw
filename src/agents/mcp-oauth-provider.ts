@@ -183,7 +183,7 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async state() {
       assertAuthorizationRedirectAllowed();
-      if (params.login) {
+      if (params.login && !params.suppressStoredTokens) {
         const store = await readStore();
         params.login.assertCurrent();
         if (

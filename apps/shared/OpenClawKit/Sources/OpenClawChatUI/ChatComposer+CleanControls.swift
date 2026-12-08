@@ -50,19 +50,69 @@ extension OpenClawChatComposer {
                 .contentShape(Rectangle())
                 .onTapGesture { self.focusDraft() }
             HStack(spacing: 0) {
-                if expanded {
+                if self.isDictatingInComposer {
+                    ChatDictationDiscardButton {
+                        ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
+                    }
+                } else if expanded {
                     self.cleanLeadingControls
                 } else {
                     self.cleanAttachmentMenu
                 }
             }
             HStack(spacing: 0) {
-                if expanded {
+                if self.isDictatingInComposer, let dictationControl = self.dictationControl {
+                    self.dictationTrailingControls(dictationControl)
+                } else if expanded {
                     self.cleanTrailingControls
                 } else {
                     self.cleanCaptureAndPrimaryControls
                 }
             }
+        }
+    }
+
+    /// A dictation started from this composer, from the tap until its words land in the field.
+    var isDictatingInComposer: Bool {
+        self.dictationTask != nil || self.dictationControl?.isActive == true
+    }
+
+    /// The words heard so far, shown after the draft in the field until dictation ends.
+    var dictationProvisionalText: String {
+        guard self.isDictatingInComposer, let dictationControl = self.dictationControl else { return "" }
+        return dictationControl.partialTranscript
+    }
+
+    /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
+    private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
+        HStack(spacing: 0) {
+            ChatDictationWaveform(control: control)
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
+            ChatDictationFinishButton(phase: control.phase) {
+                control.finish()
+            }
+            ChatComposerPrimaryButton(
+                role: .send,
+                send: .init(
+                    isEnabled: !self.sendsAfterDictation && control.phase != .processing &&
+                        (self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty),
+                    isReplyRunning: false,
+                    keepsReply: true,
+                    fill: self.sendButtonFill,
+                    disabledFill: self.disabledSendButtonFill,
+                    ink: self.sendButtonForeground,
+                    borderOpacity: self.sendButtonBorderOpacity,
+                    queueModes: [],
+                    action: { _ in
+                        self.sendsAfterDictation = true
+                        control.finish()
+                    }),
+                stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
+                talkControl: nil,
+                sessionKey: self.viewModel.sessionKey,
+                controlSize: self.cleanControlHeight,
+                visualSize: self.cleanIconControlSize)
         }
     }
     #endif
@@ -306,7 +356,7 @@ extension OpenClawChatComposer {
         #elseif os(iOS)
         // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
-            name: self.viewModel.composerInlineModelLabel,
+            name: self.viewModel.composerInlineModelChipName,
             markAsset: self.cleanModelMarkAsset)
         {
             self.cleanPhoneMenuChevron

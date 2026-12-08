@@ -11,8 +11,8 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .permissions, .accessories,
-                         .chatPreferences, .storage, .sidebarPages, .skills, .plugins, .advanced:
+                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
+                         .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
                         self.gatewayDestination
@@ -33,6 +33,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -272,34 +273,35 @@ extension SettingsProTab {
                     }
                 } else {
                     if pendingApproval.kind == "system-agent" {
-                        ApprovalDashboardReviewButton(prompt: pendingApproval)
-                    }
-                    if pendingApproval.allowsAllowOnce {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
-                        } label: {
-                            Text("Allow Once")
-                                .font(SettingsType.label)
+                        SystemApprovalReviewButton(prompt: pendingApproval) { self.systemReview = pendingApproval }
+                    } else {
+                        if pendingApproval.allowsAllowOnce {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
+                            } label: {
+                                Text("Allow Once")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsAllowAlways {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
-                        } label: {
-                            Text("Allow Always")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsAllowAlways {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
+                            } label: {
+                                Text("Allow Always")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsDeny {
-                        Button(role: .destructive) {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
-                        } label: {
-                            Text("Deny")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsDeny {
+                            Button(role: .destructive) {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
+                            } label: {
+                                Text("Deny")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
                     }
                     if self.appModel.pendingExecApprovalPromptResolving,
                        self.appModel.pendingExecApprovalPromptCanDismiss
@@ -498,7 +500,14 @@ extension SettingsProTab {
     var gatewaySetupCard: some View {
         let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
         return Section {
-            if self.stagedGatewaySetupLink != nil {
+            if let link = self.stagedGatewaySetupLink {
+                if let destination = GatewayProxyLoginDestination(link: link) {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination)
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                }
                 self.gatewayActionButton(
                     title: "Connect",
                     isBusy: self.setupAttemptID != nil,
@@ -740,6 +749,16 @@ extension SettingsProTab {
             if !self.appModel.isLocalGatewayFixtureEnabled {
                 self.gatewaySecureField("Gateway Auth Token", text: self.gatewayCredentialBinding(\.token))
                 self.gatewaySecureField("Gateway Password", text: self.gatewayCredentialBinding(\.password))
+                if let destination = self.gatewayProxyLoginDestination {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination) {
+                            Task { await self.reconnectGateway() }
+                        }
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                    .accessibilityIdentifier("GatewaySettings.ProxyLogin")
+                }
                 if let headersStableID = self.gatewayCustomHeadersTargetStableID {
                     NavigationLink {
                         GatewayCustomHeadersSettingsView(gatewayStableID: headersStableID)

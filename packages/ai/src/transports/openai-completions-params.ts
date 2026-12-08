@@ -280,6 +280,7 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     supportsTools,
+    strictMessageKeys: managedCompat?.strictMessageKeys,
     // Deferred tools stay callable without a declaration; only unavailable history becomes text.
     // A request that offers no tools has no catalog to reconcile, so its history stays native.
     declaredToolNames: converted?.projection.inputToolCount
@@ -356,7 +357,7 @@ export function buildOpenAICompletionsRequest(
   }
   let directToolProjection: ReturnType<typeof projectOpenAITools> | undefined;
   // An empty tools array is never sent: OpenAI accepts its absence, and some
-  // servers reject `[]` (#53472). A request without tools says nothing about tools.
+  // servers reject `[]`. A request without tools says nothing about tools.
   if (supportsTools && converted) {
     if (policy.mode === "direct") {
       directToolProjection = converted.projection;

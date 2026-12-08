@@ -56,7 +56,7 @@ Switching an already-paired browser from read access to write/admin access norma
 
 If this browser needs administrator access, open **Settings > Profile > Your access** and click **Request admin**. The browser files the pending device scope-upgrade request over its existing connection; run the displayed `openclaw devices approve <requestId>` command on the Gateway host or approve from **Devices** in another admin-capable browser that also has `operator.pairing`. Keep the requesting tab connected while approval completes so it can receive and store the freshly rotated device token before reconnecting. **Retry** reattaches to the pending request. **Cancel** stops the local wait but does not reject the device request; if you cancel or disconnect before approval, use the normal pairing repair path on the next connection.
 
-Limited access is not an Inbox notification. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
+Limited access does not appear in **Notifications**. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
 
 If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
 
@@ -81,6 +81,8 @@ If the Gateway denies the upgrade because it exceeds your assigned operator role
 ## Pair a browser with a code
 
 Use this when your own browser has no Gateway token and you can run a command on the Gateway host, including over SSH. You do not need a browser on the host, and nothing has to be pasted into the page. Approval grants administrator access; this is not a guest invitation.
+
+**No terminal access?** Do not forward the code or command, even to an assistant or administrator. If you have already requested a code, choose **Cancel** and wait for **Pairing request withdrawn**. Choose **Back to sign-in** and use your usual sign-in details. If the new browser then requests device approval, review that **separate request** in **Devices** on an already signed-in administrator browser with pairing permission. Verify it is your browser before approving. Browser codes never appear in the pending device list, so an empty list does not mean the code is invalid. Without terminal access or another trusted sign-in method, you cannot pair from this page.
 
 Code pairing is for a direct connection to the Gateway serving the page, not an OpenClaw ID tunnel or ID owner-browser enrollment. Gateways with `gateway.roles` configured require identity-aware sign-in and refuse this identity-less code flow; use the Gateway's normal sign-in method instead.
 

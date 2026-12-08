@@ -317,6 +317,37 @@ export class McpEventsService {
     return binding.facts.callbackUrl === undefined ? this.poll(binding) : this.refresh(binding);
   }
 
+  private async readDefinition(
+    source: NonNullable<SourceBinding["source"]>,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let page = 0; page < 100; page++) {
+      const catalog = parseEventCatalog(
+        await source.request("events/list", cursor ? { cursor } : {}, this.signal),
+      );
+      source.assertCurrent();
+      const definition = catalog.events.find((event) => event.name === name);
+      if (definition) {
+        if (validateJsonSchemaValue({ schema: definition.inputSchema, value: args }).ok) {
+          return definition;
+        }
+        break;
+      }
+      if (!catalog.nextCursor) {
+        break;
+      }
+      if (seen.has(catalog.nextCursor)) {
+        throw new Error("MCP event catalog cursor repeated");
+      }
+      seen.add(catalog.nextCursor);
+      cursor = catalog.nextCursor;
+    }
+    throw new Error("MCP event or subscription arguments are unavailable");
+  }
+
   private async createBinding(snapshot: EventSourceSnapshot): Promise<LiveBinding> {
     const options = resolveMcpEventSourceOptions(snapshot.options);
     const source = await this.deps.prepareSource({ ...snapshot, serverName: options.serverName });
@@ -326,30 +357,7 @@ export class McpEventsService {
       if (!advertisesEvents(discovered)) {
         throw new Error("Configured MCP server does not advertise MCP 2.0 events");
       }
-      let cursor: string | undefined;
-      const seen = new Set<string>();
-      let definition;
-      for (let page = 0; page < 100; page++) {
-        const catalog = parseEventCatalog(
-          await source.request("events/list", cursor ? { cursor } : {}, this.signal),
-        );
-        source.assertCurrent();
-        definition = catalog.events.find((event) => event.name === options.name);
-        if (definition || !catalog.nextCursor) {
-          break;
-        }
-        if (seen.has(catalog.nextCursor)) {
-          throw new Error("MCP event catalog cursor repeated");
-        }
-        seen.add(catalog.nextCursor);
-        cursor = catalog.nextCursor;
-      }
-      if (
-        !definition ||
-        !validateJsonSchemaValue({ schema: definition.inputSchema, value: options.arguments }).ok
-      ) {
-        throw new Error("MCP event or subscription arguments are unavailable");
-      }
+      const definition = await this.readDefinition(source, options.name, options.arguments);
       const delivery = this.deliveryFor(definition);
       if (!delivery) {
         throw new Error(
@@ -428,9 +436,15 @@ export class McpEventsService {
       await this.authority.refresh(binding);
       const source = binding.source!;
       const guard = this.authority.guard(binding);
-      if (binding.facts.status === "active" && !binding.facts.pendingSecret) {
+      if (binding.facts.status === "active") {
+        const definition = await this.readDefinition(
+          source,
+          binding.facts.definition.name,
+          binding.facts.arguments,
+        );
         await this.mutate(binding, (facts) => {
-          facts.pendingSecret = createSigningSecret();
+          facts.definition = definition;
+          facts.pendingSecret ??= createSigningSecret();
         });
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;

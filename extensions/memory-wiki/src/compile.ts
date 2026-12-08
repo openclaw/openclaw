@@ -733,6 +733,7 @@ async function refreshDashboardPages(params: {
             updatedAt,
           },
           body: updatedBody,
+          original,
         }),
       );
     if (renderWithUpdatedAt(preservedUpdatedAt) !== original) {
@@ -1071,4 +1072,3 @@ export async function refreshMemoryWikiIndexesAfterImport(params: {
     compile,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

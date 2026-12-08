@@ -681,6 +681,33 @@ it.each(["before", "after", "queued", "short"] as const)(
   },
 );
 
+it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
+  // A descendant that left the group (setsid, GNU timeout) survives the group
+  // KILL and keeps lineage open; the restart must not wait out its whole budget.
+  const f = await createRelay("darwin", true);
+  clock();
+  const [outcomes, settled] = observeSettlement(
+    Promise.allSettled([f.adapter.wait(), f.adapter.waitForExtinction()]),
+  );
+  runWithProcessCleanupBudget({ deadline: 300_000, warn: vi.fn() }, () =>
+    f.adapter.kill("SIGTERM"),
+  );
+  f.completeRoot();
+  f.emit({ type: "closing", reason: "cancel" });
+  await nextTurn();
+  f.closeControl();
+  await nextTurn();
+  f.exitRelay();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS - 1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const [, extinction] = await outcomes;
+  expect(extinction).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: expect.stringContaining('"lineageEof":true') }),
+  });
+});
+
 it.each(["darwin", "linux", "uncertified"] as const)(
   "retires %s stdio owner only after certified channel closure",
   async (platform) => {

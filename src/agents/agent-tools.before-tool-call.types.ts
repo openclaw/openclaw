@@ -10,8 +10,8 @@ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.j
 import type {
   PluginApprovalResolution,
   PluginHookBeforeToolCallResult,
-  PluginHookToolRequesterContext,
-} from "../plugins/types.js";
+} from "../plugins/hook-before-tool-call-result.js";
+import type { PluginHookToolRequesterContext } from "../plugins/hook-tool-context.types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
 import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
@@ -29,6 +29,8 @@ export type HookContext = {
   toolOwnerPluginId?: string;
   /** Tool execution cwd for host-derived path facts. */
   cwd?: string;
+  /** True when cwd is on a remote worker and must not be probed on the Gateway host FS. */
+  remoteCwd?: boolean;
   /** Host workspace used to resolve relative tool params for diagnostics only. */
   workspaceDir?: string;
   sessionKey?: string;
@@ -51,6 +53,14 @@ export type HookContext = {
   onToolOutcome?: ToolOutcomeObserver;
   /** Worker-local tools report attempt observations through the admitted live turn. */
   reportToolAttempt?: (event: WorkerToolAttempt) => void;
+  /** Worker-local placement tools request Gateway before_tool_call admission before starting. */
+  admitToolCall?: (request: {
+    toolName: string;
+    params: unknown;
+    toolCallId?: string;
+    attemptId?: string;
+    signal?: AbortSignal;
+  }) => Promise<HookOutcome>;
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   skillsSnapshot?: SkillSnapshot;
   skillUsagePaths?: SkillUsagePath[];
@@ -110,6 +120,8 @@ export type HookOutcome =
   | {
       blocked: false;
       params: unknown;
+      /** A prepared placement call can wait for other tools before its source starts. */
+      assertAdmissionCurrent?: () => void;
       ownerDecision?: true;
       approvalResolution?: PluginApprovalResolution;
       deferredApproval?: DeferredPluginToolApproval;

@@ -11,7 +11,7 @@ import {
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
 import {
   isValidProfileName,
@@ -35,7 +35,7 @@ export function parseCliProfileArgs(
 
   const scanned = scanCliRootOptions(argv, ({ arg, args, index, out }) => {
     if (arg === "--dev") {
-      if (resolveCliArgvInvocation(out).primary === "gateway") {
+      if (getPrimaryCommand(out) === "gateway") {
         out.push(arg);
         return { kind: "handled" };
       }
@@ -50,7 +50,7 @@ export function parseCliProfileArgs(
     if (arg === "--profile" || arg.startsWith("--profile=")) {
       const next = args[index + 1];
       const { value, consumedNext } = takeCliRootOptionValue(arg, next);
-      const [primary, secondary] = resolveCliArgvInvocation(out).commandPath;
+      const [primary, secondary] = getCommandPathWithRootOptions(out, 2);
       if (primary === "qa" && secondary === "matrix") {
         out.push(arg);
         if (consumedNext && next !== undefined) {

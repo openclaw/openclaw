@@ -192,6 +192,7 @@ export function registerPairingCli(program: Command) {
       );
       const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
         channel,
+        accountId: approved.entry.meta?.accountId ?? accountId,
         id: approved.id,
       });
       if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {

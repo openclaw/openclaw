@@ -200,7 +200,7 @@ export function filterVisibleSessionRows(
     ) {
       return true;
     }
-    return sessionMatchesVisibleSessionScope(row, options) && !isSubagentSessionKey(row.key);
+    return !isSubagentSessionKey(row.key) && sessionMatchesVisibleSessionScope(row, options);
   });
 }
 

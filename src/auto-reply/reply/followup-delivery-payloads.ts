@@ -10,7 +10,6 @@ import {
   resolveFollowupReplyAnchor,
   resolveFollowupSourceMessageId,
 } from "./queue/delivery-context.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -18,9 +17,11 @@ import {
   createReplyToModeFilterForChannel,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  currentMessageId?: string;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -55,11 +56,13 @@ export function resolveFollowupImplicitReply(
 }
 
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   return {
     cfg: turn.config,
+    currentMessageId,
     // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
+      !turn.queued.originatingReplyToId && currentMessageId
         ? resolveFollowupReplyAnchor(turn.queued)
         : undefined,
     messageProvider: turn.queued.run.messageProvider,
@@ -103,7 +106,10 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
       (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
         ? []
-        : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
+        : (normalizeReplyPayload(payload, {
+            applyChannelTransforms: false,
+            providerNotice: { cfg: params.cfg },
+          }) ?? []),
     );
     return sanitizedPayloads.flatMap((payload) =>
       filterMessagingToolReplyPayload({
@@ -112,6 +118,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             applyReplyTagsToPayload({
               payload,
               replyToMode,
+              currentMessageId: params.currentMessageId,
               implicitReplyToId: params.implicitReplyToId,
               // Slack threads the first eligible direct or group DM reply, even in batched mode.
               replyThreading:

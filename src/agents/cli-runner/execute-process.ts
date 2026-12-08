@@ -21,7 +21,7 @@ import type { RunExit } from "../../process/supervisor/types.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
-  CliNativeReply,
+  CliNativeReplyCallbacks,
   CliOutput,
   CliTerminalInterruption,
 } from "../cli-output-contracts.js";
@@ -57,10 +57,8 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = {
+type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
-  /** Completed visible Claude text records, after the same output replacements as the reply. */
-  onNativeReply?: (reply: CliNativeReply) => void;
 };
 
 export async function executeCliProcess(params: {
@@ -237,11 +235,12 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
+        onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
+        onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
@@ -323,6 +322,16 @@ export async function executeCliProcess(params: {
     model: context.modelId,
     backend: context.backendResolved.id,
   });
+  const interruptedOutput = () => {
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
+    if (output?.partialOutputRejected && output.errorText) {
+      throw refuseStream(output.errorText, output, {
+        code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+      });
+    }
+    return output;
+  };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
@@ -393,13 +402,7 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          streamingParser?.finish();
-          const partialOutput = streamingParser?.getOutput();
-          if (partialOutput?.partialOutputRejected && partialOutput.errorText) {
-            throw refuseStream(partialOutput.errorText, partialOutput, {
-              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-            });
-          }
+          const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||
@@ -479,7 +482,7 @@ export async function executeCliProcess(params: {
             cwd: context.cwd ?? context.workspaceDir,
             env: params.env,
             input: params.stdin ?? "",
-            secretInput: runParams.nativeAuthOnly ? undefined : context.preparedBackend.secretInput,
+            secretInput: context.preparedBackend.secretInput,
             captureOutput: false,
             onStdout: consumeStdout,
             onStderr: consumeStderr,
@@ -513,6 +516,7 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
+    interruptedOutput();
     throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");

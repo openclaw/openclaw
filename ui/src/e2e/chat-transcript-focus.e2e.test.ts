@@ -95,6 +95,32 @@ suite.define(() => {
     },
   );
 
+  it("scrolls the focused transcript with Space and Shift+Space", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
+      const thread = await openTranscript(page, 36);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const scrollTop = () => thread.evaluate((element) => element.scrollTop);
+      const threadFocused = () => thread.evaluate((element) => element === document.activeElement);
+      await waitForChatScrollIdle(page);
+      await thread.focus();
+      for (const [key, direction] of [
+        ["Shift+Space", -1],
+        ["Space", 1],
+      ] as const) {
+        const before = await scrollTop();
+        await page.keyboard.press(key);
+        await expect.poll(async () => Math.sign((await scrollTop()) - before)).toBe(direction);
+        await waitForChatScrollIdle(page);
+        expect(await threadFocused()).toBe(true);
+        expect(await composer.inputValue()).toBe("");
+      }
+      // Printable keys still start a draft from the transcript.
+      await page.keyboard.press("q");
+      expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await composer.inputValue()).toBe("q");
+    });
+  });
+
   it("keeps a focused message action mounted while its row scrolls out of view", async () => {
     const page = await suite.browser.newPage({ viewport: { width: 1280, height: 800 } });
     const thread = await openTranscript(page, 200);

@@ -5,6 +5,7 @@ import { buildBaseHints } from "../../src/config/schema.hints.js";
 import { PUBLIC_SESSION_COPY } from "../../src/shared/public-session-copy.ts";
 import { configHintTranslationKey } from "../../ui/src/i18n/lib/config-hint-translation.ts";
 import { registerAboutEnglish } from "../../ui/src/i18n/locales/en-about.ts";
+import { registerAccessEnglish } from "../../ui/src/i18n/locales/en-access.ts";
 import { registerActivityEnglish } from "../../ui/src/i18n/locales/en-activity.ts";
 import { registerAgentCreationEnglish } from "../../ui/src/i18n/locales/en-agent-creation.ts";
 import { registerAgentsHomeEnglish } from "../../ui/src/i18n/locales/en-agents-home.ts";
@@ -25,6 +26,7 @@ import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-
 import { registerChatGoalsOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-goals-optional.ts";
 import { registerChatGoalsEnglish } from "../../ui/src/i18n/locales/en-chat-goals.ts";
 import { registerChatMediaEnglish } from "../../ui/src/i18n/locales/en-chat-media.ts";
+import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-chat-mention-invite.ts";
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
@@ -111,6 +113,7 @@ import { registerTerminalEnglish } from "../../ui/src/i18n/locales/en-terminal.t
 import { registerToolDiagnosticsEnglish } from "../../ui/src/i18n/locales/en-tool-diagnostics.ts";
 import { registerTranscriptsEnglish } from "../../ui/src/i18n/locales/en-transcripts.ts";
 import { registerUpdateActionsEnglish } from "../../ui/src/i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../../ui/src/i18n/locales/en-update-history.ts";
 import { registerUsageEnglish } from "../../ui/src/i18n/locales/en-usage.ts";
 import { registerWorkerCapacityEnglish } from "../../ui/src/i18n/locales/en-worker-capacity.ts";
 import { en } from "../../ui/src/i18n/locales/en.ts";
@@ -169,6 +172,7 @@ const sourceFiles = [
   "en-chat-details.ts",
   "en-chat-goals.ts",
   "en-chat-goals-optional.ts",
+  "en-chat-mention-invite.ts",
   "en-chat-message-metadata.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
@@ -230,6 +234,7 @@ const sourceFiles = [
   "en-new-session-setup.ts",
   "en-openclaw-id.ts",
   "en-openclaw-id-dialogs.ts",
+  "en-access.ts",
   "en-plugin-consent.ts",
   "en-plugin-management.ts",
   "en-portals.ts",
@@ -244,6 +249,7 @@ const sourceFiles = [
   "en-skills-browser.ts",
   "en-systems.ts",
   "en-update-actions.ts",
+  "en-update-history.ts",
   "en-tool-diagnostics.ts",
   "en-transcripts.ts",
   "en-usage.ts",
@@ -368,6 +374,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextSystemTools",
                 "contextMcpTools",
                 "contextClientTools",
+                "contextLatestSteps",
+                "contextEarlierSteps",
+                "contextStepMore",
                 "contextAvailableOnDemand",
                 "contextDeferredEstimate",
               ]
@@ -391,6 +400,13 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           sessionDetails[inspectorKey] = inspectorCopy[inspectorKey];
         }
       }
+    }
+  }
+  const mentions: TranslationMap = {};
+  for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
+    mentions[key] = value;
+    if (key === "inviteNew") {
+      Object.assign(mentions, registerChatMentionInviteEnglish.catalog.chat.mentions);
     }
   }
   // Keep source translation order while the composer notice copy follows its lazy view.
@@ -455,6 +471,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                       "publicConfirmEnable",
                       "publicEnabled",
                       "publicDisabled",
+                      "workStopUnconfirmed",
                     ]
                   : [];
     for (const name of coldKeys) {
@@ -527,7 +544,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           : key === "openFile"
             ? ["openDetails", "openDetailsTooltip"]
             : key === "exitCode"
-              ? ["noOutputFailed"]
+              ? ["noOutputFailed", "contextAdded", "contextAddedShared"]
               : [];
     for (const contentKey of contentKeys) {
       toolCards[contentKey] = toolContent[contentKey];
@@ -624,7 +641,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       quickSettings: registerPreferencesEnglish.catalog.quickSettings,
       activityFeed: registerActivityEnglish.catalog.activityFeed,
       terminal: registerTerminalEnglish.catalog.terminal,
-      updates: registerUpdateActionsEnglish.catalog.updates,
+      updates: {
+        ...registerUpdateActionsEnglish.catalog.updates,
+        ...registerUpdateHistoryEnglish.catalog.updates,
+      },
       agentChip,
       secretsStore: registerSecretsStoreEnglish.catalog.secretsStore,
       custodian: {
@@ -717,6 +737,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerChatComposerEnglish.catalog.chat,
+        mentions,
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
@@ -769,6 +790,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerPermissionPickerEnglish.catalog.chat.permissionControls.requiresAdmin,
           updateFailed: registerModelControlsEnglish.catalog.chat.permissionControls.updateFailed,
           refreshFailed: registerModelControlsEnglish.catalog.chat.permissionControls.refreshFailed,
+          appliesNextTurn:
+            registerModelControlsEnglish.catalog.chat.permissionControls.appliesNextTurn,
           modes: Object.fromEntries(
             (["read-only", "guarded", "workspace", "full"] as const).map((mode) => [
               mode,
@@ -790,6 +813,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerNewSessionSetupEnglish.catalog,
     registerOpenClawIdEnglish.catalog,
     registerOpenClawIdDialogsEnglish.catalog,
+    registerAccessEnglish.catalog,
     registerPluginConsentEnglish.catalog,
     registerPluginManagementEnglish.catalog,
     registerPortalsEnglish.catalog,
@@ -803,6 +827,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerSystemsEnglish.catalog,
     registerTerminalEnglish.catalog,
     registerUpdateActionsEnglish.catalog,
+    registerUpdateHistoryEnglish.catalog,
     registerTranscriptsEnglish.catalog,
     registerProviderUsageEnglish.catalog,
     registerUsageEnglish.catalog,

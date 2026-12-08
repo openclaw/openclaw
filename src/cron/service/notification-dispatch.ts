@@ -71,6 +71,11 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    // A later failure of the job already alerted the user with a newer notice.
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
@@ -189,6 +194,7 @@ async function transportFailureAlert(
       params.payload.text ?? "",
       "failure-alert",
       routing,
+      { failureAlertRoute: params.route },
     );
     return;
   }
@@ -220,8 +226,8 @@ async function transportFailureAlert(
             "failure-alert",
             routing,
             {
-              privateFallback:
-                params.route.target === "owner" || params.route.directPolicy === "block",
+              failureAlertRoute: params.route,
+              failedTransport: true,
             },
           );
         }

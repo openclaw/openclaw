@@ -14,7 +14,10 @@ import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
 } from "../../channels/message/runtime.js";
-import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
+import {
+  dispatchChannelMessageAction,
+  isFencedProviderReadAction,
+} from "../../channels/plugins/message-action-dispatch.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
@@ -104,6 +107,15 @@ export const sendHandlers: GatewayRequestHandlers = {
       respond(false, undefined, trustedContext.error);
       return;
     }
+    const source = trustedContext.messageActionAuthorization?.channelReadSource;
+    const scopedRead =
+      source &&
+      isFencedProviderReadAction(request.action) &&
+      (!request.channel ||
+        normalizeOptionalLowercaseString(request.channel) ===
+          source.toolContext.currentChannelProvider)
+        ? source
+        : undefined;
     const conversationReadOrigin = resolveGatewayConversationReadOrigin({
       client,
       requestedOrigin: request.conversationReadOrigin,
@@ -132,17 +144,17 @@ export const sendHandlers: GatewayRequestHandlers = {
       idempotencyKey: request.idempotencyKey,
       respond,
       conversationReadOrigin,
-      requestChannel: request.channel,
+      requestChannel: request.channel ?? scopedRead?.toolContext.currentChannelProvider,
       bindingAccountIds: [messageAuthority.routeAccountId, request.params.accountId],
       routeAccountIds: (binding) => [
-        messageAuthority.routeAccountId,
+        messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId,
         request.params.accountId,
         binding?.reservedRoute?.accountId,
       ],
       conflictMessage: "message.action accountId does not match params.accountId",
       authority: messageAuthority,
       assertNewInputAllowed: assertClientUploadAllowed,
-      replayResults: messageAuthority.assertReadCurrent === undefined,
+      replayResults: !scopedRead && messageAuthority.assertReadCurrent === undefined,
       resolveChannel: async (requestChannel) => {
         const resolved = await resolveRequestedChannel({
           requestChannel,
@@ -300,8 +312,8 @@ export const sendHandlers: GatewayRequestHandlers = {
                 accountId,
                 // Only the model's message tool mints an agent-runtime turn context, and
                 // it resends proven-not-sent failures itself, so its gateway-owned plugin
-                // delivery must not also stay replayable (#124279). Operator, CLI, and
-                // external RPC clients carry none and keep recovery's replay (#100979).
+                // delivery must not also stay replayable. Operator, CLI, and
+                // external RPC clients carry none and keep recovery's replay.
                 deliveryRetryOwner: trustedContext.runtimeAgentId ? ("caller" as const) : undefined,
                 ...selectMessageActionRequesterIdentity(trustedContext),
                 senderIsOwner: gatewayClientScopes.includes(ADMIN_SCOPE)
@@ -329,11 +341,12 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
               let payload: unknown;
               const useMessageRunner = request.action === "send" || canonicalAction;
-              if (useMessageRunner || messageAuthority.assertScheduledWriteCurrent) {
+              if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
                   await import("../../infra/outbound/message-action-runner.js");
                 const result = await runMessageAction({
                   ...actionContext,
+                  sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
@@ -497,7 +510,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
           // Preserve opaque, case-sensitive peer IDs (e.g. Matrix room ids) on an
-          // explicit session key instead of raw-lowercasing it (openclaw#75670).
+          // explicit session key instead of raw-lowercasing it.
           // Non-enrolled channels still canonicalize to lowercase via the registry.
           const providedSessionKey =
             normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
@@ -555,6 +568,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             resolvedTarget: idLikeTarget,
             replyToId,
             threadId,
+            assertDirectAdapterHandoff,
           });
           const providedSessionBaseKey =
             parseThreadSessionSuffix(providedSessionKey).baseSessionKey ?? providedSessionKey;
