@@ -5,6 +5,11 @@
 
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import {
+  consumeResponseBytes,
+  decodeTextPrefix,
+  truncateUtf16Safe,
+} from "@openclaw/normalization-core";
+import {
   asOptionalRecord,
   asRecord,
   readStringField,
@@ -75,6 +80,59 @@ function joinTextParts(value: unknown): string {
   return Array.isArray(value)
     ? value.map((content) => readStringField(asOptionalRecord(content), "text") ?? "").join("")
     : "";
+}
+
+const GOOGLE_INTERACTIONS_ERROR_BODY_MAX_BYTES = 8 * 1024;
+const GOOGLE_INTERACTIONS_ERROR_BODY_MAX_CHARS = 200;
+
+type GoogleInteractionsErrorBody = {
+  text: string;
+  snippet: string;
+};
+
+async function readGoogleInteractionsErrorBody(
+  response: Response,
+): Promise<GoogleInteractionsErrorBody> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return { text: "", snippet: "" };
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  try {
+    const result = await consumeResponseBytes({
+      maxBytes: GOOGLE_INTERACTIONS_ERROR_BODY_MAX_BYTES,
+      stopAtLimit: true,
+      read: () => reader.read(),
+      onChunk: (chunk) => chunks.push(chunk),
+      onLimit: () => {
+        void reader.cancel().catch(() => undefined);
+      },
+    });
+    size = Math.min(result.size, GOOGLE_INTERACTIONS_ERROR_BODY_MAX_BYTES);
+    truncated = result.truncated;
+  } catch (error) {
+    void reader.cancel(error).catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const text = decodeTextPrefix(merged, { truncated });
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  const snippet =
+    collapsed.length > GOOGLE_INTERACTIONS_ERROR_BODY_MAX_CHARS
+      ? `${truncateUtf16Safe(collapsed, GOOGLE_INTERACTIONS_ERROR_BODY_MAX_CHARS)}…`
+      : truncated
+        ? `${collapsed}…`
+        : collapsed;
+  return { text, snippet };
 }
 
 function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInteractionsRequestBody {
@@ -294,15 +352,19 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const { text: errorText, snippet: errorSnippet } =
+          await readGoogleInteractionsErrorBody(response);
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
         throw Object.assign(
-          new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
+          new Error(
+            `Google Interactions API error HTTP ${response.status}${errorSnippet ? `: ${errorSnippet}` : ""}`,
+          ),
           {
             status: response.status,
             headers: response.headers,
+            ...(errorText ? { errorBody: errorText } : {}),
             ...(options?.perUserQuota && response.status === 429 && isPlanAllowanceError(errorText)
               ? { code: "google_plan_allowance_exhausted", type: "usage_limit_reached" }
               : {}),
