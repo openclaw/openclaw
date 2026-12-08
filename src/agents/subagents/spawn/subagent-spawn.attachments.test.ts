@@ -243,7 +243,7 @@ it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", asyn
   const probe = await spawnWithName(probeName);
   expect(probe.status).toBe("accepted");
   const probeBlock =
-    /Staged attachment file paths[^\n]*\n<untrusted-text>\n([^\n]*)\n<\/untrusted-text>/.exec(
+    /Staged attachment file paths[^\n]*\n<prompt-data>\n([^\n]*)\n<\/prompt-data>/.exec(
       getChildSystemPrompt(),
     );
   const probePath = expectDefined(probeBlock?.[1], "probe staged path");
