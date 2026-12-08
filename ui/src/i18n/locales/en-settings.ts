@@ -2056,6 +2056,7 @@ const enSettings = {
         "This account is on the channel's direct-message allowlist. Linking lets OpenClaw recognize it as you.",
       chatAppsLink: "Link",
       chatAppsDismiss: "Dismiss",
+      updateFailed: "Couldn’t complete the notification request. Try again.",
       chatAppsChangeUnconfirmed:
         "Couldn’t confirm the change. Reload this page and check Chat apps before trying again.",
       inheritDetail: "Use account detail level",
