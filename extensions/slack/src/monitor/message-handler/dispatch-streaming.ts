@@ -450,7 +450,6 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       reply.hasText &&
       (!options?.maxTextBytes ||
         countSlackTextUtf8Bytes(reply.trimmedText) <= options.maxTextBytes) &&
-      // Slack's streaming text chunks carry Markdown, while native lists require Block Kit.
       !markdownToSlackMessages(reply.trimmedText, Number.POSITIVE_INFINITY, markdownOptions)[0]
         ?.blocks
     );

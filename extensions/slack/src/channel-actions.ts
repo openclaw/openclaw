@@ -361,7 +361,6 @@ export function createSlackActions(
           {
             ...ctx.toolContext,
             preparedEditText: accessibleContent,
-            // Presentation edits pass their rendered mrkdwn fallback as content.
             contentIsSlackMrkdwn: Boolean(presentation),
           },
         );

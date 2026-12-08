@@ -4,14 +4,9 @@ import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
-// Match Slack's inline tokens and the bare links Slack linkifies in mrkdwn text.
-// Code and Markdown links already have their own spans and take precedence.
-// Leftmost-first scanning lets a link consume colons that would otherwise look like emoji,
-// and an emoji never ends at a URL scheme separator such as "Docs:https://".
 const SLACK_INLINE_TOKEN =
   /<([^<>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
 
-/** The plain-text view of native list items, with code-styled ranges marked inert. */
 export type SlackNativeListProjection = {
   text: string;
   excludedRanges: Array<{ start: number; end: number }>;
@@ -21,7 +16,6 @@ function isSlackRichTextUrl(url: string): boolean {
   return /^(?:https?:\/\/|slack:\/\/|mailto:|tel:)/iu.test(url);
 }
 
-// Trailing sentence punctuation and unbalanced closing parentheses belong to the prose.
 function trimBareLink(raw: string): string {
   let link = raw;
   for (;;) {
@@ -75,7 +69,6 @@ function slackInlineToken(
   return undefined;
 }
 
-// Returns false when the text holds a Slack token that native elements cannot carry.
 function pushInlineText(
   elements: RichTextElement[],
   text: string,
@@ -92,7 +85,6 @@ function pushInlineText(
       token = bareLinkElement(tokenText, style);
     } else {
       token = slackInlineToken(match[1] ?? "", style);
-      // Slack renders tokens such as <!date^...> in mrkdwn; plain native text would show raw syntax.
       if (!token && isAllowedSlackAngleToken(match[0])) {
         return false;
       }
@@ -171,14 +163,12 @@ function renderListItem(
   return elements;
 }
 
-// Inline styles a native rich_text element can carry; any other style keeps the mrkdwn path.
 const NATIVE_LIST_STYLES = new Set(["bold", "italic", "strikethrough", "underline", "code"]);
 
 function isCodeStyle(style: string): boolean {
   return style === "code" || style === "code_block";
 }
 
-// Drop the separator after an item without removing whitespace that a code span owns.
 function resolveItemContentEnd(ir: MarkdownIR, contentStart: number, itemEnd: number): number {
   const codeSpans = ir.styles.filter(
     ({ start, end, style }) => isCodeStyle(style) && start < itemEnd && end > contentStart,
@@ -213,7 +203,6 @@ function richTextElementVisibleText(element: RichTextElement): string {
   }
 }
 
-/** Project native list items as visible lines so callers can apply text-only guards. */
 export function projectSlackNativeListText(
   blocks: readonly KnownBlock[],
 ): SlackNativeListProjection {
@@ -227,7 +216,6 @@ export function projectSlackNativeListText(
         continue;
       }
       for (const item of list.elements) {
-        // Each native item starts a visual line, independent of the separator used here.
         projection.text += projection.text ? "\n" : "";
         for (const element of item.elements) {
           const visible = richTextElementVisibleText(element);
@@ -243,16 +231,10 @@ export function projectSlackNativeListText(
   return projection;
 }
 
-/**
- * Render Markdown lists as native Slack blocks, or return undefined when native
- * output cannot carry the same text, numbering, links, and authorship cues as
- * the mrkdwn fallback.
- */
 export function renderSlackMarkdownLists(
   ir: MarkdownIR,
   renderMrkdwn: (start: number, end: number) => string,
 ): KnownBlock[] | undefined {
-  // Native lists have no inert-code marker for assistant transcript-role headers.
   if (ir.annotations?.length) {
     return undefined;
   }
@@ -283,8 +265,6 @@ export function renderSlackMarkdownLists(
       continue;
     }
     const contentEnd = resolveItemContentEnd(ir, markerEnd, end);
-    // A native list item holds inline text only. Quotes, headings, spoilers, and fenced
-    // code inside or around it keep the mrkdwn layout.
     if (
       ir.styles.some(
         (span) =>
@@ -303,7 +283,6 @@ export function renderSlackMarkdownLists(
       let offset = 0;
       if (item.kind === "ordered") {
         const number = Number.parseInt(ir.text.slice(item.listMarker?.start, markerEnd), 10);
-        // Slack numbers native lists from 1 and has no negative offset.
         if (!Number.isSafeInteger(number) || number < 1) {
           return undefined;
         }

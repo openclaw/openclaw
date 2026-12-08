@@ -521,7 +521,6 @@ export function markdownToSlackMessages(
       );
     }
   }
-  // Keep list ancestry and numbering when a size boundary falls inside a list.
   return renderSlackMarkdownChunks(ir, limit, true);
 }
 
@@ -547,7 +546,6 @@ export function prepareSlackSendTextChunks(
   return messages.length ? messages : [{ text }];
 }
 
-// Native list items carry no inert-code marker, so any header protection keeps the mrkdwn text.
 function slackNativeListsNeedRoleProtection(text: string, blocks: readonly KnownBlock[]): boolean {
   return (
     text.startsWith(SLACK_ASSISTANT_TRANSCRIPT_PREFIX) ||

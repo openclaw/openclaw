@@ -27,7 +27,6 @@ function blocksMatch(
     return fallbackPlan.fallbackMessages.every((message) => !message.blocks?.length);
   }
   if (generated) {
-    // Slack assigns block IDs and returns the serialized Block Kit payload.
     const wireBlocks = (blocks: unknown[]): unknown =>
       JSON.parse(
         JSON.stringify(blocks, (key, value: unknown) => (key === "block_id" ? undefined : value)),

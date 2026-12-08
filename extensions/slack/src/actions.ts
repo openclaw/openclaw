@@ -470,7 +470,6 @@ export async function applySlackMessageEdit(
       ? markdownToSlackMessages(content, Number.POSITIVE_INFINITY, { tableMode })[0]
       : undefined;
     renderedContent ??= message?.text ?? normalizeSlackOutboundText(content, { tableMode });
-    // Native blocks must describe the same render as the prepared fallback text.
     if (message?.blocks && message.text === renderedContent) {
       nativeListBlocks = message.blocks;
     }
@@ -490,7 +489,6 @@ export async function applySlackMessageEdit(
     countSlackTextUtf8Bytes(nativeFallbackText) <= SLACK_EDIT_TEXT_MAX_BYTES
       ? nativeFallbackText
       : truncateSlackTextByUtf8Bytes(nativeFallbackText, SLACK_EDIT_TEXT_MAX_BYTES);
-  // Native lists need complete fallback text; a truncated edit keeps the text-only path.
   const listBlocks = text === nativeFallbackText ? nativeListBlocks : undefined;
   const update = {
     channel: channelId,

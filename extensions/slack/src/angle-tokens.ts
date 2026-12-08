@@ -1,4 +1,3 @@
-/** Angle tokens Slack interprets in mrkdwn: mentions, broadcasts, dates, and links. */
 export function isAllowedSlackAngleToken(token: string): boolean {
   const inner = token.slice(1, -1);
   return (
