@@ -26,7 +26,11 @@ export const sidebarPagingKeys = {
   pinned: "agent:main:dashboard:00000007-1659-4000-8000-000000000001",
 };
 
-export async function seedSidebarPagingSessions(owner: OpenClawTestInstance, count: number) {
+export async function seedSidebarPagingSessions(
+  owner: OpenClawTestInstance,
+  count: number,
+  ownerProfileId: string,
+) {
   assert.ok(count >= 100, "sidebar fixture needs at least 100 sessions");
   const now = Date.now();
   const targets = Object.values(sidebarPagingKeys);
@@ -104,6 +108,10 @@ export async function seedSidebarPagingSessions(owner: OpenClawTestInstance, cou
             : {}),
           visibility: "shared",
           createdVia: hidden ? "spawn" : "operator",
+          createdActor:
+            index === 22
+              ? { type: "agent", id: "main" }
+              : { type: "human", id: ownerProfileId, source: "profile" },
           status: "done",
           ...(index === count - 4 ? { pinnedAt: now } : {}),
         });
@@ -114,6 +122,7 @@ export async function seedSidebarPagingSessions(owner: OpenClawTestInstance, cou
   await closeOpenClawAgentDatabasesAsync(owner.stateDir);
   return {
     count,
+    viewerOwned: count - 1,
     hidden: count - 84,
     offPagePinWorkers: Math.min(count - 92, 4200),
     firstSessionId: sessionIds[0]!,
@@ -236,9 +245,10 @@ export async function runSidebarPagingSample(params: {
     await browser.context.addInitScript("globalThis.__name = (fn) => fn");
     page = await browser.context.newPage();
     const activePage = page;
-    if ((params.cpuThrottle ?? 1) > 1) {
+    const cpuThrottle = params.cpuThrottle ?? 1;
+    if (cpuThrottle > 1) {
       const cdp = await browser.context.newCDPSession(activePage);
-      await cdp.send("Emulation.setCPUThrottlingRate", { rate: params.cpuThrottle });
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
     }
     const rpc = observePages(activePage);
     activePage.on(
@@ -280,6 +290,18 @@ export async function runSidebarPagingSample(params: {
     };
     await sessionRow(sidebarPagingKeys.first).waitFor();
     await sessionRow(sidebarPagingKeys.second).waitFor();
+    phase = "My sessions owner filter";
+    await sidebar.locator(".sidebar-session-owner-filter .picker-select__trigger").click();
+    await activePage.getByRole("option", { name: "My sessions", exact: true }).click();
+    await settle();
+    const viewer = await evaluateControlUiContext(
+      activePage,
+      ({ gateway }) => gateway.snapshot.selfUser?.id,
+    );
+    assert.ok(
+      viewer && rpc.requests.some(({ query }) => query.ownerId === viewer),
+      "My sessions uses the authenticated owner's query",
+    );
     await evaluateControlUiContext(
       activePage,
       ({ navigation }, entry) => navigation.update({ sidebarEntries: [entry] }),

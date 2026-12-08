@@ -868,9 +868,9 @@ try {
   };
   await owner.state.writeConfig(config);
   // Seed the shared-secret owner before any client could adopt this machine's account name.
-  ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
+  const viewer = ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
   const sidebarFixture = options.sidebarSessions
-    ? await seedSidebarPagingSessions(owner, options.sidebarSessions)
+    ? await seedSidebarPagingSessions(owner, options.sidebarSessions, viewer.id)
     : undefined;
   if (sidebarFixture) {
     gateway.sidebar = sidebarFixture;
@@ -980,13 +980,28 @@ try {
       includeGlobal: false,
       includeUnknown: false,
     });
+    const owned = await client.request<SessionsListResult>("sessions.list", {
+      agentId: "main",
+      source: "sidebar",
+      rowMode: "sidebar",
+      limit: 1,
+      includeGlobal: true,
+      includeUnknown: true,
+      configuredAgentsOnly: true,
+      excludeDock: true,
+      ownerId: viewer.id,
+    });
     const observed = {
       totalRows: listed.totalCount,
+      viewerRows: owned.totalCount,
+      ownerIdentities: listed.owners?.length,
       pinWorkers: pinChildren.totalCount,
     };
     Object.assign(sidebarFixture, { observed });
     if (
       observed.totalRows !== options.sidebarSessions + otherKeys.length ||
+      observed.viewerRows !== sidebarFixture.viewerOwned + otherKeys.length ||
+      (observed.ownerIdentities ?? 0) < 2 ||
       observed.pinWorkers !== sidebarFixture.offPagePinWorkers
     ) {
       throw new Error(

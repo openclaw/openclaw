@@ -80,7 +80,10 @@ is recorded in `gateway.cleanup` and does not discard the measurement.
 Pass `--sidebar-sessions 5200 --messages 40` to measure the session sidebar
 instead of older transcript pages. This persists synthetic ordinary and coding
 conversations, named groups, and thousands of linked hidden workers in the isolated
-Gateway. Up to 4,200 workers belong to one saved pin outside the initial roster;
+Gateway. One ordinary conversation belongs to the configured agent; the other rows
+belong to the synthetic viewer. Each sample selects My sessions through the native
+owner picker and verifies its server query. Up to 4,200 workers belong to one saved
+pin outside the initial roster;
 the warmed chats have eight and zero workers. A persistent child beneath a hidden
 worker is opened through the sidebar after the timing window. Two nonempty transcripts are warmed before the measured actions.
 
