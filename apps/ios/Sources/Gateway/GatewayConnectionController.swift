@@ -433,9 +433,9 @@ final class GatewayConnectionController {
                 pendingConnect: pendingTrustConnect,
                 isSetupCodeOrigin: isSetupCodeOrigin)
             { return trustResult }
+            expectedFingerprint = GatewayTLSStore.loadFingerprint(stableID: stableID)
         }
 
-        expectedFingerprint = setupFingerprint ?? GatewayTLSStore.loadFingerprint(stableID: stableID)
         let tlsParams = resolvedUseTLS
             ? GatewayTLSParams(
                 required: true,
