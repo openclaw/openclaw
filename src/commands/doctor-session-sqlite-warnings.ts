@@ -221,18 +221,18 @@ export function readSessionSqliteMigrationStatus(env = process.env) {
             : issue,
         );
       }
-      warnings.push(
-        ...formatSessionSqliteMigrationWarnings(
-          [{ storePath: target.storePath, issues: currentIssues }],
-          env,
-        ),
-      );
-      historicalNotices.push(
-        ...formatSessionSqliteMigrationWarnings(
-          [{ storePath: target.storePath, issues: historicalIssues }],
-          env,
-        ),
-      );
+      for (const warning of formatSessionSqliteMigrationWarnings(
+        [{ storePath: target.storePath, issues: currentIssues }],
+        env,
+      )) {
+        warnings.push(warning);
+      }
+      for (const notice of formatSessionSqliteMigrationWarnings(
+        [{ storePath: target.storePath, issues: historicalIssues }],
+        env,
+      )) {
+        historicalNotices.push(notice);
+      }
     }
   }
   return { warnings, historicalNotices };

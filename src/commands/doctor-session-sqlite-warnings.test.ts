@@ -104,6 +104,38 @@ it("revalidates completed migration findings without changing recovery evidence"
   });
 });
 
+it("retains large diagnostic inventories in both status categories", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const { manifest, manifestPath } = createSessionSqliteMigrationRun(state.env, [
+      { agentId: "main", storePath, sqlitePath: state.path("agent.sqlite") },
+    ]);
+    manifest.completedAt = manifest.startedAt;
+    Object.assign(manifest.targets[0]!, {
+      validationBeforeArchive: "passed",
+      issues: Array.from({ length: 150_000 }, () => ({
+        code: "entry_invalid",
+        message: "Missing sessionId.",
+      })),
+    });
+    const diagnostic = `${storePath}: [entry_invalid] Missing sessionId.`;
+    for (const failed of [false, true]) {
+      if (failed) {
+        manifest.failedAt = manifest.startedAt;
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      const original = fs.readFileSync(manifestPath);
+      const { warnings, historicalNotices } = readSessionSqliteMigrationStatus(state.env);
+      const retained = failed ? warnings : historicalNotices;
+      expect(retained).toHaveLength(150_000);
+      expect(retained[0]).toBe(diagnostic);
+      expect(retained.at(-1)).toBe(diagnostic);
+      expect(failed ? historicalNotices : warnings).toEqual([]);
+      expect(fs.readFileSync(manifestPath)).toEqual(original);
+    }
+  });
+});
+
 it("keeps cleanup import proof after resolved warnings disappear", async () => {
   const { store, manifestPath, manifest } = await createVerifiedRecoveryStore();
   manifest.targets[0]!.issues.push(active(store.transcriptPath, "agent:main:main"));

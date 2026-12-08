@@ -2894,7 +2894,6 @@
 ["src/cli/update-cli/progress.test.ts","../../infra/update-run-reader.js","f276fe70f5bbc925104bfa05f7ddc9893fd88b30e80568b9861754641d78a7db",1]
 ["src/cli/update-cli/status.preferred-target.test.ts","../../daemon/service.js","f634844c178e54e00c9183c3499923645fd8cda45b8914463ab14076594fb3dd",1]
 ["src/cli/update-cli/status.preferred-target.test.ts","../../gateway/call.js","c0fe705114afc0d48767420edc7a65508c42eb8d1ce4f116a5e6b36da72c4445",1]
-["src/cli/update-cli/status.recovery.test.ts","../../commands/doctor-session-sqlite-warnings.js","ca7d9d5f6f46cac785877591982cd2972f6a9f5ce597022f663a1ca6c307315e",1]
 ["src/cli/update-cli/status.recovery.test.ts","../../commands/node-runtime-diagnostics.js","edfc725bbcb13feacad9eaecbb99861b9f8b3d8c65c3070a9e990706f525c65d",1]
 ["src/cli/update-cli/status.recovery.test.ts","../../config/config.js","67d414287ebfd182f17c30e30ae88506b2e0cc18f61ea379d15c33577836d14a",1]
 ["src/cli/update-cli/status.recovery.test.ts","../../daemon/service.js","6149b62dc565c252e1c4d9fd6d406cf7bebea7a6692dc9d173d402aa68a4073d",1]
