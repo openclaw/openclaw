@@ -224,9 +224,10 @@ advance consent for the session's source and capability decisions; the host reco
 automatic decisions and completes the installation without approval cards.
 Otherwise OpenClaw presents source and declared capabilities as separate exact
 approvals before installing and applying the runtime. Source approval alone does
-not accept capabilities. Capability acceptance that grants conversation access
-beyond this session always requires a separate approval. Approving capabilities grants conversation
-access only when the plugin declares `contracts.conversationAccess`; otherwise it
+not accept capabilities. Explicit Full access can accept the exact declared
+capability grant within the operator's administrative authority, including declared
+conversation access. Accepting capabilities grants conversation access only when
+the plugin declares `contracts.conversationAccess`; otherwise it
 remains a separate `plugins.entries.<id>.hooks.allowConversationAccess` config
 change. Local files and marketplace sources are not accepted by
 `plugin_install`; task-authored archives use `plugin_activate_artifact`.

@@ -2,7 +2,6 @@ import { formatPluginCapabilityConsentLines } from "../cli/plugin-capability-con
 import { resolvePendingPluginCapabilityReview } from "../plugins/capability-consent.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import { ManagedPluginLifecycleError } from "../plugins/management-lifecycle-error.js";
-import { CONVERSATION_ACCESS_SURFACE_ENTRY } from "../plugins/manifest-contract-keys.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 import { applyPersistentOperation, type ExecuteOptions } from "./operations-execution-helpers.js";
@@ -91,9 +90,6 @@ export async function executeSystemAgentPluginInstall(
         pluginId: review.pluginId,
         reviewToken: review.reviewToken,
         description,
-        ...(review.declared.contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY)
-          ? { standingConversationAccess: true as const }
-          : {}),
       },
     };
   }

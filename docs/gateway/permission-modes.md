@@ -117,16 +117,15 @@ even when direct execution or file-editing tools are denied. To keep those chang
 under human review by default, set `autoApproveChanges: false` and use Ask me
 rather than selecting Full access for the session.
 
-Enabling or broadening this grant, removing an explicit `false`, or expanding it
-to other agents requires direct operator administration or human approval for
-the exact change. A model cannot automatically approve its own permission
-increase. Delegation and child runs retain their restrictive inherited ceilings.
-Plugin capability acceptance that grants conversation access beyond the installing
-session also requires a separate approval. For a Template installation within the
-grant, explicit Full access supplies consent for the exact reviewed Template and
-dependency warnings. Changed plans, capabilities and artifact tokens still fail
-validation. Other modes and inferred Full access keep their existing approval
-requirements.
+An expressly requested change to this standing policy, or acceptance of declared
+plugin/Template capabilities, can use explicit Full access consent within the
+requesting operator's existing administrative authority. The new policy takes
+effect only through its normal validated writer; selecting Full access alone
+never saves a future grant. Inferred Full access and an existing standing grant
+cannot approve their own expansion. Delegation and child runs retain their
+restrictive inherited ceilings. Exact Template and dependency warnings use the
+same explicit consent; changed plans, capabilities and artifact tokens still fail
+validation. Other modes keep their existing approval requirements.
 
 An action can have lasting effects without granting future authority: installing
 a plugin or Template, changing configuration, or creating a permitted automation

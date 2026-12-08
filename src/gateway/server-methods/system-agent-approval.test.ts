@@ -256,6 +256,34 @@ describe("Full Access delegated chat", () => {
     };
   }
 
+  it("uses explicit session consent for the requested standing-policy edit", async () => {
+    const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "typed");
+    const pending = fixture.callChat("config set tools.openclaw.autoApproveChanges true", {
+      fullPermission: true,
+      sessionFullAccessConsent: true,
+      assertAutoApproveChangesCurrent: () => {},
+    });
+    try {
+      expect(
+        await Promise.race([
+          fixture.requested.promise.then(() => "requested"),
+          pending.then(() => "completed"),
+        ]),
+      ).toBe("completed");
+      expectReplyParts((await pending).payload, "[openclaw] done: config.set");
+      expect(fixture.runConfigSet).toHaveBeenCalledOnce();
+      expect(fixture.runConfigSet).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "tools.openclaw.autoApproveChanges", value: "true" }),
+      );
+      fixture.expectRequests(0);
+    } finally {
+      for (const record of await fixture.manager.listPendingRecords()) {
+        await fixture.manager.resolve(record.id, "deny", "cleanup");
+      }
+      await pending;
+    }
+  });
+
   it.each([
     "apply",
     "explicit-full",
@@ -328,27 +356,7 @@ describe("Full Access delegated chat", () => {
           : {}),
       });
       try {
-        if (outcome === "explicit-full-standing-capability") {
-          expect(
-            await Promise.race([
-              fixture.requested.promise.then(() => "requested"),
-              pending.then(() => "completed"),
-            ]),
-          ).toBe("requested");
-          const capabilities = expectDefined(
-            (await fixture.manager.listPendingRecords())[0],
-            "standing capability approval",
-          );
-          expect(capabilities.request.description).toContain(
-            "conversation access beyond this session",
-          );
-          expect(committed).not.toHaveBeenCalled();
-          await fixture.manager.resolve(capabilities.id, "deny", "operator");
-          expectReplyParts((await pending).payload, "Denied");
-          fixture.expectRequests(1);
-          return;
-        }
-        if (outcome === "explicit-full") {
+        if (outcome.startsWith("explicit-full")) {
           expect(
             await Promise.race([
               fixture.requested.promise.then(() => "requested"),

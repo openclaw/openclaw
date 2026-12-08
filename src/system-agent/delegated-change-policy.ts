@@ -10,19 +10,16 @@ import type { SystemAgentOperation } from "./operation-types.js";
 /** Only host-authored explanations may be attached to an exact approval request. */
 export class DelegatedChangeApprovalRequiredError extends Error {}
 
-/** Permission edits cannot use the delegation grant they would broaden. */
+/** Explicit session consent covers the admitted exact action, not implicit future authority. */
 export function describeDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,
   config?: OpenClawConfig,
   sessionFullAccessConsent = false,
 ): string | undefined {
+  if (sessionFullAccessConsent) {
+    return undefined;
+  }
   if (operation.kind === "plugin-install") {
-    if (sessionFullAccessConsent && !operation.capabilityReview?.standingConversationAccess) {
-      return undefined;
-    }
-    if (operation.capabilityReview?.standingConversationAccess) {
-      return "These capabilities grant conversation access beyond this session. Full access in the installing session does not authorize that standing grant; review and approve it separately.";
-    }
     if (operation.capabilityReview) {
       return "Review and approve these declared plugin capabilities. Source approval does not accept new capabilities.";
     }
@@ -30,18 +27,6 @@ export function describeDelegatedChangePolicyApproval(
     return plan.ok && plan.acknowledgement
       ? "Explicit approval is required to acknowledge this non-ClawHub plugin source."
       : undefined;
-  }
-  if (operation.kind === "template-install" && sessionFullAccessConsent) {
-    if (
-      operation.acknowledgeCapabilities?.some((entry) =>
-        Object.values(entry.capabilityGrantsByPluginId).some(
-          (grants) => grants.hooks.allowConversationAccess.effective,
-        ),
-      )
-    ) {
-      return "These Template dependencies grant conversation access beyond this session. Review that standing grant separately.";
-    }
-    return undefined;
   }
   if (
     operation.kind === "template-install" &&
