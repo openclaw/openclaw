@@ -279,7 +279,7 @@ export function installContextEngineLoopHook(params: {
       : messages;
     signal?.throwIfAborted();
     const sourceMessages = Array.isArray(transformed) ? transformed : messages;
-    if (contextEngine.info.ownsCompaction !== true) {
+    if (!contextEngine.info.ownsCompaction) {
       return sourceMessages;
     }
     const transcriptMessages = sourceMessages;
@@ -408,7 +408,7 @@ export function installContextEngineLoopHook(params: {
       );
       signal?.throwIfAborted();
       // The plugin may have rejected its cursor in this assembly. Use the host view immediately.
-      if (contextEngine.info.ownsCompaction !== true) {
+      if (!contextEngine.info.ownsCompaction) {
         params.onCompactionRequest?.(false);
         return providerMessages;
       }

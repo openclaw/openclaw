@@ -1,5 +1,6 @@
 // Context-engine registry owns engine registration, resolution, compatibility, and quarantine.
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { hasSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { cloneTranscriptView } from "../config/sessions/transcript-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { runPluginCleanup } from "../plugins/plugin-instance-scope.js";
@@ -236,12 +237,14 @@ function wrapResolvedContextEngine(
           return (...args: unknown[]) => invokeMember(() => Reflect.apply(method, engine, args));
         }
         const methodName = property as GuardedContextEngineMethodName;
+        const invokeRaw = (params: Record<string, unknown>) =>
+          method.call(engine, prepareParams(methodName, params));
         if (!legacyForCall) {
           // A turn can expose this core method directly after rejecting a plugin's cursor.
           return (params: Record<string, unknown>) =>
             fallbackLifetime?.signal.aborted
-              ? Promise.reject(fallbackLifetime.signal.reason)
-              : method.call(engine, prepareParams(methodName, params));
+              ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
+              : invokeRaw(params);
         }
         const invokeFallback = async (
           methodParams: Record<string, unknown>,
@@ -267,7 +270,7 @@ function wrapResolvedContextEngine(
         if (fallback && getContextEngineQuarantine(metadata.engineId)) {
           return invokeFallback;
         }
-        return async (methodParams: Record<string, unknown>) => {
+        const invokeGuarded = async (methodParams: Record<string, unknown>) => {
           const abortSignal = turn ? undefined : contextEngineAbortSignal(methodParams);
           // A method captured before the rejection must follow the same fallback as a fresh lookup.
           if (
@@ -278,7 +281,7 @@ function wrapResolvedContextEngine(
             return await invokeFallback(methodParams);
           }
           try {
-            return await method.call(engine, prepareParams(methodName, methodParams));
+            return await invokeRaw(methodParams);
           } catch (error) {
             if (turn) {
               // An SDK plugin can throw the public error from a separately loaded module.
@@ -328,6 +331,13 @@ function wrapResolvedContextEngine(
             }
           }
         };
+        // Preserve the raw promise and synchronous exceptions outside host transcript reads.
+        return turn
+          ? (params: Record<string, unknown>) =>
+              turn.configuredFailure === undefined && !hasSessionTranscriptReadFence()
+                ? invokeRaw(params)
+                : invokeGuarded(params)
+          : invokeGuarded;
       },
     },
   );

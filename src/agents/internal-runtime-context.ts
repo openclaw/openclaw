@@ -445,10 +445,13 @@ export function resolvePendingRuntimeContextReplay<T>(params: {
   pendingContextMessages: T[];
   persistedUserIdempotencyKey?: string;
 }) {
-  const replayStart = historyLengthBeforeUser(params.messages, params.persistedUserIdempotencyKey);
-  const persistedUserIndex = replayStart < params.messages.length ? replayStart : -1;
+  const historyLength = historyLengthBeforeUser(
+    params.messages,
+    params.persistedUserIdempotencyKey,
+  );
+  const persistedUserIndex = historyLength < params.messages.length ? historyLength : -1;
   let replayPersistedCarrier = false;
-  for (let index = replayStart; index < params.messages.length; index++) {
+  for (let index = historyLength + 1; index < params.messages.length; index++) {
     const message = params.messages[index];
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
       break;

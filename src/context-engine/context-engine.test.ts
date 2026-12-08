@@ -4,8 +4,12 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createContextEngineLogicalTurnLease as createLease } from "../agents/harness/context-engine-logical-turn.js";
 import * as turnAdmission from "../agents/harness/context-engine-turn-attempt.js";
 import { beginContextEngineLogicalTurn as beginTurn } from "../agents/harness/context-engine-turn-begin.js";
+import { createTurnBoundary } from "../agents/harness/context-engine-turn.test-support.js";
 import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
-import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
+import {
+  runWithSessionTranscriptReadFence,
+  SessionTranscriptReadFenceError,
+} from "../config/sessions/session-transcript-read-fence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   clearMemoryPluginState,
@@ -389,22 +393,25 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
   const concurrent = await lease();
   try {
     const retained = turn.begin().engine;
-    const send = retained.assemble;
-    const compact = retained.compact;
+    const send = retained.assemble.bind(retained);
+    const compact = retained.compact.bind(retained);
     const params = { ...session, messages: [message()] };
-    await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
+    const admission = createTurnBoundary("/tmp/store", "turn", session.sessionId).admission;
+    await expect(
+      runWithSessionTranscriptReadFence(admission, () => send(params)),
+    ).resolves.toMatchObject({ messages: params.messages });
     await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
     expect(assemble).toHaveBeenCalledOnce();
     expect(turn.effectiveEngineId).toBe("legacy");
     expect(retained.info.id).toBe("legacy");
-    expect(retained.commitTurn).toBeUndefined();
+    expect(typeof retained.commitTurn).toBe("undefined");
     expect(ownerOf(retained)).toBeUndefined();
     expect(concurrent.begin().registeredId).toBe(id);
     await concurrent.engine.assemble(params);
     expect(assemble).toHaveBeenCalledTimes(2);
     expect(await quarantines()).toEqual([]);
 
-    const fallbackCompact = retained.compact;
+    const fallbackCompact = retained.compact.bind(retained);
     await turn.handOver();
     await expect(compact(session)).rejects.toMatchObject({ name: "AbortError" });
     await expect(fallbackCompact(session)).rejects.toMatchObject({ name: "AbortError" });
@@ -413,7 +420,7 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
     await expect(rebound.assemble(params)).resolves.toMatchObject({ messages: params.messages });
     await expect(retained.compact(session)).rejects.toMatchObject({ name: "AbortError" });
     expect(turn.effectiveEngineId).toBe("legacy");
-    const currentCompact = rebound.compact;
+    const currentCompact = rebound.compact.bind(rebound);
     await turn.handOver();
     const replacement = createEmptyPluginRegistry();
     bindPluginRuntimeLoadContextState(replacement, {
@@ -427,7 +434,7 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
     });
     await withPluginRuntimeRegistryScope(replacement, () => turn.rebind());
     const direct = turn.begin().engine;
-    const directCompact = direct.compact;
+    const directCompact = direct.compact.bind(direct);
     await expect(direct.assemble(params)).resolves.toMatchObject({ messages: params.messages });
     await turn.dispose();
     await expect(currentCompact(session)).rejects.toMatchObject({ name: "AbortError" });

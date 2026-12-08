@@ -60,9 +60,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
 ) {
   const { runInput, preparedRuntime, contextEngine, sessionPromptState, terminalRetryState } =
     input;
-  // Consume before preparation so a failing dispatch cannot repeat this recovery on another retry.
-  const { resumeAfterEngineCompaction } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   const params = runInput.runParams;
   const { workspaceResolution, workspaceDir, bootstrapWorkspaceDir, isCanonicalWorkspace } =
     runInput;
@@ -93,6 +90,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
+  // Consume once the model is admitted, before preparing its physical attempt.
+  const { resumeAfterEngineCompaction } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
 
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.workspace);

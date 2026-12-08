@@ -104,6 +104,11 @@ type SessionTranscriptReadFence = Readonly<{
   beforeRawSeq: number;
 }>;
 
+/** Only a host-fenced invocation can reject a cursor that has crossed the admitted turn. */
+export function hasSessionTranscriptReadFence(): boolean {
+  return transcriptReadFenceStorage.getStore() !== undefined;
+}
+
 export function runWithSessionTranscriptReadFence<T>(
   receipt: UserTurnTranscriptAdmissionReceipt | undefined,
   run: () => T,
