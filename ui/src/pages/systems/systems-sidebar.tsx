@@ -50,6 +50,25 @@ export function systemName(row: SystemsInventoryRow): string {
   return row.environment.id;
 }
 
+export function countSystemNames(rows: readonly SystemsInventoryRow[]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const name = systemName(row);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function systemTargetIdentity(
+  row: SystemsInventoryRow,
+  counts: ReadonlyMap<string, number>,
+): string | undefined {
+  const name = systemName(row);
+  return name !== row.environment.id && (counts.get(name) ?? 0) > 1
+    ? row.environment.id
+    : undefined;
+}
+
 /** Short, stable fragment of a Gateway-owned id for telling same-profile workers apart. */
 function shortId(id: string): string {
   return id.slice(id.lastIndexOf(":") + 1, id.lastIndexOf(":") + 7);
@@ -114,6 +133,7 @@ function SystemsInventory(props: { controller: Systems }) {
   const query = createMemo(() =>
     controller().state.query.trim().toLocaleLowerCase().normalize("NFC"),
   );
+  const nameCounts = createMemo(() => countSystemNames(controller().state.rows));
   const rows = createMemo(() => {
     const sortMode = controller().state.sortMode;
     return controller()
@@ -213,6 +233,7 @@ function SystemsInventory(props: { controller: Systems }) {
     const online = () => row().environment.status === "available";
     const platform = createMemo(() => systemPlatform(row()));
     const status = () => systemStatus(row());
+    const identity = () => systemTargetIdentity(row(), nameCounts());
     return (
       <button
         class="systems-machine systems-focus"
@@ -223,13 +244,18 @@ function SystemsInventory(props: { controller: Systems }) {
         onClick={() => controller().select(row().environment.id)}
       >
         <i class="systems-machine__dot" aria-hidden="true" />
-        <span class="systems-machine__text sidebar-recent-session__text">
-          <span class="systems-machine__name text-ellipsis">{systemName(row())}</span>
+        <span class="systems-machine__text">
+          <span class="systems-machine__name">{systemName(row())}</span>
+          <Show when={identity()}>
+            {(id) => <span class="systems-machine__meta systems-machine__identity">{id()}</span>}
+          </Show>
           <span class="systems-machine__meta text-ellipsis">
             {!online()
               ? status()
               : row().environment.worker
-                ? shortId(row().environment.id)
+                ? identity()
+                  ? null
+                  : shortId(row().environment.id)
                 : (platform() ?? null)}
           </span>
         </span>

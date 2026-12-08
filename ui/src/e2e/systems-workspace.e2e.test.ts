@@ -347,8 +347,9 @@ suite.define(() => {
         };
         await page.goto(suite.server.baseUrl + "systems");
         await page
-          .locator('.systems-mobile-picker option[value="worker-one"]')
-          .waitFor({ state: "attached" });
+          .locator(".systems-mobile-picker .picker-select__trigger")
+          .getByText("Gateway machine", { exact: true })
+          .waitFor();
         await capture("cold");
         const cold = await gutter();
         await navigate("activity");
@@ -473,7 +474,8 @@ suite.define(() => {
           // Selecting a worker may have no telemetry; the overview keeps its space.
           const picker = page.locator(".systems-mobile-picker");
           if (await picker.isVisible()) {
-            await picker.selectOption("worker-one");
+            await picker.getByRole("button").click();
+            await picker.getByRole("option", { name: "Cloud worker", exact: true }).click();
           } else {
             const worker = page
               .locator(".systems-sidebar")
@@ -497,9 +499,10 @@ suite.define(() => {
       async ({ page }) => {
         await installSystemsGateway(page, 0);
         await page.goto(suite.server.baseUrl + "systems");
-        await page.locator(".systems-mobile-picker option[value='worker-one']").waitFor({
-          state: "attached",
-        });
+        await page
+          .locator(".systems-mobile-picker .picker-select__trigger")
+          .getByText("Gateway machine", { exact: true })
+          .waitFor();
         const overview = page.locator(".systems-overview");
         const stats = page.locator(".systems-overview__telemetry");
         const toolbarBottom = () =>
@@ -873,10 +876,11 @@ suite.define(() => {
       await page.setViewportSize({ width: 640, height: 900 });
       const picker = page.locator(".systems-mobile-picker");
       await expect.poll(() => picker.isVisible()).toBe(true);
-      expect(await picker.inputValue()).toBe("worker-one");
-      expect(await picker.locator("option").allTextContents()).not.toEqual(
-        expect.arrayContaining([expect.stringContaining("worker history")]),
-      );
+      await picker.getByRole("button").click();
+      const selectedWorker = picker.getByRole("option", { name: "Cloud worker", exact: true });
+      await expect.poll(() => selectedWorker.getAttribute("aria-selected")).toBe("true");
+      expect(await picker.getByRole("option", { name: /worker history/i }).count()).toBe(0);
+      await page.keyboard.press("Escape");
       expect(await page.locator("openclaw-systems-page").count()).toBe(1);
       await gateway.setMethodResponse("environments.list", {
         environments: [
