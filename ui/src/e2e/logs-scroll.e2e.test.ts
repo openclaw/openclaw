@@ -34,6 +34,123 @@ function tail(start: number, count: number) {
 
 suite.define(() => {
   it.each([
+    { engine: "chromium", width: 1440, height: 900 },
+    { engine: "chromium", width: 390, height: 844 },
+    { engine: "webkit", width: 1440, height: 900 },
+    { engine: "webkit", width: 390, height: 844 },
+  ] as const)(
+    "restores the Logs reader on Back and Forward but follows on a fresh entry ($engine, $width px)",
+    async ({ engine, width, height }) => {
+      const mobile = width === 390;
+      const mobileInput = mobile && engine === "chromium";
+      const options = { viewport: { width, height }, isMobile: mobileInput, hasTouch: mobileInput };
+      const context =
+        engine === "chromium"
+          ? await suite.newBrowserContext(options)
+          : await webkitBrowser.newContext(options);
+      try {
+        const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
+        page.setDefaultNavigationTimeout(10_000);
+        const initial = tail(0, 500);
+        await installMockGateway(
+          page,
+          {},
+          {
+            requestHandlers: {
+              "logs.tail": (params) =>
+                params && typeof params === "object" && "cursor" in params && params.cursor === 500
+                  ? tail(500, 0)
+                  : initial,
+            },
+          },
+        );
+        const stream = page.getByRole("region", { name: "Logs", exact: true });
+        const follow = page.getByRole("switch", { name: "Auto-follow", includeHidden: true });
+        const readingPosition = () =>
+          stream.evaluate((element) => {
+            const top = element.getBoundingClientRect().top;
+            const row = Array.from(element.querySelectorAll(".log-row")).find(
+              (candidate) => candidate.getBoundingClientRect().bottom > top,
+            );
+            return (
+              row && {
+                text: row.textContent,
+                offset: row.getBoundingClientRect().top - top,
+                scrollTop: element.scrollTop,
+              }
+            );
+          });
+        const beginReading = async () => {
+          await page.getByText(/Data log 000499 routine:/).waitFor({ state: "visible" });
+          await expect.poll(() => follow.isChecked()).toBe(true);
+          await stream.hover();
+          const tailRow = await readingPosition();
+          await page.mouse.wheel(0, -1200);
+          await expect.poll(() => follow.isChecked()).toBe(false);
+          let previous: Awaited<ReturnType<typeof readingPosition>>;
+          await expect
+            .poll(async () => {
+              const row = await readingPosition();
+              const settled =
+                row &&
+                row.text !== tailRow?.text &&
+                row.text === previous?.text &&
+                row.offset === previous.offset &&
+                row.scrollTop === previous.scrollTop;
+              previous = row;
+              return Boolean(settled);
+            })
+            .toBe(true);
+          return previous!;
+        };
+        const openSettingsLink = async (route: string) => {
+          if (mobile) {
+            await page
+              .locator(".topbar .mobile-nav-toggle:not(.topbar-back):visible")
+              .first()
+              .click();
+          }
+          await page.locator(`.settings-sidebar__item[href="${route}"]`).click();
+        };
+        const expectReader = async (
+          expected: NonNullable<Awaited<ReturnType<typeof readingPosition>>>,
+        ) => {
+          await expect
+            .poll(async () => {
+              const actual = await readingPosition();
+              return actual?.text === expected.text && actual.scrollTop === expected.scrollTop
+                ? Math.abs(actual.offset - expected.offset)
+                : Infinity;
+            })
+            .toBeLessThanOrEqual(1);
+          await expect.poll(() => follow.isChecked()).toBe(false);
+        };
+
+        await page.goto(`${suite.server.baseUrl}logs`);
+        const beforeBack = await beginReading();
+        await openSettingsLink("/settings/about");
+        await page.waitForURL("**/settings/about");
+        await page.goBack({ waitUntil: "commit" });
+        await page.waitForURL("**/logs", { waitUntil: "commit" });
+        await expectReader(beforeBack);
+
+        await page.goForward({ waitUntil: "commit" });
+        await page.waitForURL("**/settings/about", { waitUntil: "commit" });
+        await openSettingsLink("/logs");
+        const beforeForward = await beginReading();
+        await page.goBack({ waitUntil: "commit" });
+        await page.waitForURL("**/settings/about", { waitUntil: "commit" });
+        await page.goForward({ waitUntil: "commit" });
+        await page.waitForURL("**/logs", { waitUntil: "commit" });
+        await expectReader(beforeForward);
+      } finally {
+        await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());
+      }
+    },
+  );
+
+  it.each([
     { engine: "chromium", width: 390, height: 844, action: "wheel" },
     { engine: "webkit", width: 1440, height: 1000, action: "wheel" },
     { engine: "webkit", width: 390, height: 844, action: "refresh" },
