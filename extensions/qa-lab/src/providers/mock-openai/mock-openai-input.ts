@@ -294,7 +294,12 @@ export function resolveMockSubagentTurn(input: ResponsesInputItem[]):
     const kickoff = QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE.exec(current)?.[1]?.toLowerCase();
     // Explicit recovery resumes the preceding task; a fresh unrelated user turn
     // fences history even when old turns mention one of these QA scenarios.
-    if (!privateWorker && !worker && !kickoff && isSubagentRecoveryText(current)) {
+    if (
+      !privateWorker &&
+      !worker &&
+      !kickoff &&
+      classifyScenarioContinuation(current) === "continue"
+    ) {
       continue;
     }
     return {
