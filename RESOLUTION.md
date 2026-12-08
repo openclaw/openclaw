@@ -946,3 +946,39 @@ parameter preserves the queued-start argument and removes the shadow. Focused
 oxlint passed and the real restricted-operator Gateway wake row passed 1/1
 (`/tmp/j13a2-wake-lintfix-green.log`). The final full lint error set equals
 upstream's 22 max-lines errors, with zero candidate-only findings.
+
+### Stage A2 validation and remaining handoff
+
+The code head `93ae86dfd387d474960b775c6dfbf184e3dc00a2` passed the canonical
+`pnpm tsgo:all` graphs in the task-owned same-host clone, including all core
+test shards, extensions, scripts and root tests (`/tmp/j13a2-tsgo-head.log`).
+The clone uses the same manifest and lockfile with the candidate's changed
+TypeScript files overlaid; the linked worktree's external `node_modules`
+symlink fails the declaration-input guard before lint or typechecking begins.
+
+All 23 direct generator `*:check` scripts passed
+(`/tmp/j13a2-generator-checks.log`). The additional release-wide
+`release:generated:check` was RED for three missing Android tool-display
+translations (`continue_delegate`, `continue_work`, `request_compaction`).
+The exact stage A base `e70764f7b1683287b92e5c0baf5b24a35be1e03d`
+has the same failure (`/tmp/j13a2-native-baseline-0.log`); exact upstream
+`d31aefeac1a121ecabce3f1304ad7efb039c7c80` passes
+(`/tmp/j13a2-native-baseline-1.log`). Source changes intentionally refresh
+translated native artifacts through a separate serialized locale workflow;
+this lane neither runs that paid workflow nor hand-edits generated locales.
+
+`pnpm check:line-cap-ratchet`, `pnpm check:max-lines-ratchet` and
+`pnpm check:test-timeout-race-ratchet` passed. The test-line ratchet passed
+against the named stage A base with +343 lines of its 400-line allowance and
+zero allocation credit. The default local comparison to `origin/main` was
+RED by 65 lines because it also counted earlier fork growth; it is not this
+lane's comparison base. `git diff --check` passed and `src/skills/**` has no
+diff from the stage A base. Full lint after the lane repairs has the exact
+upstream `d31aefea` set of 22 max-lines errors, with no candidate-only error.
+
+The real-seat copied database proof of 42→43→44→45→46 remains pending 🌿's
+choice of seat and copy method. No seat was opened writable. Independent
+review of the A2 successor remains pending: the local autoreview preflight
+did not produce a review and its canonical installed skill is absent on this
+host. The workorder forbids Mode-B, deployment, a PR and a presentation push
+for this lane; none was attempted.
