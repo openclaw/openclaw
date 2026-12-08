@@ -102,7 +102,9 @@ export async function readMemoryForgetIndexInWorker(
         if (path === undefined) {
           return;
         }
-        chunks.push(...(changedPaths.has(path) ? pathChunks : selectedChunks));
+        for (const chunk of changedPaths.has(path) ? pathChunks : selectedChunks) {
+          chunks.push(chunk);
+        }
         pathChunks = [];
         selectedChunks = [];
       };

@@ -127,6 +127,48 @@ describe("memory forget source removal", () => {
     }
   });
 
+  it("returns every chunk for a path larger than the runtime argument limit", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    const count = 150_000;
+    const insert = db.prepare(`INSERT INTO memory_index_chunks
+      (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+      VALUES (?, 'memory/large.md', 'memory', 1, 1, 'hash', 'test', 'x', x'', 1)`);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (let index = 0; index < count; index += 1) {
+        insert.run(`large-${index}`);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+
+    const plan = await readMemoryForgetIndexInWorker({
+      kind: "forget-index-plan",
+      agentId: "main",
+      databasePath,
+      stateDir: h.stateDir,
+      changedPaths: ["memory/large.md"],
+      removedPaths: [],
+      sessionIds: [],
+      excludedSessionIds: [],
+      entryKeys: [],
+      corpusSnippets: [],
+    });
+    expect(plan.chunks).toHaveLength(count);
+    expect(plan.chunks[0]).toEqual({
+      id: "large-0",
+      path: "memory/large.md",
+      source: "memory",
+    });
+    expect(plan.chunks.at(-1)).toEqual({
+      id: `large-${count - 1}`,
+      path: "memory/large.md",
+      source: "memory",
+    });
+  });
+
   it("retains planning input and placement across dispatch without creating missing stores", async () => {
     const options = { agentId: "main", env: { OPENCLAW_STATE_DIR: h.stateDir } };
     const db = openOpenClawAgentDatabase(options).db;
