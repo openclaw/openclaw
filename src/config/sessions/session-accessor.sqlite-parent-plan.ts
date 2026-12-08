@@ -1,9 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sql, type RawBuilder } from "kysely";
 import {
   extractToolCallsFromAssistant,
   isSyntheticMissingToolResult,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import {
+  jsonArrayElements,
+  jsonNativeFieldsValid,
+  jsonPathValue,
+  jsonType,
+} from "../../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { resolveParentForkSourceTranscript } from "./session-accessor.sqlite-parent-fork.js";
@@ -13,7 +21,61 @@ import {
 } from "./session-accessor.sqlite-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { transcriptEventModelNavigationSql } from "./transcript-payload.js";
+
+function parentForkIndexableSql(database: OpenClawAgentDatabase): RawBuilder<number | null> {
+  const db = database.db;
+  const event = sql.ref<string | null>("transcript_events.event_json");
+  const navigation = sql.ref<string | null>("transcript_events.navigation_json");
+  const navigationValid = sql.ref<number>("transcript_events.navigation_valid");
+  const stringJsonType = isPostgresSqlConnection(db) ? "string" : "text";
+  const type = jsonPathValue(db, event, sql.lit("$.type"));
+  const fieldType = (path: string) => jsonType(db, event, sql.lit(path));
+  const readableContent = (path: string) => {
+    const contentType = fieldType(path);
+    const content = jsonPathValue(db, event, sql.lit(path), "json");
+    const elements = jsonArrayElements(
+      db,
+      sql`CASE WHEN ${contentType} = 'array' THEN ${content} ELSE '[]' END`,
+    );
+    const value = sql.ref<string>("value");
+    const elementType = isPostgresSqlConnection(db) ? jsonType(db, value) : sql.ref<string>("type");
+    return sql`CASE
+      WHEN ${contentType} = ${stringJsonType} THEN 1
+      WHEN ${contentType} = 'array' THEN CASE WHEN NOT EXISTS (
+        SELECT 1 FROM ${elements}
+        WHERE CASE WHEN ${elementType} = 'object'
+          THEN CASE WHEN ${jsonType(db, value, sql.lit("$.type"))} = ${stringJsonType}
+            THEN 0 ELSE 1 END
+          ELSE 1 END
+      ) THEN 1 ELSE 0 END
+      ELSE 0 END`;
+  };
+  const messageContentValid = readableContent("$.message.content");
+  const eventContentValid = readableContent("$.content");
+  const messageRole = jsonPathValue(db, event, sql.lit("$.message.role"));
+  const messageValid = sql`CASE ${messageRole}
+    WHEN 'user' THEN ${messageContentValid}
+    WHEN 'assistant' THEN ${messageContentValid}
+    WHEN 'custom' THEN ${messageContentValid}
+    WHEN 'toolResult' THEN CASE WHEN ${fieldType("$.message.content")} = 'array' THEN 1 ELSE 0 END
+    WHEN 'bashExecution' THEN CASE WHEN (${fieldType("$.message.command")} = ${stringJsonType}
+      AND ${fieldType("$.message.output")} = ${stringJsonType}) THEN 1 ELSE 0 END
+    ELSE 1 END`;
+  const classification = sql<number>`CASE
+    WHEN ${navigation} IS NOT NULL THEN
+      CASE WHEN ${jsonPathValue(db, navigation, sql.lit("$.report.kind"))} = 'canonical' THEN 1 ELSE 0 END
+    WHEN ${navigationValid} = 0 OR ${event} IS NULL THEN 0
+    WHEN ${type} IN ('compaction', 'branch_summary')
+      AND (${fieldType("$.summary")} IS NULL
+        OR ${fieldType("$.summary")} != ${stringJsonType}) THEN 0
+    WHEN ${type} = 'message' AND ${messageValid} = 0 THEN 0
+    WHEN ${type} = 'custom_message' AND ${eventContentValid} = 0 THEN 0
+    ELSE 1 END`;
+  return isPostgresSqlConnection(db)
+    ? sql<number | null>`CASE WHEN ${jsonNativeFieldsValid(db, event)} THEN ${classification} END`
+    : classification;
+}
 
 // Enumerable symbols survive the resolver's shallow normalization copies, but
 // never enter transcript JSON. IDs cannot carry provenance: duplicates are legal.
@@ -27,7 +89,11 @@ function pick(record: Record<string, unknown>, keys: readonly string[]) {
 }
 
 /** Retain navigation/classification/pairing facts, not historical bodies. */
-function compact(event: TranscriptEvent): PlannedRecord | null {
+function compact(
+  event: TranscriptEvent,
+  navigationValid: boolean,
+  indexable: boolean,
+): PlannedRecord | null {
   if (!isRecord(event)) {
     return null;
   }
@@ -55,9 +121,9 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
     "excludeFromContext",
     "billsDisplaced",
   ]);
-  const indexed = isIndexedSessionEntry(event);
+  const indexed = navigationValid && indexable && isIndexedSessionEntry(event);
   if (Object.hasOwn(event, "summary")) {
-    entry.summary = typeof event.summary === "string" ? "" : event.summary;
+    entry.summary = !indexable ? null : typeof event.summary === "string" ? "" : event.summary;
   }
   if (Object.hasOwn(event, "content")) {
     entry.content = indexed ? [] : null;
@@ -137,10 +203,19 @@ export function planSqliteParentForkSource(
     for (const row of iterateSqliteQuerySync(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId)
-        .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
+        .select([
+          "seq",
+          "navigation_valid",
+          parentForkIndexableSql(database).as("entry_indexable"),
+          transcriptEventModelNavigationSql(database.db).as("event_json"),
+        ])
         .orderBy("seq", "asc"),
     )) {
-      const event = compact(JSON.parse(row.event_json));
+      const event = compact(
+        JSON.parse(row.event_json),
+        row.navigation_valid !== 0,
+        row.entry_indexable === null || row.entry_indexable !== 0,
+      );
       if (event) {
         event[sourceSeq] = row.seq;
       }

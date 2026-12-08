@@ -1,9 +1,11 @@
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
+import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   estimateParentForkPromptTokens,
@@ -281,6 +283,52 @@ it.each(Object.entries(fixtures))(
     }, options);
   },
 );
+
+it("plans compressed parent forks without decoding event bodies, then hydrates exact source rows", () => {
+  const options = { agentId: "main", path: path.join(dirs.make(), "compressed.sqlite") };
+  const codec = resolveZstdCodec();
+  if (!codec) {
+    throw new Error("The parent-plan regression requires zstd support");
+  }
+  const decompress = vi.spyOn(codec, "decompress");
+  const database = openOpenClawAgentDatabase(options);
+  const nativeDatabase = requireNativeSqliteDatabase(database.db);
+  const scope = { ...options, sessionKey: "agent:main:parent", sessionId: "parent" };
+  const first = assistant("first", null, { content: "x".repeat(256 * 1024) });
+  const last = assistant("last", "first", { content: "y".repeat(256 * 1024) });
+  runOpenClawAgentWriteTransaction(() => {
+    appendTranscriptEventsInTransaction(database, scope, [header, first, last]);
+  }, options);
+  const compressed = nativeDatabase
+    .prepare(
+      "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
+    )
+    .get("parent") as { count: number };
+  expect(compressed.count).toBe(2);
+
+  try {
+    decompress.mockClear();
+    const planned = planSqliteParentForkSource(database, "parent");
+    expect(planned).not.toBeNull();
+    expect(decompress.mock.calls.map(([, rawBytes]) => rawBytes ?? 0)).toEqual([]);
+    if (!planned) {
+      throw new Error("missing source");
+    }
+    const hydrated = planned.branchEntries.map((event) =>
+      hydrateSqliteParentForkEvent(database, "parent", event),
+    );
+    expect(hydrated).toEqual([first, last]);
+    expect(decompress.mock.calls.map(([, rawBytes]) => rawBytes ?? 0)).toEqual([
+      Buffer.byteLength(JSON.stringify(first)),
+      Buffer.byteLength(JSON.stringify(last)),
+    ]);
+    expect(
+      decompress.mock.calls.reduce((bytes, [, rawBytes]) => bytes + (rawBytes ?? 0), 0),
+    ).toBeGreaterThan(512 * 1024);
+  } finally {
+    decompress.mockRestore();
+  }
+});
 
 it("rolls back a streamed child header when hydration fails", () => {
   const options = { agentId: "main", path: path.join(dirs.make(), "rollback.sqlite") };
