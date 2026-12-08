@@ -539,6 +539,9 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
+      if (target.kind === "git" && target.checkout !== runningRoot) {
+        await markForwarding(target.checkout, launcher, prefix);
+      }
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",

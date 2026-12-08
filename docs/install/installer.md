@@ -32,6 +32,8 @@ After a successful Git rebuild, the shell installers verify the rebuilt CLI
 and remove that checkout's previous release-forwarding marker. An explicit
 reinstall then runs the selected checkout. Failed builds or CLI verification
 keep the marker; the resident launcher and retained releases are left intact.
+The next `openclaw update` reattaches the source checkout to that launcher before
+publishing its trial, while preserving the selected release as the rollback target.
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |

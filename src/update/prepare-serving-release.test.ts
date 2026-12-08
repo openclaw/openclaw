@@ -566,11 +566,28 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["serving", "updater"] as const)(
+  it.each(["serving", "updater", "checkout"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
       const fixture = await selectedRelease();
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
+      const entry = path.join(fixture.checkout, "dist", "entry.mjs");
+      if (invoker === "checkout") {
+        await fs.mkdir(path.dirname(entry));
+        await fs.copyFile(
+          new URL("../../release-launcher-forward.mjs", import.meta.url),
+          path.join(fixture.checkout, "release-launcher-forward.mjs"),
+        );
+        await fs.writeFile(
+          entry,
+          'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\n' +
+            'if (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) console.log("source-checkout");\n',
+        );
+        await fs.writeFile(
+          path.join(fixture.serving, "dist", "entry.js"),
+          'console.log("selected-release");\n',
+        );
+      }
       const ownerContents = await fs.readFile(fixture.packagePath);
       const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
       const run = await createUpdateRunAsync({
@@ -605,6 +622,9 @@ describe("preparing the selected Git release", () => {
       const worktrees = (await fixture.git("worktree", "list", "--porcelain")).stdout;
       expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
+      if (invoker === "checkout") {
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
+      }
     },
   );
 
