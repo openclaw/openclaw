@@ -260,7 +260,7 @@ export async function resolveProviderExecutionAuth(params: {
       const { request } =
         params.transport ??
         resolveProviderRequestContext({ ...params, config: params.cfg.tools?.media?.audio });
-      // The Deepgram adapter replaces its Token header with this bearer at dispatch.
+      // The adapter handles the bearer and any higher-priority caller Authorization header.
       if (request?.auth?.mode === "authorization-bearer") {
         return { kind: "none", source: "request.auth" };
       }

@@ -6,6 +6,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveEffectiveMediaEntryCapabilities } from "../../media-understanding/entry-capabilities.js";
 
 async function listRuntimeGenerationProviders(
   kind: "image" | "video" | "music",
@@ -106,11 +107,34 @@ export async function listUnderstandingProviders(
     import("../../media-understanding/runner.js"),
   ]);
   const providerRegistry = buildMediaUnderstandingRegistry(undefined, cfg);
+  let readinessConfig = cfg;
+  const bearerPaths = cfg.tools?.media?.models?.flatMap((entry, index) =>
+    kind === "audio" &&
+    entry.request?.auth?.mode === "authorization-bearer" &&
+    normalizeProviderId(entry.provider ?? "") === "deepgram" &&
+    resolveEffectiveMediaEntryCapabilities({ entry, providerRegistry })?.includes(kind)
+      ? [`tools.media.models[${index}].request.auth.token`]
+      : [],
+  );
+  if (bearerPaths?.length) {
+    const { resolveCommandConfigWithSecrets } = await import("../command-config-resolution.js");
+    const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+      config: cfg,
+      commandName: "infer audio providers",
+      agentId,
+      targetIds: new Set(["tools.media.models[].request.auth.token"]),
+      allowedPaths: new Set(bearerPaths),
+      mode: "read_only_status",
+      allowLocalExecSecretRefs: false,
+      scrubUnresolvedSecretRefs: false,
+    });
+    readinessConfig = resolvedConfig;
+  }
   const usable = (
     await listMediaUnderstandingAttempts({
-      cfg,
+      cfg: readinessConfig,
       agentId,
-      agentDir: resolveAgentDir(cfg, agentId),
+      agentDir: resolveAgentDir(readinessConfig, agentId),
       capability: kind,
       providerRegistry,
     })
