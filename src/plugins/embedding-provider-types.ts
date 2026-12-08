@@ -12,6 +12,7 @@ import type {
 export type EmbeddingProviderCreateOptions = {
   config: OpenClawConfig;
   agentDir?: string;
+  indexedArtifact?: { provider: string; model: string; sha256: string };
   /** Host-injected acquisition of the configured provider's local service. */
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   provider?: string;

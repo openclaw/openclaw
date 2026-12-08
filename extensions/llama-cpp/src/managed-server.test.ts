@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
@@ -40,6 +39,7 @@ import {
   reconcileManagedLlamaServer,
 } from "./managed-server.js";
 
+const sha256Text = (value: string) => createHash("sha256").update(value).digest("hex");
 const servers: http.Server[] = [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const loadCachedModel = (source: string, cacheDir: string, signal?: AbortSignal) =>
@@ -60,9 +60,10 @@ async function createReloadServer(
   port = 0,
   onReload?: (response: http.ServerResponse) => void,
 ) {
-  const state = { reloads: 0, status: 200 };
+  const state = { reloads: 0, unloads: 0, status: 200 };
   const server = http.createServer((req, res) => {
     state.reloads += Number(req.url === "/models?reload=1");
+    state.unloads += Number(req.method === "POST" && req.url === "/models/unload");
     res.statusCode = state.status;
     if (req.url === "/models?reload=1" && onReload) {
       onReload(res);
@@ -89,13 +90,14 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = (port: number, reconcileBaseUrl?: string) =>
+const prepareEmbedding = (port: number, reconcileBaseUrl?: string, embeddingSha256?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: "/models/embedding.gguf",
     port,
     reconcileBaseUrl,
+    embeddingSha256,
   });
 
 function chatModel(id: string, modelPath: string, contextSize: number, maxTokens: number) {
@@ -198,6 +200,37 @@ it("prepares an isolated candidate without changing the active restart preset", 
     "[embeddinggemma-300m-qat-q8_0]\nmodel = /models/embedding.gguf",
   ]);
   expect(contents).not.toContain("active-chat");
+});
+
+it("stages setup in managed state when the active preset lives elsewhere", async () => {
+  const { tempRoot, asset } = await createPresetFixture("setup");
+  const external = tempDirs.make("llama-active-preset-");
+  const provider = chatProvider(external, []);
+  await fs.writeFile(path.join(external, "models.ini"), "version = 1\n[*]\nthreads = 3\n");
+  const prepare = () =>
+    prepareManagedLlamaServer({
+      asset,
+      isolated: true,
+      localService: provider.localService,
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+    });
+  const candidate = await prepare();
+  const preset = candidate.args[candidate.args.indexOf("--models-preset") + 1]!;
+  expect(path.dirname(preset)).toBe(tempRoot);
+  expect(await fs.readFile(preset, "utf8")).toContain("threads = 3");
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  const read = fs.readFile;
+  const spy = vi
+    .spyOn(fs, "readFile")
+    .mockImplementation((file, options) =>
+      file === path.join(external, "models.ini") ? Promise.reject(denied) : read(file, options),
+    );
+  try {
+    await expect(prepare()).resolves.toHaveProperty("embeddingModelId");
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("does not reconcile a configured direct-model service without a router preset", async () => {
@@ -358,8 +391,8 @@ it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();
   state.status = 500;
-  await prepareEmbedding(port);
-  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(
+  const { embeddingModelId } = await prepareEmbedding(port, baseUrl, "A");
+  await expect(reconcileManagedLlamaServer({ baseUrl }, embeddingModelId)).rejects.toThrow(
     "llama.cpp preset reload failed: HTTP 500",
   );
   const controller = new AbortController();
@@ -368,8 +401,19 @@ it("retains a failed reload revision for the next reconciliation", async () => {
     controller.signal.reason,
   );
   state.status = 200;
-  await reconcileManagedLlamaServer({ baseUrl });
-  expect(state.reloads).toBe(2);
+  await reconcileManagedLlamaServer({ baseUrl }, embeddingModelId);
+  await prepareEmbedding(port, baseUrl, "B");
+  state.status = 500;
+  await expect(reconcileManagedLlamaServer({ baseUrl }, embeddingModelId)).rejects.toThrow(
+    "model unload failed",
+  );
+  await reconcileManagedLlamaServer({ baseUrl }, "unaffected");
+  state.status = 200;
+  await Promise.all([
+    reconcileManagedLlamaServer({ baseUrl }, embeddingModelId),
+    reconcileManagedLlamaServer({ baseUrl }, embeddingModelId),
+  ]);
+  expect([state.reloads, state.unloads]).toEqual([2, 3]);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {
@@ -455,34 +499,30 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps case-equivalent embedding downloads distinct and available offline", async () => {
-  const cacheDir = tempDirs.make("llama-embedding-downloads-");
-  const a = "https://one.example/Model.gguf";
-  const b = "https://two.example/model.gguf";
-  // Both spellings of the old flat cache contain A, including on case-sensitive volumes.
-  for (const name of ["Model.gguf", "model.gguf"]) {
-    await fs.writeFile(path.join(cacheDir, name), "GGUF-A");
-  }
-  vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => ({
-    finalUrl: url,
-    release: async () => {},
-    // A has only its digest available; B must download because the legacy bytes differ.
-    response: new Response(url === a ? "" : "GGUF-B", {
-      headers: {
-        "x-checksum-sha256": createHash("sha256")
-          .update(url === a ? "GGUF-A" : "GGUF-B")
-          .digest("hex"),
-      },
-    }),
-  }));
-  const load = (source: string, download: boolean) =>
-    ensureLlamaCppModel({ source, cacheDir, download, purpose: "embedding" });
-  vi.spyOn(fs, "copyFile").mockRejectedValue(
-    Object.assign(new Error("disk full"), { code: "ENOSPC" }),
+it("reports the recoverable Hugging Face path when its pinned digest supersedes the index", async () => {
+  await withHuggingFaceMetadataFixture(
+    { cacheDir: tempDirs.make("llama-embedding-pinned-"), servers },
+    "file",
+    async ({ cacheDir, source }) => {
+      const name = "hf_owner_repo_model.gguf";
+      const parent = path.join(cacheDir, "embeddings", sha256Text(source), sha256Text("GGUF"));
+      const load = () =>
+        ensureLlamaCppModel({
+          cacheDir,
+          source,
+          download: false,
+          purpose: "embedding",
+          indexedSha256: sha256Text("GGUF-old"),
+        });
+      await expect(load()).resolves.toBe(path.join(cacheDir, name));
+      await fs.unlink(path.join(cacheDir, name));
+      await expect(load()).rejects.toThrow(path.join(parent, name));
+      await fs.mkdir(parent, { recursive: true });
+      await fs.writeFile(path.join(parent, name), "GGUF");
+      await expect(load()).resolves.toBe(path.join(parent, name));
+    },
+    "hf:owner/repo/model.gguf",
   );
-  await load(a, true);
-  expect(await fs.readFile(await load(b, true), "utf8")).toBe("GGUF-B");
-  expect(await fs.readFile(await load(a, false), "utf8")).toBe("GGUF-A");
 });
 
 it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {

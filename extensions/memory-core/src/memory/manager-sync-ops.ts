@@ -96,7 +96,11 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
     createProvider = this.createProvider,
   ) {
+    const meta = this.database.facts.meta;
+    const digest = meta?.providerKey?.match(/^[0-9a-f]{64}:([0-9a-f]{64})$/u)?.[1];
     return createEmbeddingProvider({
+      indexedArtifact:
+        meta && digest ? { provider: meta.provider, model: meta.model, sha256: digest } : undefined,
       createProvider,
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),

@@ -36,7 +36,6 @@ import {
 import {
   downloadVerifiedFile,
   ensureLlamaServerInstalled,
-  reuseVerifiedLlamaFile,
   sha256File,
   type LlamaDownloadProgress,
 } from "./llama-server-install.js";
@@ -66,16 +65,23 @@ export type ManagedLlamaServer = {
   embeddingModelId?: string;
 };
 
-const modelPromises = new Map<string, Promise<string>>();
+type ModelFile = { file: string; sha256?: string; sourceDirectory?: string };
+const modelPromises = new Map<string, Promise<ModelFile>>();
 const log = createSubsystemLogger("llama-cpp");
 // A new host process recovers once; in-process restarts retain that host's children.
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
 const resolvedModelArtifacts = new Map<string, ModelArtifact>(); // Presets remain request-scoped.
-const presetState = {
-  appliedRevisions: new Map<string, string>(),
-  desiredRevisions: new Map<string, string>(),
+type PresetRevision = {
+  preset: string;
+  applied?: string;
+  weights: Map<string, { digest: string; pending: boolean }>;
 };
+const presetRevisions = new Map<string, PresetRevision>();
 const runPresetTransition = createAsyncLock();
+const MANAGED_FILE_WRITE_LOCK = {
+  stale: 30_000,
+  retries: { retries: 30, factor: 1.5, minTimeout: 10, maxTimeout: 100 },
+};
 const LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS = 15_000; // Allows five seconds beyond model shutdown.
 
 function readUniqueArgument(argv: readonly string[], name: string): string | undefined {
@@ -304,14 +310,159 @@ export async function resolveLlamaCppModelDownloadSize(
   }
 }
 
-export async function ensureLlamaCppModel(params: {
+async function cachedModelSha256(file: string): Promise<string | undefined> {
+  try {
+    return (await fsp.stat(file)).isFile() ? await sha256File(file) : undefined;
+  } catch (error) {
+    if (asOptionalRecord(error)?.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+type ModelFileOptions = {
   source: string;
   cacheDir: string;
   download: boolean;
   purpose?: "embedding";
+  indexedSha256?: string;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
-}): Promise<string> {
+};
+
+function sharedModelLoad(key: string, run: () => Promise<ModelFile>, signal?: AbortSignal) {
+  let load = modelPromises.get(key);
+  if (!load) {
+    const pending = run();
+    modelPromises.set(key, pending);
+    const release = () => {
+      if (modelPromises.get(key) === pending) {
+        modelPromises.delete(key);
+      }
+    };
+    void pending.then(release, release);
+    load = pending;
+  }
+  return racePromiseWithAbortSignal(load, signal);
+}
+
+async function loadScopedEmbedding(
+  params: ModelFileOptions,
+  artifact: ModelArtifact,
+  flat: string,
+  directory: string,
+) {
+  const pathFor = (digest: string) => path.join(directory, digest, artifact.fileName);
+  const store = artifact.expectedSha256
+    ? undefined
+    : (
+        await import("openclaw/plugin-sdk/plugin-state-store-runtime")
+      ).createPluginStateKeyedStore<string>("llama-cpp", {
+        namespace: "embedding-gguf-digests",
+        retention: "retained",
+      });
+  const key = createHash("sha256")
+    .update(JSON.stringify([flat, artifact.url]))
+    .digest("hex");
+  const installed = await store?.lookup(key);
+  const trusted = artifact.expectedSha256 ?? params.indexedSha256;
+  const optionalDigest = (file: string) => cachedModelSha256(file).catch(() => undefined);
+  const verifiedFile = async (digest: string, allowFlat: boolean) => {
+    const scoped = pathFor(digest);
+    if ((await optionalDigest(scoped)) === digest) {
+      await assertGguf(scoped);
+      return scoped;
+    }
+    if (!allowFlat || (await optionalDigest(flat)) !== digest) {
+      return undefined;
+    }
+    await assertGguf(flat);
+    return flat;
+  };
+  const preferred = artifact.expectedSha256
+    ? [artifact.expectedSha256]
+    : [params.indexedSha256, installed].filter((digest): digest is string => Boolean(digest));
+  for (const digest of new Set(preferred)) {
+    const file = await verifiedFile(digest, true);
+    if (file) {
+      if (!installed) {
+        await store?.registerIfAbsent(key, digest);
+      }
+      return { file, sha256: digest };
+    }
+  }
+  try {
+    if (!params.download) {
+      throw new Error("Embedding model is not cached with a verified digest");
+    }
+    params.signal?.throwIfAborted();
+    return await sharedModelLoad(directory, () =>
+      downloadVerifiedFile({
+        url: artifact.url,
+        destination: path.join(directory, artifact.fileName),
+        expectedSha256: artifact.expectedSha256,
+        expectedSize: artifact.expectedSize,
+        requireServerDigest: !artifact.expectedSha256,
+        onProgress: params.onProgress,
+        verifiedCache: {
+          reuse: async (digest) => {
+            const file = await verifiedFile(
+              digest,
+              (!installed || installed === digest) && (!trusted || trusted === digest),
+            );
+            if (file) {
+              await store?.register(key, digest);
+            }
+            return file;
+          },
+          publish: async (digest, partial) => {
+            await assertGguf(partial);
+            return withFileLock(
+              path.join(directory, "publication"),
+              MANAGED_FILE_WRITE_LOCK,
+              async () => {
+                const selected = pathFor(digest);
+                await fsp.mkdir(path.dirname(selected), { recursive: true });
+                await store?.register(key, digest);
+                if ((await optionalDigest(selected)) !== digest) {
+                  await fsp.rename(partial, selected);
+                }
+                const old = trusted ?? installed;
+                if (old && old !== digest) {
+                  const obsolete = pathFor(old);
+                  const content = await optionalDigest(obsolete);
+                  if (content && content !== old) {
+                    await fsp
+                      .unlink(obsolete)
+                      .catch((error: unknown) =>
+                        log.warn(`Could not remove damaged GGUF: ${String(error)}`),
+                      );
+                  }
+                }
+                return selected;
+              },
+            );
+          },
+        },
+      }),
+    );
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    const expected = trusted ?? installed;
+    const target = pathFor(expected ?? "<publisher-sha256>");
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\nKeep the model URL to reuse its memory index. Restore a publisher-verified GGUF at ${target}${expected ? "." : " and register its independently verified checksum using the offline recovery instructions."}\nLearn more at https://docs.openclaw.ai/plugins/llama-cpp#download-access-and-offline-hosts`,
+      { cause: error },
+    );
+  }
+}
+
+export async function ensureLlamaCppModel(params: ModelFileOptions): Promise<string> {
+  return (await resolveLlamaCppModelFile(params)).file;
+}
+
+export async function resolveLlamaCppModelFile(params: ModelFileOptions): Promise<ModelFile> {
   params.signal?.throwIfAborted();
   const localSource = resolveHomePath(params.source);
   if (!/^(?:hf|huggingface|https):/iu.test(localSource)) {
@@ -319,57 +470,48 @@ export async function ensureLlamaCppModel(params: {
       ? localSource
       : path.resolve(params.cacheDir, localSource);
     await assertGguf(localPath);
-    return localPath;
+    return { file: localPath };
   }
   const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-  const cacheDir = params.purpose === "embedding" ? path.resolve(params.cacheDir) : params.cacheDir;
-  const flat = path.join(cacheDir, artifact.fileName);
-  // A basename cannot identify an arbitrary download, including on case-insensitive volumes.
-  const scoped = params.purpose === "embedding" && !defaultArtifact(localSource);
-  const destination = scoped
-    ? path.join(
-        cacheDir,
-        "embeddings",
-        createHash("sha256").update(localSource).digest("hex"),
-        artifact.fileName,
-      )
-    : flat;
-  let load = modelPromises.get(destination);
-  if (!load) {
-    const shared = (async () => {
-      // Shared work outlives any caller; only each caller's wait is cancellable.
-      const exists = await fsp
-        .stat(destination)
-        .then((stat) => stat.isFile())
-        .catch(() => false);
-      if (
-        exists &&
-        artifact.expectedSha256 &&
-        (artifact.expectedSize === undefined ||
-          (await fsp.stat(destination)).size === artifact.expectedSize) &&
-        (await sha256File(destination)) === artifact.expectedSha256
-      ) {
-        await assertGguf(destination);
-        return destination;
-      }
-      if (exists && !artifact.expectedSha256) {
-        await assertGguf(destination);
-        return destination;
-      }
-      if (
-        scoped &&
-        artifact.expectedSha256 &&
-        (await reuseVerifiedLlamaFile(flat, destination, artifact.expectedSha256))
-      ) {
-        await assertGguf(destination);
-        return destination;
+  const destination = path.join(params.cacheDir, artifact.fileName);
+  if (params.purpose === "embedding" && !defaultArtifact(localSource)) {
+    const directory = path.resolve(
+      params.cacheDir,
+      "embeddings",
+      createHash("sha256").update(localSource).digest("hex"),
+    );
+    const model = await racePromiseWithAbortSignal(
+      loadScopedEmbedding(params, artifact, path.resolve(destination), directory),
+      params.signal,
+    );
+    return { ...model, sourceDirectory: directory };
+  }
+  const key = JSON.stringify([
+    path.resolve(destination),
+    localSource,
+    params.download,
+    params.purpose,
+  ]);
+  return sharedModelLoad(
+    key,
+    async () => {
+      const stat = await fsp.stat(destination).catch(() => undefined);
+      if (stat?.isFile()) {
+        if (
+          !artifact.expectedSha256 ||
+          ((artifact.expectedSize === undefined || stat.size === artifact.expectedSize) &&
+            (await sha256File(destination)) === artifact.expectedSha256)
+        ) {
+          await assertGguf(destination);
+          return { file: destination };
+        }
       }
       if (!params.download) {
         const repair = resolveLlamaCppMediaArtifact(localSource)
           ? " Run openclaw models auth login --provider llama-cpp --method local-media to download and verify the missing or invalid artifact."
           : " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
         // An existing file reached here only after failing the size/hash checks above.
-        const problem = exists
+        const problem = stat?.isFile()
           ? `Model file is damaged or incomplete at ${destination}.`
           : `Model is not cached at ${destination}.`;
         throw new Error(`${problem}${repair}`);
@@ -380,23 +522,13 @@ export async function ensureLlamaCppModel(params: {
         expectedSha256: artifact.expectedSha256,
         expectedSize: artifact.expectedSize,
         requireServerDigest: !artifact.expectedSha256,
-        ...(scoped && !artifact.expectedSha256 ? { cachedFile: flat } : {}),
         onProgress: params.onProgress,
       });
       await assertGguf(destination);
-      return destination;
-    })();
-    modelPromises.set(destination, shared);
-    // Evict only on settlement so a cancelled waiter cannot start duplicate work.
-    const release = () => {
-      if (modelPromises.get(destination) === shared) {
-        modelPromises.delete(destination);
-      }
-    };
-    void shared.then(release, release);
-    load = shared;
-  }
-  return await racePromiseWithAbortSignal(load, params.signal);
+      return { file: destination };
+    },
+    params.signal,
+  );
 }
 
 async function writePreset(presetPath: string, contents: string): Promise<void> {
@@ -411,7 +543,11 @@ async function writePreset(presetPath: string, contents: string): Promise<void> 
 
 async function updatePreset(
   presetPath: string,
-  params: LlamaServerPresetOptions & { reconcileOrigin?: string; initialContents?: string },
+  params: LlamaServerPresetOptions & {
+    reconcileOrigin?: string;
+    initialContents?: string;
+    embeddingSha256?: string;
+  },
 ): Promise<string> {
   async function update(locked: boolean): Promise<string> {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
@@ -426,50 +562,87 @@ async function updatePreset(
     );
     if (next !== existing) {
       if (!locked) {
-        // Only writers need a sidecar: reread under the lock to retain routes added by another process.
         await fsp.mkdir(path.dirname(presetPath), { recursive: true });
-        const lock = {
-          stale: 30_000,
-          retries: { retries: 30, factor: 1.5, minTimeout: 10, maxTimeout: 100 },
-        };
-        return withFileLock(presetPath, lock, () => update(true));
+        return withFileLock(presetPath, MANAGED_FILE_WRITE_LOCK, () => update(true));
       }
       await writePreset(presetPath, next);
     }
     if (params.reconcileOrigin) {
-      // A revision becomes applied only after llama.cpp acknowledges reload; failures stay dirty.
-      presetState.desiredRevisions.set(params.reconcileOrigin, `${presetPath}\0${next}`);
+      const revision: PresetRevision = presetRevisions.get(params.reconcileOrigin) ?? {
+        preset: "",
+        weights: new Map(),
+      };
+      revision.preset = `${presetPath}\0${next}`;
+      if (
+        params.embeddingSha256 &&
+        revision.weights.get(embeddingModelId)?.digest !== params.embeddingSha256
+      ) {
+        revision.weights.set(embeddingModelId, { digest: params.embeddingSha256, pending: true });
+      }
+      presetRevisions.set(params.reconcileOrigin, revision);
     }
     return embeddingModelId;
   }
   return runPresetTransition(() => update(false));
 }
 
-export async function reconcileManagedLlamaServer(params: {
-  baseUrl: string;
-  signal?: AbortSignal;
-}): Promise<void> {
+export async function reconcileManagedLlamaServer(
+  params: {
+    baseUrl: string;
+    signal?: AbortSignal;
+  },
+  modelId?: string,
+): Promise<void> {
   await runPresetTransition(async () => {
     const origin = new URL(params.baseUrl).origin;
-    const revision = presetState.desiredRevisions.get(origin);
-    if (!revision || presetState.appliedRevisions.get(origin) === revision) {
+    const revision = presetRevisions.get(origin);
+    const weights = modelId ? revision?.weights.get(modelId) : undefined;
+    if (!revision || (revision.preset === revision.applied && !weights?.pending)) {
       return;
     }
-    const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-      url: `${origin}/models?reload=1`,
-      configuredLocalOriginBaseUrl: origin,
-      policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
-      signal: params.signal,
-      timeoutMs: LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
-      auditContext: "llama-server-preset-reload",
-    });
-    try {
-      if (!response.ok) {
-        throw new Error(`llama.cpp preset reload failed: HTTP ${response.status}`);
+    const request = async (modelToUnload?: string) => {
+      const unload = modelToUnload !== undefined;
+      const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
+        url: origin + (unload ? "/models/unload" : "/models?reload=1"),
+        configuredLocalOriginBaseUrl: origin,
+        policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
+        signal: params.signal,
+        timeoutMs: LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
+        auditContext: unload ? "llama-server-refilled-model" : "llama-server-preset-reload",
+        init: unload
+          ? {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ model: modelToUnload }),
+            }
+          : undefined,
+      });
+      try {
+        if (response.ok) {
+          return;
+        }
+        if (unload && response.status === 400) {
+          const body = asOptionalRecord(
+            await readProviderJsonResponse(response, "llama.cpp model unload"),
+          );
+          if (asOptionalRecord(body?.error)?.message === "model is not running") {
+            return;
+          }
+        }
+        throw new Error(
+          `llama.cpp ${unload ? "model unload" : "preset reload"} failed: HTTP ${response.status}`,
+        );
+      } finally {
+        await release();
       }
-      presetState.appliedRevisions.set(origin, revision);
-    } finally {
-      await release();
+    };
+    if (revision.applied !== revision.preset) {
+      await request();
+      revision.applied = revision.preset;
+    }
+    if (modelId && weights?.pending) {
+      await request(modelId);
+      weights.pending = false;
     }
   });
 }
@@ -498,6 +671,8 @@ export async function prepareManagedLlamaServer(params: {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  embeddingSourceDirectory?: string;
+  embeddingSha256?: string;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -598,14 +773,16 @@ export async function prepareManagedLlamaServer(params: {
   // Keep that public localService contract; only setup creates a new router.
   if (params.localService && !configuredPreset && !params.isolated) {
     await runPresetTransition(async () => {
-      presetState.desiredRevisions.delete(reconcileOrigin);
-      presetState.appliedRevisions.delete(reconcileOrigin);
+      presetRevisions.delete(reconcileOrigin);
     });
     return { ...endpoint, args: params.localService.args ?? [] };
   }
-  const defaultPreset = configuredPreset
+  const activePreset = configuredPreset
     ? path.resolve(params.localService?.cwd ?? process.cwd(), configuredPreset)
-    : resolveManagedLlamaServerPaths(params.asset).presetPath;
+    : undefined;
+  const defaultPreset =
+    (params.isolated && !params.mediaModels ? undefined : activePreset) ??
+    resolveManagedLlamaServerPaths(params.asset).presetPath;
   // Setup candidates own their preset. Verification must never rewrite the active
   // server's restart configuration before the candidate is accepted.
   const presetPath = params.isolated
@@ -613,10 +790,11 @@ export async function prepareManagedLlamaServer(params: {
     : defaultPreset;
   const initialContents =
     params.isolated && (params.mediaModels || (params.embeddingModelPath && configuredPreset))
-      ? await fsp.readFile(defaultPreset, "utf8").catch((error: unknown) => {
+      ? await fsp.readFile(activePreset ?? defaultPreset, "utf8").catch((error: unknown) => {
+          const code = asOptionalRecord(error)?.code;
           if (
-            (!params.mediaModels || !configuredPreset) &&
-            asOptionalRecord(error)?.code === "ENOENT"
+            ((!params.mediaModels || !configuredPreset) && code === "ENOENT") ||
+            (!params.mediaModels && (code === "EACCES" || code === "EPERM"))
           ) {
             return undefined;
           }
@@ -631,6 +809,8 @@ export async function prepareManagedLlamaServer(params: {
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
+      embeddingSourceDirectory: params.embeddingSourceDirectory,
+      embeddingSha256: params.embeddingSha256,
       preserveEmbeddingBinding: !params.isolated,
       modelCwd: params.localService?.cwd,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,

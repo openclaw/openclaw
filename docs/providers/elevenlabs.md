@@ -45,6 +45,12 @@ export ELEVENLABS_API_KEY="..."
 Set `modelId` to `eleven_v3` to use ElevenLabs v3 TTS. OpenClaw keeps
 `eleven_multilingual_v2` as the default for existing installs.
 
+OpenClaw no longer advertises `eleven_monolingual_v1`. Saved selections, including
+`agents.defaults.voiceModel.primary` and `fallbacks`, use `eleven_multilingual_v2`
+at runtime without rewriting your configuration files. ElevenLabs announced v1
+removal on July 9, 2026 ([upstream notice](https://elevenlabs.io/docs/changelog/2026/6/8),
+checked December 8, 2026).
+
 Discord voice channels use ElevenLabs' streaming TTS endpoint when ElevenLabs
 is the selected `voice.tts`/`tts` provider: playback starts from the
 returned audio stream instead of waiting for OpenClaw to download the whole

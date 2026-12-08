@@ -170,6 +170,12 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+When memory search has no authored settings, the first managed-server confirmation
+also offers to enable local memory search with that downloaded model. Accepting it
+saves the local embedding selection after chat verification succeeds. It does not
+change an existing shared or per-agent memory choice, or enable local memory when
+a managed server is already configured. Setup does not rebuild memory indexes.
+
 Before measuring free space, setup removes managed download and extraction
 leftovers that have not been modified for more than ten minutes. In the model cache,
 this preflight checks only partials for built-in chat, embedding, and media artifacts.
@@ -774,26 +780,66 @@ pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
 
-Custom embedding downloads are cached by source. Adding a URL with the same
-filename keeps the first download available offline. On upgrade, keep the
-original HTTPS URL in `modelPath` to reuse the existing memory index. One
-connection to the publisher lets OpenClaw verify and reuse the old cached GGUF.
-Older HTTPS caches recorded only the filename. To prepare an offline upgrade,
-fetch the same URL once with the upgraded OpenClaw on a connected host and
-transfer its verified `embeddings/` cache entry before starting the upgraded Gateway.
+Custom embedding downloads are cached by source and verified GGUF digest. URLs
+with the same filename keep separate selections. On upgrade, keep the original
+HTTPS URL in `modelPath`. If the publisher's digest matches the older flat cache
+file, OpenClaw reuses that file in place. If the bytes later change, it downloads
+verified weights for that URL.
 
-To recover fully offline, run `openclaw memory status --deep --agent <id>` and
-note the cache destination in the download error. Stop the Gateway and create
-the folder that will contain the file. Copy the old GGUF there under a temporary
-name. Verify the copy against the publisher's SHA-256 for that exact URL, then
-rename it to the reported filename. Restart the Gateway and retry the search. If you lack a
-trusted checksum, keep the URL in place until the publisher is reachable.
+For an offline upgrade, an index that records a verified digest can reuse
+matching weights automatically. Older indexes record the HTTPS URL alone. To
+keep that URL and verify the weights before the first upgraded search, stop the
+Gateway and get the publisher's SHA-256 for this exact URL. Run the following
+from the installed `openclaw` package directory, with the same profile and
+state directory as the Gateway. For a global npm install, the package directory
+is `$(npm root -g)/openclaw`.
+
+```sh
+model_url='https://models.example/Model.gguf'
+cache_dir='/path/to/cache'
+gguf="$cache_dir/Model.gguf"
+digest='PUBLISHER_SHA256'
+(
+  set -e
+  printf '%s  %s\n' "$digest" "$gguf" | shasum -a 256 -c -
+  node --input-type=module - "$cache_dir" "$model_url" "$digest" <<'NODE'
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { createPluginStateKeyedStore } from 'openclaw/plugin-sdk/plugin-state-store-runtime';
+
+const [cacheDir, url, digest] = process.argv.slice(2);
+const name = path.basename(decodeURIComponent(new URL(url).pathname));
+const key = createHash('sha256').update(JSON.stringify([path.resolve(cacheDir, name), url])).digest('hex');
+const store = createPluginStateKeyedStore('llama-cpp', { namespace: 'embedding-gguf-digests', retention: 'retained' });
+await store.register(key, digest.toLowerCase());
+NODE
+)
+```
+
+The checksum check runs before the command records the digest. The command
+also works on OpenClaw 2026.12.4 and replaces an older receipt for that URL.
+Leave the flat file in place. To restore a file from another installation,
+keep its source-specific path under the same cache directory and set `gguf`
+to the restored file before running the same command. The next search checks
+the bytes again and uses the verified file offline.
+
 Changing `modelPath` to a local filename changes the index identity. Only choose
 that option if you intend to [rebuild the agent's index](/cli/memory#memory-index).
 
 ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
 an ONNX model download.
+
+For managed HTTPS embeddings, OpenClaw checks the GGUF when loading it and
+watches the file for changes. It records the installed digest in plugin state
+independently of each agent's index. A verified replacement can be used offline
+even if a previous index rebuild was interrupted. Agents using the same file
+share its download.
+
+The first semantic search rebuilds an older index that recorded only the URL
+and embedding settings. It keeps the notes and indexes them with the installed
+weights. Later searches rebuild when the GGUF digest changes. The managed server
+evicts stale resident weights before embedding with the new file.
 
 ## Troubleshooting
 

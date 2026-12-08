@@ -4,7 +4,7 @@ import fs, { createWriteStream, type BigIntStats, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { publishFileExclusive, sha256File as hashFile } from "@openclaw/fs-safe/durability";
+import { sha256File as hashFile } from "@openclaw/fs-safe/durability";
 import {
   ARCHIVE_LIMIT_ERROR_CODE,
   ArchiveLimitError,
@@ -257,57 +257,33 @@ function readResponseSha256(response: Response): string | undefined {
   return encoded ? Buffer.from(encoded, "base64").toString("hex") : undefined;
 }
 
-/** Adopt a flat legacy GGUF only when its bytes match this source's digest. */
-export async function reuseVerifiedLlamaFile(
-  source: string,
-  destination: string,
-  sha256: string,
-): Promise<boolean> {
-  const temporary = `${destination}.partial-${randomUUID()}`;
-  try {
-    const expected = sha256.toLowerCase();
-    if ((await sha256File(source)) !== expected) {
-      return false;
-    }
-    await fsp.mkdir(path.dirname(destination), { recursive: true });
-    // Downloads replace files by rename. A hard link keeps the verified inode when the old name is replaced.
-    await publishFileExclusive({
-      sourcePath: await fsp.realpath(source),
-      targetPath: temporary,
-      strategy: "link-or-copy",
-    });
-    if ((await sha256File(temporary)) !== expected) {
-      return false;
-    }
-    await fsp.rename(temporary, destination);
-    return true;
-  } catch (error) {
-    if (asOptionalRecord(error)?.code !== "ENOENT") {
-      throw error;
-    }
-    return false;
-  } finally {
-    await fsp.rm(temporary, { force: true });
-  }
-}
-
-export async function downloadVerifiedFile(params: {
+type DownloadOptions = {
   url: string;
   destination: string;
   expectedSha256?: string;
   expectedSize?: number;
   requireServerDigest?: boolean;
-  cachedFile?: string;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
-}): Promise<void> {
-  const partialPath = `${params.destination}.partial-${randomUUID()}`;
-  await fsp.mkdir(path.dirname(params.destination), { recursive: true });
+};
+type VerifiedCache = {
+  reuse: (digest: string) => Promise<string | undefined>;
+  publish: (digest: string, partial: string) => Promise<string>;
+};
+export function downloadVerifiedFile(
+  params: DownloadOptions & { verifiedCache: VerifiedCache },
+): Promise<{ file: string; sha256: string }>;
+export function downloadVerifiedFile(params: DownloadOptions): Promise<void>;
+export async function downloadVerifiedFile(
+  params: DownloadOptions & { verifiedCache?: VerifiedCache },
+): Promise<{ file: string; sha256: string } | void> {
+  const directory = path.dirname(params.destination);
   await cleanupLlamaCppModelDownloads(
-    path.dirname(params.destination),
+    directory,
     [path.basename(params.destination)],
     params.signal,
   );
+  let partialPath: string | undefined;
   // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
   // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
@@ -327,22 +303,23 @@ export async function downloadVerifiedFile(params: {
       }
       const expectedSha256 = params.expectedSha256 ?? readResponseSha256(response);
       if (!expectedSha256 && params.requireServerDigest) {
-        const repair = params.cachedFile
+        const repair = params.verifiedCache
           ? ""
           : "; download the GGUF manually and configure its local path";
         throw new Error(`the download server did not provide a SHA-256 digest${repair}`);
       }
-      if (
-        expectedSha256 &&
-        params.cachedFile &&
-        (await reuseVerifiedLlamaFile(params.cachedFile, params.destination, expectedSha256))
-      ) {
-        return;
+      if (expectedSha256 && params.verifiedCache) {
+        const reused = await params.verifiedCache.reuse(expectedSha256);
+        if (reused) {
+          return { file: reused, sha256: expectedSha256 };
+        }
       }
       const contentLength = Number(response.headers.get("content-length"));
       const totalSize =
         params.expectedSize ??
         (Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0);
+      await fsp.mkdir(directory, { recursive: true });
+      partialPath = `${params.destination}.partial-${randomUUID()}`;
       const handle = await fsp.open(partialPath, "wx", 0o600);
       const hash = createHash("sha256");
       let downloadedSize = 0;
@@ -382,12 +359,25 @@ export async function downloadVerifiedFile(params: {
         }
         const completed = await handle.stat({ bigint: true });
         params.signal?.throwIfAborted();
-        await fsp.rename(partialPath, params.destination);
-        const published = await handle.stat({ bigint: true });
+        let destination = params.destination;
+        if (params.verifiedCache) {
+          destination = await params.verifiedCache.publish(actualSha256, partialPath);
+        } else {
+          await fsp.rename(partialPath, destination);
+        }
+        const published = await fsp.stat(destination, { bigint: true });
         // Rename can change ctime. Retain the verified open file's publication identity so
         // setup and cold chat preparation do not rescan a multi-GB download in this process.
-        if (completed.size === published.size && completed.mtimeNs === published.mtimeNs) {
-          rememberVerifiedFile(params.destination, published, actualSha256);
+        if (
+          completed.dev === published.dev &&
+          completed.ino === published.ino &&
+          completed.size === published.size &&
+          completed.mtimeNs === published.mtimeNs
+        ) {
+          rememberVerifiedFile(destination, published, actualSha256);
+        }
+        if (params.verifiedCache) {
+          return { file: destination, sha256: actualSha256 };
         }
       } finally {
         await handle.close();
@@ -395,16 +385,10 @@ export async function downloadVerifiedFile(params: {
     } finally {
       await release();
     }
-  } catch (error) {
-    if (params.cachedFile) {
-      throw new Error(
-        `${toErrorObject(error, "Model download failed").message}\nKeep the model URL to reuse its memory index. Restore a publisher-verified GGUF at ${params.destination}\nLearn more at https://docs.openclaw.ai/plugins/llama-cpp#download-access-and-offline-hosts`,
-        { cause: error },
-      );
-    }
-    throw error;
   } finally {
-    await fsp.rm(partialPath, { force: true }).catch(() => undefined);
+    if (partialPath) {
+      await fsp.rm(partialPath, { force: true }).catch(() => undefined);
+    }
   }
 }
 

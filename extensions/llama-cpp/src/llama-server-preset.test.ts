@@ -24,6 +24,19 @@ function refreshEmbedding(
   }).contents;
 }
 
+it("rebinds a discarded startup file and removes obsolete named copies on restart", () => {
+  const source = tempDirs.make("llama-preset-versions-");
+  const file = (digit: string) => path.join(source, digit.repeat(64), "model.gguf");
+  const previous = `version = 1\n${EMBEDDING}\nmodel = ${file("a")}\nload-on-startup = true\nthreads = 3\n[openclaw-embedding-${"c".repeat(32)}]\nmodel = ${file("c")}\n`;
+  const preset = refreshEmbedding(previous, {
+    preserveEmbeddingBinding: true,
+    embeddingSourceDirectory: source,
+    embeddingModelPath: file("b"),
+  });
+  expect(preset).toContain(`model = ${file("b")}\nload-on-startup = true\nthreads = 3`);
+  expect(preset).not.toMatch(/openclaw-embedding-/u);
+});
+
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",

@@ -17,7 +17,7 @@ import {
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
-  ensureLlamaCppModel,
+  resolveLlamaCppModelFile,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
@@ -38,28 +38,35 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
-): Promise<string> {
+) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
-  const cacheDir = resolveLlamaCppModelCacheDir(provider);
-  const preset = resolveLlamaCppPresetPath(provider.localService);
-  if (!preset && !options.local?.modelPath?.trim()) {
-    // A direct command owns its loaded model independently of the managed preset.
+  // Direct commands do not consume the managed preset, so a new default cannot
+  // replace their loaded model or safely identify its existing vector space.
+  if (!resolveLlamaCppPresetPath(provider.localService) && !options.local?.modelPath?.trim()) {
     throw new Error(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
-  const embeddingModelPath = await ensureLlamaCppModel({
+  const cacheDir = resolveLlamaCppModelCacheDir(provider);
+  const indexed = options.indexedArtifact;
+  const artifact = await resolveLlamaCppModelFile({
     source: embeddingSource,
     cacheDir,
     download: true,
-    purpose: preset ? "embedding" : undefined,
+    purpose: resolveLlamaCppPresetPath(provider.localService) ? "embedding" : undefined,
+    indexedSha256:
+      indexed?.provider === "local" && indexed.model === embeddingSource
+        ? indexed.sha256
+        : undefined,
   });
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
-    configuredChatModelIds: provider.models.map((model) => model.id),
+    configuredChatModelIds: provider.models.map(({ id }) => id),
     ...(mediaModels ? { mediaModels: [] } : {}),
-    embeddingModelPath,
+    embeddingModelPath: artifact.file,
+    embeddingSourceDirectory: artifact.sourceDirectory,
+    embeddingSha256: artifact.sha256,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
@@ -95,7 +102,11 @@ export async function createLlamaCppEmbeddingProvider(
       ? {
           acquireLocalService: (
             ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
-          ) => acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
+          ) =>
+            acquireLocalService(
+              { ...target, reconcile: (ctx) => reconcileLocalService(ctx, modelId) },
+              signal,
+            ),
         }
       : {}),
   });
@@ -167,7 +178,7 @@ export async function createLlamaCppEmbeddingProvider(
       inlineBatchTimeoutMs: 10 * 60_000,
       inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
-      ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
+      indexIdentityAliases: identity.aliases,
     },
   };
 }

@@ -39,6 +39,9 @@ vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
 vi.mock("./src/managed-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/managed-server.js")>()),
   ensureLlamaCppModel: mocks.ensureModel,
+  resolveLlamaCppModelFile: async (options: unknown) => ({
+    file: await mocks.ensureModel(options),
+  }),
   ensureManagedLlamaServerForChat: mocks.ensureChat,
   prepareManagedLlamaServer: mocks.prepareServer,
   reconcileManagedLlamaServer: mocks.reconcileServer,
@@ -328,12 +331,18 @@ describe("llama.cpp provider plugin", () => {
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
-    const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
+    const acquireLocalService: OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"] = async (
+      target,
+    ) => {
+      await target.reconcile?.({ baseUrl: target.baseUrl });
+      return { release: vi.fn() };
+    };
     const options = { ...fixture.options, acquireLocalService };
     const provider = fixture.providerConfig;
     provider.baseUrl = "http://127.0.0.1:29434/v1";
     provider.params = { modelCacheDir: "/models/embedding-transition-cache" };
     mocks.ensureModel.mockImplementation(async ({ source }) => source);
+    mocks.prepareServer.mockResolvedValue({ embeddingModelId: "route-a" });
     const sequence = ["/models/a.gguf", "/models/b.gguf", "/models/a.gguf"];
     for (const modelPath of sequence) {
       await createEmbedding({ ...options, local: { modelPath } });
@@ -347,10 +356,7 @@ describe("llama.cpp provider plugin", () => {
     >;
     const target = { providerId: PROVIDER_ID, baseUrl: "http://127.0.0.1:19432/v1" };
     await forwarded.acquireLocalService?.(target);
-    expect(acquireLocalService).toHaveBeenCalledWith(
-      { ...target, reconcile: mocks.reconcileServer },
-      undefined,
-    );
+    expect(mocks.reconcileServer).toHaveBeenCalledWith({ baseUrl: target.baseUrl }, "route-a");
   });
 
   it("prepares chat before transport independently of an active custom embedding model", async () => {

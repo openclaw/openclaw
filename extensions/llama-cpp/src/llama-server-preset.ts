@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import path from "node:path";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -26,6 +28,7 @@ export type LlamaServerPresetOptions = {
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
   preserveEmbeddingBinding?: boolean;
+  embeddingSourceDirectory?: string;
   modelCwd?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
@@ -218,7 +221,6 @@ function isEmbeddingTuning(key: string) {
 }
 
 function presetModelPath(section: string | undefined, cwd?: string) {
-  // Native INI keeps the last value of each raw key, then applies the keys in byte order.
   let selectedKey = "";
   let file: string | undefined;
   for (const [, key = "", , value] of (section ?? "").matchAll(PRESET_SETTING_PATTERN)) {
@@ -240,9 +242,28 @@ export function buildLlamaServerPreset(
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
   const embeddingSectionId = DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
-  const bound =
-    params.preserveEmbeddingBinding &&
-    presetModelPath(sections.get(embeddingSectionId), params.modelCwd);
+  const retainedPath = (section: string | undefined) => {
+    const file = presetModelPath(section, params.modelCwd);
+    if (
+      file &&
+      params.embeddingModelPath &&
+      file !== params.embeddingModelPath &&
+      params.embeddingSourceDirectory &&
+      path.dirname(path.dirname(file)) === params.embeddingSourceDirectory &&
+      path.basename(file) === path.basename(params.embeddingModelPath) &&
+      /^[a-f0-9]{64}$/u.test(path.basename(path.dirname(file)))
+    ) {
+      try {
+        statSync(file);
+      } catch (error) {
+        if (asOptionalRecord(error)?.code === "ENOENT") {
+          return undefined;
+        }
+      }
+    }
+    return file;
+  };
+  const bound = params.preserveEmbeddingBinding && retainedPath(sections.get(embeddingSectionId));
   const primary = (params.embeddingModelPath && bound) || params.embeddingModelPath;
   const otherFiles = new Set<string>();
   if (params.embeddingModelPath && params.embeddingModelPath !== primary) {
@@ -260,9 +281,11 @@ export function buildLlamaServerPreset(
       EMBEDDING_ROUTE_PATTERN.test(id) &&
       (params.preserveEmbeddingBinding || !params.embeddingModelPath)
     ) {
-      const file = presetModelPath(section, params.modelCwd);
-      if (file) {
+      const file = retainedPath(section);
+      if (file && file !== primary) {
         otherFiles.add(file);
+      } else {
+        sections.delete(id);
       }
     }
     if (configuredIds || params.chatModel.mode === "remove") {
@@ -353,8 +376,6 @@ export function buildLlamaServerPreset(
       ? embeddingRouteId(params.embeddingModelPath)
       : embeddingSectionId;
   if (embeddingSection) {
-    // Native INI has global defaults, but no inheritance between named sections.
-    // Project the stable section's tuning, keeping model selectors and aliases local to their route.
     const tuning = [...embeddingSection.matchAll(PRESET_SETTING_PATTERN)]
       .filter(([, key]) => isEmbeddingTuning(key!))
       .map(([line]) => line.replace(/[\r\n]+$/u, ""))
