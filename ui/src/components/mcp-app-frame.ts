@@ -97,8 +97,11 @@ export function loadMcpAppSandbox(
           return;
         }
         // A browser recreates the frame's browsing context when the transcript moves
-        // its row. Only a document that loaded again can ask for the App a second
-        // time, so ignore duplicate readiness from the already-bound document.
+        // its row, and the replacement document asks for the App again. Boot
+        // readiness can arrive before the frame's first load, leaving loadsAtReady
+        // behind the boot's own load, so a duplicate readiness from the bound
+        // document can also pass this check. No real sender does: the sandbox shell
+        // posts readiness once per boot and drops App-frame sandbox-* messages.
         if (loads > loadsAtReady) {
           loadsAtReady = loads;
           onProxyReload?.();
