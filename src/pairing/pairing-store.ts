@@ -18,7 +18,11 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { resolveAllowFromAccountId, safeChannelKey } from "./pairing-store-keys.js";
 import { readChannelAllowEntries } from "./pairing-store-sqlite.js";
-import type { PairingChannel, PairingRequestRecord } from "./pairing-store.types.js";
+import type {
+  PairingChannel,
+  PairingRequestRecord,
+  PairingRequestUpsertResult,
+} from "./pairing-store.types.js";
 import type { PairingMutation, PairingSelector } from "./pairing-store.worker-contract.js";
 
 export {
@@ -204,7 +208,7 @@ export async function upsertChannelPairingRequest(params: {
   env?: NodeJS.ProcessEnv;
   /** Extension channels can pass their adapter directly to bypass registry lookup. */
   pairingAdapter?: ChannelPairingAdapter;
-}): Promise<{ code: string; created: boolean }> {
+}): Promise<PairingRequestUpsertResult> {
   const accountId = normalizeLowercaseStringOrEmpty(params.accountId) || DEFAULT_ACCOUNT_ID;
   const meta = {
     ...Object.fromEntries(
@@ -223,7 +227,11 @@ export async function upsertChannelPairingRequest(params: {
   if (result.action !== "upsert") {
     throw new Error("Unexpected channel pairing request result");
   }
-  return { code: result.code, created: result.created };
+  return {
+    code: result.code,
+    created: result.created,
+    ...(result.refused ? { refused: result.refused } : {}),
+  };
 }
 
 async function resolveChannelPairingRequest(

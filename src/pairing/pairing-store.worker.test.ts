@@ -266,7 +266,11 @@ it("runs request, prune, approval, dismissal, and allowlist mutations without ca
   for (const id of ["two", "three"]) {
     await expect(f.upsert(id)).resolves.toMatchObject({ created: true });
   }
-  await expect(f.upsert("four")).resolves.toEqual({ code: "", created: false });
+  await expect(f.upsert("four")).resolves.toEqual({
+    code: "",
+    created: false,
+    refused: "queue-full",
+  });
 });
 
 it("captures the physical store before yielding and preserves FIFO allowlist edits", async () => {
