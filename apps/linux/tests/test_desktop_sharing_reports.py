@@ -1,9 +1,17 @@
 """Exercise the exact native-proof dashboard's report ordering without a display."""
 
+import io
+import json
+from pathlib import Path
 import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
-from desktop_sharing import DASHBOARD
+from desktop_sharing import DASHBOARD, DesktopHandler
 
 
 REPORT_ORDER_RUNNER = r"""
@@ -89,6 +97,51 @@ class DesktopSharingReportsTest(unittest.TestCase):
 
     def test_a_rejected_report_reaches_its_caller_without_poisoning_later_reports(self):
         self.exercise("reject")
+
+
+class DesktopSharingProofPrivacyTests(unittest.TestCase):
+    def test_retained_document_and_profile_values_stay_out_of_dashboard_reports(self):
+        server = SimpleNamespace(
+            report_lock=threading.Lock(), reports={}, latest=None,
+            fixture_credentials=("synthetic-profile-value",), retained_document_token=None,
+        )
+
+        def post(path, payload):
+            body = json.dumps(payload).encode()
+            reply = Mock()
+            DesktopHandler.do_POST(SimpleNamespace(
+                path=path, server=server, headers={"Content-Length": str(len(body))},
+                rfile=io.BytesIO(body), reply=reply,
+            ))
+            return reply.call_args.args[0]
+
+        self.assertEqual(post("/fixture/retained-document", {"token": "synthetic-document-value"}), 200)
+        self.assertEqual(server.retained_document_token, "synthetic-document-value")
+        clean = {"instance": "dashboard", "retainedAuthority": True}
+        self.assertEqual(post("/fixture/desktop-report", clean), 200)
+        for value in ("synthetic-document-value", "synthetic-profile-value"):
+            with self.subTest(value=value):
+                self.assertEqual(post("/fixture/desktop-report", {"instance": "other", "detail": value}), 400)
+                self.assertEqual(server.reports, {"dashboard": clean})
+                self.assertEqual(server.latest, clean)
+
+    def test_unknown_cli_option_value_stays_out_of_diagnostics_and_events(self):
+        marker = "synthetic-option-value"
+        cli = Path(__file__).resolve().with_name("desktop_sharing_cli.py")
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [sys.executable, str(cli), "node", "run", "--commands", "desktop.stream",
+                 "--desktop-sharing", "--auth-from-env", "--parent-stdin", "--host", "127.0.0.1",
+                 "--port", "18789", "--context-path", "/fixture/", "--no-tls", "--unknown", marker],
+                cwd=home, env={"HOME": home, "PYTHONDONTWRITEBYTECODE": "1"},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotIn(marker, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr.strip(), "Synthetic desktop CLI contract failed.")
+            events = (Path(home) / "desktop-cli-events.jsonl").read_text()
+            self.assertNotIn(marker, events)
+            self.assertEqual(json.loads(events)["event"], "fixture-failure")
 
 
 if __name__ == "__main__":

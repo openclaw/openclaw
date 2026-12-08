@@ -119,7 +119,6 @@ class DesktopHandler(FixtureHandler):
             if not isinstance(token, str) or not 0 < len(token) <= 256:
                 self.reply(400)
                 return
-            # Authority is retained only in private fixture memory, never proof reports.
             with self.server.report_lock:
                 self.server.retained_document_token = token
             self.reply(200, b"{}", "application/json")
