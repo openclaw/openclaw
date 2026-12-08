@@ -4,6 +4,7 @@
 
 - Run, drive, test and prove changes on the simulator with the [iOS E2E skill](../../.agents/skills/ios-e2e/SKILL.md).
 - Swift checks: `scripts/lint-swift.sh ios`; `scripts/format-swift.sh ios`. Changed non-Swift files (including TypeScript): `node scripts/run-format.mts --check --no-error-on-unmatched-pattern -- <files>`.
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) for Swift. Preserve the translator context passed to `String(localized:comment:)`.
 - Strings changed, including a `String(localized:)` reused from a new file: `pnpm native:i18n:baseline`, then `pnpm native:i18n:verify` prints `changed=false`. Commit only `apps/.i18n/native-source.json`; the locale refresh regenerates `Localizable.xcstrings` and locale JSON after merge.
 
 ## UI / Typography

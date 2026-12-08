@@ -8,6 +8,7 @@
 - Preserve `AppLaunchRuntimePlan` (`AppLaunchPresentationPolicy.swift`) and `--background-only` startup behavior.
 - Build app: `swift build --package-path apps/macos --build-system native --product OpenClaw`.
 - Compile tests: `swift build --package-path apps/macos --build-system native --build-tests`.
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) for Swift. Preserve the `// swift-tools-version:` directive at the start of `Package.swift`.
 - Swift checks: `scripts/lint-swift.sh macos`; `scripts/format-swift.sh macos`.
 - Strings changed: `pnpm native:i18n:verify`.
 - Generate localization inventory only with `pnpm native:i18n:baseline`; never edit translation memory.
