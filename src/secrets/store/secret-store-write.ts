@@ -40,7 +40,6 @@ export type SecretStoreWriteEntry = {
   name: string;
   value: string;
   kind: SecretStoreKind;
-  /** Setup may create a shared entry, never replace one another account already uses. */
   ifAbsent?: boolean;
   /** Literal command-line values may only be committed as env entries. */
   valueSource?: "argv";

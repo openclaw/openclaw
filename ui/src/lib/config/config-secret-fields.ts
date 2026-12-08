@@ -80,7 +80,6 @@ export type StoredSecretSources = {
 
 export type ConfigSecretFields = StoredSecretSources & {
   saveWithForm?: boolean;
-  /** A native collection edit carries form-owned intent with its existing row identity. */
   remapChildren?: (
     path: ConfigPath,
     keys: ReadonlyMap<string | number, string | number>,
@@ -98,10 +97,6 @@ type SecretFieldsContext = Pick<
   "runtimeConfig" | "gateway" | "router" | "navigate"
 >;
 
-/**
- * Unsaved secret fields stay here, outside the config draft, so no autosave can carry them.
- * They survive the field unmounting, and a field Save is the only way they reach the Gateway.
- */
 function createConfigSecretFields(context: SecretFieldsContext) {
   const runtime = context.runtimeConfig;
   const entries = new Map<
@@ -233,8 +228,6 @@ function createConfigSecretFields(context: SecretFieldsContext) {
           isRecord(node) || Array.isArray(node) ? Reflect.get(node, segment) : undefined,
         preparedValue,
       );
-      // Only explicit held intent can create an entry. A form draft carries its valid string,
-      // while an individual field Save may carry that same held object inside a new group.
       if (
         !isNewStoredCredential(entry.text) ||
         (fieldValue !== entry.text && (!entry.saveWithForm || fieldValue !== entry.text.value))
@@ -341,7 +334,6 @@ function createConfigSecretFields(context: SecretFieldsContext) {
           moved.push(key);
         }
       }
-      // Publish the new ownership before synchronous row rendering; rejected edits restore it.
       const accepted = edit();
       if (!accepted) {
         for (const key of moved) {

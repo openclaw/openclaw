@@ -136,7 +136,6 @@ suite.define(() => {
         const writes: { method: string; params: unknown }[] = [];
         let metadataFault: "loading" | "error" | null = "loading";
         const delayedMetadata: Array<() => void> = [];
-        // Fault only the new metadata read; authentication and all mutations reach the real Gateway.
         await page.routeWebSocket(
           (url) => url.host === new URL(suite.server.baseUrl).host,
           (socket) => {
@@ -199,7 +198,6 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         let dialog = await openHuggingFace(page);
         const picker = dialog.getByRole("button", { name: "Choose a saved secret", exact: true });
-        // The same assertion fails against the retained pre-change production bundle.
         expect(await picker.count()).toBe(1);
         await picker.click();
         const popup = page.getByRole("dialog", { name: "Choose a saved secret", exact: true });
@@ -361,6 +359,32 @@ suite.define(() => {
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         const writes: { method: string; params: unknown }[] = [];
+        let rejectPatch = true;
+        await page.routeWebSocket(
+          (url) => url.host === new URL(suite.server.baseUrl).host,
+          (socket) => {
+            const server = socket.connectToServer();
+            socket.onMessage((message) => {
+              const frame = JSON.parse(message.toString());
+              if (frame.method === "config.patch" && rejectPatch) {
+                rejectPatch = false;
+                socket.send(
+                  JSON.stringify({
+                    type: "res",
+                    id: frame.id,
+                    ok: false,
+                    error: {
+                      code: "UNAVAILABLE",
+                      message: "Synthetic settings-write interruption",
+                    },
+                  }),
+                );
+                return;
+              }
+              server.send(message);
+            });
+          },
+        );
         page.on("websocket", (socket) =>
           socket.on("framesent", ({ payload }) => {
             const frame = JSON.parse(payload.toString());
@@ -425,6 +449,15 @@ suite.define(() => {
               .last();
             await field.scrollIntoViewIfNeeded();
             await capture(page, "sms-new-token-opt-in", field);
+            await page.locator('button[form="channel-config-sms"][type="submit"]').click();
+            const feedback = page.locator(".channels-detail__feedback");
+            await feedback
+              .getByText(/Saved TWILIO_AUTH_TOKEN in this Gateway’s shared Secrets/)
+              .waitFor();
+            await feedback.getByText(/Synthetic settings-write interruption/).waitFor();
+            const rejected = JSON.parse(await readFile(fixture.instance.configPath, "utf8"));
+            expect(rejected.channels.sms.accounts?.["proof-first"]).toBeUndefined();
+            await capture(page, "sms-saved-settings-failed", feedback);
           } else {
             await accounts
               .getByRole("button", { name: "Choose a saved secret", exact: true })
@@ -465,9 +498,16 @@ suite.define(() => {
         ]);
         expect(await readFile(fixture.instance.configPath, "utf8")).not.toContain(token);
         const selected = accounts.locator(".credential-field__reference").last();
+        await expect.poll(() => selected.textContent()).toContain("TWILIO_AUTH_TOKEN");
+        await page.reload();
+        await waitForControlUiGatewayReady(page);
+        await page
+          .locator("button.channels-item, button.channels-item__detail")
+          .filter({ has: page.locator('.settings-row__title:text-is("SMS")') })
+          .click();
+        await expect.poll(() => selected.textContent()).toContain("TWILIO_AUTH_TOKEN");
         await selected.scrollIntoViewIfNeeded();
         await capture(page, "sms-second-reference", selected);
-        // Delivery callbacks authenticate the runtime credential without sending an SMS or starting an agent turn.
         for (const index of [1, 2]) {
           const account = createSmsTestAccount({
             accountSid: "AC" + "0".repeat(32),

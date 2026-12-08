@@ -255,7 +255,6 @@ export function createSecretsHandlers(params: {
       }
     })();
   };
-  // Both views share the listing owner's admission; only their disclosure differs.
   const listStore = async (
     options: Omit<GatewayRequestHandlerOptions, "params">,
     references: boolean,

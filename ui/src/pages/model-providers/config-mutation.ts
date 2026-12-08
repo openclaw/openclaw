@@ -401,7 +401,6 @@ export async function runModelProviderApiKeyMutation(
           stored = reference;
           params.onStored?.(reference);
         });
-        // Creation and binding are separate requests; a changed form target retires the second.
         if (!isCurrent()) {
           throw new Error(t("modelProviders.requestFailed"));
         }

@@ -12,6 +12,7 @@ import type { SecretsStoreReferencesResult } from "../../../packages/gateway-pro
 import { isSecretRef } from "../../../src/config/types.secrets.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { hasOperatorAdminAccess } from "../app/operator-access.ts";
+import { REDACTED_SENTINEL } from "../lib/config-form-utils.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -25,7 +26,6 @@ import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import "./credential-field.css";
 
-/** Edits local intent only. The surrounding form owns creation and connection. */
 export function CredentialField(props: {
   client?: Pick<GatewayBrowserClient, "request"> | null;
   value: CredentialDraft;
@@ -62,7 +62,12 @@ export function CredentialField(props: {
   const secretProps = secretInputProps(() => true);
   let popover: PopoverHandle | undefined;
   const reference = () => (isSecretRef(props.value) ? props.value : undefined);
-  const referenceName = () => reference()?.id ?? props.readonlyReferenceName;
+  const referenceName = () => {
+    const name = reference()?.id;
+    return name === REDACTED_SENTINEL
+      ? (props.readonlyReferenceName ?? t("configForm.structuredSecretFile"))
+      : (name ?? props.readonlyReferenceName);
+  };
   const draft = () => (isNewStoredCredential(props.value) ? props.value : undefined);
   const text = () => (typeof props.value === "string" ? props.value : (draft()?.value ?? ""));
   const disabled = () => props.disabled || props.readonly;
@@ -83,7 +88,6 @@ export function CredentialField(props: {
       );
   };
   const reloadCatalog = () => {
-    // Errored presents the read failure; consume the refresh command's rejection too.
     void refresh(catalog).catch(() => undefined);
   };
   const failed = (error: () => unknown, retry: () => void) => (

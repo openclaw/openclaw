@@ -174,7 +174,6 @@ it.each(["abort", "replacement", "nested", "other-store", "other-profile"] as co
         profileId,
         signal: controller.signal,
         runtimeCredential: {
-          // A prepared snapshot may already carry a derived key; the persisted owner is ref-only.
           source: settlement === "nested" ? { ...source, key: "synthetic-derived-key" } : source,
           materialized: { ...source, key: "synthetic-scoped-credential" },
           credentialsRevision: getRevision(),

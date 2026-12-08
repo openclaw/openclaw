@@ -59,7 +59,6 @@ export function getSetupCredentialRuntimeProfile(params: {
   if (
     !access.isActive() ||
     runtime.credentialsRevision !== getRuntimeAuthProfileStoreCredentialsRevision() ||
-    // Materialized literals are derived data, not a change to the reference owner.
     !isDeepStrictEqual(
       serializeAuthProfileCredential(runtime.source),
       serializeAuthProfileCredential(params.profile),

@@ -57,7 +57,7 @@ export async function saveModelProviderApiKey(params: {
 }): Promise<{
   profileId: string;
   warning?: string;
-  billingRouteWarnings?: string[];
+  reportBillingRouteChanges?: () => Promise<string[]>;
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
@@ -204,16 +204,15 @@ export async function saveModelProviderApiKey(params: {
       assertCurrent: params.assertCurrent,
     });
   });
-  // A key can activate an existing explicit order before any config write.
-  // Routes are compared only from the pre-write map, so an empty map cannot report a change.
-  const billingRouteWarnings =
+  const reportBillingRouteChanges =
     changedEligibility && previousRoutes && previousRoutes.size > 0
-      ? await reportCommittedBillingRouteChanges({
-          before: config,
-          after: config,
-          credentialChange: { before: previousRoutes, profileId },
-        })
-      : [];
+      ? () =>
+          reportCommittedBillingRouteChanges({
+            before: config,
+            after: config,
+            credentialChange: { before: previousRoutes, profileId },
+          })
+      : undefined;
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
@@ -277,7 +276,7 @@ export async function saveModelProviderApiKey(params: {
   return {
     profileId,
     ...(warning ? { warning } : {}),
-    ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+    ...(reportBillingRouteChanges ? { reportBillingRouteChanges } : {}),
     ...(modelAccess ? { modelAccess } : {}),
   };
 }

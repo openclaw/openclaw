@@ -46,7 +46,6 @@ export type JsonSchema = {
   allOf?: JsonSchema[];
   not?: JsonSchema | boolean;
   nullable?: boolean;
-  /** Renderer metadata retained when normalizing a SecretInput union. */
   secretInput?: boolean;
 };
 

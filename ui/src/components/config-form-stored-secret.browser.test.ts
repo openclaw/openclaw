@@ -138,6 +138,24 @@ describe("stored secrets", () => {
     expect(secretFields.hold).not.toHaveBeenCalled();
   });
 
+  it("labels an undisclosed reference without displaying its redaction marker", () => {
+    const container = document.createElement("div");
+    renderTextInputFixture(container, {
+      schema: { ...schema, secretInput: true },
+      value: { source: "env", provider: "default", id: REDACTED },
+      path,
+      inputType: "text",
+      hints,
+      secretFields: fakeSecretFields(reference),
+      onPatch: vi.fn(),
+    });
+    expect(container.textContent).not.toContain(REDACTED);
+    expect(container.querySelector(".credential-field__reference")?.textContent).toContain(
+      "Edit reference in config file.",
+    );
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
   it("keeps the parts of a SecretRef out of the replace flow", () => {
     const secretFields = fakeSecretFields();
     const { fields } = resolveConfigObjectFields({

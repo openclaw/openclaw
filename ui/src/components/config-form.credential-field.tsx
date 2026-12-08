@@ -15,7 +15,6 @@ import { createSecretFieldHold } from "./config-form.secret-field.tsx";
 import { hintForPath } from "./config-form.shared.ts";
 import { CredentialField } from "./credential-field.tsx";
 
-/** Reuses field-owned Save in Settings and the surrounding form's Save in Channels. */
 export function ConfigCredentialField(props: { params: ConfigNodeRenderParams }) {
   const field = createMemo(() => resolveConfigFieldPresentation(props.params));
   const owner = () => props.params.secretFields ?? props.params.replaceStoredSecrets;
@@ -37,6 +36,10 @@ export function ConfigCredentialField(props: { params: ConfigNodeRenderParams })
     const held = hold.draft();
     if (held !== undefined) {
       return held;
+    }
+    const savedSource = source();
+    if (savedSource?.kind === "store") {
+      return savedSource.reference;
     }
     const current = props.params.value;
     return isSecretRef(current)

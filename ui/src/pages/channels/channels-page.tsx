@@ -332,7 +332,6 @@ export function ChannelsPage() {
     setSavingChannel(channelId);
     const savedSecrets: string[] = [];
     try {
-      // Resolve only the final form: an opt-in that was changed or discarded must not create a secret.
       const effective = applyChannelConfigEdits(
         resolveChannelConfigValue(config.configForm ?? {}, channelId),
         channelId,

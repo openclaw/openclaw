@@ -265,8 +265,6 @@ export function createModelProviderConfigActions(deps: {
     if (!result?.ok || !isCurrent()) {
       return;
     }
-    // Rejected keys and unverified saved references stay available for correction.
-    // An inconclusive inline-key check keeps its existing close-on-save behavior.
     if (result.rejected) {
       return;
     }

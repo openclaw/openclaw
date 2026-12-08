@@ -562,34 +562,42 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector(".model-providers__provider-list .provider-usage-error")).toBeNull();
   });
 
-  it("shows billing-route notices on a saved key without treating them as a failed apply", async () => {
-    const { context, request } = createHarness("main");
-    const page = appendPage(context);
-    await waitForProviders(page);
-    const originalRequest = request.getMockImplementation()!;
-    const notice =
-      "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:key.";
-    request.mockImplementation(async (method) => {
-      if (method === "models.authStatus") {
-        return createApiKeyProviderData().authStatus;
-      }
-      if (method === "models.authSetApiKey") {
-        return { provider: "openai", profileId: "openai:key", billingRouteWarnings: [notice] };
-      }
-      return originalRequest(method);
-    });
-    await saveKey(page, "replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
+  it.each(["inline", "reference"] as const)(
+    "shows billing-route notices on a saved %s key without treating them as a failed apply",
+    async (input) => {
+      const { context, request } = createHarness("main");
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const originalRequest = request.getMockImplementation()!;
+      const notice =
+        "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:key.";
+      request.mockImplementation(async (method) => {
+        if (method === "models.authStatus") {
+          return createApiKeyProviderData().authStatus;
+        }
+        if (method === "models.authSetApiKey") {
+          return { provider: "openai", profileId: "openai:key", billingRouteWarnings: [notice] };
+        }
+        return originalRequest(method);
+      });
+      await saveKey(
+        page,
+        input === "inline"
+          ? "replacement"
+          : { source: "store", provider: "default", id: "BILLING_API_KEY" },
+      );
+      await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
 
-    expect(page.view.props.keyEditorProvider).toBeNull();
-    expect(page.view.props.messages.openai).toEqual({
-      kind: "success",
-      text: "API key saved and verified.",
-      warning: notice,
-    });
-    const row = await expandProvider(page, "openai");
-    expect(row.textContent).toContain(notice);
-  });
+      expect(page.view.props.keyEditorProvider).toBeNull();
+      expect(page.view.props.messages.openai).toEqual({
+        kind: "success",
+        text: "API key saved and verified.",
+        warning: notice,
+      });
+      const row = await expandProvider(page, "openai");
+      expect(row.textContent).toContain(notice);
+    },
+  );
 
   it("removes saved provider access only after confirmation and reports the Gateway warning", async () => {
     const shell = document.body.appendChild(document.createElement("div"));

@@ -412,7 +412,6 @@ export const SystemAgentSetupActivateParamsSchema = closedObject({
   modelRef: Type.Optional(NonEmptyString),
   /** Manual step only: opaque provider-auth choice returned by detection. */
   authChoice: Type.Optional(Type.String()),
-  /** Manual step only: an explicitly selected shared-store reference. */
   apiKeyRef: Type.Optional(withSince("2026.12", StoreSecretRefSchema)),
   /** Manual step only: the pasted API key or token; masked by clients, never echoed. */
   apiKey: Type.Optional(Type.String()),

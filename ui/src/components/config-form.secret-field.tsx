@@ -26,7 +26,6 @@ type SecretFieldSource = {
   label: () => string;
 };
 
-/** A secret field keeps its edit to itself until its own Save writes that one value. */
 export function createSecretFieldHold(read: () => SecretFieldSource) {
   const active = createMemo(() => {
     const source = read();

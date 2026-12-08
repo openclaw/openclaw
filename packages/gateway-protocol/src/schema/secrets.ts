@@ -67,7 +67,6 @@ export const SecretsStoreListResultSchema = closedObject({
   entries: Type.Array(SecretStoreEntrySchema),
 });
 
-/** Credential pickers receive names and the configured store alias, never values. */
 export const SecretsStoreReferencesResultSchema = closedObject({
   provider: NonEmptyString,
   entries: Type.Array(

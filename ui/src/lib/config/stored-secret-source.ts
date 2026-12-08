@@ -14,7 +14,11 @@ type ConfigPath = ReadonlyArray<string | number>;
 export type StoredSecretSource =
   | { kind: "literal" }
   | { kind: "environment"; name: string }
-  | { kind: "reference" };
+  | { kind: "reference" }
+  | {
+      kind: "store";
+      reference: NonNullable<ConfigSnapshot["secretStoreReferences"]>[number]["ref"];
+    };
 
 const REFERENCE: StoredSecretSource = { kind: "reference" };
 const INCLUDE_KEY = "$include";
@@ -82,7 +86,6 @@ function warnedAt(snapshot: ConfigSnapshot, path: ConfigPath): boolean {
   });
 }
 
-/** Whether the saved form value is a reference, rather than a new local selection. */
 export function isStoredSecretReference(
   snapshot: ConfigSnapshot | null | undefined,
   path: ConfigPath,
@@ -110,6 +113,13 @@ export function storedSecretSource(
 ): StoredSecretSource {
   if (!snapshot || snapshot.valid === false) {
     return REFERENCE;
+  }
+  const stored = snapshot.secretStoreReferences?.find(
+    (entry) =>
+      entry.path.length === path.length && entry.path.every((part, index) => part === path[index]),
+  );
+  if (stored) {
+    return { kind: "store", reference: stored.ref };
   }
   const authored = valueAt(snapshot.parsed, path);
   if (!authored) {

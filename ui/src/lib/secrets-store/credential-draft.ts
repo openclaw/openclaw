@@ -8,7 +8,6 @@ registerSecretsStoreEnglish();
 
 export type StoreCredentialRef = SecretRef & { source: "store" };
 export type NewStoredCredential = { saveAs: StoreCredentialRef; value: string };
-/** Local form intent. NewStoredCredential must never be sent as config or a credential. */
 export type CredentialDraft = string | SecretRef | NewStoredCredential;
 
 export function isNewStoredCredential(value: unknown): value is NewStoredCredential {
@@ -30,7 +29,6 @@ export function credentialDraftHasValue(value: CredentialDraft): boolean {
       : Boolean(value.id);
 }
 
-/** Called only by the form's existing Save/Connect owner, on its captured Gateway. */
 export async function prepareCredentialDraft(
   client: Pick<GatewayBrowserClient, "request">,
   draft: CredentialDraft,
@@ -45,7 +43,6 @@ export async function prepareCredentialDraft(
     kind: "secret",
     ifAbsent: true,
   });
-  // A failed connection retains this reference, not a second write or the typed value.
   saved(draft.saveAs);
   return draft.saveAs;
 }

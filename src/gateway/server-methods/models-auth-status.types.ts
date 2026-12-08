@@ -75,7 +75,6 @@ export type ModelProviderCapability = {
   provider: string;
   apiKeySupported: boolean;
   quickApiKeySetup: boolean;
-  /** Exact credential names declared by the provider; no values. */
   secretNames?: string[];
   quickApiKeyGroupLabel?: string;
   /** The provider's own name for its key option, such as "Gemini API key". */

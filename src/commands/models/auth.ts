@@ -462,6 +462,7 @@ async function pasteManualAuthCredential(
     throw new Error(invalid);
   }
   let profileId = tokenProfileId;
+  let reportBillingRouteChanges: (() => Promise<string[]>) | undefined;
   let warning: string | undefined;
   let modelAccess: string | undefined;
   if (tokenProfileId !== undefined) {
@@ -485,16 +486,19 @@ async function pasteManualAuthCredential(
       return next;
     });
   } else {
-    ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
-      config,
-      provider,
-      apiKey: input,
-      agentId,
-      agentDir,
-      profileId: normalizeOptionalString(opts.profileId),
-    }));
+    ({ profileId, warning, modelAccess, reportBillingRouteChanges } = await saveModelProviderApiKey(
+      {
+        config,
+        provider,
+        apiKey: input,
+        agentId,
+        agentDir,
+        profileId: normalizeOptionalString(opts.profileId),
+      },
+    ));
   }
   await refreshRunningGatewayAuthState(agentId, "login", runtime);
+  await reportBillingRouteChanges?.();
   if (warning) {
     runtime.error(warning);
   }

@@ -530,7 +530,6 @@ function normalizeUnion(
   nullable = nullable && schemaAllowsNull(schema);
 
   // Config secrets accept either a raw key string or a structured secret ref object.
-  // Keep the reference capability while normalizing the scalar editor schema.
   const secretBranch = secretInputStringVariant(remaining);
   const singleBranch =
     secretBranch ?? (literals.length === 0 && remaining.length === 1 ? remaining[0] : undefined);

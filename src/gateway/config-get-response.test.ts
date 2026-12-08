@@ -188,6 +188,10 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
     {
       publish: { sessionKey: "agent:main", secret: secretRef },
       deploy: { sessionKey: "agent:main", secret: secretRef },
+      external: {
+        sessionKey: "agent:main",
+        secret: { source: "file", provider: "files", id: "/synthetic-private-path" },
+      },
       plain: { sessionKey: "agent:main", secret: plaintext },
     },
     true,
@@ -241,7 +245,34 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
   });
   expect(response.raw).toContain(REDACTED_SENTINEL);
   expect(JSON.stringify(response)).not.toContain(plaintext);
-  expect(JSON.stringify(response)).not.toContain(secretRef.id);
+  expect(JSON.stringify(response)).not.toContain("/synthetic-private-path");
+  expect(response).toHaveProperty("secretStoreReferences", [
+    {
+      path: ["plugins", "entries", "webhooks", "config", "routes", "deploy", "secret"],
+      ref: secretRef,
+    },
+    {
+      path: ["plugins", "entries", "webhooks", "config", "routes", "publish", "secret"],
+      ref: secretRef,
+    },
+  ]);
+  for (const projection of [
+    response.config,
+    response.sourceConfig,
+    response.parsed,
+    response.raw,
+  ]) {
+    expect(JSON.stringify(projection)).not.toContain(secretRef.id);
+  }
+  const reader = await readResponse({ disclosure: "read" });
+  expect(reader).not.toHaveProperty("secretStoreReferences");
+  expect(JSON.stringify(reader)).not.toContain(secretRef.id);
+  expect(JSON.stringify(reader)).not.toContain(plaintext);
+  mocks.snapshot.mockResolvedValue({ ...makeSnapshot(config), valid: false });
+  const invalid = await readResponse({});
+  expect(invalid).toHaveProperty("secretStoreReferences", []);
+  expect(JSON.stringify(invalid)).not.toContain(secretRef.id);
+  expect(JSON.stringify(invalid)).not.toContain(plaintext);
 
   const formValue = structuredClone(redacted);
   formValue.gateway = { ...formValue.gateway, port: 19_002 };
