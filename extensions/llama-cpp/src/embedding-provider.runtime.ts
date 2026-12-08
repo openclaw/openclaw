@@ -149,17 +149,17 @@ export async function createLlamaCppEmbeddingProvider(
   };
   const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
     weights.changed?.throwIfAborted();
-    let value: T;
     try {
-      value = await operation();
+      const value = await operation();
       await refreshFacts();
+      return value;
     } catch (error) {
       const failure = formatLlamaServerRuntimeError(error);
       await refreshFacts(failure.message);
       throw failure;
+    } finally {
+      weights.changed?.throwIfAborted();
     }
-    weights.changed?.throwIfAborted();
-    return value;
   };
   const wrapped: EmbeddingProvider = {
     id: "local",

@@ -239,22 +239,27 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
 
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
+          const assertCurrent = () => {
+            weightsChanged?.throwIfAborted();
+            if (
+              this.closed ||
+              this.publishedDatabase !== originalDatabase ||
+              !originalDatabase.isOpen ||
+              (!postgresStage && originalDatabase.readOnly)
+            ) {
+              throw new Error("Memory publication owner changed before reindex publication");
+            }
+            if (!postgresStage) {
+              shadow.assertShadowPath();
+            }
+          };
           if (postgresStage) {
             await publishPostgresMemoryStage(
               this.publishedDatabase,
               postgresStage,
               originalRevision,
               rebuilt.vectorIndexComplete,
-              () => {
-                weightsChanged?.throwIfAborted();
-                if (
-                  this.closed ||
-                  this.publishedDatabase !== originalDatabase ||
-                  !originalDatabase.isOpen
-                ) {
-                  throw new Error("Memory publication owner changed before reindex publication");
-                }
-              },
+              assertCurrent,
             );
             return;
           }
@@ -268,19 +273,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               vectorIndexComplete: rebuilt.vectorIndexComplete,
               extensionPath: shadow.vector.extensionPath,
             },
-            () => {
-              weightsChanged?.throwIfAborted();
-              if (
-                this.closed ||
-                this.publishedDatabase.closed ||
-                this.publishedDatabase.readOnly ||
-                this.publishedDatabase !== originalDatabase ||
-                !originalDatabase.isOpen
-              ) {
-                throw new Error("Memory publication owner changed before reindex publication");
-              }
-              shadow.assertShadowPath();
-            },
+            assertCurrent,
           );
         });
       });

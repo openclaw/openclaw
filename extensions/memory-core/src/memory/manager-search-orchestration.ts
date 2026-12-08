@@ -616,7 +616,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           try {
             const results = await runSearch();
             assertReadOwner();
-            searchWeights?.throwIfAborted();
+            (searchWeights ?? this.provider?.weightsChanged)?.throwIfAborted();
             return results;
           } catch (error) {
             if (retried || !(searchWeights?.aborted || this.provider?.weightsChanged?.aborted)) {
