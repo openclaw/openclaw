@@ -506,11 +506,25 @@ export function WorkboardOtherStatusesColumn(input: {
   workboard: WorkboardProps;
   cards: WorkboardCard[];
   cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
+  menuCardId?: string;
   surface: WorkboardCardSurface;
   /** Board whose labels apply; defaults to the page's board. */
   boardFilter?: string;
 }) {
+  const rows = createElementRefs<HTMLElement>();
   const state = workboardViewState(() => input.workboard);
+  // The same bounded window as a status column, so leaving out a busy status keeps its cost.
+  const columnWindow = createWorkboardColumnWindow({
+    cards: () => input.cards,
+    enabled: () => input.surface === "page",
+    layout: () => `${state().layout}:${workboardLocale()}`,
+    retained: () => [
+      state().detailCardId,
+      input.menuCardId,
+      input.cards.find((card) => state().selectedCardIds.has(card.id))?.id,
+    ],
+    rows,
+  });
   const statusLabel = createMemo(
     () => workboardColumnPresentation(state(), input.boardFilter).label,
   );
@@ -529,31 +543,59 @@ export function WorkboardOtherStatusesColumn(input: {
       <div
         class="workboard-column__cards"
         role={input.surface === "list" ? "list" : undefined}
-        ref={workboardScrollFadeRef()}
+        ref={[workboardScrollFadeRef(), columnWindow.viewportRef()]}
+        onScroll={columnWindow.scroll}
+        onFocusIn={columnWindow.focus}
       >
-        <For each={input.cards} keyed={(card) => card.id}>
-          {(card) => (
-            <div
-              class="workboard-column__item"
-              role={input.surface === "list" ? "listitem" : undefined}
-              data-card-id={card().id}
-            >
-              <span class="workboard-column__other-status">
-                <span
-                  class={["workboard-status-dot", `workboard-status-dot--${card().status}`]}
-                  aria-hidden="true"
-                />
-                {statusLabel()(card().status)}
-              </span>
-              <WorkboardCardView
-                workboard={input.workboard}
-                card={card()}
-                cardRefs={input.cardRefs}
-                surface={input.surface}
-              />
-            </div>
-          )}
-        </For>
+        <div
+          ref={columnWindow.contentRef}
+          class={[
+            "workboard-column__window",
+            { "workboard-column__window--active": columnWindow.active() },
+          ]}
+          style={{ height: columnWindow.height() }}
+          data-window-layout={columnWindow.layoutKey()}
+        >
+          <For each={input.cards} keyed={(card) => card.id}>
+            {(card) => (
+              <div class="workboard-column__slot">
+                <Show when={columnWindow.includes(card().id)}>
+                  <div
+                    class="workboard-column__item"
+                    role={input.surface === "list" ? "listitem" : undefined}
+                    data-card-id={card().id}
+                    ref={[rows.ref(() => card().id), columnWindow.rowRef()]}
+                    style={
+                      columnWindow.active()
+                        ? {
+                            position: "absolute",
+                            top: `${columnWindow.top(card().id)}px`,
+                            left: "0",
+                            right: "0",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span class="workboard-column__other-status">
+                      <span
+                        class={["workboard-status-dot", `workboard-status-dot--${card().status}`]}
+                        aria-hidden="true"
+                      />
+                      {statusLabel()(card().status)}
+                    </span>
+                    <WorkboardCardView
+                      workboard={input.workboard}
+                      card={state().inlinePreviews.get(card()) ?? card()}
+                      cardRefs={input.cardRefs}
+                      surface={input.surface}
+                      boardFilter={input.boardFilter}
+                    />
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
       </div>
     </section>
   );

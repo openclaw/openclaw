@@ -142,6 +142,7 @@ function WorkboardColumns(props: {
             workboard={props.workboard}
             cards={props.otherCards}
             cardRefs={props.cardRefs}
+            menuCardId={props.menuCardId}
             surface={state().viewMode === "list" ? "list" : "page"}
           />
         ) : null}

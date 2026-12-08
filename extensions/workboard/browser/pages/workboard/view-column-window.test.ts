@@ -74,6 +74,55 @@ async function settleFrames(afterFrame?: () => void) {
 }
 
 describe("Workboard column window", () => {
+  it("bounds the Other statuses lane like the status column it replaces", async () => {
+    const { state, container, renderView } = createWorkboardView({ canWrite: true });
+    state.viewMode = "board";
+    state.boards = [
+      {
+        id: "overview",
+        total: 60,
+        active: 60,
+        archived: 0,
+        byStatus: {},
+        columns: { visible: ["todo"] },
+      },
+    ];
+    state.boardFilter = "overview";
+    state.cards = Array.from({ length: 60 }, (_, index) =>
+      createWorkboardCard({
+        id: `card-${index}`,
+        status: "done",
+        position: (index + 1) * 1000,
+        metadata: { automation: { boardId: "overview" } },
+      }),
+    );
+    renderView();
+    const lane = expectDefined(
+      container.querySelector<HTMLElement>(".workboard-column--other"),
+      "Other statuses lane",
+    );
+    const viewport = expectDefined(
+      lane.querySelector<HTMLElement>(".workboard-column__cards"),
+      "lane viewport",
+    );
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 600 },
+      clientWidth: { configurable: true, value: 320 },
+    });
+    for (const observer of expectDefined(observers.get(viewport), "observed viewport")) {
+      observer.deliver(viewport, 600);
+    }
+    await settleFrames();
+    expect(lane.getAttribute("aria-label")).toBe("Other statuses, 60");
+    expect(lane.querySelectorAll(".workboard-card").length).toBeLessThan(20);
+    expect(lane.querySelector('.workboard-column__item[data-card-id="card-30"]')).toBeNull();
+    viewport.scrollTop = 30 * 192;
+    viewport.dispatchEvent(new Event("scroll"));
+    renderView();
+    expect(lane.querySelector('.workboard-column__item[data-card-id="card-30"]')).not.toBeNull();
+    expect(lane.querySelectorAll(".workboard-card").length).toBeLessThan(20);
+  });
+
   it("bounds a large board while retaining menu and focus anchors and logical drop order", async () => {
     const { state, container, renderView } = createWorkboardView({ canWrite: true });
     state.viewMode = "board";
