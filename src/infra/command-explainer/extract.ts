@@ -61,6 +61,7 @@ type CommandArgv = {
 
 type WalkState = {
   parse: BashCommandParser;
+  source: string;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   parentCommandId?: string;
@@ -326,6 +327,26 @@ function appendTestCommandArguments(
   }
 }
 
+const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
+const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
+
+function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+  if (node.childCount === 0 || node.type === "heredoc_body") {
+    return false;
+  }
+  const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
+  let gapStart = node.type === "program" ? 0 : node.startIndex;
+  for (const child of node.children) {
+    if (!separator.test(source.slice(gapStart, child.startIndex))) {
+      return true;
+    }
+    gapStart = child.endIndex;
+  }
+  return !separator.test(
+    source.slice(gapStart, node.type === "program" ? source.length : node.endIndex),
+  );
+}
+
 function isCommandLikeNode(node: TreeSitterNode): boolean {
   return (
     node.type === "command" || node.type === "declaration_command" || node.type === "test_command"
@@ -587,6 +608,9 @@ function visitNode(
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
   }
+  if (hasAmbiguousTokenSeparator(node, state.source)) {
+    output.risks.push({ kind: "ambiguous-token-separator", span });
+  }
 
   if (node.type === "function_definition") {
     const nameNode = node.childForFieldName("name");
@@ -666,6 +690,7 @@ function visitNode(
             }
             walk(wrapperTree.rootNode, output, "wrapper-payload", {
               parse: state.parse,
+              source: wrapperPayload.command,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
@@ -722,6 +747,7 @@ export async function explainShellCommand(source: string): Promise<CommandExplan
     };
     walk(tree.rootNode, output, "top-level", {
       parse,
+      source,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });

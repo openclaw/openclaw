@@ -81,6 +81,40 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ).toEqual({ kind: "one-shot", reasons: expect.arrayContaining(["no-reusable-pattern"]) });
   });
 
+  it.each([
+    "tool -s \v#;touch x",
+    "tool -s \f#;touch x",
+    "tool -s \r#;touch x",
+    "tool -s \\ #;touch x",
+    "tool -s \\\t#;touch x",
+    "\v#;touch x",
+    "tool -s ==\ntouch x",
+    "tool -s ==\r\ntouch x",
+    "tool -s =~\ntouch x",
+  ])("requires approval when the shell may split tokens differently: %j", async (command) => {
+    const dir = makeExecApprovalsTempDir();
+    const result = await evaluate(command, {
+      allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+      cwd: dir,
+      env: makePathEnv(dir),
+    });
+    expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+    expect(result.authorizationPlan).toMatchObject({
+      ok: false,
+      reason: "ambiguous-token-separator",
+    });
+  });
+
+  it("keeps ordinary separators and comments eligible for the allowlist", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {
+      allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+      cwd: dir,
+      env: makePathEnv(dir),
+    });
+    expect(result).toMatchObject({ allowlistSatisfied: true });
+  });
+
   it.each(["NODE_OPTIONS=--x tool", "NODE_OPTIONS+=--x tool"])(
     "keeps env-assignment preludes prompt-only for allowlisted executables: %s",
     async (command) => {
