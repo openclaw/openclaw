@@ -18,6 +18,7 @@ it.each([
   { scenario: "feishu-channel", version: "2026.12.2", repair: true },
   { scenario: "feishu-channel", version: "2026.12.3", repair: true },
   { scenario: "feishu-channel", version: "2026.12.4", repair: true },
+  { scenario: "feishu-channel", version: "2026.12.5", repair: true },
   { scenario: "feishu-channel", version: "2026.11.10", repair: false },
   { scenario: "base", version: "2026.12.1", repair: false },
 ])(
