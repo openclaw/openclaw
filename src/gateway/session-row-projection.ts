@@ -95,6 +95,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   );
   let epoch = 0;
   const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  let profileSharingRevision: object | undefined;
   // Fence committed and reconciled membership, not its later copy into a display row.
   membership.onMembershipChange(() => {
     revisions.invalidate();
@@ -815,7 +816,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     /** Narrower than `sharingRevision`: moves only when who-may-read a session can change. */
     get disclosureRevision() {
-      return disposed || topologyDirty ? undefined : revisions.disclosure();
+      if (disposed || topologyDirty) {
+        return undefined;
+      }
+      // Display refreshes include renames; only the catalog's sharing facts fence Recall.
+      const current = profiles.readUserProfileSharingRevision(profileCatalogPath);
+      if (current !== profileSharingRevision) {
+        profileSharingRevision = current;
+        revisions.invalidateDisclosure();
+      }
+      return revisions.disclosure();
     },
     get state() {
       if (!disposed && !prepareRead()) {

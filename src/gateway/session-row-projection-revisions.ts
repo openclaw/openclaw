@@ -12,6 +12,7 @@ import {
   type Row,
   type SelectionChange,
 } from "./session-row-projection-record.js";
+import { resolveSessionChildController } from "./session-utils-core.js";
 
 type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
 
@@ -110,6 +111,20 @@ export function createSessionRowProjectionRevisions(
         }
         return;
       }
+      if (change.scope === "runtime") {
+        // Retained runs can keep the same parents after the executor or reservation is gone.
+        // Reconcile only this key, including cold rows, before notifying facts listeners.
+        for (const id of byKey.get(`key:${change.sessionKey}`) ?? []) {
+          const row = rows.get(id);
+          if (row?.entry) {
+            const controller = resolveSessionChildController(row.key, row.entry);
+            if (row.disclosureControllerKey !== controller) {
+              row.disclosureControllerKey = controller;
+              invalidateDisclosure();
+            }
+          }
+        }
+      }
       publishFacts({ key: change.sessionKey });
       // Runtime owners can select other logical keys through the same backing session ID.
       for (const id of byKey.get(`key:${change.sessionKey}`) ?? []) {
@@ -179,6 +194,11 @@ export function createSessionRowProjectionRevisions(
         previous.entry?.sessionId !== row.entry?.sessionId ||
         previous.entry?.lifecycleRevision !== row.entry?.lifecycleRevision ||
         previous.parents !== row.parents;
+      // The controller may already be live when the entry arrives. Display-only copies keep
+      // that baseline so the first keyed publication can report its loss.
+      row.disclosureControllerKey = entryRetired
+        ? row.entry && resolveSessionChildController(row.key, row.entry)
+        : previous.disclosureControllerKey;
       if (entryRetired || !row.sharingEntry) {
         taskPublication = undefined;
       }
@@ -193,12 +213,15 @@ export function createSessionRowProjectionRevisions(
           selectionRow(previous)?.selectionFactsRevision !==
             selectionRow(row)?.selectionFactsRevision);
       invalidate(factsChanged);
-      // Selection facts include `updatedAt`, so every turn would reset recall here. Fence on the
-      // fields recall authorizes against only: access entry, identity and lineage.
+      // Runtime lineage can change without replacing the entry. Recall also reads the selected
+      // entry's chatType, which is absent from compact sharing facts. A deferred archive can
+      // publish its new stored audience before selection acquires it.
       if (
-        changed &&
-        (entryRetired ||
-          !sessionSharingEntriesEqual(previous?.sharingEntry, row.sharingEntry, "session-access"))
+        entryRetired ||
+        previous.entry?.chatType !== row.entry?.chatType ||
+        previous.storedEntry?.chatType !== row.storedEntry?.chatType ||
+        (changed &&
+          !sessionSharingEntriesEqual(previous.sharingEntry, row.sharingEntry, "session-access"))
       ) {
         invalidateDisclosure();
       }

@@ -320,9 +320,11 @@ it.each([
       childLinks.mockClear();
       let observed: ReturnType<typeof snapshot> | undefined;
       let observedParents: string[][] | undefined;
+      let observedDisclosure: object | undefined;
       using cleanup = new DisposableStack();
       cleanup.defer(
         sessionChanges.subscribe(() => {
+          observedDisclosure = projection.disclosureRevision;
           observed = snapshot();
           observedParents = [parent, nextParent].map((parentSessionKey) =>
             projection.selectEntries({ parentSessionKey }).map((row) => row.key),
@@ -330,6 +332,7 @@ it.each([
         }),
       );
       expect(snapshot()?.controlOwnerSessionKey).toBe(archived ? undefined : parent);
+      const initialDisclosure = projection.disclosureRevision;
       const moved = publication !== "clear";
       const swarmOnly = publication === "keyed-swarm";
       const owner = swarmOnly ? parent : nextParent;
@@ -377,6 +380,23 @@ it.each([
       keys.forEach((key) => snapshot(key));
       if (publication.startsWith("keyed")) {
         expect(childLinks).toHaveBeenCalledTimes(swarmOnly ? 0 : 2);
+      }
+      if (swarmOnly) {
+        expect(initialDisclosure).toBeDefined();
+        expect(observedDisclosure).toBe(initialDisclosure);
+        const beforeEnd = projection.disclosureRevision;
+        const retainedParents = observedParents;
+        const ended = {
+          ...subagentRuns.get(run.runId)!,
+          execution: { status: "terminal" as const, endedAt: 2 },
+        };
+        subagentRuns.set(run.runId, ended);
+        subagentRuns.commitOwnership(ended);
+        expect(observed?.key).toBe(child);
+        expect(observed?.controlOwnerSessionKey).toBeUndefined();
+        expect(observedParents).toEqual(retainedParents);
+        expect(observedDisclosure).toBeDefined();
+        expect(observedDisclosure).not.toBe(beforeEnd);
       }
     });
   },

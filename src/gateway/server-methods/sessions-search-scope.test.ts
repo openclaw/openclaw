@@ -768,7 +768,7 @@ test("scope search preserves physical shared-store ownership, agent filters, and
   });
 });
 
-test("scope reports only authorized cold transcripts without restoring them", async () => {
+async function withColdSearchState(run: (cfg: OpenClawConfig, owner: string) => Promise<void>) {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("archive-search@example.test").id;
     const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
@@ -818,6 +818,12 @@ test("scope reports only authorized cold transcripts without restoring them", as
     await expect(runSessionColdStorageMaintenance({ config: cfg })).resolves.toMatchObject({
       archivedTranscripts: 2,
     });
+    await run(cfg, owner);
+  });
+}
+
+test("scope reports only authorized cold transcripts without restoring them", async () => {
+  await withColdSearchState(async (cfg, owner) => {
     const result = await search(requestContext(cfg), identifiedClient(owner), {
       query: "needle",
       scope: {},
@@ -830,11 +836,56 @@ test("scope reports only authorized cold transcripts without restoring them", as
     expect(
       await transcriptSearch.searchSessionTranscripts({
         agentId: "main",
-        storePath,
+        storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
         query: "needle",
         sessionKeys: ["agent:main:visible", "agent:main:hidden"],
       }),
     ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 2 });
+  });
+});
+
+test("recall refreshes cold exclusions and lookahead even when its returned hit stays eligible", async () => {
+  await withColdSearchState(async (cfg, owner) => {
+    const requester = await seed("main", "requester", owner, undefined, {
+      visibility: "draft",
+      chatType: "group",
+    });
+    // The older matching message and a cold window share a key. Neither is the returned hit.
+    for (const [sessionKey, sessionId, now] of [
+      ["agent:main:visible", "current-visible", 100],
+      [requester, "main-requester", 200],
+    ] as const) {
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey, sessionId },
+        {
+          cwd: "/fixture",
+          updateMode: "none",
+          messages: [{ message: { role: "user", content: "会" }, now }],
+        },
+      );
+    }
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      expect(page.hits.map((hit) => hit.sessionKey)).toEqual([requester]);
+      expect(page.archivedTranscriptsExcluded ?? 0).toBe(0);
+      expect(page.truncated).toBe(false);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: requester },
+        { chatType: "direct" },
+      );
+      return page;
+    });
+    const response = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "会",
+      limit: 1,
+      recall: { requesterAgentId: "main", requesterSessionKey: requester, sandboxed: true },
+    });
+    expect(response.ok, response.error?.message).toBe(true);
+    expect(response.payload?.results.map((hit) => hit.sessionKey)).toEqual([requester]);
+    expect(response.payload).toMatchObject({ archivedTranscriptsExcluded: 1, truncated: true });
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -991,6 +1042,7 @@ test("recall tolerates unrelated chats completing turns during its worker read",
     });
     expect(result.ok, result.error?.message).toBe(true);
     expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+    expect(calls).toBe(1);
   });
 });
 

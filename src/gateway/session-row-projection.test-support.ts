@@ -174,6 +174,7 @@ export function createSessionRowProjectionFixture(params: {
   const childVisibility = createSessionRowChildVisibility();
   const revisions = createSessionRowProjectionRevisions(rows, new Map());
   const store = { ...params.store };
+  let disposed = false;
   let revision = 0;
   let revisionToken = {};
   const id = (row: Pick<Row, "agentId" | "key" | "storeTarget">) =>
@@ -462,6 +463,9 @@ export function createSessionRowProjectionFixture(params: {
     get sharingRevision() {
       return revisionToken;
     },
+    get disclosureRevision() {
+      return disposed ? undefined : revisions.disclosure();
+    },
     physicalPaths: (locator) => [locator],
     state: {
       get revision() {
@@ -512,6 +516,7 @@ export function createSessionRowProjectionFixture(params: {
         : { row: null };
     },
     dispose: () => {
+      disposed = true;
       revision++;
       revisionToken = {};
       rows.clear();
