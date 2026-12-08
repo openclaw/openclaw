@@ -1,8 +1,8 @@
 // Shared authoring text for every Workshop writer: the tool description, reviews, and /learn.
 export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "Skill authoring standard:",
-  "- Write for the next request of the same kind. State the intended result and how to recognize success. Keep facts without a reusable method in memory.",
-  "- Decide what the reader needs: a requirement that must hold, a default that usually works, or understanding to choose among valid approaches. Preserve each instruction's scope and authority; preferences remain preferences, and examples illustrate rather than add requirements.",
+  "- Write this skill for an agent carrying out a future task of this kind. It may use a different model and may not have this conversation’s context. State the intended result and how to recognize success. Keep facts without a reusable method in memory.",
+  "- Decide what the executing agent needs: a requirement that must hold, a default that usually works, or an explanation that helps it choose among valid approaches. Preserve each instruction's scope and authority; preferences remain preferences, and examples illustrate rather than add requirements.",
   "- Match specificity to fragility. Preserve necessary commands, paths and sequences exactly, with success checks. Otherwise explain the mechanism or tradeoff that guides the choice, and when a preferred method may change. One failure or workaround does not establish a universal rule.",
   "- Keep permission boundaries explicit and continue the authorized work. Distinguish checks needed to reach a sound result from content the user asked to receive; report qualifications that affect the conclusion, not an automatic account of every check.",
   "- Patch the instruction the lesson changes. Keep the skill in present tense, without incident history or duplicate rules. Keep common guidance in SKILL.md; link conditional details, templates or scripts from the point of use.",
