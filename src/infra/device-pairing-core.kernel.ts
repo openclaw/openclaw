@@ -237,15 +237,14 @@ export function removePairedDeviceInWorker(
   return { deviceId: normalized };
 }
 
-// Browser UI clients persist their device keypair per browser profile
-// (localStorage), so each profile keeps a stable deviceId across reconnects.
-// Distinct profiles are distinct devices per the pairing docs: remembered
-// until revoked or explicitly removed. Exclude them from cluster dedup as
-// both anchor and victim so pairing one profile never prunes another.
-const PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS = new Set<string>([
+// Browser profiles and desktop installs each keep their own device keypair,
+// even when they report the same client metadata.
+const PERSISTENT_IDENTITY_CLIENT_IDS = new Set<string>([
   GATEWAY_CLIENT_IDS.CONTROL_UI,
   GATEWAY_CLIENT_IDS.WEBCHAT_UI,
   GATEWAY_CLIENT_IDS.BROWSER_COPILOT,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.LINUX_APP,
 ]);
 
 // Silent pairings from the same client software on the same host mint a fresh
@@ -254,9 +253,7 @@ const PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS = new Set<string>([
 function silentPairingClusterKey(
   device: Pick<PairedDevice, "clientId" | "clientMode" | "displayName">,
 ): string | null {
-  if (
-    PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")
-  ) {
+  if (PERSISTENT_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")) {
     return null;
   }
   const clientId = device.clientId?.trim().toLowerCase() ?? "";
@@ -278,8 +275,7 @@ const PRUNE_RECENT_APPROVAL_GRACE_MS = 60_000;
  * pairing of the same client cluster. Only records whose latest approval was
  * same-host local ("silent") are eligible, as anchor and as victim: local
  * clients re-pair silently by construction and share the gateway host, so the
- * metadata cluster key cannot match a different machine. Browser UI clients
- * with durable per-profile identities are excluded from clustering entirely.
+ * metadata cluster key cannot match a different machine.
  * Currently connected devices are skipped so concurrent sessions with distinct
  * state dirs keep their tokens while live.
  */
