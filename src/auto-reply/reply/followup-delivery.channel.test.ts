@@ -37,7 +37,7 @@ vi.mock("../../agents/runtime-plan/build.js", () => ({
   buildAgentRuntimeDeliveryPlan: () => ({ resolveFollowupRoute: () => undefined }),
 }));
 
-// The yielding turn's children own its progress draft; the registry is not under test here.
+// mock-isolation: the yielding turn's children own its progress draft; the subagent registry is not under test here.
 vi.mock("../../agents/subagents/registry/subagent-progress-draft.js", () => ({
   adoptSubagentProgressDraft: (...args: unknown[]) =>
     channelState.adoptSubagentProgressDraft(...args),

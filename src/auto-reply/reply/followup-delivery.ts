@@ -628,7 +628,7 @@ export async function deliverFollowupDecision(params: {
       if (
         progressContinuation &&
         adoptQueuedProgressDraft &&
-        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt)) === true
+        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt))
       ) {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
