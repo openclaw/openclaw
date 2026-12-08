@@ -113,10 +113,6 @@ function sectionLabel(path: string[], node: JsonSchema, hints: ConfigUiHints): s
   );
 }
 
-function compareCodePoints(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX.Element {
   const hints = createMemo(() => props.form.uiHints);
   const curated = () => props.form.curatedSections?.[String(props.section.path[0])];
@@ -335,7 +331,7 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
             collator.compare(
               sectionLabel([a], nodeA, uiHints),
               sectionLabel([b], nodeB, uiHints),
-            ) || compareCodePoints(a, b)
+            ) || (a < b ? -1 : 1)
           );
         }
         const order =
