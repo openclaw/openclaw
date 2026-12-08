@@ -5,12 +5,18 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate } from "../../cron/types.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../../state/user-channel-identities.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -21,7 +27,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
-it.each(["control-ui", "cli", "historical"] as const)(
+it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
   "requires current write authority for %s scripts and executable edits",
   async (transport) => {
     await withOpenClawTestState(
@@ -45,6 +51,30 @@ it.each(["control-ui", "cli", "historical"] as const)(
             },
           },
         };
+        const parentKey = "agent:main:discord:direct:script-author";
+        const parentId = "script-author-session";
+        const historical = transport.startsWith("historical");
+        const channelRequester = {
+          version: 1 as const,
+          channel: "discord",
+          accountId: "work",
+          senderId: "script-author",
+        };
+        if (transport === "historical-channel") {
+          replaceSessionEntrySync(
+            { sessionKey: parentKey },
+            {
+              sessionId: parentId,
+              updatedAt: 1,
+              createdActor: { type: "human", source: "profile", id: profile.id },
+            },
+          );
+          linkUserChannelIdentity(profile.id, {
+            channelId: channelRequester.channel,
+            accountId: channelRequester.accountId,
+            senderId: channelRequester.senderId,
+          });
+        }
         setRuntimeConfigSnapshot(config);
         const context = createContext([], () => config);
         context.resolveGatewayContext = () => context;
@@ -134,10 +164,35 @@ it.each(["control-ui", "cli", "historical"] as const)(
         };
         const admin = ui(["operator.admin"]);
         const add = (job: CronJobCreate) =>
-          transport === "historical"
-            ? cron.add(job, {
-                createdActor: { type: "human", source: "profile", id: profile.id },
-              })
+          historical
+            ? cron.add(
+                transport === "historical-channel"
+                  ? {
+                      ...job,
+                      owner: { agentId: "main", sessionKey: parentKey, accountId: "work" },
+                      sessionKey: parentKey,
+                    }
+                  : job,
+                {
+                  ...(transport === "historical-channel"
+                    ? {
+                        sourceConversation: { sessionKey: parentKey, sessionId: parentId },
+                        scheduledToolPolicy: {
+                          version: 1 as const,
+                          mode: "account" as const,
+                          ownerSessionKey: parentKey,
+                          ownerAccountId: "work",
+                        },
+                        toolsAllowProvenance: {
+                          version: 1 as const,
+                          source: "authenticated-requester" as const,
+                          channelRequester,
+                        },
+                      }
+                    : {}),
+                  createdActor: { type: "human", source: "profile", id: profile.id },
+                },
+              )
             : rpc<{ id: string }>(admin, "cron.add", job);
         try {
           const ordinary = await add({
@@ -152,8 +207,13 @@ it.each(["control-ui", "cli", "historical"] as const)(
             trigger: { script: "await probe({}); return {fire:false};" },
           });
           expect((await cron.readJob(ordinary.id))?.operatorSource?.source.kind).toBe(
-            transport === "historical" ? undefined : "gateway",
+            historical ? undefined : "gateway",
           );
+          if (transport === "historical-channel") {
+            expect(
+              (await cron.readJob(ordinary.id))?.toolsAllowProvenance?.channelRequester,
+            ).toEqual(channelRequester);
+          }
           expect((await cron.readJob(ordinary.id))?.ownerProfileId).toBe(profile.id);
           await cron.run(ordinary.id, "force");
           expect(effects.mock.calls).toEqual([["probe"]]);
@@ -184,6 +244,49 @@ it.each(["control-ui", "cli", "historical"] as const)(
             "Your role on this Gateway does not allow it",
           );
           expect(effects.mock.calls).toEqual([["probe"]]);
+          if (transport === "historical-channel") {
+            const sender = {
+              channelId: channelRequester.channel,
+              accountId: channelRequester.accountId,
+              senderId: channelRequester.senderId,
+            };
+            const other = ensureProfileForEmail("other-script-admin@example.test");
+            setUserProfileRole(other.id, "administrator");
+            config = {
+              ...config,
+              gateway: {
+                ...config.gateway,
+                roles: {
+                  ...config.gateway?.roles,
+                  definitions: {
+                    ...config.gateway?.roles?.definitions,
+                    administrator: {
+                      agents: "*",
+                      sessions: { others: "write" },
+                      scopes: ["operator.admin"],
+                    },
+                  },
+                },
+              },
+            };
+            setRuntimeConfigSnapshot(config);
+            unlinkUserChannelIdentity(profile.id, sender);
+            for (const reassigned of [false, true]) {
+              if (reassigned) {
+                linkUserChannelIdentity(other.id, sender);
+              }
+              await cron.run(ordinary.id, "force");
+              await cron.run(condition.id, "force");
+              for (const id of [ordinary.id, condition.id]) {
+                expect((await cron.readJob(id))?.state.lastError).toContain(
+                  "The access of the person who started it has ended",
+                );
+              }
+              expect(effects.mock.calls).toEqual([["probe"]]);
+            }
+            unlinkUserChannelIdentity(other.id, sender);
+            linkUserChannelIdentity(profile.id, sender);
+          }
           await rpc(reduced, "cron.update", {
             id: ordinary.id,
             patch: { schedule: { kind: "every", everyMs: 7_200_000 } },

@@ -4,6 +4,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -257,7 +258,12 @@ describe("plugin registry runtime session ownership", () => {
     const runtime = createPluginRuntime();
     runtime.config.current = () => cfg;
     runtime.agent.session.getSessionEntryAsync = vi.fn(async () => entry);
-    runtime.agent.session.listSessionEntriesAsync = vi.fn(async () => [{ sessionKey, entry }]);
+    const summary = vi
+      .spyOn(sessionEntryReads, "readSessionEntrySummariesInWorker")
+      .mockResolvedValue([{ sessionKey, entry }]);
+    onTestFinished(() => {
+      summary.mockRestore();
+    });
     let executionScope = getPluginRuntimeGatewayRequestScope();
     const runEmbeddedAgent = vi.fn<PluginRuntime["agent"]["runEmbeddedAgent"]>(async () => {
       executionScope = getPluginRuntimeGatewayRequestScope();
@@ -347,9 +353,14 @@ describe("plugin registry runtime session ownership", () => {
     const runtime = createPluginRuntime({ subagent });
     const session = runtime.agent.session;
     session.getSessionEntryAsync = vi.fn(async (params) => entries[params.sessionKey]);
-    session.listSessionEntriesAsync = vi.fn(async () =>
-      Object.entries(entries).map(([sessionKey, entry]) => ({ sessionKey, entry })),
-    );
+    const summaries = vi
+      .spyOn(sessionEntryReads, "readSessionEntrySummariesInWorker")
+      .mockImplementation(async () =>
+        Object.entries(entries).map(([sessionKey, entry]) => ({ sessionKey, entry })),
+      );
+    onTestFinished(() => {
+      summaries.mockRestore();
+    });
     const preparePatch: typeof session.prepareSessionEntryPatch = async (params) => {
       const existingEntry = entries[params.sessionKey];
       const entry = existingEntry ?? params.fallbackEntry;

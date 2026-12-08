@@ -36,7 +36,10 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import {
+  clearRetargetedFailureAlertAccount,
+  resolveFailureAlert,
+} from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -222,6 +225,12 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
+    clearRetargetedFailureAlertAccount(
+      nextJob.failureAlert,
+      failureAlertPatch,
+      currentAlert,
+      nextAlert,
+    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,

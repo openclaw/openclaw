@@ -166,6 +166,109 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
+it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      whatsapp: {
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["+123", "+111", "+222"],
+        groups: { "*": { requireMention: true } },
+      },
+    },
+  };
+  const turns: Array<[string | undefined, string[]]> = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "linked-group-edit-test" }),
+    verbose: false,
+    connectionId: "linked-group-edit",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 10,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(handler, { cfg, debounceMs: 0 });
+  try {
+    for (const [sender, group] of [
+      ["123", "501"],
+      ["111", "502"],
+    ]) {
+      const original = groupMessage("original", "The delivery is Thursday.", 0, sender, group);
+      original.key.fromMe = sender === "123";
+      sock.ev.emit("messages.upsert", { type: "notify", messages: [original] });
+      await waitForInboundWorkDrained();
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...original,
+            key: { ...original.key, id: "edit" },
+            message: {
+              editedMessage: {
+                message: {
+                  protocolMessage: {
+                    type: 14,
+                    key: original.key,
+                    editedMessage: { conversation: "The delivery is Friday." },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+      const sent = await listener.sendMessage(group + "@g.us", "Gateway outbound text");
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...groupMessage(sent.messageId!, "Gateway outbound text", 1, "123", group),
+            key: {
+              id: sent.messageId!,
+              remoteJid: group + "@g.us",
+              participant: "123@s.whatsapp.net",
+              fromMe: true,
+            },
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+      expect(turns).toHaveLength(group === "501" ? 0 : 1);
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...groupMessage("mention-" + group, "", 2, "222", group),
+            message: {
+              extendedTextMessage: {
+                text: "@123 what is the delivery day?",
+                contextInfo: { mentionedJid: ["123@s.whatsapp.net"] },
+              },
+            },
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+    }
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns).toEqual([
+    ["mention-501", ["The delivery is Friday."]],
+    ["mention-502", ["The delivery is Friday."]],
+  ]);
+});
+
 it("delivers shared contacts and ad referrals with follow-up text in the same batch", async () => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const followUpPrepared = createDeferred<void>();

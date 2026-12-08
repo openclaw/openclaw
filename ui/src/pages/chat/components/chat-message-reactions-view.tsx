@@ -285,7 +285,7 @@ export function MessageReactionPicker(props: {
                     <EmojiSearchPanel
                       inputRef={(input) => {
                         searchInput = input;
-                        onSettled(focusPicker);
+                        queueMicrotask(focusPicker);
                       }}
                       query={query()}
                       onQueryChange={search}

@@ -7,7 +7,7 @@ their actual external resource and lifecycle. Each row below describes a smell,
 its replacement, and the exception that justifies keeping it. Measure the touched production files before
 and after, and report the counts in the PR.
 
-The installed `solid-js/CHEATSHEET.md` (rc.18) is the API contract. Its
+The installed `solid-js/CHEATSHEET.md` (Solid 2) is the API contract. Its
 "What changed from 1.x" list is required reading before the first edit: Solid 2
 is neither React nor Solid 1, and both priors produce plausible-looking bugs.
 

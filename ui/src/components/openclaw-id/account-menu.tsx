@@ -1,6 +1,7 @@
 // Connection-aware OpenClaw ID account menu. Gateway-verified identity owns the
 // header; local browser sign-in controls only the loopback onboarding actions.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
@@ -438,7 +439,9 @@ function startMakeReachable(
   status: OpenClawIdStatusResult,
 ) {
   openDialog(async () =>
-    (await import("./make-reachable-dialog.tsx")).showMakeReachableDialog({
+    (
+      await retryControlUiImport(() => import("./make-reachable-dialog.tsx"))
+    ).showMakeReachableDialog({
       client,
       loaderDomain,
       signedIn: openClawIdAccount(),
@@ -502,7 +505,9 @@ export function selectOpenClawIdMenuValue(
     );
   } else if (value === DEVICES && client && status?.owner) {
     openDialog(async () =>
-      (await import("./owner-devices-dialog.tsx")).showOwnerDevicesDialog({ client }),
+      (
+        await retryControlUiImport(() => import("./owner-devices-dialog.tsx"))
+      ).showOwnerDevicesDialog({ client }),
     );
   } else if (value === COPY_LINK && status?.channel === "local_operator" && status.link.hostname) {
     void copyToClipboard(`https://${status.link.hostname}`).then((copied) => {
@@ -532,7 +537,9 @@ export function selectOpenClawIdMenuValue(
   } else if (value === SIGN_IN && client && status.accountSignIn === "device") {
     openDialog(
       async () =>
-        (await import("./device-sign-in-dialog.tsx")).showDeviceSignInDialog({
+        (
+          await retryControlUiImport(() => import("./device-sign-in-dialog.tsx"))
+        ).showDeviceSignInDialog({
           client,
           basePath: context.basePath,
         }),
@@ -558,7 +565,7 @@ export function selectOpenClawIdMenuValue(
       openDialog(async () => {
         if (
           await (
-            await import("./move-keys-dialog.tsx")
+            await retryControlUiImport(() => import("./move-keys-dialog.tsx"))
           ).showMoveKeysDialog({ client, signedIn, hostname })
         ) {
           context.onKeysChanged?.();
@@ -574,7 +581,11 @@ export function selectOpenClawIdMenuValue(
   ) {
     const hostname = status.link.hostname;
     openDialog(async () => {
-      if (await (await import("./unlink-dialog.tsx")).showUnlinkDialog({ client, hostname })) {
+      if (
+        await (
+          await retryControlUiImport(() => import("./unlink-dialog.tsx"))
+        ).showUnlinkDialog({ client, hostname })
+      ) {
         context.onKeysChanged?.();
       }
     });
@@ -582,7 +593,9 @@ export function selectOpenClawIdMenuValue(
     const signedIn = setupSignedIn(status);
     if (signedIn) {
       openDialog(async () => {
-        const { publishWithLinkCode } = await import("../../lib/openclaw-id/rebind.ts");
+        const { publishWithLinkCode } = await retryControlUiImport(
+          () => import("../../lib/openclaw-id/rebind.ts"),
+        );
         const { publication } = await publishWithLinkCode(client, signedIn);
         if (publication?.state === "failed") {
           throw Object.assign(new Error("OpenClaw ID publication failed"), publication);

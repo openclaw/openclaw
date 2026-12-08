@@ -17,6 +17,7 @@ import {
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../components/session-placement-move-dialog.tsx";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
@@ -177,7 +178,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     };
     try {
       if (mode === "reclaim") {
-        const { reclaimChatPanePlacement } = await import("./chat-pane-placement.runtime.ts");
+        const { reclaimChatPanePlacement } = await retryControlUiImport(
+          () => import("./chat-pane-placement.runtime.ts"),
+        );
         return await reclaimChatPanePlacement({
           ...params,
           machineName,
@@ -186,8 +189,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           onReclaimingChange: onPendingChange,
         });
       }
-      const { changeSessionPlacement } =
-        await import("../../components/session-placement.runtime.ts");
+      const { changeSessionPlacement } = await retryControlUiImport(
+        () => import("../../components/session-placement.runtime.ts"),
+      );
       await changeSessionPlacement({
         ...params,
         mode,

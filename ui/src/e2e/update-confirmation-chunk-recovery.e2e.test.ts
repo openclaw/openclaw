@@ -16,7 +16,7 @@ declare global {
   }
 }
 
-const suite = createControlUiE2eSuite({ name: "Update dialog chunk recovery" });
+const suite = createControlUiE2eSuite({ name: "Click-time chunk recovery" });
 const config = { update: { auto: { enabled: false }, channel: "stable" } };
 const scenario: ControlUiMockGatewayScenario = {
   updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
@@ -37,15 +37,18 @@ const scenario: ControlUiMockGatewayScenario = {
 };
 
 // Playwright routing disables the browser HTTP cache, so a real proxy stands in for the edge.
-async function startReleaseSwitchProxy(upstream: URL) {
-  const missing = /\/assets\/update-(?:confirmation\.runtime|git-revisions)-[\w-]+\.(?:js|css)$/u;
+async function startReleaseSwitchProxy(
+  upstream: URL,
+  missing: RegExp,
+  bootstrap: ControlUiMockGatewayScenario,
+) {
   const misses = new Map<string, number>();
   const state = { oldRelease: true };
   const server = createServer((req, res) => {
     const pathname = new URL(req.url ?? "/", upstream).pathname;
     if (pathname === CONTROL_UI_BOOTSTRAP_CONFIG_PATH) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify(createControlUiMockBootstrapConfig(scenario)));
+      res.end(JSON.stringify(createControlUiMockBootstrapConfig(bootstrap)));
       return;
     }
     if (missing.test(pathname)) {
@@ -91,9 +94,35 @@ async function clickUpdate(page: Page) {
     .click();
 }
 
+const devicesScenario: ControlUiMockGatewayScenario = {
+  methodResponses: {
+    "device.pair.list": {
+      pending: [],
+      paired: [{ deviceId: "synthetic-workstation", displayName: "workstation.example.test" }],
+    },
+    "environments.list": { environments: [] },
+    "exec.approvals.get": { exists: false, file: { version: 1 }, hash: "e2e", path: "" },
+    "node.list": { nodes: [] },
+    "system-presence": [],
+  },
+};
+
+async function editAlias(page: Page) {
+  const row = page.locator(".device-entry", { hasText: "workstation.example.test" });
+  await row.waitFor();
+  if (!(await row.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await row.locator(":scope > summary").click();
+  }
+  await row.getByRole("button", { name: "Edit alias", exact: true }).click();
+}
+
 suite.define(() => {
   it("recovers the update dialog after an edge cached a missing chunk across a release switch", async () => {
-    const proxy = await startReleaseSwitchProxy(new URL(suite.server.baseUrl));
+    const proxy = await startReleaseSwitchProxy(
+      new URL(suite.server.baseUrl),
+      /\/assets\/update-(?:confirmation\.runtime|git-revisions)-[\w-]+\.(?:js|css)$/u,
+      scenario,
+    );
     try {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -149,6 +178,43 @@ suite.define(() => {
             path: path.join(suite.artifactDir, "update-chunk-recovered.png"),
             animations: "disabled",
           });
+        },
+      );
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("opens a click-time dialog once the serving release replaces a cached missing chunk", async () => {
+    const proxy = await startReleaseSwitchProxy(
+      new URL(suite.server.baseUrl),
+      /\/assets\/input-dialog-[\w-]+\.(?:js|css)$/u,
+      devicesScenario,
+    );
+    try {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ context, page }) => {
+          await context.addInitScript({
+            content: createControlUiMockGatewayInitScript(devicesScenario),
+          });
+          await page.goto(`${proxy.baseUrl}settings/devices`);
+          await editAlias(page);
+          await page.locator("[role=alert]").first().waitFor();
+          expect(proxy.misses.size).toBeGreaterThan(0);
+
+          proxy.state.oldRelease = false;
+          const current = await context.newPage();
+          const before = new Map(proxy.misses);
+          await current.goto(`${proxy.baseUrl}settings/devices`);
+          await editAlias(current);
+          await current
+            .locator("openclaw-modal-dialog")
+            .locator('input[name="value"]')
+            .waitFor({ timeout: 30_000 });
+          expect([...proxy.misses].some(([asset, count]) => count > (before.get(asset) ?? 0))).toBe(
+            true,
+          );
         },
       );
     } finally {

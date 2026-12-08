@@ -193,6 +193,14 @@ or permissions. If you pause the job after that run finishes, resuming the same
 schedule restores the pending check at its original time. Without a next-check
 proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
+For a saved job with authenticated channel-requester provenance, each new
+occurrence applies the linked person's current role and identity scopes. When
+the job records a human owner, the channel identity must still belong to that
+person; removing or reassigning the link ends that job's channel authority. This
+also applies to older scripts and conditions without a Gateway source. An
+explicitly configured command owner keeps its owner grant; ordinary unlinked
+channel jobs keep their existing account-scoped behavior.
+
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
 run does not expire the job's tool access. The job still uses its stored authority

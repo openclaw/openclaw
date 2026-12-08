@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { clearRemovedQueuedAuthProfiles } from "../auto-reply/reply/queue.js";
 import { patchSessionEntryTarget } from "../config/sessions/session-accessor.js";
+import { readSessionEntryPages } from "../config/sessions/session-entry-read-pages.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
 import { withSessionHistoryWorkerReadCandidates } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
@@ -61,92 +62,100 @@ export async function clearRemovedSessionAuthProfiles(params: {
               registry.assertCurrent();
               owner.assertCurrent();
             };
-            const { entries } = await owner.readEntries({
-              agentId: database.agentId,
-              storePath: database.path,
-              env: inventory.env,
-              projection: "list",
-              readConsistency: "latest",
-            });
-            // A physical store can hold several agents. Unscoped sentinel rows belong
-            // to the physical owner; qualified rows retain their logical agent.
-            const sessionKeys = entries
-              .filter(
-                ({ sessionKey, entry }) =>
-                  normalizeAgentId(
-                    parseAgentSessionKey(sessionKey)?.agentId ?? database.agentId,
-                  ) === agentId &&
-                  (isRemoved(entry.authProfileOverride) ||
-                    isRemoved(entry.modelFallback?.prevAuthProfileOverride)),
-              )
-              .map(({ sessionKey }) => sessionKey);
-            if (sessionKeys.length === 0) {
-              return;
-            }
-            const selected = await owner.readExactEntries({
-              env: inventory.env,
-              sessionKeys,
-              includeAuthorization: true,
-              snapshotFields: [],
-            });
-            assertCurrent();
-            if (selected.entries.length === 0) {
-              return;
-            }
-            const identity = expectDefined(selected.databaseIdentity, "session database identity");
-            for (const { sessionKey, entry } of selected.entries) {
-              const profileIds = new Set(
-                [entry.authProfileOverride, entry.modelFallback?.prevAuthProfileOverride].filter(
-                  isRemoved,
-                ),
+            for await (const { entries } of readSessionEntryPages(
+              { reader: owner, assertCurrent: () => owner.assertCurrent() },
+              {
+                agentId: database.agentId,
+                storePath: database.path,
+                env: inventory.env,
+                projection: "list",
+                fields: ["authProfileOverride", "modelFallback"],
+                readConsistency: "latest",
+              },
+            )) {
+              // A physical store can hold several agents. Unscoped sentinel rows belong
+              // to the physical owner; qualified rows retain their logical agent.
+              const sessionKeys = entries
+                .filter(
+                  ({ sessionKey, entry }) =>
+                    normalizeAgentId(
+                      parseAgentSessionKey(sessionKey)?.agentId ?? database.agentId,
+                    ) === agentId &&
+                    (isRemoved(entry.authProfileOverride) ||
+                      isRemoved(entry.modelFallback?.prevAuthProfileOverride)),
+                )
+                .map(({ sessionKey }) => sessionKey);
+              if (sessionKeys.length === 0) {
+                continue;
+              }
+              const selected = await owner.readExactEntries({
+                env: inventory.env,
+                sessionKeys,
+                includeAuthorization: true,
+                snapshotFields: [],
+              });
+              assertCurrent();
+              if (selected.entries.length === 0) {
+                continue;
+              }
+              const identity = expectDefined(
+                selected.databaseIdentity,
+                "session database identity",
               );
-              for (const profileId of profileIds) {
-                await patchSessionEntryTarget(
-                  {
-                    agentId,
-                    storePath: database.path,
-                    env: inventory.env,
-                    readSource: {
-                      ...database,
-                      databaseIdentity: identity.identity,
-                      databaseBirthtime: identity.birthtime,
-                    },
-                    target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
-                  },
-                  (current) => {
-                    const clearCurrent = current.authProfileOverride === profileId;
-                    const fallback = current.modelFallback;
-                    const clearPrevious = fallback?.prevAuthProfileOverride === profileId;
-                    if (!clearCurrent && !clearPrevious) {
-                      return null;
-                    }
-                    return {
-                      ...(clearCurrent
-                        ? {
-                            authProfileOverride: undefined,
-                            authProfileOverrideSource: undefined,
-                            authProfileOverrideCompactionCount: undefined,
-                          }
-                        : {}),
-                      // Keep model rollback while preventing it from restoring a deleted account.
-                      ...(clearPrevious
-                        ? {
-                            modelFallback: {
-                              ...fallback,
-                              prevAuthProfileOverride: undefined,
-                              prevAuthProfileOverrideSource: undefined,
-                              prevAuthProfileOverrideCompactionCount: undefined,
-                            },
-                          }
-                        : {}),
-                    };
-                  },
-                  {
-                    preserveActivity: true,
-                    skipMaintenance: true,
-                    workerGuard: { assertCurrent },
-                  },
+              for (const { sessionKey, entry } of selected.entries) {
+                const profileIds = new Set(
+                  [entry.authProfileOverride, entry.modelFallback?.prevAuthProfileOverride].filter(
+                    isRemoved,
+                  ),
                 );
+                for (const profileId of profileIds) {
+                  await patchSessionEntryTarget(
+                    {
+                      agentId,
+                      storePath: database.path,
+                      env: inventory.env,
+                      readSource: {
+                        ...database,
+                        databaseIdentity: identity.identity,
+                        databaseBirthtime: identity.birthtime,
+                      },
+                      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+                    },
+                    (current) => {
+                      const clearCurrent = current.authProfileOverride === profileId;
+                      const fallback = current.modelFallback;
+                      const clearPrevious = fallback?.prevAuthProfileOverride === profileId;
+                      if (!clearCurrent && !clearPrevious) {
+                        return null;
+                      }
+                      return {
+                        ...(clearCurrent
+                          ? {
+                              authProfileOverride: undefined,
+                              authProfileOverrideSource: undefined,
+                              authProfileOverrideCompactionCount: undefined,
+                            }
+                          : {}),
+                        // Keep model rollback while preventing it from restoring a deleted account.
+                        ...(clearPrevious
+                          ? {
+                              modelFallback: {
+                                ...fallback,
+                                prevAuthProfileOverride: undefined,
+                                prevAuthProfileOverrideSource: undefined,
+                                prevAuthProfileOverrideCompactionCount: undefined,
+                              },
+                            }
+                          : {}),
+                      };
+                    },
+                    {
+                      preserveActivity: true,
+                      skipMaintenance: true,
+                      workerGuard: { assertCurrent },
+                    },
+                  );
+                }
               }
             }
           },

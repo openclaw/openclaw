@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -196,7 +197,7 @@ export class ComposerDictationOwner extends EventTarget {
         ComposerDictationCommits,
         describeDictationStartError,
         showDictationUnavailable,
-      } = await import("./composer-dictation-session.ts");
+      } = await retryControlUiImport(() => import("./composer-dictation-session.ts"));
       if (
         this.captureStart !== captureStart ||
         this.disposed ||
