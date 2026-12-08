@@ -83,7 +83,7 @@ suite.define(() => {
   });
 
   it.each([false, true])(
-    "keeps the compact chat drawer free of rail search (phone: %s)",
+    "keeps rail search available in the compact chat drawer (phone: %s)",
     async (phone) => {
       const page = await openPage(
         phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
@@ -101,18 +101,11 @@ suite.define(() => {
       await (phone ? drawerButton.tap() : drawerButton.click());
       await shellHas(page, "shell--nav-drawer-open");
 
-      // Every mobile page hides the desktop-only rail control, so the drawer is
-      // no longer a search surface. The count guard keeps this from passing on a page that
-      // failed to render; the hiding mechanism itself is covered by
-      // form-controls.browser.test.ts, so this only asserts the observable result.
       const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
       await expect.poll(() => drawerSearch.count()).toBe(1);
-      expect(await drawerSearch.isVisible()).toBe(false);
+      expect(await drawerSearch.isVisible()).toBe(true);
 
-      // The open drawer traps focus and swallows the palette chord on purpose
-      // (`handleNavDrawerKeydown`), so the search case no longer reaches the palette from
-      // inside it. Close the drawer and prove the palette chord still works, so this case
-      // fails if the rail change also took the palette away.
+      // Close the drawer before checking the global chord; its focus trap handles it locally.
       await page.keyboard.press("Escape");
       await shellHas(page, "shell--nav-drawer-open", false);
       await page.keyboard.press(
