@@ -24,6 +24,10 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+If the session store read fails during startup recovery, the Gateway retries
+with a short backoff. If it still cannot read the store, it logs the failure
+and keeps the saved resume markers for the next restart.
+
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
 resume request or an operator-authority failure notice. The cron scheduler owns
