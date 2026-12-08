@@ -877,7 +877,7 @@ id=...)` / `Exec denied (gateway id=...)`).
     Shell command execution tool.
   </Card>
   <Card title="Elevated mode" href="/tools/elevated" icon="shield-exclamation">
-    Break-glass path that also skips approvals.
+    Break-glass host exec path; `/elevated full` skips approvals only when mode and host policies already allow `full`/`off`.
   </Card>
   <Card title="Sandboxing" href="/gateway/sandboxing" icon="box">
     Sandbox modes and workspace access.

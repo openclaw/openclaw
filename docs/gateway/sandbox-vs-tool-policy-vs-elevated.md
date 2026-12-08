@@ -53,7 +53,7 @@ See [Sandboxing](/gateway/sandboxing) for the full matrix (scope, workspace moun
 - `scope: "shared"` ignores per-agent binds (only global binds apply).
 - OpenClaw validates bind sources twice: first on the normalized source path, then again after resolving through the deepest existing ancestor. Symlink-parent escapes do not bypass blocked-path or allowed-root checks.
 - Non-existent leaf paths are still checked safely. If `/workspace/alias-out/new-file` resolves through a symlinked parent to a blocked path or outside the configured allowed roots, the bind is rejected.
-- Binding `/var/run/docker.sock` effectively hands host control to the sandbox; only do this intentionally.
+- Binding `/var/run/docker.sock` (as well as `/run/docker.sock`, `/var/run`, and `/run`) is unconditionally blocked by sandbox bind validation because exposing the Docker socket would hand host control to the sandbox.
 - Workspace access (`workspaceAccess`) is independent of bind modes.
 
 For a per-agent configuration with several host folders, access modes, and the external-source safety opt-in, see [Multiple folders for one agent](/gateway/sandboxing#multiple-folders-for-one-agent).
@@ -107,7 +107,7 @@ For sandboxed MCP servers, the sandbox tool policy is a second allow gate. If `m
 Elevated does **not** grant extra tools; it only affects `exec`.
 
 - If you are ordinarily sandboxed, `/elevated on` (or `exec` with `elevated: true`) runs outside the sandbox (approvals may still apply). Creator-role-required sandboxes reject elevated execution.
-- Use `/elevated full` to skip exec approvals for the session.
+- `/elevated full` skips exec approvals only when both the requested mode policy and the host exec-approvals policy already resolve to `security: "full"` and `ask: "off"`; a stricter host approval floor (such as `ask: "always"`) still applies.
 - If you are already running direct, elevated is effectively a no-op (still gated).
 - Elevated is **not** skill-scoped and does **not** override tool allow/deny.
 - Elevated does not grant arbitrary cross-host overrides from `host=auto`; it follows the normal exec target rules and only preserves `node` when the configured/session target is already `node`.
