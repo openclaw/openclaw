@@ -489,9 +489,7 @@ const UNCAPPED_ROW = {
 // operator-refusal.ts "automation-owner-removed", from the preflight before occurrence admission.
 const OWNER_REMOVED =
   "I did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
-// run-admission.ts wraps a refusal from occurrence admission; the cause carries the next step.
-const admissionFailure = (cause: string) =>
-  `Error: This automation's access could not be admitted (${cause}), so the run did not start.`;
+const admissionFailure = (cause: string) => `Error: ${cause}`;
 
 // The own creator session's list row is recorded, not asserted: see STATUS (creator-read guard).
 it.each(["main", "isolated"] as const)(
@@ -521,10 +519,12 @@ it.each(["main", "isolated"] as const)(
   "preserves a source-less member's %s job for authenticated reauthorization",
   async (target) => {
     const row = await (await prepareJob(target, "member", false))();
+    console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
     expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
-    expect(row.lastError).toContain(
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
-    );
+    const refusal =
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+    expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
+    expect(row.history).toContain(refusal);
   },
 );
 

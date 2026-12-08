@@ -379,6 +379,19 @@ describe("admitScheduledOccurrence", () => {
       reason: "removed",
       parentSessionKey: PARENT_KEY,
     });
+    expect(() =>
+      prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: RUN.runId,
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+      }),
+    ).toThrow(
+      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 

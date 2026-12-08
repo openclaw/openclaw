@@ -87,6 +87,16 @@ async function runRefusedTool(failure: () => unknown) {
 }
 
 describe("operator refusals", () => {
+  it("names the automation and its authenticated recovery action", () => {
+    expect(
+      new OperatorRefusalError("automation-requester-source-required", {
+        action: "run this automation",
+      }).message,
+    ).toBe(
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
+    );
+  });
+
   it.each(Object.entries(SENTENCES) as [OperatorRefusalCause, string][])(
     "%s tells the person the next step and the model not to retry",
     async (cause, sentence) => {
