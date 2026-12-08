@@ -369,25 +369,34 @@ describe("gateway server cron", () => {
     );
     const writer =
       await import("../config/sessions/session-accessor.sqlite-replacement-projection.js");
+    const reader = await import("../config/sessions/session-entry-read-runtime.js");
+    using readback = vi.spyOn(reader, "readSessionEntryReadOnlyInWorker");
     const write = writer.applySessionEntryCreationReplacement;
-    using writes = vi
-      .spyOn(writer, "applySessionEntryCreationReplacement")
-      .mockImplementationOnce(async () => {
+    using writes = vi.spyOn(writer, "applySessionEntryCreationReplacement");
+    for (const canRead of [true, false]) {
+      writes.mockImplementationOnce(async () => {
         expect(savedNotice.get("No destination")).toBeDefined();
+        if (!canRead) {
+          readback.mockRejectedValueOnce(new Error("session readback failed"));
+        }
         throw new Error("session write refused");
-      })
-      .mockImplementationOnce(async (params) => {
-        await write(params);
-        throw new Error("session commit result lost");
       });
-    expect((await wake("No destination")).error?.message).toContain("session write refused");
-    expect(savedNotice.get("No destination")).toBeUndefined();
-    expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
+      expect((await wake("No destination")).error?.message).toContain(
+        canRead ? "session write refused" : "session readback failed",
+      );
+      expect(Boolean(savedNotice.get("No destination"))).toBe(!canRead);
+      expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
+    }
+    writes.mockImplementationOnce(async (params) => {
+      await write(params);
+      throw new Error("session commit result lost");
+    });
     expect(
       (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,
     ).toEqual({ ok: false });
     expect((await wake("Deploy finished")).payload).toEqual({ ok: true });
-    expect(writes).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveBeenCalledTimes(3);
+    expect(savedNotice.get("No destination")).toBeUndefined();
     expect(savedNotice.get("Deploy finished")).toBeDefined();
     expect((await request("sessions.resolve", { key: "main" })).payload).toMatchObject({
       key: "agent:main:main",

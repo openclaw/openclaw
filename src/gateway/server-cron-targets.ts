@@ -406,9 +406,13 @@ export function createGatewayCronTargetResolver(
         target.sessionId = created.entry.sessionId;
         target.lifecycleRevision = created.entry.lifecycleRevision;
       } catch (error) {
-        if (reserved && hasSqliteWorkerOutcomeUnknown(error)) {
-          withdrawAutomationSystemEvents("durableKey", incoming.id);
-        } else if (reserved) {
+        if (!reserved) {
+          throw error;
+        }
+        try {
+          if (hasSqliteWorkerOutcomeUnknown(error)) {
+            throw error;
+          }
           const { readSessionEntryReadOnlyInWorker } =
             await import("../config/sessions/session-entry-read-runtime.js");
           const current = await readSessionEntryReadOnlyInWorker({
@@ -423,11 +427,15 @@ export function createGatewayCronTargetResolver(
           ) {
             target.sessionId = current.sessionId;
             target.lifecycleRevision = current.lifecycleRevision;
+            reserved = undefined;
             return undefined;
           }
-          withdrawAutomationSystemEvents("durableKey", incoming.id);
           releaseRequesters(key, [incoming.id]);
           await store.delete(incoming.id);
+        } finally {
+          if (reserved) {
+            withdrawAutomationSystemEvents("durableKey", incoming.id);
+          }
         }
         throw error;
       }
