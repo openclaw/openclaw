@@ -302,8 +302,9 @@ of every tool it lists, the same one as before your Knowledge tools (the
 compare the rest. With Code Mode the tools are not listed under these names:
 discovery shows each MCP server under an identifier (`MCP.<identifier>.<tool>`)
 with its `serverName`. Match exactly `<name>` only among Gateway-backed
-servers: inspect discovery provenance (`mcp.node` marks a node-backed tool)
-and the namespace list in the prompt (node-backed servers carry `(node: …)`).
+servers: use the MCP namespace list in the prompt, where node-backed server
+identifiers are labeled `(node: …)`. Discovery's `serverName` and API headers
+alone do not establish Gateway provenance: they omit the node metadata.
 Exclude every node-backed server, even when its `serverName` is `<name>`.
 Require one unambiguous Gateway-backed server before calling any Notion tool
 or creating the checkpoint. If provenance is unavailable or the match is
