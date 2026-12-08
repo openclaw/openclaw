@@ -1,10 +1,8 @@
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
+import { readSessionEntryPages } from "./session-entry-read-pages.js";
 import { captureSessionEntryReadScope } from "./session-entry-read-request.js";
-import {
-  readSessionEntryPages,
-  withSessionStoreReaderInWorker,
-} from "./session-entry-read-runtime.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
 
 export async function readPromptCacheRecoveryKeysInWorker(

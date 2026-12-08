@@ -29,6 +29,7 @@ import {
   readAdmittedSessionEntry,
   withOrderedSessionEntriesInWorker,
 } from "./session-entry-read-ordered.js";
+import { readSessionEntryListing, readSessionEntryPages } from "./session-entry-read-pages.js";
 import {
   captureSessionEntryReadScope,
   captureSessionEntryWorkerRequest,
@@ -48,7 +49,6 @@ import {
   prepareSessionEntryReadSource,
 } from "./session-entry-read-source.js";
 import type {
-  SessionEntryListWorkerInput,
   SessionEntryListWorkerResult,
   SessionEntryReadWorkerResult,
   SessionExactEntriesWorkerResult,
@@ -224,49 +224,6 @@ export async function readSessionUpdatedAtInWorker(input: SessionAccessScope) {
 }
 
 export { readSessionEntryInWorker } from "./session-entry-read-writable.js";
-
-export async function* readSessionEntryPages(
-  { reader, continuation, assertCurrent }: SessionStoreWorkerReader,
-  scope: SessionEntryListWorkerInput["scope"],
-  { ifRevision, signal }: { ifRevision?: string; signal?: AbortSignal } = {},
-) {
-  let afterSessionKey = scope.afterSessionKey;
-  do {
-    signal?.throwIfAborted();
-    assertCurrent();
-    const page = await reader.readEntries(
-      { ...scope, afterSessionKey },
-      continuation,
-      undefined,
-      afterSessionKey === undefined ? ifRevision : undefined,
-      signal,
-    );
-    assertCurrent();
-    yield page;
-    afterSessionKey = page.nextSessionKey;
-  } while (afterSessionKey !== undefined);
-}
-
-export async function readSessionEntryListing(
-  source: SessionStoreWorkerReader,
-  scope: SessionEntryListWorkerInput["scope"],
-  ifRevision?: string,
-): Promise<SessionEntryListWorkerResult> {
-  let result: SessionEntryListWorkerResult | undefined;
-  for await (const page of readSessionEntryPages(source, scope, { ifRevision })) {
-    if (result === undefined) {
-      result = page;
-      continue;
-    }
-    if (page.revision !== result.revision) {
-      result.revision = undefined;
-    }
-    for (const entry of page.entries) {
-      result.entries.push(entry);
-    }
-  }
-  return result ?? { kind: "session-entry-list", entries: [] };
-}
 
 /** Retain one metadata inventory; the worker checks its native revision before reusing it. */
 export function createSessionEntryListReader(

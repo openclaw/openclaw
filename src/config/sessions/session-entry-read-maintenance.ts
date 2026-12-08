@@ -1,10 +1,8 @@
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { assertAgentDatabaseAdmitted } from "../../state/agent-database-admission.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
-import {
-  readSessionEntryPages,
-  withSessionStoreReaderInWorker,
-} from "./session-entry-read-runtime.js";
+import { readSessionEntryPages } from "./session-entry-read-pages.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 

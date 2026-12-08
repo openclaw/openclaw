@@ -3,10 +3,10 @@ import { listAgentIds } from "../agents/agent-scope.js";
 import { listSubagentSessionListRunsForControllers } from "../agents/subagents/registry/subagent-registry-read.js";
 import { readResolvedSessionEntriesInWorker } from "../config/sessions/session-accessor.entry.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
+import { readSessionEntryListing } from "../config/sessions/session-entry-read-pages.js";
 import {
   withSessionEntriesFromStoresInWorker,
   withSessionStoreReaderInWorker,
-  readSessionEntryListing,
 } from "../config/sessions/session-entry-read-runtime.js";
 import type {
   PreparedSessionEntryWorkerRead,

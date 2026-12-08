@@ -33,11 +33,7 @@ export function createPluginSessionOwnershipReads({
   }) => {
     const memory = captureMemoryExactSessionReader(params, assertRuntimeOwnerCurrent);
     if (memory) {
-      return memory
-        .entries("list")
-        .filter(
-          ({ entry }) => params.sessionId === undefined || entry.sessionId === params.sessionId,
-        );
+      return memory.entries("list");
     }
     const selectedAgentId = params.agentId ?? resolveDefaultAgentId(currentSessionConfig());
     const entries = await readSessionEntrySummariesInWorker({
