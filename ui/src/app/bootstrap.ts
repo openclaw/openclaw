@@ -487,6 +487,7 @@ export function bootstrapApplication(
   const context: ApplicationContext = {
     basePath,
     resourceBasePath,
+    historyEntries: history.entries,
     lifecycleAbortSignal: startupLifecycle.signal,
     router,
     get routeOutlet() {
