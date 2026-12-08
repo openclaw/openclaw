@@ -39,6 +39,7 @@ export function listCatalogAugmentPluginIds(params: {
     const catalog = plugin.modelCatalog;
     const catalogProviders = Object.keys(catalog?.providers ?? {});
     const hasInput =
+      plugin.origin !== "bundled" ||
       catalogProviders.some((provider) => {
         const discovery = catalog?.discovery?.[provider];
         return discovery !== "runtime" && discovery !== "refreshable";

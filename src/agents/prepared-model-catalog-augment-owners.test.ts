@@ -63,15 +63,16 @@ describe("catalog augment owners", () => {
     expect(augmenters({}, ["clawrouter"])).toEqual(["clawrouter"]);
   });
 
-  it("loads a third-party owner whose static manifest rows publish without input", () => {
+  it("loads a bundled owner without input only when its static manifest rows publish", () => {
     const catalog = (discovery?: "static" | "runtime") => ({
+      runtimeAugment: true,
       providers: { [`${discovery}-rows`]: { models: [{ id: "row" }] } },
       ...(discovery ? { discovery: { [`${discovery}-rows`]: discovery } } : {}),
     });
     const metadata = createPluginMetadataSnapshotFixture({
       plugins: (["static", "runtime", undefined] as const).map((discovery) => ({
         id: `${discovery}-rows`,
-        origin: "global" as const,
+        origin: "bundled" as const,
         providers: [`${discovery}-rows`],
         modelCatalog: catalog(discovery),
       })),
@@ -79,6 +80,24 @@ describe("catalog augment owners", () => {
     expect(listCatalogAugmentPluginIds({ metadata, config: {}, providerIds: [] })).toEqual({
       withInput: ["static-rows", "undefined-rows"],
       withoutInput: ["runtime-rows"],
+    });
+  });
+
+  it("always loads an enabled third-party owner, as before input-scoped loading", () => {
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "declares-provider", origin: "global", providers: ["declares-provider"] },
+        {
+          id: "runtime-augment",
+          origin: "config",
+          providers: ["runtime-augment"],
+          modelCatalog: { runtimeAugment: true, discovery: { "runtime-augment": "runtime" } },
+        },
+      ],
+    });
+    expect(listCatalogAugmentPluginIds({ metadata, config: {}, providerIds: [] })).toEqual({
+      withInput: ["declares-provider", "runtime-augment"],
+      withoutInput: [],
     });
   });
 

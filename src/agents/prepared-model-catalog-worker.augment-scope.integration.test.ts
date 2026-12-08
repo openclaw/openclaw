@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { threadId } from "node:worker_threads";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
@@ -39,11 +39,23 @@ function fixtureRowIds(catalog: ModelCatalogSnapshot) {
     .toSorted();
 }
 
-async function createAugmentFixture(
-  configure: (config: OpenClawConfig) => OpenClawConfig = (config) => config,
-) {
-  const fixture = await createCatalogFixture(makeTempDir, 0);
-  const pluginDir = path.join(fixture.root, AUGMENT_ID);
+async function createAugmentFixture({
+  bundled = false,
+  configure = (config) => config,
+}: { bundled?: boolean; configure?: (config: OpenClawConfig) => OpenClawConfig } = {}) {
+  const bundledRoot = makeTempDir("openclaw-augment-bundled-");
+  const fixture = await createCatalogFixture(
+    makeTempDir,
+    0,
+    bundled
+      ? {
+          OPENCLAW_BUNDLED_PLUGINS_DIR: bundledRoot,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+          OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+        }
+      : {},
+  );
+  const pluginDir = path.join(bundled ? bundledRoot : fixture.root, AUGMENT_ID);
   const registrations = path.join(fixture.root, "augment-registrations.txt");
   fs.mkdirSync(pluginDir);
   fs.writeFileSync(registrations, "");
@@ -57,6 +69,7 @@ async function createAugmentFixture(
     "openclaw.plugin.json": {
       id: AUGMENT_ID,
       providers: [AUGMENT_ID],
+      ...(bundled ? { modelCatalog: { runtimeAugment: true } } : {}),
       configSchema: { type: "object", additionalProperties: false, properties: {} },
     },
     "index.cjs": `module.exports = { id: ${JSON.stringify(AUGMENT_ID)}, register(api) {
@@ -65,7 +78,8 @@ async function createAugmentFixture(
   api.registerProvider({ id: ${JSON.stringify(AUGMENT_ID)}, label: "Augment fixture", auth: [],
     augmentModelCatalog: ({ entries }) => entries
       .filter((entry) => entry.provider === ${JSON.stringify(AUGMENT_ID)})
-      .map((entry) => ({ ...entry, id: "augmented-" + entry.id })),
+      .map((entry) => ({ ...entry, id: "augmented-" + entry.id }))
+      .concat(${JSON.stringify(bundled ? [] : [{ provider: AUGMENT_ID, id: "bootstrap-row", name: "Bootstrap row" }])}),
   });
 } };`,
   });
@@ -85,11 +99,17 @@ async function createAugmentFixture(
     plugins: {
       ...fixture.config.plugins,
       allow: [...fixture.config.plugins.allow, AUGMENT_ID],
-      load: { paths: [...fixture.config.plugins.load.paths, pluginDir] },
+      load: {
+        paths: [...fixture.config.plugins.load.paths, ...(bundled ? [] : [pluginDir])],
+      },
       entries: { ...fixture.config.plugins.entries, [AUGMENT_ID]: { enabled: true } },
     },
   });
   stubCatalogEnv(fixture.env);
+  if (bundled) {
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledRoot);
+    vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
+  }
   const publish = (agentId: string, override?: (config: OpenClawConfig) => OpenClawConfig) => {
     const agentDir = agentDirOf(agentId);
     fs.mkdirSync(agentDir, { recursive: true });
@@ -119,8 +139,8 @@ async function createAugmentFixture(
 }
 
 describe("prepared model catalog worker augmentation scope", () => {
-  it("defers an idle augmenter and loads it in the same worker once another agent has input", async () => {
-    const { publish, workerRegistrations } = await createAugmentFixture();
+  it("defers an idle bundled augmenter and loads it in the same worker once another agent has input", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture({ bundled: true });
     const idle = publish("agent-a");
     const credentialed = publish("agent-b");
     saveAuthProfileStore(
@@ -138,17 +158,27 @@ describe("prepared model catalog worker augmentation scope", () => {
   });
 
   it("loads a third-party augmenter for configured rows and keeps its augmented rows", async () => {
-    const { publish, workerRegistrations } = await createAugmentFixture((config) => ({
-      ...config,
-      models: configuredRows,
-    }));
+    const { publish, workerRegistrations } = await createAugmentFixture({
+      configure: (config) => ({ ...config, models: configuredRows }),
+    });
     const catalog = await loadCompletedFullCatalog(await publish("agent-a").snapshot());
     expect(workerRegistrations()).toHaveLength(1);
-    expect(fixtureRowIds(catalog)).toEqual(["augmented-configured-row", "configured-row"]);
+    expect(fixtureRowIds(catalog)).toEqual([
+      "augmented-configured-row",
+      "bootstrap-row",
+      "configured-row",
+    ]);
   });
 
-  it("loads a skipped augmenter in the same worker after a config change adds its rows", async () => {
+  it("loads a third-party augmenter without input and publishes the rows its hook creates", async () => {
     const { publish, workerRegistrations } = await createAugmentFixture();
+    const catalog = await loadCompletedFullCatalog(await publish("agent-a").snapshot());
+    expect(workerRegistrations()).toHaveLength(1);
+    expect(fixtureRowIds(catalog)).toEqual(["bootstrap-row"]);
+  });
+
+  it("loads a skipped bundled augmenter in the same worker after a config change adds its rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture({ bundled: true });
     await loadCompletedFullCatalog(await publish("agent-a").snapshot());
     expect(workerRegistrations()).toEqual([]);
     const idleWorkers = readCatalogWorkers().map((worker) => worker.threadId);
@@ -160,8 +190,8 @@ describe("prepared model catalog worker augmentation scope", () => {
     expect(fixtureRowIds(configured)).toEqual(["augmented-configured-row", "configured-row"]);
   });
 
-  it("loads an otherwise idle augmenter for its hand-authored models.json rows", async () => {
-    const { publish, workerRegistrations } = await createAugmentFixture();
+  it("loads an otherwise idle bundled augmenter for its hand-authored models.json rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture({ bundled: true });
     const agent = publish("agent-a");
     fs.writeFileSync(path.join(agent.agentDir, "models.json"), JSON.stringify(configuredRows));
     const catalog = await loadCompletedFullCatalog(await agent.snapshot());
@@ -169,8 +199,8 @@ describe("prepared model catalog worker augmentation scope", () => {
     expect(fixtureRowIds(catalog)).toEqual(["augmented-configured-row", "configured-row"]);
   });
 
-  it("loads an otherwise idle augmenter whose saved catalog still publishes rows", async () => {
-    const { publish, workerRegistrations } = await createAugmentFixture();
+  it("loads an otherwise idle bundled augmenter whose saved catalog still publishes rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture({ bundled: true });
     const agent = publish("agent-a");
     await seedFixturePluginModelCatalog(agent.agentDir, agent.env, AUGMENT_ID, AUGMENT_ID);
     const catalog = await loadCompletedFullCatalog(await agent.snapshot());
