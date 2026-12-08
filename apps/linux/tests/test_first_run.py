@@ -171,6 +171,34 @@ class OnboardingCliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.snapshot(), before)
 
+    def test_onboarding_moves_the_read_only_cli_off_the_install_path(self):
+        self.launcher.unlink()
+        self.launcher.parent.rmdir()
+        fixture = GatewayOnboardingFixture.__new__(GatewayOnboardingFixture)
+        fixture.card_assets = self.home
+        (self.home / "onboarding-card.html").touch()
+        fixture.install_error = None
+        fixture.chrome = Mock()
+        fixture.server_thread = Mock()
+        fixture.server_port = 41837
+        with patch.dict(os.environ, {"HOME": str(self.home)}), patch("gateway_switch.start_private_vault"):
+            fixture.start()
+
+        self.assertFalse(self.launcher.exists())
+        self.assertFalse((self.home / ".openclaw/openclaw.json").exists())
+        self.assertIsNone(fixture.config_hash)
+        self.assertTrue((self.home / "fixture-cli.py").is_file())
+        before = self.snapshot()
+        url = "http://127.0.0.1:41837/fixture/"
+        self.assertEqual(self.succeeds("dashboard", "--json", "--no-open"), {
+            "ok": True, "url": url, "browserUrl": url, "wsUrl": "ws://127.0.0.1:41837/fixture/",
+        })
+        self.assertEqual(self.snapshot(), before)
+        result = self.cli("gateway", "start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected fixture CLI command: gateway start", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_terminal_setup_then_baseline_and_retry_preserve_the_profile(self):
         self.assertEqual(self.succeeds("setup", "--terminal-path", self.launcher), {"ok": True})
         config = self.home / ".openclaw/openclaw.json"

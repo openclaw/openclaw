@@ -571,7 +571,6 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         if not self.install_error and not (self.card_assets / "onboarding-card.html").is_file():
             raise RuntimeError("Build the native setup-card fixture with vite.onboarding.config.ts before this proof")
         super().start()
-        # The app must enter its real missing-CLI installation flow.
         (Path.home() / ".openclaw/bin/openclaw").rename(Path.home() / "fixture-cli.py")
         (Path.home() / ".openclaw/openclaw.json").unlink()
         self.config_hash = None

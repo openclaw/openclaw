@@ -245,8 +245,6 @@ class GatewayFixture(ThreadingHTTPServer):
             "transport": "direct", "url": f"ws://127.0.0.1:{self.server_port}/fixture/",
         }}}))
         config.chmod(0o600)
-        # The read-only fixture CLI describes the same isolated Gateway.
-        # Unexpected service or installation commands remain failures.
         cli = config.parent / "bin/openclaw"
         cli.parent.mkdir(mode=0o700)
         dashboard_url = f"http://127.0.0.1:{self.server_port}/fixture/"
