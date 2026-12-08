@@ -11,7 +11,6 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-import type { WebInboundMessage } from "./inbound/types.js";
 import { jidToE164 } from "./targets-runtime.js";
 
 // Outbound callers only have a message ID; retain the sender and preview needed for quotes.
@@ -80,13 +79,15 @@ export function lookupInboundMessageMeta(
   return readCachedMessageMeta(makeCacheKey(accountId, remoteJid, messageId));
 }
 
-export function cacheInboundMessageEdit(msg: WebInboundMessage, id: string): void {
-  const { accountId } = msg.admission;
-  const { chatJid, senderJid } = msg.platform;
-  cacheInboundMessageMeta(accountId, chatJid, id, {
-    ...lookupInboundMessageMeta(accountId, chatJid, id),
-    participant: senderJid,
-    body: msg.payload.body,
+export function cacheInboundMessageEdit(
+  accountId: string,
+  remoteJid: string,
+  messageId: string,
+  edit: { body: string; participant?: string },
+): void {
+  cacheInboundMessageMeta(accountId, remoteJid, messageId, {
+    ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
+    ...edit,
   });
 }
 

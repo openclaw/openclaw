@@ -58,7 +58,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       if (original && id && entry.admission.ingress.admission === "dispatch") {
         original.payload.commandBody ??= original.payload.body;
         original.payload.body = entry.payload.body;
-        cacheInboundMessageEdit(entry, id);
+        cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, {
+          body: entry.payload.body,
+          participant: entry.platform.senderJid,
+        });
       } else {
         await options.onMessage(entry);
       }

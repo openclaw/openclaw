@@ -210,7 +210,10 @@ export function createWebOnMessageHandler(params: {
       if (!editHistory || !msg.event.id) {
         return;
       }
-      cacheInboundMessageEdit(msg, msg.event.id);
+      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
+        body: msg.payload.body,
+        participant: msg.platform.senderJid,
+      });
       if (msg.wasMentioned === false) {
         return;
       }
