@@ -153,7 +153,6 @@ async function reportInstallationCount(
     );
     const currentConfig = getConfig();
     if (
-      signal?.aborted ||
       count === null ||
       isUpdateCheckDisabled(currentConfig, endpoint) ||
       !isInstallationCountEnabled(currentConfig)
@@ -399,7 +398,7 @@ export async function checkTelemetryUpdate(
 
     try {
       const dispatchConfig = getConfig();
-      if (signal?.aborted || isUpdateCheckDisabled(dispatchConfig, endpoint)) {
+      if (isUpdateCheckDisabled(dispatchConfig, endpoint)) {
         return cached;
       }
       const featureStatsEnabled =
@@ -418,7 +417,7 @@ export async function checkTelemetryUpdate(
         );
       }
       const currentConfig = getConfig();
-      if (signal?.aborted || isUpdateCheckDisabled(currentConfig, endpoint)) {
+      if (isUpdateCheckDisabled(currentConfig, endpoint)) {
         return cached;
       }
       if (
@@ -440,9 +439,6 @@ export async function checkTelemetryUpdate(
         const parsed = TelemetryResponseSchema.parse(
           await readProviderJsonResponse(response, "Telemetry update response"),
         );
-        if (signal?.aborted) {
-          return cached;
-        }
         const note = parsed.note?.trim().slice(0, TELEMETRY_NOTE_MAX_LENGTH);
         const persisted = await persistTelemetrySuccess(
           pendingKey,
