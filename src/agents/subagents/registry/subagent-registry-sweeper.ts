@@ -52,6 +52,7 @@ type SubagentRunManager = ReturnType<typeof createSubagentRunManager>;
 
 export function createSubagentRegistrySweeper(params: {
   runs: Map<string, SubagentRunRecord>;
+  isContinuationCustodyReady: () => boolean;
   clearPendingLifecycleError: (runId: string) => void;
   sweepPendingLifecycle: (now: number) => void;
   completeSubagentRunWithRecovery: CompletionRuntime["completeSubagentRunWithRecovery"];
@@ -168,7 +169,9 @@ export function createSubagentRegistrySweeper(params: {
   }
 
   async function sweepOnce() {
-    if (sweepInProgress) {
+    // Restore can schedule a zero-delay tick before activation has settled continuation
+    // ownership and missing lineage. Every activation re-arms this gate.
+    if (!params.isContinuationCustodyReady() || sweepInProgress) {
       return;
     }
     sweepInProgress = true;

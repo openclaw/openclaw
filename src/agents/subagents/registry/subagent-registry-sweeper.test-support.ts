@@ -47,6 +47,7 @@ export function createArchivedSubagentSweeperRun(
 export function createSubagentSweeperHarness(
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
+  isContinuationCustodyReady: () => boolean = () => true,
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -99,6 +100,7 @@ export function createSubagentSweeperHarness(
   const sweeper = createSubagentRegistrySweeper({
     ...callbacks,
     runs,
+    isContinuationCustodyReady,
     clearPendingLifecycleError: vi.fn(),
     recordAcceptedSubagentSpawnRollback: vi.fn(async () => ({ status: "persisted" as const })),
     releaseAcceptedSubagentSpawnRollback: vi.fn(async () => true),

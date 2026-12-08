@@ -144,6 +144,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
     async sweep() {
       const sweeper = createSubagentRegistrySweeper({
         runs: subagentRuns,
+        isContinuationCustodyReady: () => true,
         clearPendingLifecycleError: vi.fn(),
         sweepPendingLifecycle: vi.fn(),
         completeSubagentRunWithRecovery: vi.fn(),

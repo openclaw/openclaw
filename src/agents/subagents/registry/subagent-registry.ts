@@ -372,11 +372,13 @@ function retireSupersededSubagentRun(
   });
 }
 
+let continuationCustodyReady = false;
 const subagentSweeper = createSubagentRegistrySweeper({
   cleanupCollectorLaunchResources: contextCleanup.cleanupCollectorLaunchResources,
   runContextEngineSubagentEnded: contextCleanup.runContextEngineSubagentEnded,
   notifyContextEngineSubagentEnded: contextCleanup.notifyContextEngineSubagentEnded,
   runs: subagentRuns,
+  isContinuationCustodyReady: () => continuationCustodyReady,
   clearPendingLifecycleError,
   sweepPendingLifecycle: (now) => pendingLifecycle.sweepExpired(now),
   completeSubagentRunWithRecovery: completionRuntime.completeSubagentRunWithRecovery,
@@ -491,6 +493,8 @@ async function resetSubagentRegistryForTests(opts?: { persist?: boolean }) {
   clearSubagentRunsReadCacheForTest();
   const sweeperRetirement = subagentSweeper.reset();
   subagentRestorer.reset();
+  // Standalone test sweeps own their fixture's rows without a Gateway activation.
+  continuationCustodyReady = true;
   activeGatewayContextResolver = undefined;
   bindGatewayContextResolver(subagentRuns, undefined);
   subagentListener.reset();
@@ -557,6 +561,7 @@ export async function terminateLiveSubagentsForShutdown(
 export async function activateSubagentRegistry(
   resolveGatewayContext: GatewayContextResolver,
 ): Promise<void> {
+  continuationCustodyReady = false;
   // Reuse the instance's own fenced closure so late-restored siblings share one
   // authority across repeated activation; the raw holder can outlive that instance.
   return runSubagentRegistryActivation(async () => {
@@ -565,6 +570,7 @@ export async function activateSubagentRegistry(
     await subagentRestorer.activate();
     // Continuation custody settles first, so the crash-left sweep below sees its rows terminal.
     await settleContinuationRestartCustody(startSubagentAnnounceCleanupFlow, subagentSweeper.start);
+    continuationCustodyReady = true;
     if (subagentRuns.size > 0) {
       subagentSweeper.start();
       scheduleSubagentRegistrySweep({ delayMs: 0 });

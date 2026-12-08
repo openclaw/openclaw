@@ -137,6 +137,58 @@ it("cancels last-row sweeps and restores cadence", async () => {
   });
 });
 
+it("fences a pre-existing zero-delay sweep for each custody activation, then sweeps ordinary crash-left work", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const ready = { current: false };
+    const legacy = createArchivedSubagentSweeperRun({
+      runId: "legacy-suspended",
+      delivery: { status: "failed", lastError: "older delivery failure" },
+      expectsCompletionMessage: true,
+    });
+    const { runs, sweeper, completeSubagentRunWithRecovery } = createSubagentSweeperHarness(
+      legacy,
+      new Map(),
+      () => ready.current,
+    );
+    const ordinary = createSubagentSweeperRun();
+    ordinary.runId = "ordinary-crash-left";
+    ordinary.createdAt = Math.floor(performance.timeOrigin) - 60_000;
+    ordinary.expectsCompletionMessage = false;
+    runs.set(ordinary.runId, ordinary);
+    const settle = vi
+      .spyOn(completionStore, "settleSubagentCompletionInHistory")
+      .mockResolvedValue(false);
+    try {
+      sweeper.schedule({ delayMs: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).not.toHaveBeenCalled();
+      expect(completeSubagentRunWithRecovery).not.toHaveBeenCalled();
+
+      ready.current = true;
+      sweeper.schedule({ delayMs: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).toHaveBeenCalledOnce();
+      expect(completeSubagentRunWithRecovery).toHaveBeenCalledOnce();
+
+      // An in-process restart re-arms the same gate, including for an already scheduled tick.
+      ready.current = false;
+      sweeper.schedule({ delayMs: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).toHaveBeenCalledOnce();
+      expect(completeSubagentRunWithRecovery).toHaveBeenCalledOnce();
+
+      ready.current = true;
+      sweeper.schedule({ delayMs: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).toHaveBeenCalledTimes(2);
+      expect(completeSubagentRunWithRecovery).toHaveBeenCalledTimes(2);
+    } finally {
+      settle.mockRestore();
+      await sweeper.reset();
+    }
+  });
+});
+
 it.each([
   { successor: true, rejection: false },
   { successor: false, rejection: true },
