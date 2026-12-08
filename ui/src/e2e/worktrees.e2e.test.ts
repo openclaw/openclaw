@@ -35,7 +35,10 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}worktrees`);
       await evaluateControlUiContext(page, (context) => context.theme.setMode("dark"));
       await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
-      const title = await page.getByRole("heading", { name: "Worktrees", level: 1 }).boundingBox();
+      // The hub shows one title; the heading still names the section for assistive tech.
+      const title = await page
+        .getByRole("heading", { name: "Sessions: Worktrees", exact: true, level: 1 })
+        .boundingBox();
       const tabs = await page.getByRole("tablist", { name: "Session sections" }).boundingBox();
       expect(title).not.toBeNull();
       expect(tabs).not.toBeNull();
@@ -58,12 +61,16 @@ suite.define(() => {
         .evaluate((text) => text.getBoundingClientRect().left);
       expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
       expect(firstTab.leadingEdgeClickable).toBe(true);
-      for (const [name, subtitle] of [
-        ["Sessions", "Active sessions and defaults."],
-        ["Worktrees", "Isolated agent task checkouts and recovery snapshots."],
+      for (const [name, heading, subtitle] of [
+        ["Sessions", "Sessions", "Active sessions and defaults."],
+        [
+          "Worktrees",
+          "Sessions: Worktrees",
+          "Isolated agent task checkouts and recovery snapshots.",
+        ],
       ]) {
         await page.getByRole("tab", { name, exact: true }).click();
-        await page.getByRole("heading", { name, level: 1 }).waitFor();
+        await page.getByRole("heading", { name: heading, exact: true, level: 1 }).waitFor();
         expect(await page.locator(".page-subtitle").textContent()).toContain(subtitle);
       }
     }),
