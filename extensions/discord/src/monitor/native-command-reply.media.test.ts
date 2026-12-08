@@ -94,3 +94,71 @@ it.each([
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+it.each([10, 11])(
+  "delivers a caption and all %i files within Discord's attachment limit",
+  async (count) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "discord-slash-attachments-"));
+    const tooManyFiles = (body: string) => [...body.matchAll(/filename="[^"]+"/g)].length > 10;
+    const loopback = await createDiscordLoopbackRest({
+      status: (request) => (tooManyFiles(request.body) ? 400 : 200),
+      respond: (request) =>
+        tooManyFiles(request.body)
+          ? { code: 30015, message: "Maximum number of attachments in a message reached (10)" }
+          : undefined,
+    });
+    const client = new Client({ clientId: "app1", token: "fixture-token" }, { commands: [] });
+    client.rest = loopback.rest;
+    const interaction = createInteraction(
+      client,
+      createInternalInteractionPayload({ id: "slash", token: "fixture" }),
+    );
+    const expectedFiles = Array.from({ length: count }, (_, index) => ({
+      name: `report-${index + 1}.txt`,
+      text: `Report ${index + 1}\n`,
+    }));
+    try {
+      if (!(interaction instanceof CommandInteraction)) {
+        throw new Error("Expected a command interaction");
+      }
+      await Promise.all(
+        expectedFiles.map((file) => fs.writeFile(path.join(dir, file.name), file.text)),
+      );
+      await deliverDiscordInteractionReply({
+        interaction,
+        payload: {
+          text: "Reports ready",
+          mediaUrls: expectedFiles.map((file) => path.join(dir, file.name)),
+        },
+        mediaLocalRoots: [dir],
+        textLimit: 2000,
+        chunkMode: "length",
+      });
+      const receivedFiles: typeof expectedFiles = [];
+      const receivedText: string[] = [];
+      for (const request of loopback.requests) {
+        const form = await new Response(request.body, {
+          headers: { "Content-Type": request.contentType ?? "" },
+        }).formData();
+        const payloadJson = form.get("payload_json");
+        if (typeof payloadJson !== "string") {
+          throw new Error("Expected multipart payload metadata");
+        }
+        const payload = JSON.parse(payloadJson) as { content?: string };
+        if (payload.content) {
+          receivedText.push(payload.content);
+        }
+        for (const [key, value] of form) {
+          if (key.startsWith("files[") && typeof value !== "string") {
+            receivedFiles.push({ name: value.name, text: await value.text() });
+          }
+        }
+      }
+      expect(receivedText).toEqual(["Reports ready"]);
+      expect(receivedFiles).toEqual(expectedFiles);
+    } finally {
+      await loopback.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
