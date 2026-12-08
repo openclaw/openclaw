@@ -211,7 +211,7 @@ openclaw devices rotate --device <deviceId> --role operator --scope operator.rea
 - Pass `--no-scopes` to request an empty scope set. It cannot be combined with `--scope`.
 - A non-admin paired-device caller can rotate only its **own** device token, and the target scope set must stay within the caller's own operator scopes; rotation cannot mint or preserve a broader token than the caller already has.
 
-Returns rotation metadata as JSON. If the caller rotates its own token while authenticated with that device token, the response includes the replacement token so the client can persist it before reconnecting. Shared-secret callers and callers rotating another device never receive the bearer token.
+Returns rotation metadata as JSON. When the caller authenticates with a device token for the target device, the response includes `tokenDelivery: "in-band"` and the replacement `token`. Treat that value as a secret. A successful rotation using shared Gateway credentials or targeting another device returns metadata with `tokenDelivery: "withheld-cross-device"`. Older Gateways may omit `tokenDelivery`.
 
 When Doctor reports a legacy node token carrying operator scopes, use its explicit recovery command:
 
@@ -240,7 +240,6 @@ A non-admin paired-device caller can revoke only its **own** device token. Revok
 - For operator tokens, the CLI first reads the pairing list, then requests pairing plus the target token's scopes (or explicit rotate scopes). If the target is not visible, it requests admin access for cross-device management. A narrowed token does not inherit a broader device approval baseline; the caller must already be authorized for the requested scopes.
 - For paired-device token sessions, cross-device management (`remove`, `rename`, `rotate`, `revoke`) is self-only unless the caller has `operator.admin`.
 - While OpenClaw ID is on, `remove` and `revoke` refuse a browser that connects through OpenClaw ID, including one that signed out: "This browser connects through OpenClaw ID. Manage access on the Access page." Removing it as a device would be undone by its next sign-in. Remove the person on the **Access** page, or your own owner browser under **Signed-in devices** in the account menu, to end its access. `clear` keeps these browsers and reports how many it kept. Nodes, local browsers and every other pairing are unaffected. With OpenClaw ID off, these browsers are ordinary devices again.
-- Token rotation returns a new token (sensitive) — treat it like a secret.
 - If pairing scope is unavailable on local loopback and no explicit `--url` is passed, `list` can read local pairing state. Approval never writes around a running Gateway: use an authorized device or shared Gateway credentials, or stop the Gateway through its service owner and rerun the exact approval command. When the local Gateway is stopped, `list` reads the existing state and `approve` holds exclusive offline ownership through the write and cleanup. Explicit URLs and uncertain request outcomes never replay locally.
 
 ## Token drift recovery checklist
