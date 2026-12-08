@@ -764,3 +764,22 @@ the same assertions on the exact stage A base
 stage A debt. Upstream `d31aefeac1a121ecabce3f1304ad7efb039c7c80` does
 not contain the fork's continuation restart-custody suite; it is not a valid
 baseline for these fork-specific assertions.
+
+### Registry activation sweep fence (item 4)
+
+Commit `1760df9d76d223a8a175d7a193f92ecaf6b81950` gates the generic
+crash-left sweep on continuation custody readiness. Every registry activation,
+including an in-process restart, closes the gate before restore and reopens it
+only after the ownerless-child and missing-lineage pass commits. The activation
+then schedules a sweep for ordinary crash-left rows.
+
+The real sweeper's zero-delay regression was RED at
+`f39d2c1dfa31cbc8b580b14eb098943f2c14ed79`: it settled a row while the
+activation gate was still closed. On the successor, the full sweeper lifecycle
+file passed 7/7, including the blocked pre-existing timer, subsequent ordinary
+settlement, and a second activation. The registry composition row passed 1/1:
+it observed the gate close and reopen around each of two actual activations.
+Core and agents-other test typechecks passed in the same-host clone; formatting
+and `git diff --check` passed. The separate lifecycle-timer-retention file is
+owned by the database-worker shard; its direct infra-shard invocation collected
+no tests and gave no product verdict.
