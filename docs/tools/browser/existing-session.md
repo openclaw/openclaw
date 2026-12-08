@@ -144,9 +144,8 @@ Notes:
 
 ### Custom Chrome MCP launch
 
-OpenClaw includes an exact-pinned Chrome DevTools MCP 1.12.0 dependency with
-document-identity and streamed-upload patches and starts its CLI directly with the runtime
-running OpenClaw, Node or Bun.
+OpenClaw includes a pinned, patched Chrome DevTools MCP server and launches it
+with the runtime running OpenClaw, Node or Bun.
 The npm package carries the patched dependency; source checkouts obtain it through
 `pnpm install`. This keeps the server used at runtime aligned with OpenClaw's
 browser contract tests. The document-identity patch is tracked in
@@ -154,10 +153,7 @@ browser contract tests. The document-identity patch is tracked in
 
 Override the server per profile for a custom executable or version. Custom servers
 are operator-managed and must preserve Chrome MCP's connection arguments and
-document-bound element identity. For explicit CDP endpoints, custom servers must
-also implement the packaged server's streaming upload contract (`localFilePaths`,
-`mimeTypes`, and `transferTimeoutMs` on `upload_file`). Use the bundled server if
-your custom executable does not support that contract.
+document-bound element identity.
 
 | Field        | What it does                                                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -190,13 +186,10 @@ to use host-local attachment.
 When an endpoint is selected, `userDataDir` is ignored: Chrome MCP attaches to the
 running browser behind that endpoint rather than opening a profile directory.
 
-Uploads to every explicit endpoint stream file bytes from the Gateway or node
-host to Chrome, including loopback and same-host endpoints and endpoints selected
-through `mcpArgs`. The browser does not need access to the host's upload paths.
-OpenClaw prepares private temporary copies before transfer, so the host needs
-enough temporary disk space for the selected files. Transfers use the existing
-upload timeout; this adds no size limit or configuration setting. Automatic local
-attachment keeps native path-based uploads instead of streaming bytes.
+Explicit CDP endpoints, including localhost, stream file contents. Automatic local
+attachment keeps path uploads. The Gateway or node host needs temporary space for
+the selected files, and the existing upload timeout applies. Custom MCP servers
+must support streamed uploads; otherwise, use the bundled server.
 
 <Accordion title="Existing-session feature limitations">
 

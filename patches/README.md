@@ -73,32 +73,7 @@ The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN
 | `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747` |
 | `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee` |
 
-The same patch adds `localFilePaths` for MCP-server-local files, independently
-validated by the existing filesystem-root owner, while preserving the original
-browser-local `filePaths` branch. The caller supplies MIME types and its existing
-request timeout. The upload owner reads 1 MiB chunks with browser WritableStream
-backpressure into `Response.blob()`, letting Chrome own its stream-backed Blob
-storage. The browser callback decodes with native `Uint8Array.fromBase64`, supported
-since Chrome 140 (below the existing-session minimum of Chrome 144). All Files complete before input assignment; order, names, modification
-times, MIME and input/change events are retained. The chooser path uses its
-captured input, never a DOM scan or fallback to browser-host paths. No new file-size cap or configuration is added.
-
-Regenerate `tools/input.js` with the upstream tag's locked `npm ci --ignore-scripts`
-and `npm run build`, using its pinned DevTools frontend revision
-`f22c645573adc85e4553747c577eebb874c3fb43`. The bundled Puppeteer 25.16.0 extension
-adds `FileChooser.acceptWith(callback)`: apply its existing handled-state guard,
-mark handled, then await the callback with its private input handle. Native
-`accept(paths)` delegates to that same guard and keeps its existing upload behavior.
-Add `/// <reference lib="esnext.typedarrays" />` to the input source so the locked
-TypeScript build uses the real native decoder declaration. Compile that
-TypeScript source with its owning ES2022 target/module settings; the same compiler
-settings reproduce the published unmodified FileChooser bytes exactly. Supply the
-generated module to the upstream Rollup loader at the original module ID, without
-editing installed dependencies, then rebuild the production third-party index.
-The unmodified MCP build reproduces the published index hash above. Add the matching
-TypeScript interface augmentation for the build, copy only the two generated
-runtime files into `pnpm patch chrome-devtools-mcp@1.12.0`, retain the snapshot
-hunks and notice, then run `pnpm patch-commit` and refresh the lockfile with pnpm.
+The upload extension adds bounded-memory streaming while preserving native path uploads.
 
 The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, snapshot → wait → action, and exact file bytes/metadata through direct inputs and chooser triggers.
 

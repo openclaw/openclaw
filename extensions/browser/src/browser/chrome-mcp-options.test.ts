@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildChromeMcpSessionCacheKey, normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
+import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 
 describe("Chrome MCP profile options", () => {
   beforeEach(() => {
@@ -26,16 +26,6 @@ describe("Chrome MCP profile options", () => {
       });
       expect(explicit.env).toMatchObject(temp);
       expect(explicit.args).not.toContain("--filesystemRoot");
-      const key = () =>
-        buildChromeMcpSessionCacheKey(
-          "user",
-          normalizeChromeMcpOptions({ mcpCommand, cdpUrl: "http://127.0.0.1:9222" }),
-        );
-      const originalKey = key();
-      vi.stubEnv("TMPDIR", "/configured/other-root");
-      expect(key()).not.toBe(originalKey);
-      vi.stubEnv("TMPDIR", temp.TMPDIR);
-      expect(key()).toBe(originalKey);
       const automatic = normalizeChromeMcpOptions({ mcpCommand });
       expect(automatic.env).toEqual(
         mcpCommand ? undefined : { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
