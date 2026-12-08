@@ -174,9 +174,14 @@ async function resolveConnectAuthDecisionCore(
   let authMethod = params.state.authMethod;
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let genuineDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !authOk &&
+      !(genuineDeviceToken && params.state.deviceTokenCandidateSource === "shared-token-fallback")
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -289,6 +294,12 @@ async function resolveConnectAuthDecisionCore(
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
     params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  } else if (
+    tokenCheck.reason === "issuer-generation-stale" ||
+    tokenCheck.reason === "legacy-browser-token"
+  ) {
+    genuineDeviceToken = true;
+    authResult = { ok: false, reason: tokenCheck.reason };
   } else {
     authResult = {
       ok: false,

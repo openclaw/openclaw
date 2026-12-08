@@ -291,6 +291,8 @@ export function resolveUnauthorizedHandshakeContext(params: {
     case "token_mismatch":
     case "password_mismatch":
     case "device_token_mismatch":
+    case "issuer-generation-stale":
+    case "legacy-browser-token":
       recommendedNextStep = "update_auth_credentials";
       break;
     case "rate_limited":

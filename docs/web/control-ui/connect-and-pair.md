@@ -16,6 +16,17 @@ access, then choose **Connect**. Returning to the tab or restoring your network
 does not retry an access denial. Temporary connection failures still reconnect
 with capped exponential backoff and jitter.
 
+## Reconnect after the Gateway secret changes
+
+Changing the Gateway token or password invalidates browser device tokens issued
+with the old secret. The browser asks you to pair again and stops reconnecting.
+These genuine tokens remain refused, but their reconnects do not count as failed
+authentication guesses. Incorrect token values still count toward the rate limit.
+
+Use [browser code pairing](/web/control-ui/connect-and-pair#pair-a-browser-with-a-code), or open a fresh
+one-time pairing link from `openclaw dashboard` on the Gateway host. Rotating the
+old device token does not replace browser pairing.
+
 ## Device pairing (first connection)
 
 After gateway auth succeeds, connecting from a new browser or device usually requires a **one-time pairing approval**, shown as `disconnected (1008): pairing required`. On the Gateway host, `openclaw dashboard` is the preferred owner path: it opens a short-lived, single-use pairing link and leaves that exact signed browser with a durable administrator credential. Opening a fresh link in the same browser also repairs a previously limited credential; another browser profile cannot inherit or replay the grant.

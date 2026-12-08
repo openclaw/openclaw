@@ -689,7 +689,9 @@ public actor GatewayChannelActor {
             } else if clearsRejectedToken,
                       selectedAuth.authDeviceToken != nil,
                       let identity,
-                      (error as? GatewayConnectAuthError)?.detail == .authDeviceTokenMismatch
+                      let detail = (error as? GatewayConnectAuthError)?.detail,
+                      detail == .authDeviceTokenMismatch || detail == .authDeviceTokenStale ||
+                      detail == .authDeviceTokenLegacy
             {
                 // Retry failed with an explicit device-token mismatch; clear stale local token.
                 DeviceAuthStore.clearToken(
@@ -1356,7 +1358,8 @@ extension GatewayChannelActor {
               let storedToken = selectedAuth.storedToken,
               selectedAuth.authToken == storedToken,
               let detail = (error as? GatewayConnectAuthError)?.detail,
-              detail == .authTokenMismatch || detail == .authDeviceTokenMismatch
+              detail == .authTokenMismatch || detail == .authDeviceTokenMismatch ||
+              detail == .authDeviceTokenStale || detail == .authDeviceTokenLegacy
         else { return nil }
         return storedToken
     }

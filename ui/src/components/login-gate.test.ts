@@ -38,6 +38,26 @@ afterEach(() => {
 });
 
 describe("login gate failure recovery", () => {
+  it.each([
+    [Codes.AUTH_DEVICE_TOKEN_STALE, "The Gateway secret changed"],
+    [Codes.AUTH_DEVICE_TOKEN_LEGACY, "This browser’s pairing is out of date"],
+  ])("offers browser pairing rather than token rotation for %s", async (code, title) => {
+    const element = await mountFailure("Pair this browser again.", code);
+    element.props = { ...element.props, gatewayUrl: `ws://${window.location.host}` };
+    await element.updateComplete;
+    expect(element.textContent).toContain(title);
+    expect(element.textContent).toContain("Pair this browser again to reconnect.");
+    expect(element.textContent).not.toContain("openclaw devices rotate");
+    expect(element.textContent).not.toContain("openclaw doctor --generate-gateway-token");
+    const pair = Array.from(element.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Pair with a code instead"),
+    );
+    expect(pair).toBeDefined();
+    pair!.click();
+    await element.updateComplete;
+    await vi.waitFor(() => expect(element.textContent).toContain("Get a code"));
+  });
+
   const setupCode = btoa(
     JSON.stringify({
       url: "wss://gateway.example",

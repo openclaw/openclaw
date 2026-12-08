@@ -1,15 +1,99 @@
 import { expect, test } from "vitest";
-import { startControlUiServerWithClient } from "./server.auth.control-ui.fixtures.test-support.js";
+import {
+  createOperatorIdentityFixture,
+  startControlUiServerWithClient,
+  startProxiedControlUiServer,
+} from "./server.auth.control-ui.fixtures.test-support.js";
 import {
   connectReq,
+  CONTROL_UI_CLIENT,
   ConnectErrorDetailCodes,
   ensurePairedDeviceTokenForCurrentIdentity,
   openWs,
   restoreGatewayToken,
   startRateLimitedTokenServerWithPairedDeviceToken,
+  testState,
 } from "./server.auth.test-helpers.js";
 
 export function registerControlUiDeviceTokenSuite(): void {
+  test.each(["token", "password"] as const)(
+    "refuses stale browser tokens after %s rotation without charging failed guesses",
+    async (mode) => {
+      const { issueDeviceBootstrapToken } = await import("../infra/device-bootstrap.js");
+      const { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE, CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES } =
+        await import("../shared/device-bootstrap-profile.js");
+      const { identityPath } = await createOperatorIdentityFixture("rotated-browser-");
+      testState.gatewayControlUi = { allowedOrigins: ["https://localhost"] };
+      testState.gatewayAuth = { mode, [mode]: "secret" };
+      const initial = await startProxiedControlUiServer();
+      let server = initial.server;
+      let port = initial.port;
+      const connect = async (auth: { bootstrapToken?: string; deviceToken?: string }) => {
+        const ws = await openWs(port, {
+          origin: "https://localhost",
+          "x-forwarded-for": "203.0.113.50",
+        });
+        try {
+          return await connectReq(ws, {
+            skipDefaultAuth: true,
+            ...auth,
+            role: "operator",
+            scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES],
+            client: CONTROL_UI_CLIENT,
+            deviceIdentityPath: identityPath,
+          });
+        } finally {
+          ws.close();
+        }
+      };
+      try {
+        const bootstrap = await issueDeviceBootstrapToken({
+          profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+        });
+        const paired = await connect({ bootstrapToken: bootstrap.token });
+        expect(paired.ok).toBe(true);
+        const deviceToken = (paired.payload as { auth?: { deviceToken?: string } }).auth
+          ?.deviceToken;
+        if (!deviceToken) {
+          throw new Error("expected paired browser device token");
+        }
+        expect((await connect({ deviceToken })).ok).toBe(true);
+        await server.close();
+        testState.gatewayAuth = { mode, [mode]: "rotated-secret" };
+        ({ server, port } = await startProxiedControlUiServer());
+
+        const stale = [];
+        for (let attempt = 0; attempt < 11; attempt++) {
+          stale.push(await connect({ deviceToken }));
+        }
+        expect.soft(stale).toEqual(
+          Array.from({ length: 11 }, () =>
+            expect.objectContaining({
+              ok: false,
+              error: expect.objectContaining({
+                message: "The Gateway secret changed. Pair this browser again.",
+                details: expect.objectContaining({ code: "AUTH_DEVICE_TOKEN_STALE" }),
+              }),
+            }),
+          ),
+        );
+        const garbage = [];
+        for (let attempt = 0; attempt < 11; attempt++) {
+          const response = await connect({ deviceToken: "garbage-device-token" });
+          expect(response.ok).toBe(false);
+          garbage.push((response.error?.details as { code?: string })?.code);
+        }
+        expect(garbage).toEqual([
+          ...Array.from({ length: 10 }, () => "AUTH_DEVICE_TOKEN_MISMATCH"),
+          "AUTH_RATE_LIMITED",
+        ]);
+      } finally {
+        await server.close();
+        restoreGatewayToken(initial.prevToken);
+      }
+    },
+  );
+
   test("device token auth matrix", async () => {
     const { server, ws, port, prevToken } = await startControlUiServerWithClient("secret");
     const { identity, deviceToken, deviceIdentityPath } =
