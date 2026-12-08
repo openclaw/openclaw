@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import codexManifest from "../../extensions/codex/openclaw.plugin.json" with { type: "json" };
+import { loadPluginManifest } from "../plugins/manifest.js";
 import {
   createColdPluginConfig,
   createColdPluginFixture,
@@ -17,12 +17,16 @@ import * as tarWalk from "./backup-tar-walk.js";
 it(
   "restores committed Codex data when WAL checkpoints run during archive capture",
   backupCase({ prefix: "backup-codex-checkpoint-" })(async (state) => {
+    const codex = loadPluginManifest(path.resolve("extensions/codex"));
+    if (!codex.ok) {
+      throw new Error(codex.error);
+    }
     const pluginRoot = state.path("codex-plugin");
     await fs.mkdir(pluginRoot);
     createColdPluginFixture({
       rootDir: pluginRoot,
       pluginId: "codex",
-      manifest: { backupResources: codexManifest.backupResources },
+      manifest: { backupResources: codex.manifest.backupResources },
     });
     await state.writeConfig(createColdPluginConfig(pluginRoot, "codex"));
     const codexHome = path.join(state.agentDir(), "codex-home");
