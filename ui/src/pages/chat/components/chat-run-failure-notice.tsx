@@ -52,7 +52,7 @@ type FailureNoticeProps = {
   onRetry?: () => void;
   retryTarget?: { sessionKey: string; agentId: string; runId: string };
   onStartNewSession?: () => void;
-  scheduleEligible?: boolean;
+  sessionModelRevision?: string;
 };
 
 export function ChatRunFailureNotice(props: FailureNoticeProps) {
@@ -60,7 +60,6 @@ export function ChatRunFailureNotice(props: FailureNoticeProps) {
     <Show
       when={
         props.onRetry &&
-        props.scheduleEligible &&
         props.cause?.failoverReason === "rate_limit" &&
         props.cause.rateLimitResetAt !== undefined &&
         props.retryTarget
@@ -72,6 +71,7 @@ export function ChatRunFailureNotice(props: FailureNoticeProps) {
           sessionKey={target().sessionKey}
           agentId={target().agentId}
           runId={target().runId}
+          sessionModelRevision={props.sessionModelRevision}
           resetAt={props.cause!.rateLimitResetAt!}
         >
           {(schedule) => <FailureLine {...props} schedule={schedule()} />}

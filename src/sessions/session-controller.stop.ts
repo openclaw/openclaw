@@ -518,7 +518,6 @@ function resolveStopOutcome(
 /** Applies the source policy to one captured, caller-authorized stop request. */
 export function stopSession(request: SessionStopRequest): SessionStopExecution {
   const sourcePolicy = SESSION_STOP_POLICY[request.source];
-  // Capture the admitted host once. Embedded execution has no scheduler.
   const scope = getPluginRuntimeGatewayRequestScope();
   const explicitStop = ["channel-user", "client-session", "client-run", "talk"].includes(
     request.source,
@@ -614,7 +613,6 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         if (!hookContext) {
           throw new Error(`Stop source ${request.source} requires command hook context`);
         }
-        // Idle Stop has no run record. Remove only this chat's still-pending recovery timer.
         if (retryOwner && gateway) {
           const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
           const { removePendingChatRetries } = await import("../cron/job-session-bindings.js");

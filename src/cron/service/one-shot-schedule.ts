@@ -5,7 +5,6 @@ import { computeNextRunAtMs } from "../schedule.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { CronJob, CronRunStatus } from "../types.js";
 
-/** Chat recovery schedules one continuation, not a continuing automation. */
 export function isChatRetryJob(
   job: Pick<CronJob, "declarationKey" | "schedule" | "payload" | "sessionTarget">,
 ): boolean {

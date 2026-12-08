@@ -235,7 +235,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
             ...observation,
             provider: terminalValue.provider ?? observation.provider,
             failoverReason: terminalValue.reason,
-            // Unknown aggregate evidence must replace a single candidate's known reset.
             rateLimitResetAt,
           };
         }

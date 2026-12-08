@@ -5,7 +5,6 @@ import {
   createMemo,
   createOptimistic,
   Errored,
-  Loading,
   onSettled,
   refresh,
   Show,
@@ -22,9 +21,10 @@ import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connect
 import { readCompactCronInventory } from "../../../lib/cron/inventory.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
-import { useGatewayPage } from "../../../lib/reactive/gateway-page.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { showToast } from "../../../lib/toast.ts";
 
@@ -39,33 +39,45 @@ export function ChatScheduledRetry(props: {
   sessionKey: string;
   agentId: string;
   runId: string;
+  sessionModelRevision?: string;
   resetAt: number;
   children: (schedule: Accessor<ScheduledRetryLine | undefined>) => JSX.Element;
 }) {
   const app = useApplication();
-  const gateway = useGatewayPage({
-    getGateway: () => app.gateway,
-    onPageActivation: () => void refresh(inventory),
-  });
-  const declarationKey = () => `chat-retry:${props.runId}`;
+  const gateway = projectGateway(app.gateway);
+  const target = createMemo(() => ({
+    sessionKey: props.sessionKey,
+    agentId: props.agentId,
+    runId: props.runId,
+    sessionModelRevision: props.sessionModelRevision,
+  }));
+  const declarationKey = () => `chat-retry:${target().runId}`;
   const canManage = () =>
     ["cron.add", "cron.remove"].every((method) =>
-      canCallGatewayMethod(gateway.snapshot, method, "operator.admin", {
+      canCallGatewayMethod(gateway.read().snapshot, method, "operator.admin", {
         requireAdvertisement: false,
       }),
     );
   const inventory = createMemo(async () => {
-    const client = gateway.client;
-    const sessionKey = props.sessionKey;
-    const agentId = props.agentId;
+    const client = gateway.read().snapshot.client;
+    const { sessionKey, agentId } = target();
     const key = declarationKey();
     if (!client || !canManage()) {
       return undefined;
     }
-    const [page, status] = await Promise.all([
+    const [{ session }, page, status] = await Promise.all([
+      app.sessions.describe({ key: sessionKey, agentId }),
       readCompactCronInventory(client, { sessionKey, sessionAgentId: agentId }, { refresh: true }),
       client.request<CronStatus>("cron.status", {}),
     ]);
+    if (
+      !session?.lastSubmittedModel ||
+      (session.modelOverrideSource !== "auto" &&
+        (session.lastSubmittedModel.provider !== session.modelProvider ||
+          session.lastSubmittedModel.model !== session.model))
+    ) {
+      return undefined;
+    }
     const match = page.jobs.find((entry) => entry.declarationKey === key);
     const job = match ? await client.request<CronJob>("cron.get", { id: match.id }) : undefined;
     return { job, enabled: status.enabled };
@@ -76,7 +88,7 @@ export function ChatScheduledRetry(props: {
   };
   const [saving, setSaving] = createOptimistic(false);
   const change = action(function* () {
-    const client = gateway.client;
+    const client = gateway.read().snapshot.client;
     if (!client || !canManage()) {
       return;
     }
@@ -94,6 +106,7 @@ export function ChatScheduledRetry(props: {
       wakeMode: "now",
       payload: { kind: "agentTurn", message: t("chat.recovery.continuePrompt") },
       delivery: { mode: "none" },
+      failureAlert: false,
     } satisfies CronAddParams;
     setSaving(true);
     try {
@@ -111,8 +124,6 @@ export function ChatScheduledRetry(props: {
           showToast({ message: result.warning, severity: "warning" });
         }
       }
-    } catch (error) {
-      showToast({ message: formatUiError(error), severity: "error" });
     } finally {
       yield refresh(inventory);
     }
@@ -122,17 +133,20 @@ export function ChatScheduledRetry(props: {
       void refresh(inventory);
     }
   }
-  onSettled(() => app.gateway.subscribeEvents(onCronEvent));
+  onSettled(() => {
+    const update = () => void refresh(inventory);
+    const stops = [
+      app.gateway.subscribeEvents(onCronEvent),
+      listen(document, "visibilitychange", update),
+      listen(globalThis, "focus", update),
+    ];
+    return () => stops.forEach((stop) => stop());
+  });
   const time = () =>
     new Date(props.resetAt).toLocaleTimeString(undefined, {
       hour: "numeric",
       minute: "2-digit",
     });
-  const available = createMemo(() =>
-    Boolean(
-      canManage() && (job() || (inventory()?.enabled && props.resetAt > readVisibleTime(1_000))),
-    ),
-  );
   const control = () => (
     <button
       type="button"
@@ -152,7 +166,7 @@ export function ChatScheduledRetry(props: {
     </button>
   );
   const schedule = createMemo(() =>
-    available()
+    canManage() && (job() || (inventory()?.enabled && props.resetAt > readVisibleTime(1_000)))
       ? {
           waiting: Boolean(job()),
           resetAt: props.resetAt,
@@ -180,7 +194,7 @@ export function ChatScheduledRetry(props: {
         }))
       }
     >
-      <Loading fallback={props.children(() => undefined)}>{props.children(schedule)}</Loading>
+      {props.children(schedule)}
     </Errored>
   );
 }

@@ -6,10 +6,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
-import {
-  isChatRetryJob,
-  isCronOneShotContinuationJob,
-} from "../../cron/service/one-shot-schedule.js";
+import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedule.js";
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
@@ -194,9 +191,8 @@ export function prepareReplyTurnRunSource(params: AgentTurnParams, runId: string
                 automation.job.id,
                 {
                   nextCheckEnabled:
-                    !isChatRetryJob(automation.job) &&
-                    (automation.job.pacing !== undefined ||
-                      isCronOneShotContinuationJob(automation.job)),
+                    automation.job.pacing !== undefined ||
+                    isCronOneShotContinuationJob(automation.job),
                   assertCurrent: () => {
                     automation.assertCurrent();
                     if (

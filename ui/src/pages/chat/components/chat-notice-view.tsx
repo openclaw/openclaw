@@ -53,14 +53,7 @@ function FailureNotice(props: ChatNoticeProps) {
         repeatCount={props.item.repeatCount}
         onRetry={actions()?.onRetry}
         retryTarget={feedback()}
-        scheduleEligible={
-          Boolean(props.recovery?.selectedSession?.lastSubmittedModel) &&
-          (props.recovery?.selectedSession?.modelOverrideSource === "auto" ||
-            (props.recovery?.selectedSession?.lastSubmittedModel?.provider ===
-              props.recovery?.selectedSession?.modelProvider &&
-              props.recovery?.selectedSession?.lastSubmittedModel?.model ===
-                props.recovery?.selectedSession?.model))
-        }
+        sessionModelRevision={props.recovery?.selectedSession?.sessionModelRevision}
         onStartNewSession={actions()?.onStartNewSession}
       />
     </div>
