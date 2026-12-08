@@ -320,9 +320,10 @@ class RoleMatchingTests(unittest.TestCase):
 class NativeMenuTests(unittest.TestCase):
     invalid_id = "org.gtk.GDBus.UnmappedGError.Quark._LIBDBUSMENU_2dGLIB.Code0"
 
-    def open_menu(self, rejection):
+    def open_menu(self, rejection, *, client_error=None, client_path="/"):
         class BusError(RuntimeError):
-            pass
+            def matches(self, domain, code):
+                return self.remote is None and (domain, code) == ("gio-io", "timed-out")
 
         calls, delivered = [], []
         current_id = 44
@@ -339,11 +340,19 @@ class NativeMenuTests(unittest.TestCase):
             values = arguments.value if arguments else None
             calls.append((method, values))
             if method == "ListNames":
-                result = ([":1.7"],)
+                result = ([":1.7", ":1.8"] if client_error else [":1.7"],)
             elif method == "GetConnectionUnixProcessID":
                 result = (app.pid,)
             elif method == "Introspect":
-                result = ('<node><interface name="com.canonical.dbusmenu"/></node>',)
+                if service == ":1.8":
+                    if path == client_path:
+                        missing = BusError("Synthetic client introspection failure")
+                        missing.remote = None if client_error == "timeout" else client_error
+                        raise missing
+                    self.assertEqual(path, "/")
+                    result = ('<node><node name="child"/></node>',)
+                else:
+                    result = ('<node><interface name="com.canonical.dbusmenu"/></node>',)
             elif method == "AboutToShow":
                 result = (False,)
             elif method == "GetLayout":
@@ -375,6 +384,7 @@ class NativeMenuTests(unittest.TestCase):
             BusType=SimpleNamespace(SESSION=0),
             DBusCallFlags=SimpleNamespace(NONE=0),
             DBusError=SimpleNamespace(get_remote_error=lambda error: error.remote),
+            io_error_quark=lambda: "gio-io", IOErrorEnum=SimpleNamespace(TIMED_OUT="timed-out"),
         )
         glib = SimpleNamespace(Variant=variant, Error=BusError)
         modules = {"gi": SimpleNamespace(), "gi.repository": SimpleNamespace(Gio=gio, GLib=glib)}
@@ -395,6 +405,21 @@ class NativeMenuTests(unittest.TestCase):
         self.assertIn(("AboutToShow", (10,)), before_click)
         self.assertTrue(any(method == "Event" and values[:2] == (10, "opened")
                             for method, values in before_click))
+
+    def test_menu_lookup_skips_client_connections_with_no_exported_menu(self):
+        for reason in ("org.freedesktop.DBus.Error.UnknownMethod",
+                       "org.freedesktop.DBus.Error.UnknownObject", "timeout"):
+            with self.subTest(reason=reason):
+                self.open_menu(None, client_error=reason)
+                self.assertEqual(sum(method == "Introspect" for method, _ in self.calls), 2)
+                self.assertEqual(self.delivered, [44])
+
+    def test_menu_lookup_propagates_other_errors_and_nested_timeouts(self):
+        for reason, path in (("org.freedesktop.DBus.Error.AccessDenied", "/"), ("timeout", "/child")):
+            with self.subTest(reason=reason, path=path):
+                with self.assertRaisesRegex(RuntimeError, "Synthetic client introspection failure"):
+                    self.open_menu(None, client_error=reason, client_path=path)
+                self.assertEqual(self.delivered, [])
 
     def test_other_dbus_errors_are_not_retried(self):
         with self.assertRaisesRegex(RuntimeError, "Synthetic D-Bus rejection"):
