@@ -7,7 +7,6 @@ import { boundToolResult } from "../../../src/agents/embedded-agent-runner/tool-
 import { renderToolSearchControlText } from "../../../src/agents/tool-search-control-result.js";
 import { useTestTempDirs } from "./test-support.js";
 
-
 const tempDirs = useTestTempDirs();
 const scripts = fileURLToPath(
   new URL("../skills/knowledge-source-ingest/scripts/", import.meta.url),
@@ -46,8 +45,7 @@ async function cli(args: string[]): Promise<Answer> {
       let json: Record<string, any> = {};
       try {
         json = JSON.parse(stdout);
-      } catch {
-      }
+      } catch {}
       resolve({ code, stdout, stderr, json });
     });
   });

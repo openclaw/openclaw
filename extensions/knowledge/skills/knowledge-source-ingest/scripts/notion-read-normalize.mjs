@@ -84,7 +84,6 @@ const withoutUrls = (text) =>
     .replace(/\s+/g, " ")
     .trim();
 
-
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))$/i;
@@ -127,7 +126,6 @@ const daysBetween = (a, b) =>
   Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY_MS);
 const minuteOf = (ms) =>
   new Date(Math.floor(ms / 60_000) * 60_000).toISOString().slice(0, 16) + "Z";
-
 
 const DASHED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const dashed = (hex) =>
@@ -192,7 +190,6 @@ function stripSignedUrls(text) {
   });
   return { text: cleaned, removed };
 }
-
 
 async function readResult(file, { missingOk = false } = {}) {
   const name = path.basename(file);
@@ -358,7 +355,6 @@ function checkNotionError({ result, isError, errorText = "" }, file, { goneAllow
   throw new ReadProblem("notion-error", detail, { file: name });
 }
 
-
 function parseArgs(argv, allowed) {
   const options = new Map();
   for (let index = 0; index < argv.length; index += 2) {
@@ -398,7 +394,6 @@ function timeOption(options, name, fallback) {
   }
   return ms;
 }
-
 
 function searchArgs(coverage, start, end) {
   const range = { start_date: start, end_date: end };
@@ -609,7 +604,6 @@ async function candidates(argv) {
     candidates: list,
   };
 }
-
 
 function cutUtf8(text, max) {
   const bytes = Buffer.from(text, "utf8");
