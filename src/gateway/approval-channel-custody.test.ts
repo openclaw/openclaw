@@ -69,6 +69,29 @@ beforeEach(() => {
   mocks.supportsScopedPluginReviewers.value = false;
 });
 
+it("authorizes an explicit target using its delivered conversation", async () => {
+  const pending = request({ command: "printf approval", turnSourceChannel: "webchat" });
+  mocks.authorize.mockImplementation(({ conversationId }) => ({
+    authorized: conversationId === "allowed-group",
+  }));
+  const cfg = {
+    approvals: {
+      exec: {
+        enabled: true,
+        mode: "targets" as const,
+        targets: [{ channel: "telegram", accountId: "ops", to: "allowed-group" }],
+      },
+    },
+  };
+  for (const conversationId of ["excluded-group", "allowed-group"]) {
+    using custody = prepare("exec", { ...reviewer("ops"), conversationId }, cfg);
+    expect(await custody?.authorizes(pending)).toBe(conversationId === "allowed-group");
+  }
+  expect(mocks.authorize).toHaveBeenCalledWith(
+    expect.objectContaining({ request: pending, conversationId: "allowed-group" }),
+  );
+});
+
 it("selects source-bound, targeted, and uniquely authorized accounts", async () => {
   const check = async (
     expected: Record<string, boolean>,

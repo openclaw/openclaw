@@ -41,6 +41,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
@@ -557,7 +558,15 @@ async function runModelsStatusCommand(
             const runtimeIncompatibility =
               requestedCodexRuntimeAuth &&
               usage.provider !== OPENAI_PROVIDER_ID &&
-              usage.provider !== "codex"
+              usage.provider !== "codex" &&
+              !resolveNativeCommandAuthRoute({
+                config: cfg,
+                provider: usage.provider,
+                modelId: usage.model,
+                agentId: workspaceAgentId,
+                workspaceDir,
+                metadataSnapshot,
+              })?.supported
                 ? {
                     code: "unsupported-codex-runtime-provider",
                     message: `The Codex runtime does not support provider ${usage.provider}.`,
@@ -758,7 +767,10 @@ async function runModelsStatusCommand(
           return {
             kind: "synthetic",
             detail:
-              syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ?? "native login",
+              evaluation.selectedAuthMode === "native-command"
+                ? "native command"
+                : (syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ??
+                  "native login"),
           };
         }
         const candidates = Array.from(
@@ -825,8 +837,12 @@ async function runModelsStatusCommand(
         ...Array.from(groupByProvider(codexRuntimeAuthUsages)).map(([provider, usages]) => {
           const representative =
             usages.find((usage) => usage.evaluation.availability === true) ?? usages[0];
+          const authProvider =
+            representative?.evaluation.selectedAuthMode === "native-command"
+              ? provider
+              : codexProvider;
           const effective = resolveRuntimeAuthRouteEffective(
-            codexProvider,
+            authProvider,
             representative?.evaluation,
           );
           const availabilities = usages.map((usage) => usage.evaluation.availability);
@@ -839,7 +855,7 @@ async function runModelsStatusCommand(
           const base: StatusRuntimeAuthRoute = {
             provider,
             runtime: "codex",
-            authProvider: codexProvider,
+            authProvider,
             status: authStatus,
             effective,
           };
@@ -855,7 +871,7 @@ async function runModelsStatusCommand(
                   runtimePluginIds: runtimeAvailability.ownerPluginIds,
                 }
               : base;
-          return [`${provider}:codex:${codexProvider}`, route] as const;
+          return [`${provider}:codex:${authProvider}`, route] as const;
         }),
         ...cliRuntimeAuthUsages.map((usage) => {
           const evaluation = authResolver.evaluateModelAuth(usage.runtime);

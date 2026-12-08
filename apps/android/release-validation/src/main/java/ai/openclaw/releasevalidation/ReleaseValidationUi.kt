@@ -239,21 +239,10 @@ internal class ReleaseValidationUi(
     expected: String,
     forward: Boolean,
   ) {
-    repeat(6) {
-      // Reveal the page header without sending touch gestures through Voice controls.
-      for (scroll in 0..12) {
-        val header =
-          listOf("CHAT", "CONTROLS", "PULSE").firstOrNull { label ->
-            device.hasObject(By.pkg(candidatePackage).text(label))
-          }
-        if (header != null) {
-          if (header == expected) return
-          break
-        }
-        if (!scrollWear(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)) break
-      }
-      val direction = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
-      assertTrue("Native Wear pager action was not available", scrollWear(direction))
+    if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
+    repeat(3) {
+      pageWear(forward)
+      if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
     }
     error("Native Wear $expected page was not reachable")
   }
@@ -471,18 +460,30 @@ internal class ReleaseValidationUi(
     return true
   }
 
-  private fun scrollWear(action: AccessibilityNodeInfo.AccessibilityAction): Boolean {
-    val target =
-      device
-        .findObjects(By.pkg(candidatePackage).scrollable(true))
-        .asSequence()
-        .map { it.accessibilityNodeInfo }
-        .firstOrNull { it.isVisibleToUser && it.actionList.contains(action) } ?: return false
-    // The outer pager owns page navigation; Voice also exposes a nested pager.
-    val owner = generateSequence(target) { it.parent }.last { it.packageName?.toString() == candidatePackage && it.actionList.contains(action) }
-    assertTrue("Native Wear scroll was rejected", owner.performAction(action.id))
-    device.waitForIdle(500)
-    return true
+  private fun pageWear(forward: Boolean) {
+    val action = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT else AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT
+
+    fun outerPager(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+      if (node.packageName?.toString() == candidatePackage && node.isVisibleToUser && node.isEnabled && action in node.actionList) return node
+      repeat(node.childCount) { index ->
+        node.getChild(index)?.let { child -> outerPager(child)?.let { return it } }
+      }
+      return null
+    }
+
+    val pager = checkNotNull(automation.rootInActiveWindow?.let(::outerPager)) { "Native Wear home pager was not exposed" }
+    val previousPage =
+      checkNotNull(
+        (0 until pager.childCount)
+          .asSequence()
+          .mapNotNull(pager::getChild)
+          .firstOrNull { it.packageName?.toString() == candidatePackage && it.isVisibleToUser },
+      ) { "Native Wear home page was not exposed" }
+    assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
+    assertTrue(
+      "Native Wear home page did not change",
+      device.wait(Condition<UiDevice, Boolean> { !previousPage.refresh() || !previousPage.isVisibleToUser }, 30_000),
+    )
   }
 
   private fun imeBounds(): Rect? =

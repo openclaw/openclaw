@@ -626,6 +626,7 @@ export async function executeSessionsSend(
           mode,
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
+          currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
           // A parent's guidance belongs in its busy child's current run; a queued turn would

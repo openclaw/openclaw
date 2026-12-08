@@ -4,6 +4,7 @@ import { buildWidgetDocument } from "../../src/canvas/wrap.ts";
 import type { ConfigSchemaResponse, CronJob, GatewaySessionRow } from "../../ui/src/api/types.ts";
 import { pathForAgentPanel, pathForRoute } from "../../ui/src/app-route-paths.ts";
 import { createSkill } from "../../ui/src/pages/skills/view.test-support.ts";
+import { evaluateControlUiContext } from "../../ui/src/test-helpers/control-ui-e2e-context.ts";
 import type {
   MockGatewayControls,
   MockGatewayWindow,
@@ -94,6 +95,7 @@ export type InteractionFixtureOverrides = Omit<
 };
 
 type InteractionFixtureOptions = {
+  expandedSidebarPins?: boolean;
   workboardResources?: boolean;
   heavyContent?: boolean;
   runningSessions?: boolean;
@@ -320,13 +322,17 @@ export function createInteractionFixture(
   const captureSources = config.transcripts.autoStart;
   const keyForIndex = (index: number) => sessionKeys[index] ?? `agent:main:interaction-${index}`;
   const startedAt = options.runningSessions ? Date.now() - 5_000 : undefined;
-  const sessions = Array.from({ length: 1_000 }, (_, index) => {
+  const sessionCount = options.expandedSidebarPins ? 5_000 : 1_000;
+  const sessions = Array.from({ length: sessionCount }, (_, index) => {
     const runningChild = options.runningSessions && index > 0 && index <= 200;
     return {
       key: keyForIndex(index),
       sessionId: `interaction-session-${index}`,
       agentId: "main",
       kind: "direct" as const,
+      ...(options.expandedSidebarPins && index < 12
+        ? { createdActor: { type: "system" as const, id: "interaction-system" } }
+        : {}),
       label:
         `Interaction ${String(index).padStart(4, "0")}` +
         (options.longSessionLabels
@@ -2722,6 +2728,38 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     expected: "Both retained 400-message transcripts become visible in turn.",
     rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
     prepare: prepareSessionSwitch,
+    run: async (page) => {
+      await switchSession(page, 1);
+      await switchSession(page, 0);
+    },
+  },
+  {
+    id: "session-switch-expanded-pins",
+    explicitOnly: true,
+    route: controlUiSessionPath(sessionKeys[0]),
+    expected:
+      "Both retained transcripts stay navigable with 5,000 held sessions and 12 saved pins.",
+    fixture: { expandedSidebarPins: true },
+    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+    prepare: async (page) => {
+      await prepareChat(page);
+      await evaluateControlUiContext(
+        page,
+        async ({ navigation: nav, sessions }, entries) => {
+          nav.update({ sidebarEntries: entries });
+          await sessions.refresh({ agentId: "main", limit: 5_000, force: true });
+          if (sessions.state.result?.sessions.length !== 5_000) {
+            throw new Error("Expanded sidebar must hold all 5,000 fixture sessions");
+          }
+        },
+        Array.from(
+          { length: 12 },
+          (_, index) => `session:${sessionKeys[index] ?? `agent:main:interaction-${index}`}`,
+        ),
+      );
+      await prepareSessionSwitch(page);
+      await settleSidebarBackgroundWork(page);
+    },
     run: async (page) => {
       await switchSession(page, 1);
       await switchSession(page, 0);
