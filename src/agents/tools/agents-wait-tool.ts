@@ -19,6 +19,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
+import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
@@ -41,12 +42,17 @@ const UNAVAILABLE_ANSWER_NOTICE =
   "\n\n[truncated: the complete child answer is unavailable; this is its 4,096-character preview]";
 
 const AgentsWaitToolSchema = Type.Object({
-  ids: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: MAX_WAIT_IDS }),
+  ids: Type.Array(Type.String({ minLength: 1 }), {
+    minItems: 1,
+    maxItems: MAX_WAIT_IDS,
+    description:
+      "runId values from sessions_spawn collect=true results. A groupId is not a run id.",
+  }),
   timeoutSeconds: Type.Optional(Type.Number({ minimum: 0 })),
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Join required collector results until settlement or cancellation, without polling; mutually exclusive with timeoutSeconds. Child and agent budgets still apply.",
+        "Join all requested collector results without polling, until they settle, are cancelled, or timeoutSeconds passes when given. Child and agent budgets still apply.",
     }),
   ),
 });
@@ -461,12 +467,13 @@ export function createAgentsWaitTool(opts: {
   config?: OpenClawConfig;
 }): AnyAgentTool {
   const identity = Symbol("nativeCollector");
-  return markCollectorReaderTool({
+  const tool = markCollectorReaderTool({
     [NATIVE_COLLECTOR_IDENTITY]: identity,
     label: "Wait for Agents",
     name: "agents_wait",
     displaySummary: "Wait for collector children.",
     repeatable: true,
+    interruptible: true,
     description: describeAgentsWaitTool(false),
     parameters: AgentsWaitToolSchema,
     outputSchema: AgentsWaitOutputSchema,
@@ -493,6 +500,11 @@ export function createAgentsWaitTool(opts: {
       return copyInternalToolResultState(collected, jsonResult(collected));
     },
   });
+  bindAgentToolExecutionLocation(tool, {
+    kind: "gateway",
+    timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 },
+  });
+  return tool;
 }
 
 /** Native event-driven collector, with optional exact requester and effect-time authority. */
@@ -510,11 +522,6 @@ async function collectNativeSubagentResults(
   if (params.awaitResults !== undefined && typeof params.awaitResults !== "boolean") {
     throw new ToolInputError("agents_wait awaitResults must be a boolean.");
   }
-  if (params.awaitResults && params.timeoutSeconds !== undefined) {
-    throw new ToolInputError(
-      "agents_wait with awaitResults=true cannot also specify timeoutSeconds.",
-    );
-  }
   if (params.ids.length > MAX_WAIT_IDS) {
     throw new ToolInputError(`agents_wait supports at most ${MAX_WAIT_IDS} ids.`);
   }
@@ -530,7 +537,10 @@ async function collectNativeSubagentResults(
     currentSessionKeys,
     currentAgentId: params.currentAgentId,
     config: params.config,
-    timeoutMs: params.awaitResults ? undefined : timeoutSeconds * 1_000,
+    timeoutMs:
+      params.awaitResults && params.timeoutSeconds === undefined
+        ? undefined
+        : timeoutSeconds * 1_000,
     waitForAll: params.awaitResults,
     signal: params.signal,
     assertCurrent: params.assertCurrent,

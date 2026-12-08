@@ -140,7 +140,8 @@ function startRule(trial) {
 if (!gatewayRun) {
   finishSwitch();
   process.argv[1] = path.join(slot, "dist", "entry.js");
-  await import(pathToFileURL(process.argv[1]).href);
+  // Before activation the slot can still select the entry currently awaiting this launcher.
+  await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
   let child;
   let stopping = false;
@@ -249,7 +250,7 @@ if (!gatewayRun) {
       if (!attempt) return;
       // Keep only the phase identifier, even if later output displaces it from the tail.
       const text = attempt.stderrTail.subarray(-192).toString("utf8") + chunk.toString("utf8");
-      for (const match of text.matchAll(/\[gateway\] startup (?:phase|trace): ([a-z][a-z0-9.-]{0,95}) (?:starting|\d+(?:\.\d+)?ms) total=/g)) attempt.phase = match[1];
+      for (const match of text.matchAll(/\[gateway\] startup (?:phase|trace): ([a-z][a-z0-9.-]{0,95}) (?:starting|\d+(?:\.\d+)?ms) total=(?:[\d.]+ms; stopped before ready; (failing: [^;\n"]{0,200}))?/g)) attempt.phase = match[2] ? match[1] + " (" + match[2] + ")" : match[1];
       attempt.stderrTail = chunk.length >= 8192
         ? Buffer.from(chunk.subarray(-8192))
         : Buffer.concat([attempt.stderrTail.subarray(Math.max(0, attempt.stderrTail.length + chunk.length - 8192)), chunk]);

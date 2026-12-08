@@ -68,6 +68,7 @@ export type RunCliAgentParams = Pick<
   | "chatId"
   | "bashElevated"
   | "toolsAllow"
+  | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
   | "toolBindings"
@@ -104,8 +105,11 @@ export type RunCliAgentParams = Pick<
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
-  /** Internal backend control command: reuse the native session without recording a conversation turn. */
-  controlOperation?: "compact";
+  /**
+   * Internal backend control command: reuse the native session with its turns' request prefix
+   * without recording a conversation turn. `fork` answers a session fork on a forked resume.
+   */
+  controlOperation?: "compact" | "fork";
   /** A loopback returned classified content to this turn, even if no CLI call id matches. */
   onToolResultTaint?: () => void;
   /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
@@ -279,7 +283,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
-  cliMcpSchemaHash?: string;
+  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

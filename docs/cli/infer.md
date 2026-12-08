@@ -222,11 +222,12 @@ Notes:
   The response reports `ok`, `provider`, `model`, `attempts`, and written output paths. When `--output` is set, the final extension may follow the provider's returned MIME type.
 
 - For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning).
-- Use `--timeout-ms` for slow local vision models or cold Ollama starts.
+- Use `--timeout-ms` for slow local vision models or cold Ollama starts. For this request, it overrides the selected media model entry’s `timeoutSeconds`.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
 - Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
-- If you run Ollama vision on a separate server, `image describe --model` uses the matching media model entry’s `baseUrl` or, if unset, `tools.media.image.baseUrl`. Set `request.headers.Authorization` on the entry or under `tools.media.image` for that endpoint. In either location, you can use a [SecretRef](/gateway/secrets) instead of storing the header value in the config. The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. On the model entry, set `request.auth.mode` to `authorization-bearer` and `request.auth.token` to the vision token, or set `request.headers.Authorization` to the full header. You can also set the header under `tools.media.image`. Both the token and the header accept a [SecretRef](/gateway/secrets). The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If chat and vision share an Ollama proxy URL but require different bearers, set the vision model entry’s `baseUrl` to that URL and its `request.headers.Authorization` to the vision bearer. Chat keeps using the provider API key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
 ## Audio
@@ -240,10 +241,13 @@ openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "F
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
 ```
 
-`--model` must be `<provider/model>`.
+`--model` must be `<provider/model>`. If the matching `tools.media.models` entry names an auth `profile`, transcription uses that profile rather than a provider-wide API key.
 
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.
+
+For a local WebM recording, the CLI uses `ffprobe` (included with FFmpeg) to
+check for an audio track and no video track. Without `ffprobe`, use a WAV copy.
 
 An accepted interrupt cancels the pending transcription request and suppresses
 late transcript output.
@@ -268,7 +272,7 @@ Speech synthesis and TTS provider/persona state.
 openclaw infer tts convert --text "hello from openclaw" --output ./hello.mp3 --json
 openclaw infer tts convert --text "Your build is complete" --output ./build-complete.mp3 --json
 openclaw infer tts convert --provider xiaomi --text "Provider-only selection" --output ./xiaomi.mp3 --json
-openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.opus --json
+openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.ogg --json
 openclaw infer tts providers --json
 openclaw infer tts personas --json
 openclaw infer tts status --json
@@ -281,6 +285,7 @@ Notes:
 - If interruption is accepted before the output copy begins, `tts convert` leaves the requested destination unchanged. Completed synthesis audio remains in the media store for its normal lifetime.
 - Interrupting `tts convert --gateway` cancels the caller's pending RPC and exits with status 130 without printing a late result. Gateway-owned speech synthesis keeps its existing lifetime.
 - Remote-Gateway `tts convert --output` is rejected before requesting speech synthesis.
+- `tts convert --output` keeps the requested extension only when it matches the returned audio; otherwise the file gets the matching extension (Ogg Opus voice notes are written as `.ogg`). Read the written file from `outputs[].path`.
 - Use `tts convert --provider <id>` when selecting a provider without overriding its model.
 - `--channel <id>` is an output-format hint, not a delivery request. Local conversion
   uses bundled voice capabilities even without a loaded channel account; Telegram

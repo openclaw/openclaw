@@ -2,7 +2,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import { addSession, deleteSession } from "../bash-process-registry.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  type ProcessSession,
+} from "../bash-process-registry.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import {
   configFor,
@@ -35,6 +40,13 @@ const openAI = {
 };
 const modelWithWindow = (contextWindow: number) =>
   ({ contextWindow }) as Parameters<typeof resolveCompactionContextTokenBudget>[0]["model"];
+
+function finishProcesses(sessions: ProcessSession[]) {
+  for (const session of sessions) {
+    markExited(session, 0, null, "completed");
+    deleteSession(session.id);
+  }
+}
 
 function createContext(params: Omit<ContextInput, "workspaceDir"> = {}) {
   return buildEmbeddedCompactionRuntimeContext({
@@ -175,8 +187,7 @@ describe("compaction runtime context", () => {
       ]);
       expect(createContext().activeProcessSessions).toBeUndefined();
     } finally {
-      deleteSession(active.id);
-      deleteSession(other.id);
+      finishProcesses([active, other]);
     }
   });
 
@@ -275,16 +286,21 @@ describe("compaction runtime context", () => {
 });
 
 it.each([true, false])("preserves process scope and model policy (locked=%s)", async (locked) => {
-  const scopedId = "after-turn-session",
-    foreignId = "after-turn-foreign";
+  const scopedId = "after-turn-session";
+  const sessions: ProcessSession[] = [];
   for (const [id, scopeKey, pid] of [
     [scopedId, "agent:main:session-123", 1234],
-    [foreignId, "agent:main", undefined],
+    ["after-turn-foreign", "agent:main", undefined],
   ] as const) {
-    addSession({
-      ...createProcessSessionFixture({ id, command: "sleep 600", backgrounded: true, pid }),
-      scopeKey,
+    const session = createProcessSessionFixture({
+      id,
+      command: "sleep 600",
+      backgrounded: true,
+      pid,
     });
+    session.scopeKey = scopeKey;
+    addSession(session);
+    sessions.push(session);
   }
   try {
     const runtimePlan = buildAgentRuntimePlan({
@@ -352,7 +368,6 @@ it.each([true, false])("preserves process scope and model policy (locked=%s)", a
     });
     expect(context.runtimeAuthPlan).toBe(runtimePlan.auth);
   } finally {
-    deleteSession(scopedId);
-    deleteSession(foreignId);
+    finishProcesses(sessions);
   }
 });

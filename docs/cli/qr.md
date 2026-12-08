@@ -33,6 +33,10 @@ openclaw devices approve <requestId>
 
 The printed approval commands preserve the active profile or container context.
 
+The QR image and setup code are short-lived bearer credentials. OpenClaw writes
+them directly to stdout, outside its file logs. Share them only with the device
+you intend to pair.
+
 ## Options
 
 - `--remote`: prefer `gateway.remote.url` and remote credentials; fall back to Tailscale Serve/Funnel when the remote URL is unset. Ignores `device-pair` plugin `publicUrl`; explicit `--url` or `--public-url` still takes precedence.

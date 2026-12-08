@@ -1,4 +1,5 @@
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -21,6 +22,7 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import type {
   FallbackAttempt,
@@ -122,6 +124,27 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
   };
   assertCurrent();
+  if (params.selection.sessionEntry?.liveModelSwitchPending) {
+    const { sessionEntry, provider, model, userLockedAuthProfileId } = params.selection;
+    const autoProfileId =
+      resolveCollapsedSessionAuthPinSource(sessionEntry) === "auto"
+        ? sessionEntry.authProfileOverride
+        : undefined;
+    await clearLiveModelSwitchPending({
+      cfg: params.selection.cfg,
+      sessionKey: params.identity.sessionKey,
+      agentId: params.identity.agentId,
+      defaultProvider: provider,
+      defaultModel: model,
+      expectedSelection: {
+        provider,
+        model,
+        agentRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+        authProfileId: userLockedAuthProfileId ?? autoProfileId,
+        authProfileIdSource: userLockedAuthProfileId ? "user" : "auto",
+      },
+    });
+  }
   const hookSelection = await resolveRunEntryModelSelection({
     ...params,
     workspaceDir: params.harness.workspaceDir,
@@ -438,7 +461,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                     cyberAccessProgram: "daybreak_blue" as const,
                     authProfileId: runOptions.authProfileId,
                   }
-                : {}),
+                : { authProfileId: options.configuredFallbackProfileId }),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,

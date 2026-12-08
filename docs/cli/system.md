@@ -43,9 +43,10 @@ automation for that session. It reports an error if no eligible automation exist
 When that automation is due, your event starts a separate turn with your
 permissions. The scheduled automation keeps its own permissions and instructions.
 A one-shot reminder can receive the event even if it must wait for its active
-hours. If another reminder is due before that window opens and can run then, it
-can receive the notice instead. A reminder with an empty window (equal start and
-end) cannot. An exact cron reminder using the same time zone as its active hours
+hours. If another reminder can run before that window opens, it can receive the
+notice instead. When both one-shots must wait, the one whose window opens first
+can receive the notice even if it was due later. A reminder with an empty window
+(equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
 is skipped as a receiver if none of its scheduled hours and minutes fall inside
 that window.
 For example, a reminder that repeats every 24 hours at 20:00 UTC skips a

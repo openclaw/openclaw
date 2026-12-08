@@ -341,7 +341,7 @@ use the labeled `run --keep` flow above. Stop has no `--timing-json`.
   `--shell`. Active `--script` and `--script-stdin` uploads are rejected before
   source preparation or lease work.
 
-Blacksmith source capsules keep one private mirror per physical source worktree
+Blacksmith and AWS source capsules keep one private mirror per physical source worktree
 under the configured sync root. Later runs enumerate source eligibility again,
 compare file identity, size, timestamps, mode, and kind, and copy and hash changed
 files. Unchanged source stays in place with warm Git index stat data. Git's staged
@@ -450,12 +450,22 @@ These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
-unchanged staging. A claim that still names staging requires an operator to stop
+unchanged staging. The disposable transport index may change its Git cache bytes,
+but its paths, modes, and staged blobs must still match the sealed source and
+transport bundle. Older capsules also allow the one final root tree that native
+sync derives from those same entries; other changed or added Git files remain
+protected. New capsules write that tree before sealing. A claim that still names
+staging requires an operator to stop
 the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
 A prepared capsule with no admitted consumer can be recovered after its owner
 disappears. An admitted consumer requires a persisted writer-settlement receipt.
+On Linux, newly recorded runs can use a separate process owner to record closure
+after their entire writer tree exits, even if the wrapper was killed. A live
+writer, an interrupted process owner without recorded closure, and older admitted
+copies without settlement still prevent recovery. Supported recovery still checks
+claims, source, diagnostics, and live users before removing a copy.
 Git configurations that may launch preparation helpers, or additional local Git
 seed preparation, remain held because parent-command completion does not certify
 those helpers. Their ordinary execution is unchanged. Earlier experimental
@@ -474,6 +484,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
 ```
 
 Witness verification proves that the selected ref's objects are present and connected.
+For settled capsules, the same witness can also preserve regular-file outputs added
+outside the sealed source and Git metadata. Retain their exact relative paths, modes,
+and bytes in the selected ref before retrying recovery. Recovery verifies those
+outputs again before removal; changed sealed files, added symlinks, and files or
+directories absent from the witness remain protected. This does not
+replace recorded writer settlement or diagnostic preservation. Failure downloads
+using `--download-on-failure remote=local` resolve relative local destinations
+from the original checkout, just like successful downloads, instead of staging.
 On Git 2.50+, it skips unrelated reference-database checks, so stray files such as
 Finder `.DS_Store` under `.git/refs` do not block recovery. Explicit `staging recover`
 scales its work budget with witness object storage: 120 seconds plus 30 seconds per
@@ -531,7 +549,9 @@ automatic authorization. It does not replace metadata completeness, settlement,
 native-claim, independent-source, or diagnostic-preservation checks.
 
 Recovery checks local users with bounded `lsof` scans and refuses live users,
-incomplete output, or unavailable inspection. Only the recovery process's exact
+incomplete output, or unavailable inspection. Mount-stat warnings outside the
+staging paths do not block recovery; warnings for a containing filesystem or a
+mount inside staging still do. Other diagnostics remain refusals. Only the recovery process's exact
 held mirror-lock file is exempt. Recovery reacquires its exclusive locks and
 revalidates receipt, identities, and producer-absence evidence after awaited work.
 Per-ID `staging inspect <id>` also previews ordinary recovery; idle mirrors and

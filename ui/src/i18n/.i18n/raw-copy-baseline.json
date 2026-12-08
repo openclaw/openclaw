@@ -221,20 +221,6 @@
     {
       "count": 1,
       "kind": "object-property",
-      "name": "label",
-      "path": "ui/src/components/solid/sidebar-community-invite.tsx",
-      "text": "follow"
-    },
-    {
-      "count": 2,
-      "kind": "object-property",
-      "name": "label",
-      "path": "ui/src/components/solid/sidebar-community-invite.tsx",
-      "text": "join"
-    },
-    {
-      "count": 1,
-      "kind": "object-property",
       "name": "description",
       "path": "ui/src/lib/chat/commands.ts",
       "text": "Abort and restart with a new message"
@@ -1137,6 +1123,13 @@
     },
     {
       "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/config/backups-settings.tsx",
+      "text": "openclaw backup enable --to &lt;location&gt;"
+    },
+    {
+      "count": 1,
       "kind": "object-property",
       "name": "placeholder",
       "path": "ui/src/pages/config/talk-transcription.tsx",
@@ -1146,15 +1139,15 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/config/updates-history.tsx",
+      "path": "ui/src/pages/config/updates-timeline.tsx",
       "text": "(npm"
     },
     {
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/config/updates-recorded-attempt.tsx",
-      "text": "openclaw triage"
+      "path": "ui/src/pages/config/updates.tsx",
+      "text": "OpenClaw"
     },
     {
       "count": 1,
@@ -1316,13 +1309,6 @@
       "name": "label",
       "path": "ui/src/pages/skills/library-dialog-content.tsx",
       "text": "SKILL.md"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/systems/systems-backups.tsx",
-      "text": "openclaw backup enable --to &lt;location&gt;"
     }
   ]
 }

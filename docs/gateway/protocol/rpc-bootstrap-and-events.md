@@ -556,6 +556,8 @@ or protocol-version change.
   lifecycle.
 - `plugin.approval.requested` / `plugin.approval.resolved`: plugin approval
   lifecycle.
+- `openclaw.approval.requested` / `openclaw.approval.resolved`: OpenClaw
+  system-agent approval lifecycle.
 
 ## Session event row deltas
 

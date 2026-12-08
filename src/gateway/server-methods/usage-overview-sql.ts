@@ -4,6 +4,7 @@ import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-
 import type {
   UsageOverviewSqlCreator,
   UsageOverviewSqlPageOrder,
+  UsageOverviewSqlViewer,
 } from "../../infra/session-cost-usage-overview-sql.worker.js";
 import type { UsageTotalsColumns } from "../../infra/session-cost-usage-rows.js";
 import {
@@ -63,7 +64,12 @@ export async function loadUsageOverviewSqlAgents(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** The operator's view when a session boundary limits it: visible session keys by agent. */
+  viewer?: Omit<UsageOverviewSqlViewer, "visibleKeys"> & {
+    visibleKeys: ReadonlyMap<string, string[]>;
+  };
 }): Promise<AgentOverview[] | undefined> {
+  const { viewer: view, ...request } = params;
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -71,10 +77,20 @@ export async function loadUsageOverviewSqlAgents(params: {
           normalizeAgentId(agent.id),
         );
     const loaded = await runUsageAgentTasks(
-      agentIds.map((agentId) => async () => ({
-        agentId,
-        result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
-      })),
+      agentIds.map((agentId) => async () => {
+        const viewer: UsageOverviewSqlViewer | undefined = view && {
+          ...view,
+          visibleKeys: view.visibleKeys.get(agentId) ?? [],
+        };
+        return {
+          agentId,
+          result: await loadUsageOverviewSqlFromCache({
+            ...request,
+            agentId,
+            ...(viewer ? { viewer } : {}),
+          }),
+        };
+      }),
     );
     const agents: AgentOverview[] = [];
     for (const { agentId, result } of loaded) {

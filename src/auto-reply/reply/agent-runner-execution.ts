@@ -11,7 +11,9 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
@@ -59,6 +61,7 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
+import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -169,6 +172,7 @@ async function executeAgentTurnInternalLoop(
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -239,6 +243,7 @@ async function executeAgentTurnInternalLoop(
   let didNotifyAgentRunStart = false;
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
+  let toolExecutionStarted = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
@@ -320,6 +325,9 @@ async function executeAgentTurnInternalLoop(
         info.phase === "process_spawned"
       ) {
         params.mcpAppContextLease?.commit();
+      }
+      if (info.phase === "tool_execution_started") {
+        toolExecutionStarted = true;
       }
       if (info.phase === "before_agent_reply") {
         // A dispatched hook can accept external work even when it declines the reply.
@@ -444,6 +452,7 @@ async function executeAgentTurnInternalLoop(
       const action = await handleAgentExecutionError({
         turn: params,
         error: err,
+        toolExecutionStarted,
         runtimeConfig,
         runId,
         state: fallbackCycleState,
@@ -489,12 +498,49 @@ async function executeAgentTurnInternalLoop(
     terminalRunFailed,
   } = cycle;
 
+  // Replay-unsafe provider failures can settle as payloads instead of throwing. Change only
+  // the current input's producer-owned text; delivery receipts and terminal facts use its identity.
+  let sharedFailureRendered = false;
+  const audience = params.followupRun.providerFailureAudience;
+  if (audience) {
+    for (const payload of runResult.payloads ?? []) {
+      const metadata = getReplyPayloadMetadata(payload);
+      const failure = metadata?.providerFailure;
+      if (
+        !payload.isError ||
+        !metadata?.terminalProviderError ||
+        metadata.precedingInputAnswer ||
+        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
+      ) {
+        continue;
+      }
+      const raw = failure.rawError ?? "";
+      const error = new FailoverError(raw, {
+        reason: failure.reason,
+        rateLimitResetAt: failure.rateLimitResetAt,
+        rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
+      });
+      const text = resolveSharedProviderFailureText({
+        error,
+        facts: resolveReplyFailoverFacts(error, raw, runtimeConfig),
+        sessionCtx: params.sessionCtx,
+        audience,
+        toolExecutionStarted,
+        config: runtimeConfig,
+      });
+      if (text) {
+        payload.text = text;
+        sharedFailureRendered = true;
+        break;
+      }
+    }
+  }
   // Preserve successful content and formatted tool errors. Mid-turn provider failures
   // still pass through normal payload filtering and accounting.
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasNonErrorContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

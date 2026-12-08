@@ -250,9 +250,10 @@ export async function wake(
       uncertainAtMs = Math.min(uncertainAtMs, runAtMs);
     }
   }
-  if (inWindow && receiver !== inWindow) {
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
-    let bestAtMs = best.runAtMs;
+    // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
+    let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
     for (const slot of [...waiting.values(), ...closedCron]) {
       const { job, runAtMs } = slot;
       const pendingMs = Math.max(nowMs, runAtMs);
@@ -278,7 +279,7 @@ export async function wake(
         bestAtMs = at;
       }
     }
-    if (bestAtMs < uncertainAtMs || receiver?.job.schedule.kind === "at") {
+    if (best && (bestAtMs < uncertainAtMs || receiver.job.schedule.kind === "at")) {
       receiver = best;
     }
   }

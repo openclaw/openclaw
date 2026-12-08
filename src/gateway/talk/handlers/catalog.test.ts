@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import {
+  assertSecretInputResolved,
+  UnresolvedSecretInputError,
+} from "../../../config/types.secrets.js";
 import { validateConfigObject } from "../../../config/validation-core.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
@@ -208,6 +212,119 @@ describe("talk.catalog handler", () => {
     expect(mocks.listRealtimeTranscriptionProviders).not.toHaveBeenCalled();
     expect(mocks.listRealtimeVoiceProviders).not.toHaveBeenCalled();
   });
+
+  it("keeps the active realtime provider ready when an inactive provider has an unresolved SecretRef", async () => {
+    const active = { id: "openai", label: "OpenAI", createBridge: vi.fn() };
+    const inactive = {
+      id: "google",
+      label: "Google",
+      resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.google.apiKey",
+        });
+        return rawConfig;
+      },
+    };
+    mocks.listRealtimeVoiceProviders.mockReturnValue([active, inactive] as never);
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider: active,
+      providerConfig: {},
+    });
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      config: realtimeConfig({
+        provider: "openai",
+        providers: {
+          google: { apiKey: { source: "store", provider: "default", id: "GEMINI_API_KEY" } },
+        },
+      }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        activeProvider: "openai",
+        ready: true,
+        providers: [
+          { id: "openai", configured: true },
+          { id: "google", configured: false },
+        ],
+      },
+    });
+  });
+
+  it("returns an unconfigured row when the explicitly requested provider fails selection", async () => {
+    const ref = { source: "store", provider: "default", id: "GEMINI_API_KEY" } as const;
+    const path = "talk.realtime.providers.google.apiKey";
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockRejectedValue(
+      new UnresolvedSecretInputError({ path, ref }),
+    );
+    mocks.listRealtimeVoiceProviders.mockReturnValue([
+      {
+        id: "google",
+        label: "Google",
+        resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+          assertSecretInputResolved({ value: rawConfig.apiKey, path });
+          return rawConfig;
+        },
+      },
+    ] as never);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      params: { provider: "google" },
+      config: realtimeConfig({ provider: "openai", providers: { google: { apiKey: ref } } }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        ready: false,
+        activeProvider: "google",
+        providers: [{ id: "google", configured: false }],
+      },
+    });
+  });
+
+  it.each(["inactive provider error", "active unresolved SecretRef"] as const)(
+    "does not publish a partial catalog for an %s",
+    async (failure) => {
+      const failingId = failure === "inactive provider error" ? "google" : "openai";
+      const resolveConfig = vi.fn(({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        if (failure === "inactive provider error") {
+          throw new Error("provider configuration failed");
+        }
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.openai.apiKey",
+        });
+        return rawConfig;
+      });
+      const providers = ["openai", "google"].map((id) => ({
+        id,
+        label: id,
+        createBridge: vi.fn(),
+        isConfigured: () => true,
+        resolveConfig: id === failingId ? resolveConfig : undefined,
+      }));
+      mocks.listRealtimeVoiceProviders.mockReturnValue(providers as never);
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+        provider: providers[0],
+        providerConfig: {},
+      });
+      const respond = await invokeTalkHandler("talk.catalog", {
+        client: readClient(),
+        config: realtimeConfig({
+          provider: "openai",
+          model: "explicit-model",
+          providers: {
+            [failingId]: { apiKey: { source: "store", provider: "default", id: "VOICE_KEY" } },
+          },
+        }),
+      });
+      expect(resolveConfig).toHaveBeenCalled();
+      expectRespondError(respond, {
+        code: ErrorCodes.UNAVAILABLE,
+        message: "Talk catalog is warming; retry shortly",
+      });
+    },
+  );
 
   it.each([
     ["talk.catalog", {}],

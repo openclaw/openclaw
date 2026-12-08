@@ -127,7 +127,9 @@ subscription ID. Verification confirms the callback; it never starts an agent.
 
 Subscriptions have finite leases. OpenClaw refreshes them before the server's
 `refreshBefore` deadline, using the existing Gateway scheduler and the last
-persisted cursor. Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
+persisted cursor. At renewal, OpenClaw reads the event definition again so a provider
+can add optional payload fields without requiring you to recreate the automation.
+Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
 without discarding already accepted events. Subscription
 state survives Gateway restarts; the originating chat turn or app view does not

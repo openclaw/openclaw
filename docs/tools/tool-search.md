@@ -30,12 +30,16 @@ Manage the global setting in **Settings → Agents → Agent defaults → Tools 
 Tool Search**. Changes apply to future replies without restarting the Gateway;
 turning it off or on preserves an authored mode and other Tool Search options.
 
-Embedded runs with a local model on the native Ollama transport keep
-policy-approved `web_search`, `web_fetch`, `memory_search`, and `memory_get`
-schemas directly visible by default.
-Other optional tools still use Tool Search. Any explicit `tools.toolSearch` value
-keeps its configured behavior, including `true`, an object, or `false`. Known
-hosted Ollama routes and the OpenAI-compatible transport keep the general default.
+With automatic Tool Search, the first model request includes the OpenClaw
+`web_search` schema if search is configured, enabled, and allowed. The model can
+search without a discovery call. This does not enable a search provider or
+replace provider-native search. Embedded runs with a local model on the native
+Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
+
+An explicit `tools.toolSearch` setting takes precedence: `true` restores normal
+deferral, an object applies its mode and selectors, and `false` presents admitted
+tools directly. For example, an `include` selector matching `web_search` defers
+it; an `exclude` selector matching it keeps it direct. Neither grants access.
 
 When enabled for OpenClaw runs, the model automatically receives a bounded
 directory of the available trusted tool names, plus the structured
@@ -154,11 +158,11 @@ All modes use the same policy-filtered catalog and normal OpenClaw execution
 path. Tools marked `catalogMode: "direct-only"` stay outside that catalog and
 remain model-visible. In `directory` mode, client-provided tools stay directly visible
 for the current run while OpenClaw tools, plugin tools, and MCP tools can be
-compacted behind the directory catalog. A direct call to an exact hidden
-directory name is hydrated from that same authorized catalog before execution
-in the embedded harness. The [Copilot harness](/plugins/copilot) instead maps
-`directory` to structured `tools` semantics: hidden OpenClaw catalog names must
-be invoked through `dispatch_action`, because they are not registered SDK handlers.
+compacted behind the directory catalog. In the embedded harness, a direct call
+to a unique hidden catalog name runs the tool without adding its schema to later
+requests. The [Copilot harness](/plugins/copilot) maps `directory` to structured
+`tools` semantics: hidden names use `dispatch_action` because they are not
+registered SDK handlers.
 
 The structured `tools` surface is on by default for OpenClaw runs. Target tools
 keep their own timeouts and approval behavior. Codex harness runs use their
@@ -240,7 +244,7 @@ Those tools keep their full schemas in the model request in both Tool Search
 modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
 without it are deferred as before.
 
-All marked tools share one budget of 8,000 bytes of tool definitions (name,
+All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
 one plugin with large tools cannot take the whole budget. Inside its share, a
@@ -490,31 +494,15 @@ Code Mode also includes that guidance in the returned value's `message` field.
 This exemption uses private runtime provenance, not tool-authored `gated` or
 `status` fields.
 
-### On-demand tools
+### Deferred tools
 
-Tools marked `catalogMode: "on-demand"` (currently `computer` and, on
-unsandboxed or adopting sessions, `github_publish`) start in the catalog with a
-short entry whose `call` field says they load as top-level tools once looked up.
-The prompt directory marks their rows `[loads on lookup]` and the Code Mode
-index marks them `[top-level call only; not from exec]`.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+in the catalog. `tool_describe`, `dispatch_action`, and Code Mode calls do not
+add their schemas to the provider tool list. A screenshot can be returned
+through either bridge. `computer` is omitted when the model cannot receive
+images.
 
-In the embedded harness, looking one up loads it: `tool_describe` adds its
-definition to the next provider request in the same turn, so the model can call
-it by name right away. A refused `dispatch_action` loads it the same way, and so
-does a direct call by name. In Code Mode, `describe()` or a refused guest call
-loads it for the following turns.
-The tool is recorded in the session's tool pin, so every later turn of the
-prompt series sends it as a normal direct tool, including after a Gateway
-restart. `/new`, `/reset`, compaction and a model change start a new series,
-and the tool is deferred again until it is looked up again. Loading changes the
-provider tool list once, on the request after the lookup.
-
-`dispatch_action` and Code Mode guest calls never run on-demand tools, because
-a catalog bridge cannot carry a screenshot result or a turn handoff; they load
-the tool and say to call it directly. Harnesses that cannot load a tool
-mid-session (Copilot, Codex, cloud workers, headless catalogs) keep on-demand
-tools direct.
-With Tool Search and Code Mode off, every tool is direct as before.
+With Tool Search and Code Mode off, tools are direct as before.
 
 If `dispatch_action` names a direct-only tool declared for the current turn, it returns
 guidance to call that tool directly by its declared name and parameters. It does
@@ -527,11 +515,8 @@ local models. It preserves target fields such as `id` and `name`, and rejects
 ambiguous tool selectors instead of calling the wrong tool. Nest target
 arguments under `args` when a target field matches another cataloged tool.
 
-The structured control's model-facing text includes only the tool's `id`,
-`name`, and `source` alongside the target's model-visible content and status; it
-does not repeat the target's structured `details`, description, or input
-signature. The control's own structured `details` retain the full call envelope
-for runtime consumers. Use `tool_describe` for full tool metadata.
+The model receives the target's own result, including image content when the
+model supports it.
 
 ```json
 {
@@ -549,13 +534,10 @@ all non-throwing variants or omit it for unstable results. See
 [Code Mode output contracts](/tools/code-mode/output#declared-output-contracts) and
 [Tool plugins](/plugins/tool-plugins#output-contracts).
 
-Deferred names are catalog entries, not directly callable functions in this
-mode. Put the result ID or name in `dispatch_action.id` and all target parameters in
-`dispatch_action.args`, including when other instructions refer to the deferred tool
-by name. A compact search signature may be enough to call it; use
-`tool_describe` when the full schema is needed. In the embedded harness, a direct
-call to a unique deferred catalog name returns guidance to use `dispatch_action`
-without executing or exposing the tool directly. Unknown names, names removed by
+Put the result ID or name in `dispatch_action.id` and all target parameters in
+`dispatch_action.args`. A compact search signature may be enough to call it; use
+`tool_describe` when the full schema is needed. The embedded harness also accepts a
+direct call to a unique deferred catalog name. Unknown names, names removed by
 policy, and names requiring an exact ID still return not-found errors.
 
 ### Batch search

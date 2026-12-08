@@ -41,6 +41,10 @@ When `show` or `path` cannot find a session or its summary, the CLI prints the
 specific reason on stderr and exits with status `1`. JSON inspection of an
 existing session without a summary remains available.
 
+If the stored summary JSON is unreadable, `show` still prints the saved Markdown
+and `path --dir` exports the other available files. The directory export reports
+the skipped `summary.json` on stderr. Any existing copy is from an earlier export.
+
 ## Read transcripts in the Control UI
 
 In the [Control UI](/web/control-ui/settings#meetings-page), open the sidebar's pencil menu
