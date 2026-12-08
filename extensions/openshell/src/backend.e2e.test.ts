@@ -346,7 +346,7 @@ it
       agentWorkspaceDir = localDir,
       cfg: CreateSandboxBackendParams["cfg"] = sandboxCfg,
     ) =>
-      createOpenShellSandboxBackendFactory({ pluginConfig: config })({
+      createOpenShellSandboxBackendFactory({ config: {}, pluginConfig: config })({
         sessionKey: key,
         scopeKey: key,
         workspaceDir: localDir,

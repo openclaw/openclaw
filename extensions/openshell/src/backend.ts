@@ -36,6 +36,10 @@ import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenShellFsBridgeContext, OpenShellSandboxBackend } from "./backend.types.js";
 import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext } from "./cli.js";
 import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
+import {
+  hasTrustedOpenShellCreationSource,
+  withOpenShellCreationSource,
+} from "./creation-source.js";
 import { OpenShellFsBridge } from "./fs-bridge.js";
 import {
   captureMirrorBaseline,
@@ -57,6 +61,7 @@ import {
 } from "./workspace-roots.js";
 
 type CreateOpenShellSandboxBackendFactoryParams = {
+  config: OpenClawConfig;
   pluginConfig: ResolvedOpenShellPluginConfig;
 };
 
@@ -161,6 +166,7 @@ export function createOpenShellSandboxBackendFactory(
       registeredRuntimeIds: createParams.registeredRuntimeIds,
     });
     const impl = new OpenShellSandboxBackendImpl({
+      config: params.config,
       createParams,
       execContext: { config: params.pluginConfig, sandboxName },
       legacyRuntimeAdopted,
@@ -188,7 +194,8 @@ export function createOpenShellSandboxBackendManager(params: {
       return {
         running: result.code === 0 && parseOpenShellSandboxPhase(result.stdout) === "Ready",
         actualConfigLabel: entry.image,
-        configLabelMatch: entry.image === configuredSource,
+        configLabelMatch:
+          entry.image === configuredSource && hasTrustedOpenShellCreationSource(result.stdout),
       };
     },
     async removeRuntime({ entry, config }) {
@@ -215,6 +222,7 @@ class OpenShellSandboxBackendImpl {
 
   constructor(
     private readonly params: {
+      config: OpenClawConfig;
       createParams: CreateSandboxBackendParams;
       execContext: OpenShellExecContext;
       legacyRuntimeAdopted: boolean;
@@ -699,6 +707,13 @@ class OpenShellSandboxBackendImpl {
       "json",
     ]);
     if (getResult.code === 0) {
+      if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
+        const name = shellEscape(this.params.execContext.sandboxName);
+        const command = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
+        throw new Error(
+          `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance. Its files have been preserved. Export any remote work with \`openshell sandbox download ${name} ${shellEscape(this.params.remoteWorkspaceDir)} <backup-directory>\` (and ${shellEscape(this.params.remoteAgentWorkspaceDir)} if needed). Verify the backup, stop the OpenClaw Gateway through its service owner, wait for state ownership to release, then run \`${command}\` while the original OpenShell gateway and workspace are selected. Moving a policy file does not verify an existing sandbox.`,
+        );
+      }
       if (this.params.legacyRuntimeAdopted) {
         const phase = parseOpenShellSandboxPhase(getResult.stdout);
         if (!phase) {
@@ -730,28 +745,43 @@ class OpenShellSandboxBackendImpl {
       throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
     }
     const detachedCreateSupported = await this.supportsDetachedSandboxCreation();
-    const createArgs = [
-      "sandbox",
-      "create",
-      "--name",
-      this.params.execContext.sandboxName,
-      "--from",
-      this.params.execContext.config.from,
-      ...(this.params.execContext.config.policy
-        ? ["--policy", this.params.execContext.config.policy]
-        : []),
-      ...(this.params.execContext.config.gpu ? ["--gpu"] : []),
-      ...(this.params.execContext.config.autoProviders
-        ? ["--auto-providers"]
-        : ["--no-auto-providers"]),
-      ...this.params.execContext.config.providers.flatMap((provider) => ["--provider", provider]),
-      ...(detachedCreateSupported ? ["--detach", "--", "sleep", "infinity"] : ["--", "true"]),
-    ];
-    await this.runCli(
-      createArgs,
-      "openshell sandbox create failed",
-      Math.max(this.params.execContext.config.timeoutMs, 300_000),
-    );
+    await withOpenShellCreationSource({
+      config: this.params.config,
+      pluginConfig: this.params.execContext.config,
+      createParams: this.params.createParams,
+      run: async (source) => {
+        const createArgs = [
+          "sandbox",
+          "create",
+          "--name",
+          this.params.execContext.sandboxName,
+          "--from",
+          source.from,
+          ...(source.policy ? ["--policy", source.policy] : []),
+          "--annotation",
+          source.annotation,
+          ...(this.params.execContext.config.gpu ? ["--gpu"] : []),
+          ...(this.params.execContext.config.autoProviders
+            ? ["--auto-providers"]
+            : ["--no-auto-providers"]),
+          ...this.params.execContext.config.providers.flatMap((provider) => [
+            "--provider",
+            provider,
+          ]),
+          ...(detachedCreateSupported ? ["--detach", "--", "sleep", "infinity"] : ["--", "true"]),
+        ];
+        const created = await runOpenShellCli({
+          context: this.params.execContext,
+          args: createArgs,
+          cwd: source.cwd,
+          env: source.env,
+          timeoutMs: Math.max(this.params.execContext.config.timeoutMs, 300_000),
+        });
+        if (created.code !== 0) {
+          throw new Error(created.stderr.trim() || "openshell sandbox create failed");
+        }
+      },
+    });
     this.remoteSeedPending = true;
   }
 

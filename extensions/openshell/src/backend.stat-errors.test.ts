@@ -12,6 +12,7 @@ import {
   createOpenShellBackendFixture,
 } from "./openshell-backend.test-support.js";
 import { createOpenShellTestWorkspace, expectPathMissing } from "./openshell-fs.test-support.js";
+import { trustedOpenShellRuntimeOutput } from "./openshell.test-support.js";
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -52,7 +53,7 @@ it.each(cases)(
         const destination = expectDefined(args[4], "OpenShell download destination");
         await fs.writeFile(path.join(destination, "from-remote.txt"), "downloaded bytes", "utf8");
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
     });
     const backend = await createOpenShellBackendFixture({
       workspaceDir: workspace.dir,

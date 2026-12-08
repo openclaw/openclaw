@@ -10,6 +10,7 @@ import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { z } from "zod";
 import { buildOpenShellBaseArgv } from "./cli.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
+import { withOpenShellCreationSource } from "./creation-source.js";
 import {
   createOpenShellWorkerNodeConfig,
   OPEN_SHELL_WORKER_BOOTSTRAP,
@@ -332,25 +333,37 @@ export function registerOpenShellWorkerCli(program: Command, config: OpenClawCon
     .action(async (sandbox: string) => {
       const { plugin } = requireWorker(config);
       requireName(sandbox);
-      const result = await runUtf8CommandWithTimeout(
-        [
-          ...buildOpenShellBaseArgv(plugin),
-          "sandbox",
-          "create",
-          "--name",
-          sandbox,
-          "--from",
-          plugin.from,
-          "--detach",
-          "--no-auto-providers",
-          ...(plugin.policy ? ["--policy", plugin.policy] : []),
-          ...plugin.providers.flatMap((provider) => ["--provider", provider]),
-          "--",
-          "sleep",
-          "infinity",
-        ],
-        { timeoutMs: Math.max(plugin.timeoutMs, 300000), killProcessTree: true },
-      );
+      const result = await withOpenShellCreationSource({
+        config,
+        pluginConfig: plugin,
+        run: (source) =>
+          runUtf8CommandWithTimeout(
+            [
+              ...buildOpenShellBaseArgv(plugin),
+              "sandbox",
+              "create",
+              "--name",
+              sandbox,
+              "--from",
+              source.from,
+              "--detach",
+              "--no-auto-providers",
+              ...(source.policy ? ["--policy", source.policy] : []),
+              "--annotation",
+              source.annotation,
+              ...plugin.providers.flatMap((provider) => ["--provider", provider]),
+              "--",
+              "sleep",
+              "infinity",
+            ],
+            {
+              cwd: source.cwd,
+              env: source.env,
+              timeoutMs: Math.max(plugin.timeoutMs, 300000),
+              killProcessTree: true,
+            },
+          ),
+      });
       if (result.code !== 0) {
         throw new Error(
           "OpenShell worker sandbox creation did not complete. Inspect the named sandbox before retrying; it has not been deleted or replaced.",
