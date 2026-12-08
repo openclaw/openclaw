@@ -142,6 +142,7 @@ export function prepareMessageGroupFrame(
   const isTurnBlock =
     normalizedRole === "tool" ||
     (normalizedRole === "assistant" &&
+      !ownsRunFrame &&
       group.visibleContent === "none" &&
       group.messages.length > 0 &&
       group.messages.every(({ message }) => Boolean(extractThinkingCached(message)))) ||

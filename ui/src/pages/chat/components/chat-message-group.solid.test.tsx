@@ -30,7 +30,12 @@ import {
 } from "./chat-message-group-view.tsx";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
 import { ChatTimestamp, MessageMeta } from "./chat-message-timestamp-view.tsx";
-import { createMessageGroup, createToolResultMessage } from "./chat-message.test-support.ts";
+import {
+  createAssistantMessage,
+  createMessageEntry,
+  createMessageGroup,
+  createToolResultMessage,
+} from "./chat-message.test-support.ts";
 
 it("adds and removes usage and duration on a retained plain timestamp", () => {
   const [meta, setMeta] = createSignal<Parameters<typeof MessageMeta>[0]["meta"]>(null);
@@ -916,4 +921,32 @@ it("leaves timestamp attributes untouched when only message usage changes", () =
   clock.mockRestore();
   expect(calendarFormat).not.toHaveBeenCalled();
   calendarFormat.mockRestore();
+});
+
+it("keeps identity and timestamp on a completed run frame whose representative is reasoning-only", () => {
+  const reasoning = createAssistantMessage(
+    [{ type: "thinking", thinking: "Checking the command." }],
+    {
+      timestamp: 1000,
+    },
+  );
+  const [prepared] = groupMessages(
+    [{ kind: "message", key: "reasoning", message: reasoning }],
+    {},
+    undefined,
+    true,
+  );
+  if (!prepared || prepared.kind !== "group") throw new Error("expected a message group");
+  const answer = createMessageEntry(
+    "answer",
+    createAssistantMessage("The completed answer.", { timestamp: 1001 }),
+  );
+  const frame = prepareMessageGroupFrame(prepared, {
+    showReasoning: true,
+    frameContent: [<span>Completed fragment</span>],
+    frameActionOwner: answer,
+  });
+  expect(frame.isTurnBlock).toBe(false);
+  expect(frame.hasAvatar).toBe(true);
+  expect(frame.footerTimestamp).toBe(1000);
 });
