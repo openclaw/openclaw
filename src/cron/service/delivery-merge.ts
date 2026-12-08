@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
-import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
+import { resolveAnnounceChannel } from "../delivery-plan.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -202,13 +202,6 @@ export function mergeCronFailureAlert(
   }
   if ("channel" in patch) {
     next.channel = normalizeOptionalString(patch.channel);
-    if (
-      base.channel &&
-      next.channel &&
-      normalizeMessageChannel(base.channel) !== normalizeMessageChannel(next.channel)
-    ) {
-      delete next.accountId;
-    }
   }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
@@ -235,6 +228,12 @@ export function mergeCronFailureAlert(
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
+  } else if (base.accountId && (next.channel !== base.channel || next.to !== base.to)) {
+    const previousChannel = resolveAnnounceChannel(base);
+    const nextChannel = resolveAnnounceChannel(next);
+    if (previousChannel !== "last" && nextChannel !== "last" && previousChannel !== nextChannel) {
+      delete next.accountId;
+    }
   }
 
   return next;

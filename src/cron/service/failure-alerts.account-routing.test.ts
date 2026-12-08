@@ -8,6 +8,7 @@ import {
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
+import { applyJobPatch } from "./jobs.js";
 import type { DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -106,6 +107,17 @@ it.each<RoutingCase>([
       { delivery: { ...primaryDelivery, ...delivery }, failureAlert },
     ),
   ).toMatchObject(expected);
+});
+
+it.each([
+  [{ channel: "telegram" }, { channel: "slack" }, undefined],
+  [{}, { channel: "telegram" }, "tg-ops"],
+  [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+  [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
+] as const)("scopes the alert account when editing %j with %j", (route, patch, accountId) => {
+  const job = makeCronJob({ failureAlert: { ...route, accountId: "tg-ops" } });
+  applyJobPatch(job, { failureAlert: patch });
+  expect(job.failureAlert && job.failureAlert.accountId).toBe(accountId);
 });
 
 it("does not inherit the primary account for another channel", () => {

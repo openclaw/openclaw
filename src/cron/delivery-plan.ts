@@ -26,16 +26,17 @@ export type CronDeliveryPlan = Pick<
   requested: boolean;
 };
 
-function resolveAnnounceChannel(params: {
+export function resolveAnnounceChannel(params: {
   channel?: CronMessageChannel;
   to?: string;
 }): CronMessageChannel {
-  if (params.channel && params.channel !== "last") {
-    return params.channel;
+  const channel = normalizeMessageChannel(params.channel);
+  if (channel && channel !== "last") {
+    return channel;
   }
   // A prefixed recipient like "slack:C123" is enough to infer the channel when
   // the cron config intentionally leaves channel at "last" or unset.
-  return resolveTargetPrefixedChannel(params.to) ?? params.channel ?? "last";
+  return resolveTargetPrefixedChannel(params.to) ?? "last";
 }
 
 /**
@@ -60,10 +61,7 @@ export function resolveCronDeliveryPlan(
     return {
       mode: "announce",
       directPolicy: delivery?.directPolicy,
-      channel: resolveAnnounceChannel({
-        channel: normalizeMessageChannel(defaultDestination.channel),
-        to,
-      }),
+      channel: resolveAnnounceChannel(defaultDestination),
       to,
       threadId: normalizeOptionalThreadValue(defaultDestination.threadId),
       accountId: normalizeOptionalString(defaultDestination.accountId),
@@ -72,15 +70,14 @@ export function resolveCronDeliveryPlan(
     };
   }
 
-  const deliveryChannel = normalizeMessageChannel(delivery?.channel);
   const to = normalizeOptionalString(delivery?.to);
   const deliveryThreadId = normalizeOptionalThreadValue(delivery?.threadId);
   const deliveryAccountId = normalizeOptionalString(delivery?.accountId);
   if (delivery) {
     const channel =
       resolvedMode === "announce"
-        ? resolveAnnounceChannel({ channel: deliveryChannel, to })
-        : deliveryChannel;
+        ? resolveAnnounceChannel(delivery)
+        : normalizeMessageChannel(delivery.channel);
     return {
       mode: resolvedMode,
       target: delivery.target,
@@ -277,10 +274,7 @@ function isSameDeliveryTarget(
     return primaryMode === "webhook" && primaryTo === failurePlan.to;
   }
 
-  const primaryChannelNormalized = resolveAnnounceChannel({
-    channel: normalizeMessageChannel(delivery.channel),
-    to: primaryTo,
-  });
+  const primaryChannelNormalized = resolveAnnounceChannel(delivery);
   const failureChannelNormalized = failurePlan.channel ?? "last";
 
   return (
