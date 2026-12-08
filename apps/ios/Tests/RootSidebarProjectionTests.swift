@@ -43,31 +43,7 @@ struct RootSidebarProjectionTests {
         }
         #expect(reused)
 
-        var variants: [RootSidebarModel.SectionInputs] = []
-        func variant(_ change: (inout RootSidebarModel.SectionInputs) -> Void) {
-            var value = inputs
-            change(&value)
-            variants.append(value)
-        }
-        variant { $0.currentSessionKey = "agent:main:cron:task" }
-        variant { $0.currentSessionKey = "agent:main:onboarding" }
-        variant { $0.currentSessionKey = "main" }
-        variant { $0.currentSessionKey = "global" }
-        variant { $0.currentSessionKey = "agent:main:missing"
-            $0.rosterIsComplete = false
-        }
-        variant { $0.currentSessionKey = "agent:main:missing" }
-        variant { $0.currentSessionKey = "agent:other:first"
-            $0.activeAgentID = "other"
-        }
-        variant { $0.sessions[0].label = "Renamed" }
-        variant { $0.sessions[0].archivedAt = 200 }
-        variant { $0.query = "Alpha" }
-        variant { $0.mainSessionKey = "agent:main:first" }
-        variant { $0.groups = [.init(name: "Work", position: 0)] }
-        variant { $0.now = now.addingTimeInterval(101) }
-        variant { $0.personalPins = IOSSidebarPins(entries: ["session:agent:main:second"]) }
-        for value in variants {
+        func project(_ value: RootSidebarModel.SectionInputs) -> [ChatSessionSidebarModel.Section] {
             let expected = RootSidebarModel.sections(
                 sessions: value.sessions,
                 query: value.query,
@@ -79,8 +55,57 @@ struct RootSidebarProjectionTests {
                 sessionRoutingContract: value.sessionRoutingContract,
                 now: value.now,
                 personalPins: value.personalPins)
-            #expect(model.sections(value) == expected)
-            #expect(model.sections(inputs) == first)
+            let actual = model.sections(value)
+            #expect(actual == expected)
+            return actual
+        }
+        func expectChange(
+            from initial: RootSidebarModel.SectionInputs,
+            _ change: (inout RootSidebarModel.SectionInputs) -> Void)
+        {
+            let before = project(initial)
+            var changed = initial
+            change(&changed)
+            #expect(project(changed) != before)
+        }
+
+        var missing = inputs
+        missing.currentSessionKey = "agent:main:missing"
+        missing.rosterIsComplete = false
+        expectChange(from: missing) { $0.rosterIsComplete = true }
+
+        var searching = inputs
+        searching.query = "Alpha"
+        expectChange(from: searching) { $0.query = "Beta" }
+
+        var scoped = inputs
+        scoped.currentSessionKey = "main"
+        expectChange(from: scoped) { $0.activeAgentID = "other" }
+
+        var routed = inputs
+        routed.currentSessionKey = "agent:main:main"
+        routed.rosterIsComplete = false
+        expectChange(from: routed) { $0.sessionRoutingContract = "per-sender|first|main" }
+
+        var variants: [RootSidebarModel.SectionInputs] = []
+        func variant(_ change: (inout RootSidebarModel.SectionInputs) -> Void) {
+            var value = inputs
+            change(&value)
+            variants.append(value)
+        }
+        variant { $0.currentSessionKey = "agent:main:cron:task" }
+        variant { $0.currentSessionKey = "agent:main:onboarding" }
+        variant { $0.currentSessionKey = "main" }
+        variant { $0.currentSessionKey = "global" }
+        variant { $0.sessions[0].label = "Renamed" }
+        variant { $0.sessions[0].archivedAt = 200 }
+        variant { $0.mainSessionKey = "agent:main:first" }
+        variant { $0.groups = [.init(name: "Work", position: 0)] }
+        variant { $0.now = now.addingTimeInterval(101) }
+        variant { $0.personalPins = IOSSidebarPins(entries: ["session:agent:main:second"]) }
+        for value in variants {
+            _ = project(value)
+            #expect(project(inputs) == first)
         }
     }
 }
