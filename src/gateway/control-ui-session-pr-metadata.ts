@@ -57,10 +57,15 @@ function metadataKey(
  * Passive rows reuse state chips an active viewer already verified; they never start a lookup.
  * One credential scope per host and state-chip fields only keep sidebar pushes small.
  */
-export function withCachedPullRequestStates(
+export function projectCachedTaskPullRequests(
   tasks: readonly ControlUiSessionTaskPullRequest[],
-  read: { target: { githubHost?: string }; assertCurrent: () => void },
+  read: {
+    target: { githubHost?: string; publicGitHubPreviewsOnly?: boolean };
+    assertCurrent: () => void;
+  },
 ): ControlUiSessionTaskPullRequest[] {
+  const publicOnly = read.target.publicGitHubPreviewsOnly;
+  const now = Date.now();
   const reads = new Map<string, Read | null>();
   const readFor = (host: string) => {
     if (!reads.has(host)) {
@@ -68,7 +73,9 @@ export function withCachedPullRequestStates(
         const supported = host === "github.com" || host === read.target.githubHost;
         reads.set(
           host,
-          supported ? prepareSessionPullRequestGitHubRead(host, read.assertCurrent) : null,
+          supported
+            ? prepareSessionPullRequestGitHubRead(host, read.assertCurrent, { publicOnly })
+            : null,
         );
       } catch {
         reads.set(host, null);
@@ -76,16 +83,28 @@ export function withCachedPullRequestStates(
     }
     return reads.get(host);
   };
-  return tasks.map((known) => {
-    const scope = readFor(new URL(known.url).hostname);
+  const projected: ControlUiSessionTaskPullRequest[] = [];
+  for (const known of tasks) {
+    const host = new URL(known.url).hostname;
+    const scope = readFor(host);
     const entry = scope ? metadata.get(metadataKey(known, scope)) : undefined;
-    const cached = entry?.access.signal.aborted ? undefined : entry?.lastGood;
+    const requiresPublicProof = publicOnly && host === "github.com";
+    const cached =
+      entry &&
+      !entry.access.signal.aborted &&
+      (!requiresPublicProof || (!entry.failed && entry.startedAt <= now && entry.expiresAt > now))
+        ? entry.lastGood
+        : undefined;
     if (!cached) {
-      return known;
+      if (!requiresPublicProof) {
+        projected.push(known);
+      }
+      continue;
     }
     const { owner, repo, number, branch, title, url, state } = cached;
-    return { ...known, pullRequest: { owner, repo, number, branch, title, url, state } };
-  });
+    projected.push({ ...known, pullRequest: { owner, repo, number, branch, title, url, state } });
+  }
+  return projected;
 }
 
 /** One GitHub metadata read per credential/repository/number, across task and branch views. */
@@ -122,7 +141,7 @@ export async function readSessionPullRequestMetadata(
       expiresAt: 0,
       startedAt: 0,
       signature: options.expected,
-      lastGood: entry?.access.signal.aborted ? undefined : entry?.lastGood,
+      lastGood: read.publicOnly || entry?.access.signal.aborted ? undefined : entry?.lastGood,
     };
   }
   const active = entry;
@@ -132,7 +151,7 @@ export async function readSessionPullRequestMetadata(
       const transport = prepareSessionPullRequestGitHubRead(
         read.host,
         active.access.assertCurrent,
-        { signal: active.access.signal, credential: read.credential },
+        { signal: active.access.signal, credential: read.credential, publicOnly: read.publicOnly },
       );
       active.startedAt = now;
       active.failed = false;
@@ -419,6 +438,7 @@ export async function loadBoundSessionPullRequest(
           }
         : {}),
       retainFailure: (error) =>
+        !read.publicOnly &&
         error instanceof gitHubPublicApi.ControlUiGitHubError &&
         (error.retryable || error.statusCode === 502),
     },

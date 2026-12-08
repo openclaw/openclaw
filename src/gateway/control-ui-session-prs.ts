@@ -10,16 +10,17 @@ import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequests,
+  ControlUiSessionTaskPullRequest,
 } from "./control-ui-contract.js";
 import { recordSessionPrDiagnostic } from "./control-ui-session-pr-diagnostics.js";
 import {
   finishPullRequest,
   loadBoundSessionPullRequest,
   parsePullListItem,
+  projectCachedTaskPullRequests,
   readSessionPullRequestDisplay,
-  stateOnlyPullRequestChip,
   readSessionPullRequestMetadata,
-  withCachedPullRequestStates,
+  stateOnlyPullRequestChip,
 } from "./control-ui-session-pr-metadata.js";
 import type { ControlUiSessionPrReadContext } from "./control-ui-session-pr-read.js";
 import {
@@ -106,6 +107,7 @@ export function readKnownSessionBranchMergedHeads(
   const access = prepareSessionPullRequestGitHubRead(
     context.host ?? "github.com",
     read.assertCurrent,
+    { publicOnly: read.target.publicGitHubPreviewsOnly && read.projection !== "publication" },
   );
   const entry = branchCache.get(
     branchCacheKey(
@@ -295,6 +297,31 @@ async function fetchBranchPullRequests(
   };
 }
 
+/** Direct viewer discovery shares checkout matching, never its retained result or credential. */
+export async function readForegroundSessionBranchPullRequests(
+  target: ControlUiSessionPrReadContext["target"],
+  read: ReturnType<typeof prepareSessionPullRequestGitHubRead>,
+): Promise<ControlUiSessionPullRequest[]> {
+  const source = target.source;
+  const context =
+    typeof source === "string"
+      ? await runGitReadOperation({
+          type: "checkout.context",
+          input: { root: source, githubHost: "github.com" },
+        })
+      : source;
+  read.assertCurrent();
+  if (
+    !context ||
+    (context.host ?? "github.com") !== "github.com" ||
+    !context.branch ||
+    context.branch === context.defaultBranch
+  ) {
+    return [];
+  }
+  return (await fetchBranchPullRequests(context, read)).pullRequests;
+}
+
 async function refreshBranchPullRequests(
   context: GitCheckoutContext,
   read: ReturnType<typeof prepareSessionPullRequestGitHubRead>,
@@ -318,7 +345,7 @@ async function refreshBranchPullRequests(
             result,
             await readSessionPullRequestDisplay(result.pullRequests, read, {
               refresh,
-              previous: previous?.pullRequests,
+              previous: read.publicOnly ? undefined : previous?.pullRequests,
               limit: MAX_PULL_REQUESTS,
             }),
           );
@@ -328,7 +355,7 @@ async function refreshBranchPullRequests(
             entry.expiresAt = monotonicDeadlineAfter(FAILURE_CACHE_MS);
             entry.lastGood = previous;
           }
-          if (previous) {
+          if (previous && !read.publicOnly) {
             return { ...previous, rateLimited: false, status: "unavailable" };
           }
           throw error;
@@ -355,16 +382,23 @@ async function refreshBranchPullRequests(
         publicationCandidates: [],
         mergedHeads: [],
         workingBranchHasLivePullRequest: false,
-        ...entry.lastGood,
+        ...(!read.publicOnly ? entry.lastGood : undefined),
         repository,
         rateLimited: true,
       };
     }
-    if (entry.lastGood) {
+    if (entry.lastGood && !read.publicOnly) {
       return { ...entry.lastGood, rateLimited: false, status: "unavailable" };
     }
     throw error;
   }
+}
+
+function countVisiblePullRequests(
+  branch: readonly ControlUiSessionPullRequest[],
+  tasks: readonly ControlUiSessionTaskPullRequest[],
+): number {
+  return new Set([...branch, ...tasks].map(({ url }) => url.toLowerCase())).size;
 }
 
 export async function loadControlUiSessionPullRequests(
@@ -413,12 +447,21 @@ export async function loadControlUiSessionPullRequests(
     count: task.taskPullRequests.length,
   });
   if (deps.read.target.taskReceiptsOnly) {
+    const passiveTasks = projectCachedTaskPullRequests(task.taskPullRequests, deps.read);
     recordSessionPrDiagnostic("load-returned", deps.read.target);
     return {
       ...branch,
-      taskPullRequests: withCachedPullRequestStates(task.taskPullRequests, deps.read),
-      taskPullRequestCount: task.taskPullRequestCount,
-      ...(deps.read.branchSnapshot ? { pullRequestCount: task.pullRequestCount } : {}),
+      taskPullRequests: passiveTasks,
+      taskPullRequestCount: deps.read.target.publicGitHubPreviewsOnly
+        ? passiveTasks.length
+        : task.taskPullRequestCount,
+      ...(deps.read.branchSnapshot
+        ? {
+            pullRequestCount: deps.read.target.publicGitHubPreviewsOnly
+              ? countVisiblePullRequests(branch.pullRequests, passiveTasks)
+              : task.pullRequestCount,
+          }
+        : {}),
       branchRead: false,
     };
   }
@@ -435,6 +478,7 @@ export async function loadControlUiSessionPullRequests(
     try {
       const read = prepareSessionPullRequestGitHubRead(url.hostname, deps.read.assertCurrent, {
         signal: deps.cacheSignal,
+        publicOnly: deps.read.target.publicGitHubPreviewsOnly,
       });
       recordSessionPrDiagnostic("metadata-started", deps.read.target, {
         count: taskPullRequests.length,
@@ -463,7 +507,7 @@ export async function loadControlUiSessionPullRequests(
         {
           refresh: params.refresh,
           signal: deps.cacheSignal,
-          retainFailure: () => true,
+          retainFailure: () => !read.publicOnly,
           onRetainedFailure: () => {
             taskMetadataUnavailable = true;
           },
@@ -478,15 +522,25 @@ export async function loadControlUiSessionPullRequests(
       count: taskPullRequests.length,
       current: Boolean(pullRequest),
     });
-    taskPullRequests.push({ ...known, ...(pullRequest ? { pullRequest } : {}) });
+    if (
+      pullRequest ||
+      !deps.read.target.publicGitHubPreviewsOnly ||
+      url.hostname !== "github.com"
+    ) {
+      taskPullRequests.push({ ...known, ...(pullRequest ? { pullRequest } : {}) });
+    }
   }
   deps.read.assertCurrent();
   recordSessionPrDiagnostic("load-returned", deps.read.target);
   return {
     ...branch,
     taskPullRequests,
-    taskPullRequestCount: task.taskPullRequestCount,
-    pullRequestCount: task.pullRequestCount,
+    taskPullRequestCount: deps.read.target.publicGitHubPreviewsOnly
+      ? taskPullRequests.length
+      : task.taskPullRequestCount,
+    pullRequestCount: deps.read.target.publicGitHubPreviewsOnly
+      ? countVisiblePullRequests(branch.pullRequests, taskPullRequests)
+      : task.pullRequestCount,
     ...(taskMetadataUnavailable && !branch.rateLimited ? { status: "unavailable" as const } : {}),
   };
 }
@@ -539,6 +593,7 @@ async function loadControlUiSessionBranchPullRequests(
         const read = prepareSessionPullRequestGitHubRead(binding.host, assertCurrent, {
           signal: deps.cacheSignal,
           credential,
+          publicOnly: target.publicGitHubPreviewsOnly && !ownProfileId,
         });
         let unavailable = false;
         let rateLimited = false;
@@ -676,6 +731,10 @@ async function cachedBranchPullRequests(
     read = prepareSessionPullRequestGitHubRead(
       context.host ?? "github.com",
       deps.read.assertCurrent,
+      {
+        publicOnly:
+          deps.read.target.publicGitHubPreviewsOnly && deps.read.projection !== "publication",
+      },
     );
   } catch (error) {
     branchCache.release(deps.cacheSignal);
@@ -703,6 +762,7 @@ async function cachedBranchPullRequests(
   const release = entry.access.add(read.assertCurrent, deps.cacheSignal);
   const transportRead = prepareSessionPullRequestGitHubRead(read.host, entry.access.assertCurrent, {
     signal: entry.access.signal,
+    publicOnly: read.publicOnly,
   });
   try {
     let promise = entry.promise;

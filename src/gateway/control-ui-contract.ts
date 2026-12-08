@@ -9,6 +9,8 @@ export * from "./control-ui-user-avatar-route.js";
 export const CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT =
   "controlUi.sessionPullRequests.changed";
 
+export { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "./events.js";
+
 export const CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS = 200;
 
 export const SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD = "controlUi.sessionPullRequests.subscribe";

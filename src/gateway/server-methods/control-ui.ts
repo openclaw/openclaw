@@ -387,6 +387,55 @@ async function prepareCheckDetailsSession(
 }
 
 export const controlUiHandlers: GatewayRequestHandlers = {
+  "controlUi.sessionGitHubPreviews": async (options) => {
+    const { context, params, respond } = options;
+    const sessionKey = typeof params.sessionKey === "string" ? params.sessionKey.trim() : "";
+    if (
+      !sessionKey ||
+      sessionKey.length > 1024 ||
+      Object.keys(params).some((key) => key !== "sessionKey" && key !== "agentId")
+    ) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "invalid controlUi.sessionGitHubPreviews params",
+      );
+      return;
+    }
+    if (params.agentId !== undefined && typeof params.agentId !== "string") {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "invalid controlUi.sessionGitHubPreviews agentId",
+      );
+      return;
+    }
+    const requested = resolveRequestedGlobalAgentId(
+      context.getRuntimeConfig(),
+      sessionKey,
+      params.agentId,
+      "read",
+    );
+    if (!requested.ok) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "invalid controlUi.sessionGitHubPreviews session",
+      );
+      return;
+    }
+    const { agentId } = requested;
+    try {
+      const { readSessionGitHubPreviews } =
+        await import("../control-ui-session-github-previews.js");
+      await readSessionGitHubPreviews(options, { sessionKey, agentId }, (value) =>
+        respond(true, value),
+      );
+    } catch {
+      // Denied or retired results never reveal which private targets existed.
+      respond(true, { enabled: Boolean(context.githubPreviewOAuth?.configured()), items: [] });
+    }
+  },
   "controlUi.linkPreview": async ({
     params,
     client,

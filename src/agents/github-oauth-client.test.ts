@@ -42,6 +42,62 @@ afterEach(() => {
 });
 
 describe("GitHub OAuth client", () => {
+  it("starts App device consent without requesting publisher scopes", async () => {
+    const request = respond({
+      device_code: DEVICE_CODE,
+      user_code: "ABCD-1234",
+      verification_uri: "https://github.com/login/device",
+      expires_in: 900,
+      interval: 5,
+    });
+    await expect(
+      requestGitHubOAuthDeviceCode({}, { clientId: "Iv1.preview" }),
+    ).resolves.toMatchObject({
+      deviceCode: DEVICE_CODE,
+    });
+    expect(String(request.mock.calls[0]?.[1]?.body)).toBe(
+      "client_id=Iv1.preview&scope=offline_access",
+    );
+  });
+
+  it("accepts and rotates only a GitHub App user-access grant for previews", async () => {
+    const app = { clientId: "Iv1.preview" };
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        jsonResponse(
+          tokenPair({ access_token: "ghu_fixture", refresh_token: "ghr_fixture", scope: "" }),
+        ),
+      );
+    await expect(
+      pollGitHubOAuthDeviceToken({ deviceCode: DEVICE_CODE }, app),
+    ).resolves.toMatchObject({
+      status: "authorized",
+      tokens: { accessToken: "ghu_fixture", scopes: [] },
+    });
+    await expect(
+      refreshGitHubOAuthToken({ refreshToken: "ghr_fixture" }, app),
+    ).resolves.toMatchObject({
+      status: "refreshed",
+    });
+    expect(String(request.mock.calls[1]?.[1]?.body)).toBe(
+      "client_id=Iv1.preview&grant_type=refresh_token&refresh_token=ghr_fixture",
+    );
+  });
+
+  it.each([
+    { access_token: "ghs_installation", refresh_token: "ghr_fixture", scope: "" },
+    { access_token: "ghu_fixture", refresh_token: "ghr_fixture", scope: "repo" },
+    {},
+  ])(
+    "refuses other token families or publisher scopes for App previews (%j)",
+    async (overrides) => {
+      respond(tokenPair(overrides));
+      await expect(
+        pollGitHubOAuthDeviceToken({ deviceCode: DEVICE_CODE }, { clientId: "Iv1.preview" }),
+      ).rejects.toThrow("GitHub OAuth device token response was invalid");
+    },
+  );
   it("verifies a managed credential at a fixed origin and registers redaction", async () => {
     const login = "managed-user_org";
     const token = `synthetic-bound-credential-${login}`;

@@ -715,6 +715,85 @@ it("gives passive rows the PR state an active viewer already verified, without G
   expect(fetcher).toHaveBeenCalledTimes(verifiedReads);
 });
 
+it("keeps only verified github.com receipts visible to the passive sidebar with the preview App", async () => {
+  setRuntimeConfigSnapshot({
+    gateway: {
+      ...fixture.cfg.gateway,
+      controlUi: { github: { previewApp: { clientId: "Iv1.previewFixture" } } },
+    },
+  });
+  await fixture.seedRepository();
+  receipt(sessionKey, 1);
+  receipt(sessionKey, 2, "private-receipt", {
+    pull_request_url: "https://github.com/example/restricted/pull/2",
+  });
+  receipt(sessionKey, 3, "unknown-receipt", {
+    pull_request_url: "https://github.com/example/unknown/pull/3",
+  });
+  receipt(sessionKey, 4, "enterprise-receipt", {
+    pull_request_url: "https://github.example.test/example/repository/pull/4",
+  });
+  const branchPull = {
+    ...closedPull(40),
+    html_url: "https://github.com/synthetic/publication/pull/40",
+    base: { repo: { name: "publication", owner: { login: "synthetic" } } },
+  };
+  receipt(sessionKey, 40, "overlapping-branch-receipt", {
+    pull_request_url: branchPull.html_url,
+  });
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(requestUrl(input));
+    switch (url.pathname) {
+      case "/repos/synthetic/publication":
+      case "/repos/example/repository":
+        return githubJson({ private: false, visibility: "public" });
+      case "/repos/example/restricted":
+        return githubJson({ private: true, visibility: "private" });
+      case "/repos/example/unknown":
+        return githubJson({ private: false });
+      case "/repos/synthetic/publication/pulls":
+        return githubJson([branchPull]);
+      case "/repos/synthetic/publication/pulls/40":
+        return githubJson(branchPull);
+      case "/repos/example/repository/pulls/1":
+        return githubJson(closedPull(1));
+      default:
+        return githubJson({}, 404);
+    }
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const phone = fixture.addReader("public-preview-phone");
+  const phoneLatest = () => snapshots(phone.socket).at(-1);
+  await passive(phone.client);
+  expect(phoneLatest()?.taskPullRequests?.map(({ number }) => number)).toEqual([4]);
+  expect(phoneLatest()?.taskPullRequestCount).toBe(1);
+  expect(fetcher).not.toHaveBeenCalled();
+
+  await fixture.subscribe();
+  await fixture.subscriptions.pollNow();
+  const expected = {
+    pullRequests: [{ number: 40 }],
+    taskPullRequestCount: 3,
+    pullRequestCount: 3,
+  };
+  expect(latest()).toMatchObject(expected);
+  expect(taskNumbers()?.toSorted((a, b) => a - b)).toEqual([1, 4, 40]);
+  const networkCalls = fetcher.mock.calls.length;
+  await vi.waitFor(() => expect(phoneLatest()?.taskPullRequestCount).toBe(3));
+  expect(
+    phoneLatest()
+      ?.taskPullRequests?.map(({ number }) => number)
+      .toSorted(),
+  ).toEqual([1, 4, 40]);
+  await passive();
+  expect(latest()).toMatchObject({ ...expected, branchRead: false });
+  expect(taskNumbers()?.toSorted((a, b) => a - b)).toEqual([1, 4, 40]);
+  expect(latest()?.taskPullRequests?.find(({ number }) => number === 1)?.pullRequest?.state).toBe(
+    "closed",
+  );
+  expect(fetcher).toHaveBeenCalledTimes(networkCalls);
+});
+
 it("keeps a known cold URL when GitHub metadata fails, and ignores a replaced session lifecycle", async () => {
   receipt(sessionKey, 1);
   stubOffline();

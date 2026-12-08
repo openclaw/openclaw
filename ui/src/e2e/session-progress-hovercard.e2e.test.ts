@@ -98,6 +98,74 @@ async function emitPullRequestSnapshot(
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
+  it("shows authorized private GitHub items only in the opened sidebar hovercard", async () => {
+    const sessionKey = "agent:main:synthetic-issue-triage";
+    const method = "controlUi.sessionGitHubPreviews";
+    await suite.withPage(
+      { hasTouch: false, ...createControlUiE2eContextOptions() },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["chat.metadata", "chat.startup", "progressCard.get", method],
+          methodResponses: {
+            "progressCard.get": { card: null },
+            "sessions.list": chatSessionListResponse([
+              sessionRow(sessionKey, "Triage release checklist", 2),
+            ]),
+            [method]: { enabled: false, items: [] },
+          },
+          sessionKey,
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const row = page.locator('.sidebar-recent-session[data-session-key="' + sessionKey + '"]');
+        const card = page.locator(".session-progress-hovercard");
+        await row.waitFor({ state: "visible" });
+        expect(await gateway.getRequests(method)).toEqual([]);
+        await row.hover();
+        await card.waitFor({ state: "visible" });
+        await expect.poll(() => gateway.getRequests(method)).toHaveLength(1);
+        expect(await card.getByText("GitHub previews", { exact: true }).count()).toBe(0);
+        await captureProof(page, "private-github-previews-disabled.png");
+
+        await page.mouse.move(1, 1);
+        await card.waitFor({ state: "detached" });
+        await gateway.setMethodResponse(method, {
+          enabled: true,
+          items: [
+            {
+              kind: "issue",
+              number: 41,
+              state: "open",
+              title: "Confirm release checklist owners",
+              url: "https://github.com/example/release-tools/issues/41",
+            },
+            {
+              kind: "pull",
+              number: 42,
+              state: "draft",
+              title: "Document the new verification steps",
+              url: "https://github.com/example/release-tools/pull/42",
+            },
+          ],
+        });
+        await row.hover();
+        const issue = card.getByRole("link", { name: /Confirm release checklist owners/ });
+        await issue.waitFor({ state: "visible" });
+        expect(await issue.getAttribute("href")).toBe(
+          "https://github.com/example/release-tools/issues/41",
+        );
+        expect(
+          await card.getByRole("link", { name: /Document the new verification steps/ }).count(),
+        ).toBe(1);
+        await captureProof(page, "private-github-previews-authorized.png");
+        await page.mouse.move(1, 1);
+        await card.waitFor({ state: "detached" });
+        expect(
+          await page.getByText("Confirm release checklist owners", { exact: true }).count(),
+        ).toBe(0);
+      },
+    );
+  });
+
   it.each([
     {
       open: async (_page: Page, row: Locator) => {

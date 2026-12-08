@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ToolsGitHubStatusResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { subscribeGitHubPreviewConnectionChanges } from "../../lib/github-preview-connection.ts";
 import { disconnectedGitHub } from "../../pages/profile/profile-rpc.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -71,11 +72,12 @@ function mount(
   profileId: string | null,
   request: ReturnType<typeof vi.fn>,
   config: Record<string, unknown> | null = null,
+  methods: string[] = [],
 ) {
   const { gateway, publish } = createApplicationGateway({
     client: { request } as unknown as GatewayBrowserClient,
     phase: "connected",
-    hello: gatewayHelloForMethods([], scopes),
+    hello: gatewayHelloForMethods(methods, scopes),
     selfUser: profileId ? { id: profileId } : null,
   } as ApplicationGatewaySnapshot);
   const agents = {
@@ -410,3 +412,124 @@ it("opens setup under the connection it changes, with that connection's own acti
   ui.button("Close").click();
   await waitForFast(() => expect(ui.query("[data-github-setup]")).toBeNull());
 });
+
+const previewMethods = [
+  "users.github.previews.status",
+  "users.github.previews.authorize.start",
+  "users.github.previews.authorize.poll",
+  "users.github.previews.authorize.cancel",
+  "users.github.previews.disconnect",
+];
+
+it("pairs, cancels, and disconnects only GitHub previews from a read-only profile", async () => {
+  const device = {
+    requestId: "33333333-3333-4333-8333-333333333333",
+    userCode: "VIEW-1234",
+    verificationUri: "https://github.com/login/device",
+    expiresInMs: 60_000,
+    pollAfterMs: 60_000,
+  };
+  const connected = {
+    ...disconnected,
+    state: "connected" as const,
+    generation: "22222222-2222-4222-8222-222222222222",
+    account: { accountId: 2, login: "preview-account" },
+  };
+  let starts = 0;
+  const request = vi.fn(async (method: string) => {
+    switch (method) {
+      case "users.github.status":
+        return {
+          ...personalStatus,
+          personal: { ...connected, account: { accountId: 3, login: "publishing-account" } },
+        };
+      case "users.github.previews.status":
+        return { personal: disconnected };
+      case "users.github.previews.authorize.start":
+        return starts++ === 0 ? device : { ...device, pollAfterMs: 1 };
+      case "users.github.previews.authorize.cancel":
+        return { cancelled: true };
+      case "users.github.previews.authorize.poll":
+        return { status: "success", personal: connected };
+      case "users.github.previews.disconnect":
+        return { disconnected: true };
+      default:
+        throw new Error(`Unexpected method: ${method}`);
+    }
+  });
+  const ui = mount(["operator.read"], "profile-a", request, null, previewMethods);
+  const invalidated = vi.fn();
+  const unsubscribe = subscribeGitHubPreviewConnectionChanges(
+    ui.context.gateway.snapshot.client!,
+    invalidated,
+  );
+  try {
+    await ui.waitText([
+      "GitHub previews · Read-only",
+      "Connect GitHub previews",
+      "@publishing-account",
+    ]);
+    ui.button("Connect GitHub previews").click();
+    await waitForFast(() =>
+      expect(ui.row("previews")?.querySelector("[data-github-setup]")).not.toBeNull(),
+    );
+    expect(ui.row("personal")?.querySelector("[data-github-setup]")).toBeNull();
+    ui.button("Continue with GitHub").click();
+    await ui.waitText([device.userCode], ["Use a PAT instead"]);
+    expect(ui.button("Change My GitHub").disabled).toBe(false);
+    ui.button("Cancel").click();
+    await ui.waitText(["Continue with GitHub"], [device.userCode]);
+    expect(invalidated).not.toHaveBeenCalled();
+
+    ui.button("Continue with GitHub").click();
+    await ui.waitText(["@preview-account"], [device.userCode]);
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    expectText(ui.row("personal"), ["@publishing-account"], ["@preview-account"]);
+    expectText(ui.row("previews"), ["@preview-account"], ["@publishing-account"]);
+    ui.button("Disconnect GitHub previews").click();
+    await ui.waitText(["Connect GitHub previews", "@publishing-account"], ["@preview-account"]);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      ["users.github.status", {}],
+      ["users.github.previews.status", {}],
+      ["users.github.previews.authorize.start", {}],
+      ["users.github.previews.authorize.cancel", { requestId: device.requestId }],
+      ["users.github.previews.authorize.start", {}],
+      ["users.github.previews.authorize.poll", { requestId: device.requestId }],
+      ["users.github.previews.disconnect", { generation: connected.generation }],
+      ["users.github.previews.status", {}],
+    ]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it.each([false, true])(
+  "shows GitHub previews as not set up (status advertised: %s)",
+  async (advertised) => {
+    const request = vi.fn(async (method: string) =>
+      method === "users.github.previews.status"
+        ? { personal: { ...disconnected, state: "unavailable" } }
+        : personalStatus,
+    );
+    const ui = mount(
+      ["operator.read"],
+      "profile-a",
+      request,
+      null,
+      advertised ? previewMethods : [],
+    );
+    await ui.waitText(
+      ["Connect My GitHub", "Not set up on this Gateway"],
+      ["Connect GitHub previews"],
+    );
+    expect(request.mock.calls).toEqual(
+      advertised
+        ? [
+            ["users.github.status", {}],
+            ["users.github.previews.status", {}],
+          ]
+        : [["users.github.status", {}]],
+    );
+  },
+);

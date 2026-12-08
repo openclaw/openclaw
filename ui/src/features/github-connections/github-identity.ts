@@ -11,10 +11,12 @@ import { t } from "../../i18n/index.ts";
 import { registerGitHubConnectionsEnglish } from "../../i18n/locales/en-github-connections.ts";
 import { resolveAgentConfig } from "../../lib/agents/display.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import { notifyGitHubPreviewConnectionChanged } from "../../lib/github-preview-connection.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { createGitHubDeviceAuthorization } from "./github-device-authorization.ts";
 import {
   githubConnectionOwnerKey,
+  profileGitHubMethodPrefix,
   readGitHubIdentityDraft,
   type GitHubConnectionTarget,
   type GitHubIdentityDraft,
@@ -78,8 +80,11 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     begin: (owner) => beginMutation(owner),
     finish: (owner, succeeded) => finishMutation(owner, succeeded),
     applySuccess: (owner, result, refreshError) => {
-      if (owner.target.kind === "personal" && "personal" in result) {
+      if (owner.target.kind !== "shared" && "personal" in result) {
         personal = result.personal;
+        if (owner.target.kind === "previews") {
+          notifyGitHubPreviewConnectionChanged(owner.client);
+        }
       } else if (owner.target.kind === "shared" && "githubStatus" in result) {
         applyMutationStatus(
           { ...owner, target: owner.target },
@@ -93,7 +98,7 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     },
   });
   const readScope = (): GitHubIdentityScope =>
-    target?.kind === "personal" ? "personal" : (target?.scope ?? "system");
+    target?.kind === "shared" ? target.scope : target ? "personal" : "system";
   const connectionReady = () => connected && client !== null;
   const readDraft = () =>
     readScope() === "personal" ? readGitHubIdentityDraft(undefined) : selectedDraft;
@@ -140,7 +145,11 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     const ownerChanged =
       githubConnectionOwnerKey(target) !== githubConnectionOwnerKey(params.target);
     const nextScope =
-      params.target?.kind === "personal" ? "personal" : (params.target?.scope ?? "system");
+      params.target?.kind === "shared"
+        ? params.target.scope
+        : params.target
+          ? "personal"
+          : "system";
     const scopeChanged = readScope() !== nextScope;
     const nextConfigurable = params.target?.kind === "shared" && params.configurable;
     const capabilityChanged =
@@ -288,9 +297,9 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     return {
       client,
       target:
-        target.kind === "personal"
-          ? { ...target }
-          : { kind: "shared", scope: target.scope, agentId: target.agentId },
+        target.kind === "shared"
+          ? { kind: "shared", scope: target.scope, agentId: target.agentId }
+          : { ...target },
       clientRevision,
       requestRevision: ++requestRevision,
     };
@@ -417,17 +426,27 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
 
   async function readStatus(owner: RequestOwner) {
     try {
-      if (owner.target.kind === "personal") {
-        const result = await owner.client.request<UsersGitHubStatusResult>(
-          "users.github.status",
-          {},
-        );
+      if (owner.target.kind !== "shared") {
+        const { kind } = owner.target;
+        const result = await owner.client.request<
+          UsersGitHubStatusResult | { personal: PersonalGitHubStatus }
+        >(`${profileGitHubMethodPrefix(kind)}.status`, {});
         // Status may restore a pending user code only while its exact profile and socket still own this view.
         if (!isCurrent(owner)) {
           return;
         }
+        const previousGeneration = personal?.generation;
         personal = result.personal;
-        system = result.system;
+        if (kind === "personal" && "system" in result) {
+          system = result.system;
+        }
+        if (
+          kind === "previews" &&
+          previousGeneration !== undefined &&
+          previousGeneration !== personal.generation
+        ) {
+          notifyGitHubPreviewConnectionChanged(owner.client);
+        }
         if (result.personal.pending && authorizable) {
           deviceAuthorization.restore(owner, result.personal.pending);
         }
@@ -452,23 +471,36 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     }
   }
 
-  async function disconnect() {
-    if (target?.kind !== "personal" || !authorizable || busy() || deviceAuthorization.active()) {
+  async function disconnect(expectedGeneration?: string) {
+    if (
+      !target ||
+      target.kind === "shared" ||
+      !authorizable ||
+      busy() ||
+      deviceAuthorization.active()
+    ) {
       return;
     }
+    const kind = target.kind;
     const owner = captureRequest();
-    if (!owner) {
+    if (!owner || (kind === "previews" && !expectedGeneration)) {
       return;
     }
     const succeeded = await runMutation(owner, async () => {
-      await owner.client.request("users.github.disconnect", {});
+      await owner.client.request(
+        `${profileGitHubMethodPrefix(kind)}.disconnect`,
+        kind === "previews" ? { generation: expectedGeneration } : {},
+      );
       if (!isCurrent(owner)) {
         return false;
       }
       personal = null;
+      if (kind === "previews") {
+        notifyGitHubPreviewConnectionChanged(owner.client);
+      }
       return true;
     });
-    if (succeeded && isCurrent(owner)) {
+    if ((succeeded || kind === "previews") && isCurrent(owner)) {
       await verify()?.catch(() => {});
     }
   }

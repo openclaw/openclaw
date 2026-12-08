@@ -444,6 +444,9 @@ type GatewayResidentBridgeContext = {
   githubOAuthService?: ReturnType<
     typeof import("../github-oauth-lifecycle.js").createGitHubOAuthLifecycle
   >;
+  githubPreviewOAuth?: ReturnType<
+    typeof import("../github-preview-oauth.js").createGitHubPreviewOAuth
+  >;
   modelAccountConnectService?: ReturnType<
     typeof import("../model-account-connect.js").createModelAccountConnectService
   >;

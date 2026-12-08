@@ -53,6 +53,9 @@ type GitHubOAuthRequestOptions = {
   assertCurrent?: () => void | Promise<void>;
 };
 
+/** GitHub App device authorization uses permissions from the app, not OAuth scopes. */
+export type GitHubAppDeviceClient = { clientId: string };
+
 export type GitHubOAuthTokenPair = {
   accessToken: string;
   tokenType: "bearer";
@@ -128,16 +131,23 @@ function normalizeGitHubScopes(value: unknown, surface: string): string[] {
 function parseGitHubOAuthTokenPair(
   record: Record<string, unknown>,
   surface: string,
+  app?: GitHubAppDeviceClient,
 ): GitHubOAuthTokenPair {
   if (record.token_type !== "bearer") {
     throw githubOAuthProtocolError(surface);
   }
   const scopes = normalizeGitHubScopes(record.scope, surface);
-  if (!["repo", "workflow", "read:org", "gist"].every((scope) => scopes.includes(scope))) {
-    throw githubOAuthProtocolError(surface);
-  }
   const accessToken = readBoundedString(record.access_token, surface);
   const refreshToken = readBoundedString(record.refresh_token, surface);
+  if (
+    app
+      ? scopes.length !== 0 ||
+        !/^ghu_[A-Za-z0-9]+$/u.test(accessToken) ||
+        !/^ghr_[A-Za-z0-9]+$/u.test(refreshToken)
+      : !["repo", "workflow", "read:org", "gist"].every((scope) => scopes.includes(scope))
+  ) {
+    throw githubOAuthProtocolError(surface);
+  }
   registerSecretValueForRedaction(accessToken);
   registerSecretValueForRedaction(refreshToken);
   return {
@@ -330,6 +340,7 @@ async function exchangeGitHubOAuthToken(
   form: Record<string, string>,
   surface: string,
   options: GitHubOAuthRequestOptions,
+  app?: GitHubAppDeviceClient,
 ): Promise<
   | { tokens: GitHubOAuthTokenPair; error?: never }
   | {
@@ -339,7 +350,7 @@ async function exchangeGitHubOAuthToken(
 > {
   const { response, body } = await postGitHubOAuthForm(
     GITHUB_OAUTH_ACCESS_TOKEN_URL,
-    new URLSearchParams({ client_id: GITHUB_OAUTH_CLIENT_ID, ...form }),
+    new URLSearchParams({ client_id: app?.clientId ?? GITHUB_OAUTH_CLIENT_ID, ...form }),
     surface,
     options,
   );
@@ -364,7 +375,7 @@ async function exchangeGitHubOAuthToken(
     throwGitHubOAuthHttpError(response, surface);
   }
   try {
-    return { tokens: parseGitHubOAuthTokenPair(body, surface) };
+    return { tokens: parseGitHubOAuthTokenPair(body, surface, app) };
   } catch (error) {
     if (surface !== "token refresh") {
       throw error;
@@ -379,6 +390,7 @@ async function exchangeGitHubOAuthToken(
 
 export async function requestGitHubOAuthDeviceCode(
   options: GitHubOAuthRequestOptions = {},
+  app?: GitHubAppDeviceClient,
 ): Promise<{
   deviceCode: string;
   userCode: string;
@@ -389,8 +401,8 @@ export async function requestGitHubOAuthDeviceCode(
   const { response, body } = await postGitHubOAuthForm(
     GITHUB_OAUTH_DEVICE_CODE_URL,
     new URLSearchParams({
-      client_id: GITHUB_OAUTH_CLIENT_ID,
-      scope: GITHUB_OAUTH_SCOPE,
+      client_id: app?.clientId ?? GITHUB_OAUTH_CLIENT_ID,
+      scope: app ? "offline_access" : GITHUB_OAUTH_SCOPE,
     }),
     "device authorization",
     options,
@@ -427,6 +439,7 @@ export async function requestGitHubOAuthDeviceCode(
 // applies GitHub's cumulative slow_down floor using the returned interval.
 export async function pollGitHubOAuthDeviceToken(
   params: GitHubOAuthRequestOptions & { deviceCode: string },
+  app?: GitHubAppDeviceClient,
 ): Promise<
   | { status: "authorized"; tokens: GitHubOAuthTokenPair }
   | { status: "authorization_pending" }
@@ -452,6 +465,7 @@ export async function pollGitHubOAuthDeviceToken(
     },
     "device token",
     params,
+    app,
   );
   if (result.error) {
     const { code, intervalSeconds } = result.error;
@@ -474,6 +488,7 @@ export async function pollGitHubOAuthDeviceToken(
 
 export async function refreshGitHubOAuthToken(
   params: GitHubOAuthRequestOptions & { refreshToken: string },
+  app?: GitHubAppDeviceClient,
 ): Promise<
   | { status: "refreshed"; tokens: GitHubOAuthTokenPair }
   | { status: "error"; code: GitHubOAuthErrorCode; failure?: Error }
@@ -488,6 +503,7 @@ export async function refreshGitHubOAuthToken(
     },
     "token refresh",
     params,
+    app,
   );
   if (result.error) {
     return { status: "error", code: result.error.code, failure: result.error.failure };

@@ -283,7 +283,11 @@ export const SETTINGS_SEARCH_TARGETS = {
     routeId: "profile",
     labelKey: "githubConnections.title",
     hash: `#${PROFILE_SETTINGS_TARGET_IDS.githubConnections}`,
-    searchKeys: ["githubConnections.mine", "githubConnections.system"],
+    searchKeys: [
+      "githubConnections.mine",
+      "githubConnections.previewsTitle",
+      "githubConnections.system",
+    ],
     aliases:
       "github oauth account connection publication authentication auth status dashboard actions",
   },

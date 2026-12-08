@@ -1,15 +1,20 @@
 import "../styles/session-progress-hovercard.css";
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
 import { render, spread } from "@solidjs/web";
-import { createMemo, onSettled, runWithOwner, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, runWithOwner, Show } from "solid-js";
+import { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { resolveControlUiAvatarAuth } from "../app/control-ui-auth.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { t } from "../i18n/index.ts";
+import { formatUiError } from "../lib/format-error.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { subscribeGitHubPreviewConnectionChanges } from "../lib/github-preview-connection.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import {
   sessionProgressCardsForGateway,
   type SessionProgressCardStore,
@@ -21,11 +26,17 @@ import {
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { AppSidebarElement, AppSidebarMethods } from "./app-sidebar.tsx";
+import { parseGitHubLinkTarget } from "./github-link-target.ts";
+import { showInputDialog } from "./input-dialog.tsx";
 import { registryFor } from "./overlay-registry.ts";
 import { personActivityRouting } from "./person-activity-link.ts";
 import { controlsForHovercard, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
-import { SessionHovercard, type SessionHovercardInput } from "./session-hovercard-solid.tsx";
+import {
+  SessionHovercard,
+  type SessionHovercardGitHubPreview,
+  type SessionHovercardInput,
+} from "./session-hovercard-solid.tsx";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import {
   SESSION_MENU_OPEN_EVENT,
@@ -39,6 +50,7 @@ const SWEEP_OPEN_DELAY_MS = 80;
 const SKIP_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 100;
 const EXIT_DURATION_MS = 100;
+const PRIVATE_PREVIEW_METHOD = "controlUi.sessionGitHubPreviews";
 let nextHovercardId = 0;
 
 function sessionHovercardMenuOpen(owner: HTMLElement): boolean {
@@ -92,6 +104,14 @@ function createSessionProgressHovercard(
   let activeTarget: HTMLElement | null = null;
   let activeTrigger: HTMLElement | null = null;
   let activeSession: ProgressCardGetParams | null = null;
+  let privatePreview:
+    | {
+        controller: AbortController;
+        hasItems: boolean;
+        isCurrent: () => boolean;
+        refreshEdit: () => void;
+      }
+    | undefined;
 
   function activeArtifactKey(): string | null {
     return activeSession
@@ -396,6 +416,7 @@ function createSessionProgressHovercard(
       return;
     }
     const target = activeTarget;
+    const session = activeSession;
     const animateEntry = animateNextOpen;
     const card = createPortaledHovercard(
       `openclaw-session-progress-hovercard-${++nextHovercardId}`,
@@ -419,6 +440,146 @@ function createSessionProgressHovercard(
     }
     dispose = runWithOwner(null, () =>
       render(() => {
+        const [gitHubPreviews, setGitHubPreviews] = createSignal<
+          readonly SessionHovercardGitHubPreview[]
+        >([]);
+        const [editGitHubLink, setEditGitHubLink] = createSignal<(() => void) | undefined>(
+          undefined,
+        );
+        onSettled(() => {
+          const initialGateway = applicationGateway();
+          const snapshot = initialGateway?.snapshot;
+          const client = snapshot?.client;
+          if (
+            !session ||
+            !isCurrentCard() ||
+            sessionProgressHoverPlacementForTarget(target) !== "horizontal" ||
+            !initialGateway ||
+            !snapshot ||
+            !client ||
+            !canCallGatewayMethod(snapshot, PRIVATE_PREVIEW_METHOD, "operator.read")
+          ) {
+            return undefined;
+          }
+          const profileId = snapshot.selfUser?.id;
+          const hello = snapshot.hello;
+          const connectionRevision = initialGateway.connectionRevision;
+          const hostClient = host.client;
+          const initialContext = applicationContext();
+          const selectedAgent = initialContext?.agentSelection.state.selectedId;
+          const currentRow = () => host.lookupSidebarRow?.(session.sessionKey);
+          const sessionId = currentRow()?.sessionId;
+          const sameConnection = () =>
+            host.client === hostClient &&
+            host.gateway === initialGateway &&
+            initialGateway.connectionRevision === connectionRevision &&
+            initialGateway.snapshot.hello === hello &&
+            initialGateway.snapshot.client === client &&
+            initialGateway.snapshot.selfUser?.id === profileId &&
+            canCallGatewayMethod(initialGateway.snapshot, PRIVATE_PREVIEW_METHOD, "operator.read");
+          const isCurrent = () =>
+            isCurrentCard() &&
+            sameConnection() &&
+            target.isConnected &&
+            currentRow()?.sessionId === sessionId &&
+            progressCards?.getError(session) !== "access-denied";
+          const patchTarget = {
+            key: session.sessionKey,
+            agentId: session.agentId,
+            expectedSessionId: sessionId,
+          };
+          const canEdit = () => {
+            const row = currentRow();
+            return Boolean(
+              sessionId &&
+              row?.sessionId === sessionId &&
+              sameConnection() &&
+              host.context === initialContext &&
+              initialContext?.agentSelection.state.selectedId === selectedAgent &&
+              readSessionMethodAccess(initialGateway.snapshot, {
+                method: "sessions.patch",
+                params: { ...patchTarget, githubIssueUrl: null },
+                sessionScope: true,
+                session: row,
+              }).allowed,
+            );
+          };
+          const openLinkDialog = () => {
+            if (!isCurrent() || !canEdit()) {
+              return;
+            }
+            hovercard.returnFocus(activeTrigger);
+            close();
+            void showInputDialog({
+              gateway: initialGateway,
+              canSubmit: canEdit,
+              title: t("sessionHovercard.editGitHubLink"),
+              label: t("sessionHovercard.editGitHubLinkHint"),
+              submit: async (value) => {
+                const githubIssueUrl = value.trim() || null;
+                if (githubIssueUrl && parseGitHubLinkTarget(githubIssueUrl)?.kind !== "issue") {
+                  return t("sessionHovercard.invalidGitHubIssueUrl");
+                }
+                try {
+                  await client.request("sessions.patch", { ...patchTarget, githubIssueUrl });
+                  return null;
+                } catch (error) {
+                  return formatUiError(error);
+                }
+              },
+            });
+          };
+          let configured = false;
+          const request = {
+            controller: new AbortController(),
+            hasItems: false,
+            isCurrent,
+            refreshEdit: () => {
+              const edit = configured && canEdit() ? openLinkDialog : undefined;
+              setEditGitHubLink(() => edit);
+            },
+          };
+          privatePreview = request;
+          const invalidate = () => {
+            if (isCurrentCard()) {
+              close();
+            }
+          };
+          const stopConnection = subscribeGitHubPreviewConnectionChanges(client, invalidate);
+          const stopGatewayEvents = initialGateway.subscribeEvents((event) => {
+            if (event.event === GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED) {
+              invalidate();
+            }
+          });
+          void client
+            .request<{ enabled: boolean; items: SessionHovercardGitHubPreview[] }>(
+              PRIVATE_PREVIEW_METHOD,
+              session,
+              { signal: request.controller.signal },
+            )
+            .then((result) => {
+              if (!request.controller.signal.aborted && isCurrent() && result.enabled) {
+                configured = true;
+                request.hasItems = result.items.length > 0;
+                setGitHubPreviews(result.items);
+                request.refreshEdit();
+                requestAnimationFrame(() => {
+                  if (isCurrentCard()) {
+                    hovercard.position();
+                  }
+                });
+              }
+            })
+            .catch(() => {});
+          return () => {
+            request.controller.abort();
+            stopConnection();
+            stopGatewayEvents();
+            if (privatePreview === request) {
+              privatePreview = undefined;
+            }
+          };
+        });
         let pending: typeof next | undefined;
         const read = createMemo<HovercardFrame>((previous = next) =>
           isCurrentCard() ? (projection.read() ?? previous) : previous,
@@ -442,7 +603,11 @@ function createSessionProgressHovercard(
         );
         return (
           <HovercardControlsContext value={controlsForHovercard(card)}>
-            <SessionHovercard {...read().input} />
+            <SessionHovercard
+              {...read().input}
+              gitHubPreviews={gitHubPreviews()}
+              onEditGitHubLink={editGitHubLink()}
+            />
           </HovercardControlsContext>
         );
       }, card),
@@ -463,7 +628,10 @@ function createSessionProgressHovercard(
 
   function close(animateExit = false): void {
     const wasOpen = open;
-    hovercard.reset(animateExit ? EXIT_DURATION_MS : 0);
+    const preview = privatePreview;
+    privatePreview = undefined;
+    preview?.controller.abort();
+    hovercard.reset(animateExit && !preview?.hasItems ? EXIT_DURATION_MS : 0);
     open = false;
     animateNextOpen = true;
     lastProgressCard = null;
@@ -494,13 +662,21 @@ function createSessionProgressHovercard(
       read: () => readCurrent(),
       subscribe: (sources, notify) => {
         refreshCurrent = notify;
+        const refreshAccess = () => {
+          if (privatePreview && !privatePreview.isCurrent()) {
+            close();
+          } else {
+            privatePreview?.refreshEdit();
+            notify();
+          }
+        };
         const stops = [
           sources.gateway?.subscribe(() => {
             gatewaySnapshotRevision += 1;
-            notify();
+            refreshAccess();
           }),
-          sources.context?.sessions.subscribe(notify),
-          sources.progressCards?.subscribe(notify),
+          sources.context?.sessions.subscribe(refreshAccess),
+          sources.progressCards?.subscribe(refreshAccess),
           sources.pullRequestStore?.subscribe(notify),
         ];
         return () => stops.forEach((stop) => stop?.());
@@ -551,6 +727,9 @@ function createSessionProgressHovercard(
         {(source) => {
           onSettled(() => {
             const context = source.context;
+            if (privatePreview) {
+              close();
+            }
             sessionLinkTitler.client = source.client;
             sessionLinkTitler.context = context;
             if (host.isConnected) {

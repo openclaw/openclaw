@@ -33,6 +33,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { resolveControlUiSessionPrTarget } from "../control-ui-session-pr-read.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugins.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -49,7 +50,7 @@ import {
 } from "./sessions-mutations.owner.test-support.js";
 import { registerSessionSandboxMutationTests } from "./sessions-mutations.sandbox.test-support.js";
 import { setupSessionMutationState } from "./sessions-mutations.state.test-support.js";
-import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
+import { initializeSessionReadContext, listSessions } from "./sessions-read-cache.test-support.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -179,6 +180,131 @@ async function invoke(
 registerSessionSandboxMutationTests({ client, context, withState: withSessionMutationState });
 
 describe("sessions.patch", () => {
+  it("sets and clears a GitHub issue for the internal preview only", () =>
+    withSessionMutationState(async (state) => {
+      const key = "agent:main:issue-association";
+      const url = "https://github.com/example/Project_1/issues/9999999999";
+      const requestContext = context({});
+      await seedEntry(state.env, key, {
+        sessionId: "issue-association",
+        lifecycleRevision: "issue-association-revision",
+        visibility: "shared",
+      });
+      await initializeSessionReadContext(requestContext);
+      const sessionPatchHook = vi.fn();
+      registerInternalHook("session:patch", sessionPatchHook);
+      try {
+        const resolvePreview = () => {
+          const path = resolveSessionStorePathCore(undefined, { agentId: "main" });
+          return resolveControlUiSessionPrTarget(
+            {
+              cfg: requestContext.getRuntimeConfig(),
+              agentId: "main",
+              canonicalKey: key,
+              storePath: path,
+              readSource: { agentId: "main", path },
+              entry: readEntry(state.env, key),
+            },
+            null,
+          );
+        };
+        const before = resolvePreview();
+        expect(before?.sessionId).toBe("issue-association");
+        const set = await mutate(
+          "sessions.patch",
+          { key, githubIssueUrl: url },
+          {
+            context: requestContext,
+          },
+        );
+        expectSuccess(set, expect.objectContaining({ key }));
+        expect(readEntry(state.env, key)).toMatchObject({ githubIssueUrl: url });
+        const associated = resolvePreview();
+        expect(associated).toMatchObject({ githubIssueUrl: url });
+        expect(associated?.identity).not.toBe(before?.identity);
+        expect(JSON.stringify(vi.mocked(set).mock.calls)).not.toContain(url);
+        expect(sessionPatchHook).toHaveBeenCalled();
+        expect(JSON.stringify(sessionPatchHook.mock.calls)).not.toContain(url);
+
+        await flushPendingSessionsChangedEvents(requestContext);
+        const broadcasts = vi.mocked(requestContext.broadcastToConnIds).mock.calls;
+        expect(broadcasts).toEqual(
+          expect.arrayContaining([
+            [
+              "sessions.changed",
+              expect.objectContaining({ sessionKey: key }),
+              expect.any(Set),
+              expect.anything(),
+            ],
+          ]),
+        );
+        expect(JSON.stringify(broadcasts)).not.toContain(url);
+        const listed = await listSessions({
+          client: client(),
+          context: requestContext,
+          request: {},
+        });
+        const row = listed.sessions.find((session) => session.key === key);
+        expect(row?.key).toBe(key);
+        expect(JSON.stringify(row)).not.toContain(url);
+
+        const clear = await mutate(
+          "sessions.patch",
+          { key, githubIssueUrl: null },
+          {
+            context: requestContext,
+          },
+        );
+        expectSuccess(clear, expect.objectContaining({ key }));
+        expect(readEntry(state.env, key)).not.toHaveProperty("githubIssueUrl");
+        expect(resolvePreview()?.identity).toBe(before?.identity);
+      } finally {
+        unregisterInternalHook("session:patch", sessionPatchHook);
+      }
+    }));
+
+  it("rejects noncanonical issue links without changing the association", () =>
+    withSessionMutationState(async (state) => {
+      const key = "agent:main:invalid-issue-association";
+      await seedEntry(state.env, key, { sessionId: "invalid-issue-association", updatedAt: 1 });
+      const before = readEntry(state.env, key);
+      expect(before?.sessionId).toBe("invalid-issue-association");
+      const requestContext = context({});
+      for (const githubIssueUrl of [
+        "http://github.com/example/project/issues/1",
+        "https://example.com/example/project/issues/1",
+        "https://login@github.com/example/project/issues/1",
+        "https://github.com:443/example/project/issues/1",
+        "https://github.com:8443/example/project/issues/1",
+        "https://github.com/example/project/issues/1?view=all",
+        "https://github.com/example/project/issues/1#comment",
+        "https://github.com/example/project/issues/1/",
+        "https://github.com/example/project/issues/1\n",
+        "https://github.com/example/%2e%2e/project/issues/1",
+        "https://github.com/example/project/pull/1",
+        "https://github.com/example/project/issues/01",
+        "https://github.com/example/project/issues/10000000000",
+      ]) {
+        const respond = await mutate(
+          "sessions.patch",
+          { key, githubIssueUrl },
+          {
+            context: requestContext,
+          },
+        );
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("canonical GitHub issue URL"),
+          }),
+        );
+      }
+      expect(readEntry(state.env, key)).toEqual(before);
+      expect(readEntry(state.env, key)).not.toHaveProperty("githubIssueUrl");
+    }));
+
   it("saves and reads dashboard defaults through the agent tool without connected clients", () =>
     withSessionMutationState(async (state) => {
       const sessionKey = "agent:main:dashboard-default";

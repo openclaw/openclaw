@@ -203,6 +203,7 @@ profile.displayName
 profile.gitCoauthor
 profile.github.agents.*
 profile.github.mine
+profile.github.previews
 profile.github.shared
 profile.modelAccounts.*
 profile.openclawId

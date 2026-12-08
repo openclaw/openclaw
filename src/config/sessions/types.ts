@@ -676,6 +676,7 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  githubIssueUrl?: string;
   /** A failed naming attempt released the transcript fallback; retries must not hide it. */
   titleFallbackReady?: true;
   /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */

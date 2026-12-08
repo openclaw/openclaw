@@ -58,6 +58,10 @@ const loaders = {
     import("./github-publication.read.worker.js").then((m) => m.publicationReadOperations),
   userGitHubConnections: () =>
     import("./user-github-connections.worker.js").then((m) => m.userGitHubConnectionReadOperations),
+  userGitHubPreviewConnections: () =>
+    import("./user-github-preview-connections.worker.js").then(
+      (m) => m.userGitHubPreviewReadOperations,
+    ),
   userProfiles: () =>
     import("./user-profile-openclaw-id.read.js").then((m) => m.openClawIdUserProfileReadOperations),
   stateBootstrap: () =>

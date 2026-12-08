@@ -28,6 +28,7 @@ import {
 import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiElementScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import {
   openDesktopPullRequestPage,
@@ -149,6 +150,359 @@ async function refreshFromBrowser(page: Page) {
 }
 
 suite.define(() => {
+  it("isolates private github.com sidebar previews between two personal sign-ins", async (test) => {
+    let state: OpenClawTestState | undefined;
+    let gateway: GatewayServer | undefined;
+    let proxy: ViteDevServer | undefined;
+    let restoreFetch: (() => void) | undefined;
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const pullTitle = "Update the orbital checklist";
+    const issueTitle = "Track the telemetry handoff";
+    const emails = ["preview-a@example.test", "preview-b@example.test"];
+    const method = "controlUi.sessionGitHubPreviews";
+    const request = <T>(page: Page, method: string, params: Record<string, unknown>) =>
+      evaluateControlUiContext(
+        page,
+        async (context, input) => {
+          const client = context.gateway.snapshot.client;
+          if (!client) {
+            throw new Error("Control UI connection missing");
+          }
+          return client.request<T>(input.method, input.params);
+        },
+        { method, params },
+      );
+    await suite.runScenario(test, {
+      retainedState: () => state?.root,
+      async run() {
+        state = await createOpenClawTestState({
+          label: "personal-sidebar-previews",
+          layout: "home",
+          env: {
+            GH_TOKEN: undefined,
+            GITHUB_TOKEN: undefined,
+            OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+            OPENCLAW_SKIP_CHANNELS: "1",
+            OPENCLAW_SKIP_CRON: "1",
+            OPENCLAW_SKIP_PROVIDERS: "1",
+            OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
+            VITEST: "1",
+          },
+        });
+        const checkout = await createRepository(state, "orbital", 101);
+        checkout.title = pullTitle;
+        const [profileA] = emails.map((email) => {
+          const profile = ensureProfileForEmail(email);
+          setUserProfileRole(profile.id, "reader");
+          return profile;
+        });
+        const port = await getFreePort();
+        const origin = new URL(suite.server.baseUrl).origin;
+        const trustedProxy = {
+          allowLoopback: true,
+          allowUsers: emails,
+          deviceAutoApprove: { enabled: true, scopes: ["operator.read"] },
+          requiredHeaders: ["x-forwarded-proto"],
+          userHeader: "x-forwarded-user",
+        };
+        await state.writeConfig({
+          agents: {
+            defaults: { workspace: state.workspaceDir, model: { primary: "openai/gpt-4.1" } },
+            entries: { main: {} },
+          },
+          gateway: {
+            port,
+            auth: { mode: "trusted-proxy", trustedProxy },
+            trustedProxies: ["127.0.0.1", "::1"],
+            controlUi: {
+              enabled: false,
+              allowedOrigins: [origin],
+              communityInvite: false,
+              github: {
+                previewApp: { clientId: "Iv1.previewFixture" },
+                token: "synthetic-shared-service",
+              },
+            },
+            roles: {
+              default: "reader",
+              definitions: {
+                reader: {
+                  agents: ["main"],
+                  sessions: { others: "view" },
+                  scopes: ["operator.read"],
+                },
+              },
+            },
+          },
+        });
+        const linkedIssue = "https://github.com/synthetic/telemetry/issues/202";
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "00000000-0000-4000-8000-000000000202",
+            label: "Orbital handoff",
+            updatedAt: Date.now(),
+            spawnedCwd: checkout.root,
+            githubIssueUrl: linkedIssue,
+            createdActor: { type: "human", source: "profile", id: profileA.id },
+          },
+        );
+        let started = 0;
+        let holdIssue = false;
+        let wrongAccount = false;
+        let revoked = false;
+        const sharedRequests: string[] = [];
+        const realFetch = globalThis.fetch;
+        const response = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
+        const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+          const url = new URL(
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+          );
+          if (url.hostname === "github.com" && url.pathname.startsWith("/login/")) {
+            const form = new URLSearchParams(String(init?.body));
+            expect(form.get("client_id")).toBe("Iv1.previewFixture");
+            if (url.pathname === "/login/device/code") {
+              expect(form.get("scope")).toBe("offline_access");
+              const first = started++ === 0;
+              return response({
+                device_code: (first ? "a" : "b").repeat(40),
+                user_code: first ? "ABCD-1234" : "EFGH-5678",
+                verification_uri: "https://github.com/login/device",
+                expires_in: 900,
+                interval: 1,
+              });
+            }
+            const first = form.get("device_code") === "a".repeat(40);
+            return response({
+              access_token: first ? "ghu_viewerA" : "ghu_viewerB",
+              refresh_token: first ? "ghr_viewerA" : "ghr_viewerB",
+              token_type: "bearer",
+              scope: "",
+              expires_in: 28800,
+              refresh_token_expires_in: 15897600,
+            });
+          }
+          if (url.hostname !== "api.github.com") {
+            return realFetch(input, init);
+          }
+          const token = new Headers(init?.headers).get("Authorization");
+          if (token?.includes("synthetic-shared")) {
+            sharedRequests.push(url.pathname);
+            return response({ id: 11, private: true, visibility: "private" });
+          }
+          if (url.pathname === "/user") {
+            if (token === "Bearer ghu_viewerA") {
+              return response({ id: 11, login: "preview-a" });
+            }
+            if (token === "Bearer ghu_viewerB" && !revoked) {
+              return response({ id: wrongAccount ? 33 : 22, login: "preview-b" });
+            }
+          }
+          if (url.pathname === "/repos/synthetic/orbital/pulls" && token === "Bearer ghu_viewerA") {
+            return response([pullRequest(checkout)]);
+          }
+          if (
+            url.pathname === "/repos/synthetic/telemetry/issues/202" &&
+            token === "Bearer ghu_viewerB"
+          ) {
+            if (holdIssue) {
+              entered.resolve();
+              await release.promise;
+            }
+            return response({
+              number: 202,
+              html_url: linkedIssue,
+              title: issueTitle,
+              state: "closed",
+            });
+          }
+          return response({}, 404);
+        });
+        restoreFetch = () => mock.mockRestore();
+        const { startGatewayServer } = await import("../../../src/gateway/server.js");
+        gateway = await startGatewayServer(port, {
+          auth: { mode: "trusted-proxy", trustedProxy },
+          bind: "loopback",
+          controlUiEnabled: false,
+        });
+        proxy = await createGatewayProxy(state.workspaceDir, {
+          "/viewer-b": { ...gatewayProxyRoute(port, emails[1]), rewrite: () => "/" },
+          "/": gatewayProxyRoute(port, emails[0]),
+        });
+        await proxy.listen();
+        const proxyUrl = proxy.resolvedUrls?.local[0];
+        if (!proxyUrl) {
+          throw new Error("Sidebar preview fixture proxy did not start");
+        }
+        const ws = new URL(proxyUrl);
+        ws.protocol = "ws:";
+        const navigate = async (page: Page, gatewayUrl: URL) => {
+          const url = new URL(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          url.hash = new URLSearchParams({ gatewayUrl: gatewayUrl.href }).toString();
+          await page.goto(url.href);
+          await page
+            .locator("openclaw-gateway-url-confirmation")
+            .getByRole("button", { name: "Switch to " + gatewayUrl.host, exact: true })
+            .click();
+          await expect
+            .poll(
+              async () =>
+                (await request<{ enabled: boolean }>(page, method, { sessionKey })).enabled,
+            )
+            .toBe(true);
+        };
+        const pair = async (page: Page) => {
+          const pending = await request<{ requestId: string }>(
+            page,
+            "users.github.previews.authorize.start",
+            {},
+          );
+          await expect
+            .poll(
+              async () =>
+                (
+                  await request<{ status: string }>(page, "users.github.previews.authorize.poll", {
+                    requestId: pending.requestId,
+                  })
+                ).status,
+              { intervals: [1100] },
+            )
+            .toBe("success");
+        };
+        const options = {
+          viewport: { width: 1180, height: 800 },
+          colorScheme: "light" as const,
+          locale: "en-US",
+          serviceWorkers: "block" as const,
+        };
+        const hover = async (page: Page) => {
+          await page
+            .locator('.sidebar-recent-session[data-session-key="' + sessionKey + '"]')
+            .hover();
+          const card = page.locator(".session-progress-hovercard");
+          await card.waitFor({ state: "visible" });
+          return card;
+        };
+        const capture = async (page: Page, filename: string) => {
+          const card = page.locator(".session-progress-hovercard");
+          const png = await takeControlUiElementScreenshot(page, card, [card]);
+          await writeFile(path.join(suite.artifactDir, filename), png);
+        };
+        await suite.withPage(
+          options,
+          async ({ page: a }) => {
+            await navigate(a, ws);
+            expect(await request(a, method, { sessionKey })).toEqual({ enabled: true, items: [] });
+            const unpaired = await hover(a);
+            expect(await unpaired.getByText("GitHub previews", { exact: true }).count()).toBe(0);
+            await capture(a, "private-previews-unpaired.png");
+            await a.mouse.move(640, 420);
+            await unpaired.waitFor({ state: "hidden" });
+            await pair(a);
+            await suite.withPage(
+              options,
+              async ({ page: b }) => {
+                await navigate(b, new URL("viewer-b", ws));
+                await pair(b);
+                const reads = await Promise.all([
+                  request(a, method, { sessionKey }),
+                  request(b, method, { sessionKey }),
+                ]);
+                expect(reads).toEqual([
+                  {
+                    enabled: true,
+                    items: [
+                      {
+                        kind: "pull",
+                        number: 101,
+                        url: "https://github.com/synthetic/orbital/pull/101",
+                        title: pullTitle,
+                        state: "open",
+                      },
+                    ],
+                  },
+                  {
+                    enabled: true,
+                    items: [
+                      {
+                        kind: "issue",
+                        number: 202,
+                        url: linkedIssue,
+                        title: issueTitle,
+                        state: "closed",
+                      },
+                    ],
+                  },
+                ]);
+                const viewerA = await hover(a);
+                await viewerA.getByRole("link", { name: /Update the orbital checklist/ }).waitFor();
+                expect(
+                  await viewerA.getByRole("link", { name: /Track the telemetry handoff/ }).count(),
+                ).toBe(0);
+                await capture(a, "private-previews-viewer-a.png");
+                const viewerB = await hover(b);
+                await viewerB.getByRole("link", { name: /Track the telemetry handoff/ }).waitFor();
+                expect(
+                  await viewerB.getByRole("link", { name: /Update the orbital checklist/ }).count(),
+                ).toBe(0);
+                await capture(b, "private-previews-viewer-b.png");
+                expect(sharedRequests).not.toContain("/repos/synthetic/orbital/pulls");
+                expect(sharedRequests).not.toContain("/repos/synthetic/telemetry/issues/202");
+                wrongAccount = true;
+                expect(await request(b, method, { sessionKey })).toEqual({
+                  enabled: true,
+                  items: [],
+                });
+                wrongAccount = false;
+                revoked = true;
+                expect(await request(b, method, { sessionKey })).toEqual({
+                  enabled: true,
+                  items: [],
+                });
+                revoked = false;
+                const settled = await request<{ personal: { generation: string } }>(
+                  b,
+                  "users.github.previews.status",
+                  {},
+                );
+                await expect(
+                  request(b, "users.github.previews.disconnect", {
+                    generation: "11111111-1111-4111-8111-111111111111",
+                  }),
+                ).rejects.toThrow();
+                holdIssue = true;
+                const inFlight = request(b, method, { sessionKey });
+                await entered.promise;
+                await request(b, "users.github.previews.disconnect", {
+                  generation: settled.personal.generation,
+                });
+                release.resolve();
+                expect(await inFlight).toEqual({ enabled: true, items: [] });
+                expect(await request(a, method, { sessionKey })).toEqual(reads[0]);
+              },
+              async () => release.resolve(),
+            );
+          },
+          async () => release.resolve(),
+        );
+      },
+      async close() {
+        release.resolve();
+        await runQaGatewayFixture(
+          () => proxy?.close(),
+          () => gateway?.close({ reason: "sidebar test complete" }),
+          () => restoreFetch?.(),
+        );
+      },
+      release: async () => state?.cleanup(),
+    });
+  });
+
   it("keeps session PR and CI results with the current workspace and reader", async (test) => {
     let state: OpenClawTestState | undefined;
     let gateway: GatewayServer | undefined;

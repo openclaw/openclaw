@@ -12,6 +12,7 @@ import { isGatewayClientProfilePending } from "./gateway-client-identity.js";
 import {
   hasCurrentPersonalGatewaySource,
   isSyntheticGatewayCaller,
+  resolvePluginRequestPersonProfileId,
 } from "./gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 type Request = Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">;
@@ -91,6 +92,19 @@ export function currentPersonalProfileClient(
       ? { authenticatedUserProfile: { ...client.authenticatedUserProfile, profileId } }
       : {}),
   };
+}
+
+/** Preview consent is personal even on Gateways with a shared owner profile. */
+export async function prepareGitHubPreviewViewer(options: Request) {
+  const profileId = options.client && resolvePluginRequestPersonProfileId(options.client);
+  if (!profileId) {
+    throw new Error("GitHub previews require personal sign-in.");
+  }
+  const action = await preparePersonalProfileAction(options);
+  if (action.owner !== profileId) {
+    throw new Error("The GitHub previews profile changed; reconnect and try again.");
+  }
+  return action;
 }
 
 /** Bind the authenticated credential owner once; retain only cancellation and owner isolation. */

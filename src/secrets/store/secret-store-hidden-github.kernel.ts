@@ -21,16 +21,43 @@ import { SecretStoreValidationError } from "./secret-store-validation-error.js";
 import { assertSecretStoreValueLength } from "./secret-store-value.js";
 type HiddenGitHubStoreDatabase = Pick<OpenClawStateKyselyDatabase, "secret_store_entries">;
 type HiddenGitHubStoreRow = Selectable<OpenClawStateKyselyDatabase["secret_store_entries"]>;
+type GitHubIdentitySecretName = "github-connection" | "github-preview-connection";
 export class PersonalGitHubStateError extends Error {
   constructor() {
     super("Personal GitHub state is invalid; disconnect and reconnect My GitHub.");
   }
 }
 
-/** Private GitHub aggregate only; identity secrets have no generic reader or projection. */
+export class GitHubPreviewStateError extends Error {
+  constructor() {
+    super("GitHub preview connection state is invalid.");
+  }
+}
+
 export function readPersonalGitHubSecret(
   db: EngineConnection,
   profileId: string,
+): string | undefined {
+  return readGitHubIdentitySecret(db, profileId, "github-connection", PersonalGitHubStateError);
+}
+
+export function readGitHubPreviewSecret(
+  db: EngineConnection,
+  profileId: string,
+): string | undefined {
+  return readGitHubIdentitySecret(
+    db,
+    profileId,
+    "github-preview-connection",
+    GitHubPreviewStateError,
+  );
+}
+
+function readGitHubIdentitySecret(
+  db: EngineConnection,
+  profileId: string,
+  name: GitHubIdentitySecretName,
+  StateError: new () => Error,
 ): string | undefined {
   return withMissingSecretStoreFallback(() => {
     const row = executeSqliteQueryTakeFirstSync(
@@ -40,18 +67,18 @@ export function readPersonalGitHubSecret(
         .select(["value", "kind", "allowed_hosts"])
         .where("scope_kind", "=", "identity")
         .where("scope_id", "=", profileId)
-        .where("name", "=", "github-connection")
+        .where("name", "=", name)
         .where("deleted_at_ms", "is", null),
     );
     if (row) {
       if (row.kind !== "secret" || row.allowed_hosts !== null) {
-        throw new PersonalGitHubStateError();
+        throw new StateError();
       }
       try {
         assertSecretStoreValueLength(row.value, "secret");
       } catch (error) {
         if (error instanceof SecretStoreValidationError) {
-          throw new PersonalGitHubStateError();
+          throw new StateError();
         }
         throw error;
       }
@@ -61,21 +88,41 @@ export function readPersonalGitHubSecret(
   }, undefined);
 }
 
-/** The caller owns the synchronous profile/connection transaction and its preconditions. */
 export function writePersonalGitHubSecret(
   db: EngineConnection,
   profileId: string,
   value: string | null,
 ): void {
+  writeGitHubIdentitySecret(db, profileId, "github-connection", value);
+}
+
+export function writeGitHubPreviewSecret(
+  db: EngineConnection,
+  profileId: string,
+  value: string | null,
+): void {
+  writeGitHubIdentitySecret(db, profileId, "github-preview-connection", value);
+}
+
+function writeGitHubIdentitySecret(
+  db: EngineConnection,
+  profileId: string,
+  name: GitHubIdentitySecretName,
+  value: string | null,
+): void {
   const query = getNodeSqliteKysely<HiddenGitHubStoreDatabase>(db);
   if (value === null) {
-    executeSqliteQuerySync(
-      db,
-      query
-        .deleteFrom("secret_store_entries")
-        .where("scope_kind", "=", "identity")
-        .where("scope_id", "=", profileId)
-        .where("name", "=", "github-connection"),
+    withMissingSecretStoreFallback(
+      () =>
+        executeSqliteQuerySync(
+          db,
+          query
+            .deleteFrom("secret_store_entries")
+            .where("scope_kind", "=", "identity")
+            .where("scope_id", "=", profileId)
+            .where("name", "=", name),
+        ),
+      undefined,
     );
     return;
   }
@@ -87,7 +134,7 @@ export function writePersonalGitHubSecret(
     {
       scope_kind: "identity",
       scope_id: profileId,
-      name: "github-connection",
+      name,
       value,
       updated_by: null,
     },

@@ -15,6 +15,9 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
         value !== undefined && Object.hasOwn(SessionsPatchMutationSchema.properties, key),
     )
     .map(([key]) => key);
+  if (fields.length === 0) {
+    return patch.githubIssueUrl !== undefined;
+  }
   if (fields.length === 1) {
     const [field] = fields;
     if (
@@ -25,7 +28,7 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
       return true;
     }
   }
-  return fields.length > 0 && fields.every((field) => field === "icon" || field === "color");
+  return fields.every((field) => field === "icon" || field === "color");
 }
 
 /** Same eligibility decision at tool scheduling and at the sidebar writer's commit. */

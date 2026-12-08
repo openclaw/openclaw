@@ -240,6 +240,17 @@ export const GatewayConfigSchema = z
               .regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu)
               .optional(),
             token: SecretInputSchema.optional().register(sensitive),
+            // A separate, read-only github.com App; its public client ID is not a secret.
+            previewApp: z
+              .strictObject({
+                clientId: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(100)
+                  .regex(/^[A-Za-z0-9.]+$/u),
+              })
+              .optional(),
           })
           .optional(),
         /** Produce utility-model session status digests for subscribed Control UI clients (default true). */

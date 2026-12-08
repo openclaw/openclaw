@@ -1,4 +1,5 @@
 import { isValidBase64 } from "@openclaw/media-core/base64";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   GatewayErrorDetailCodes,
@@ -79,7 +80,10 @@ import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
 } from "./gateway-client-identity.js";
-import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
+import {
+  prepareGitHubPreviewViewer,
+  preparePersonalProfileAction,
+} from "./personal-profile-authorization.js";
 import { respondError } from "./response.js";
 import type {
   GatewayRequestHandlerOptions,
@@ -233,6 +237,34 @@ async function runPersonalGitHub(
   }
 }
 
+async function runGitHubPreviewProfile(
+  options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal" | "respond">,
+  run: (
+    action: Awaited<ReturnType<typeof preparePersonalProfileAction>>,
+    service: NonNullable<GatewayRequestContext["githubPreviewOAuth"]>,
+  ) => unknown,
+): Promise<void> {
+  try {
+    const action = await prepareGitHubPreviewViewer(options);
+    const service = options.context.githubPreviewOAuth;
+    if (!service) {
+      throw new Error("GitHub previews are unavailable.");
+    }
+    const result = await run(action, service);
+    action.assertCurrent();
+    options.respond(true, result);
+  } catch {
+    options.respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.FORBIDDEN,
+        "GitHub previews are unavailable for this profile. Check the connection and try again.",
+      ),
+    );
+  }
+}
+
 export const usersHandlers: GatewayRequestHandlers = {
   "users.listAuthLinks": connectHandler(
     "users.listAuthLinks",
@@ -355,6 +387,48 @@ export const usersHandlers: GatewayRequestHandlers = {
     (options) =>
       runPersonalGitHub(options, "My GitHub disconnect failed.", async (action, service) => {
         await service.disconnectAsync(action);
+        return { disconnected: true };
+      }),
+  ),
+  "users.github.previews.status": defineValidatedGatewayMethod(
+    "users.github.previews.status",
+    validateUsersGitHubStatusParams,
+    (options) =>
+      runGitHubPreviewProfile(options, async (action, service) => ({
+        personal: await service.status(action),
+      })),
+  ),
+  "users.github.previews.authorize.start": defineValidatedGatewayMethod(
+    "users.github.previews.authorize.start",
+    validateUsersGitHubAuthorizeStartParams,
+    (options) => runGitHubPreviewProfile(options, (action, service) => service.start(action)),
+  ),
+  "users.github.previews.authorize.poll": defineValidatedGatewayMethod(
+    "users.github.previews.authorize.poll",
+    validateUsersGitHubAuthorizePollParams,
+    (options) =>
+      runGitHubPreviewProfile(options, (action, service) =>
+        service.poll(action, options.params.requestId),
+      ),
+  ),
+  "users.github.previews.authorize.cancel": defineValidatedGatewayMethod(
+    "users.github.previews.authorize.cancel",
+    validateUsersGitHubAuthorizeCancelParams,
+    (options) =>
+      runGitHubPreviewProfile(options, (action, service) => ({
+        cancelled: service.cancel(action, options.params.requestId),
+      })),
+  ),
+  "users.github.previews.disconnect": defineValidatedGatewayMethod(
+    "users.github.previews.disconnect",
+    (params): params is { generation: string } =>
+      isRecord(params) &&
+      Object.keys(params).length === 1 &&
+      typeof params.generation === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(params.generation),
+    (options) =>
+      runGitHubPreviewProfile(options, async (action, service) => {
+        await service.disconnect(action, options.params.generation);
         return { disconnected: true };
       }),
   ),

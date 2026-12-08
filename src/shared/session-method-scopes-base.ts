@@ -231,6 +231,7 @@ export function resolveBaseSessionMutationRequiredScope(
     }
     return Object.keys(params).every(
       (key) =>
+        key === "githubIssueUrl" ||
         SESSIONS_PATCH_WRITE_SCOPE_ENVELOPE_FIELDS.has(key) ||
         SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS.has(key),
     )

@@ -14,6 +14,14 @@ const enGitHubConnections = {
     system: en.githubConnections.system,
     personalUse: "Only when you publish a PR with it. Agents never use it.",
     personalDescription: "Your account when you choose it to publish a PR.",
+    previewsTitle: en.githubConnections.previewsTitle,
+    previewsUse: "Private issue and pull request previews in your session sidebar.",
+    previewsSetupHint:
+      "Allows you to see private issue and pull request previews in the session sidebar. It does not change your sign-in, publishing account, or agent accounts.",
+    previewsNotConfigured: "Not set up on this Gateway",
+    connectPreviews: "Connect GitHub previews",
+    changePreviews: "Change GitHub previews account",
+    disconnectPreviews: "Disconnect GitHub previews",
     systemUse: "Agents without their own account, including their dashboards and Publish PR",
     systemDescription:
       "Used by every agent without its own account for its commands, authenticated dashboard data, and Publish PR unless you choose My GitHub.",
@@ -46,7 +54,7 @@ const enGitHubConnections = {
     continue: "Continue with GitHub",
     usage: "Where these accounts are used",
     usageDescription:
-      "My GitHub is used only when you choose it to publish a PR. You need write access to the session, and work must be finished and accepted. Agent commands, model actions, previews, and cloud devices keep the agent’s account. Connecting My GitHub changes no defaults.",
+      "My GitHub is used only when you choose it to publish a PR. You need write access to the session, and work must be finished and accepted. Agent commands, model actions, chat previews, and cloud devices keep the agent’s account. Connecting My GitHub changes no defaults.",
     details: "Account details",
     agentTitle: "GitHub account",
     agentDescription:

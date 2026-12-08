@@ -1,6 +1,7 @@
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { writeGitHubPreviewSecret } from "../secrets/store/secret-store-hidden-github.kernel.js";
 import { mergeUserBackgroundImages } from "./user-background.store.js";
 import { mergeUserGitHubConnection } from "./user-github-connections.kernel.js";
 import { mergeUserModelAccounts } from "./user-model-accounts.js";
@@ -69,6 +70,7 @@ export function mergeUserProfiles(
     mutation?.publishGitHubConnections?.bind(mutation),
   );
   for (const mergedProfileId of sourceProfileIds) {
+    writeGitHubPreviewSecret(db, mergedProfileId, null);
     mergeUserBackgroundImages(db, mergedProfileId, targetProfileId);
     mergeUserPreferences(db, mergedProfileId, targetProfileId);
   }

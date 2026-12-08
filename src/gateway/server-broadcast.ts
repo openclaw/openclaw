@@ -11,6 +11,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "./control-ui-contract.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
@@ -207,6 +208,12 @@ export function createGatewayBroadcaster(params: {
       publication?: LiveTextPublication;
     },
   ) => {
+    if (
+      event === GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED &&
+      (!targetConnIds || payload !== undefined)
+    ) {
+      return;
+    }
     if (!retained) {
       invalidateSharedReadResponses(broadcast, event);
     }

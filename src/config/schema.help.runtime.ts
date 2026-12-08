@@ -251,6 +251,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Host this service credential may access. Omit for github.com; set to gateway.github.host for Enterprise project discovery and account metadata.",
   "gateway.controlUi.github.token":
     "SecretRef-backed service credential for web app project discovery and GitHub hover previews without a managed identity. Set gateway.controlUi.github.host for Enterprise; an omitted host means github.com. Hover previews prefer the selected agent's configured GitHub identity. GH_TOKEN/GITHUB_TOKEN fallback applies only to github.com. Requests using a mismatched or unavailable credential are rejected.",
+  "gateway.controlUi.github.previewApp.clientId":
+    "Public Client ID of a dedicated github.com GitHub App with device flow and read-only Issues, Pull requests, and Metadata permissions. Enables separately authorized personal sidebar previews; does not change publishing, sign-in, or the configured Enterprise reader.",
   "gateway.controlUi.sessionObserver":
     "Produce live session status digests for subscribed web app clients with each agent's utility model (default on). Set false to disable observer model calls gateway-wide; setting agents.defaults.utilityModel to an empty string disables utility-model observation for agents that do not override it.",
   "gateway.controlUi.embedSandbox":

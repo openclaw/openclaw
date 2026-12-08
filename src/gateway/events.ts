@@ -23,6 +23,9 @@ export const GATEWAY_EVENT_UPDATE_RUN_CHANGED = "update.run.changed" as const;
 
 export const GATEWAY_EVENT_CATALOG_ROUTES_CHANGED = "sessions.catalog.routes.changed" as const;
 
+/** Payload-free invalidation for the owning GitHub preview profile. */
+export const GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED = "users.github.previews.changed" as const;
+
 /** Scoped catalog readers refresh their own route; the global plugin refresh requires operator.read. */
 export function broadcastPluginRegistryChanged(
   broadcast: GatewayBroadcastFn | undefined,
@@ -92,6 +95,7 @@ export const GATEWAY_EVENTS = [
   "device.pair.setup.completed",
   "device.pair.setup.deliveryUncertain",
   "users.prefs.changed",
+  GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED,
   "skills.changed",
   "plugins.changed",
   "plugins.install.progress",

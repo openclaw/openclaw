@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { recordSessionPrDiagnostic } from "./control-ui-session-pr-diagnostics.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 
@@ -64,6 +65,8 @@ export function prepareSessionPullRequestGitHubRead(
     optionalAuth?: boolean;
     signal?: AbortSignal;
     credential?: SessionPullRequestReadCredential;
+    rejectRedirects?: boolean;
+    publicOnly?: boolean;
   } = {},
 ) {
   const fetchRequest = fetch;
@@ -91,9 +94,18 @@ export function prepareSessionPullRequestGitHubRead(
     }
   };
   const identity = { assertSelected: assertCurrent, revalidate: async () => assertCurrent() };
+  const publicOnly = host === "github.com" && options.publicOnly === true;
+  const publicRepositories = new Map<string, Promise<unknown>>();
+  const rejectRedirect = async () => {
+    throw new gitHubPublicApi.ControlUiGitHubError(404, "GitHub repository moved");
+  };
   return {
     ...selected,
+    cacheScope: publicOnly
+      ? selected.cacheScope + ":public-repositories-only"
+      : selected.cacheScope,
     host,
+    publicOnly,
     credential,
     assertCurrent,
     async request(
@@ -109,15 +121,45 @@ export function prepareSessionPullRequestGitHubRead(
       );
       const requestSignal =
         sourceSignals.length > 1 ? AbortSignal.any(sourceSignals) : sourceSignals[0];
+      const fetchPage = async (requestUrl: string, token: string | undefined) =>
+        (
+          await gitHubPublicApi.fetchGitHubJsonPage(requestUrl, fetchRequest, token, {
+            beforeRedirect: publicOnly || options.rejectRedirects ? rejectRedirect : beforeRedirect,
+            identity,
+            signal: requestSignal,
+            apiBaseUrl: selected.apiBaseUrl,
+            maxBytes,
+          })
+        ).value;
       const readJson = async (token: string | undefined) => {
         recordSessionPrDiagnostic("github-fetch-started");
-        const { value } = await gitHubPublicApi.fetchGitHubJsonPage(url, fetchRequest, token, {
-          beforeRedirect,
-          identity,
-          signal: requestSignal,
-          apiBaseUrl: selected.apiBaseUrl,
-          maxBytes,
-        });
+        let value: unknown;
+        if (publicOnly) {
+          const requested = new URL(url);
+          const repositoryPath = /^\/repos\/[^/]+\/[^/]+/u.exec(requested.pathname)?.[0];
+          if (!repositoryPath || requested.origin !== new URL(selected.apiBaseUrl).origin) {
+            throw new gitHubPublicApi.ControlUiGitHubError(404, "GitHub repository is not public");
+          }
+          const repositoryUrl = requested.origin + repositoryPath;
+          const key = JSON.stringify([repositoryUrl, token !== undefined]);
+          let repository = publicRepositories.get(key);
+          if (!repository) {
+            repository = fetchPage(repositoryUrl, token).then((body) => {
+              if (!isRecord(body) || body.private !== false || body.visibility !== "public") {
+                throw new gitHubPublicApi.ControlUiGitHubError(
+                  404,
+                  "GitHub repository is not public",
+                );
+              }
+              return body;
+            });
+            publicRepositories.set(key, repository);
+          }
+          const facts = await repository;
+          value = url === repositoryUrl ? facts : await fetchPage(url, token);
+        } else {
+          value = await fetchPage(url, token);
+        }
         recordSessionPrDiagnostic("github-fetch-returned");
         recordSessionPrDiagnostic("github-json-returned");
         return value;

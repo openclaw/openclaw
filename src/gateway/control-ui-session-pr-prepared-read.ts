@@ -126,16 +126,25 @@ export function staleReceiptsOnlyCell(
   }
   const passiveKey = receiptsOnlyTargetIdentity(state.target.identity);
   const passive = keyStates.get(passiveKey);
+  const passiveTasks = passive?.snapshot?.taskPullRequests;
+  if (!passive?.connIds.size || !passiveTasks) {
+    return undefined;
+  }
   const verified = new Map(
     snapshot.taskPullRequests?.flatMap((task) =>
       task.pullRequest ? [[task.url, task.pullRequest.state] as const] : [],
     ),
   );
+  const requiresPublicProof = (url: string) =>
+    state.target.publicGitHubPreviewsOnly && new URL(url).hostname === "github.com";
+  const passiveUrls = new Set(passiveTasks.map((task) => task.url));
   if (
-    !passive?.connIds.size ||
-    !passive.snapshot?.taskPullRequests?.some(
-      (task) => verified.has(task.url) && task.pullRequest?.state !== verified.get(task.url),
-    )
+    !passiveTasks.some(
+      (task) =>
+        (verified.has(task.url) || requiresPublicProof(task.url)) &&
+        task.pullRequest?.state !== verified.get(task.url),
+    ) &&
+    ![...verified.keys()].some((url) => requiresPublicProof(url) && !passiveUrls.has(url))
   ) {
     return undefined;
   }

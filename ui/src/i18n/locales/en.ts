@@ -40,7 +40,7 @@ type EnglishCatalog = TranslationMap & {
   accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
-  githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
+  githubConnections: TranslationMap & Record<"title" | "mine" | "previewsTitle" | "system", string>;
   board: TranslationMap & { announcement: TranslationMap; widget: TranslationMap };
   browser: TranslationMap & { errors: TranslationMap; annotatePrompt: TranslationMap };
   pluginUi: TranslationMap & { surface: TranslationMap };
@@ -1243,6 +1243,7 @@ const startupEnglish = {
   githubConnections: {
     title: "GitHub accounts",
     mine: "My GitHub",
+    previewsTitle: "GitHub previews · Read-only",
     system: "Shared agent account",
   },
   profilePage: {

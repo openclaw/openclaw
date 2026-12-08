@@ -76,7 +76,9 @@ export type ControlUiSessionPrTarget = {
   readSource: { agentId: string; path: string };
   source: string | GitCheckoutContext | null;
   githubHost?: string;
+  publicGitHubPreviewsOnly?: boolean;
   githubPullRequest?: SessionGitHubPullRequestBinding;
+  githubIssueUrl?: string;
   ownGitHubProfileId?: string;
   ownGitHubIdentity?: string;
   refreshIndex?: boolean;
@@ -110,6 +112,7 @@ export function resolveControlUiSessionPrTarget(
   }
   let source: ControlUiSessionPrTarget["source"];
   const githubHost = resolveConfiguredGitHubHost(cfg);
+  const publicGitHubPreviewsOnly = Boolean(cfg.gateway?.controlUi?.github?.previewApp);
   const binding = options.includeBoundPullRequest ? entry.worktree?.githubPullRequest : undefined;
   if (entry.repositoryWorkspaceId) {
     const repository = preparedRepository;
@@ -128,6 +131,7 @@ export function resolveControlUiSessionPrTarget(
     lifecycleRevision: entry.lifecycleRevision,
     params: { sessionKey: canonicalKey, agentId },
     githubHost,
+    publicGitHubPreviewsOnly,
     readSource,
     identity: JSON.stringify([
       agentId,
@@ -140,11 +144,14 @@ export function resolveControlUiSessionPrTarget(
       entry.repositoryWorkspaceId,
       entry.worktree?.id,
       binding,
+      entry.githubIssueUrl,
       source,
       githubHost,
+      publicGitHubPreviewsOnly,
     ]),
     source,
     githubPullRequest: binding,
+    githubIssueUrl: entry.githubIssueUrl,
     refreshIndex: Boolean(entry.worktree && !entry.repositoryWorkspaceId),
   };
 }

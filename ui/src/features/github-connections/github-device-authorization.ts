@@ -95,7 +95,7 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
       const target = owner.target;
       const result = await owner.client.request<ToolsGitHubAuthorizeStartResult>(
         githubAuthorizationMethod(owner, "start"),
-        target.kind === "personal" ? {} : { scope: target.scope, agentId: target.agentId },
+        target.kind === "shared" ? { scope: target.scope, agentId: target.agentId } : {},
         { signal: operation.controller.signal },
       );
       operation.start = result;
@@ -200,7 +200,7 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
         { requestId: operation.start?.requestId },
         { signal: operation.controller.signal },
       );
-    if (operation.owner.target.kind === "personal") {
+    if (operation.owner.target.kind !== "shared") {
       return { result: await request(), refreshError: null };
     }
     if (!deps.runExternalMutation) {
