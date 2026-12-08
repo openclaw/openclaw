@@ -708,6 +708,61 @@ it("returns only matching session summaries from the worker across key namespace
     ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
   }));
 
+it(
+  "discovers restart markers in a large session store within the transcript worker limit",
+  () =>
+    withDatabase(async (database, env) => {
+      const expected: string[] = [];
+      const history = "synthetic transcript ".repeat(8_192);
+      const checkpoints = '{"id":"checkpoint","entries":[]},'.repeat(24_000).slice(0, -1);
+      runOpenClawAgentWriteTransaction(
+        (writer) => {
+          const saveMetadata = writer.db.prepare(
+            "UPDATE session_nodes SET entry_json = ? WHERE session_key = ?",
+          );
+          for (let index = 0; index < 260; index++) {
+            const sessionId = `restart-fixture-${String(index).padStart(3, "0")}`;
+            const sessionKey = `agent:main:${sessionId}`;
+            const entry = { sessionId, updatedAt: 1 };
+            writeSessionEntry(writer, sessionKey, entry);
+            const marker = index >= 16 && index % 4 === 0 ? ',"resumeAfterRestart":{}' : "";
+            saveMetadata.run(
+              `${JSON.stringify(entry).slice(0, -1)}${marker},"compactionCheckpoints":[${checkpoints}]}`,
+              sessionKey,
+            );
+            if (marker) {
+              expected.push(sessionKey);
+              appendTranscriptEventsInTransaction(
+                writer,
+                resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+                [
+                  { type: "session", version: 3, id: sessionId },
+                  ...Array.from({ length: 12 }, (_, event) => ({
+                    type: "message" as const,
+                    id: `m${event}`,
+                    parentId: event ? `m${event - 1}` : null,
+                    message: { role: "user" as const, content: history },
+                  })),
+                ],
+              );
+            }
+          }
+        },
+        { agentId: "main", env },
+      );
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+      const summaries = await readSessionEntrySummariesInWorker(
+        { agentId: "main", storePath: database.path, env },
+        {
+          select: ({ entry }) => Boolean(entry.resumeAfterRestart),
+          signal: new AbortController().signal,
+        },
+      );
+      expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual(expected);
+    }),
+  30_000,
+);
+
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
     const sessionKey = "agent:main:retained-snapshot";

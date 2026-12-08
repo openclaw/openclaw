@@ -285,15 +285,27 @@ export function createSessionEntryListReader(
 }
 
 /** Read descriptive summaries through the original store selection and reader lifetime. */
-export async function readSessionEntrySummariesInWorker(input: SessionEntrySummaryWorkerRead) {
+export async function readSessionEntrySummariesInWorker(
+  input: SessionEntrySummaryWorkerRead,
+  restartRecovery?: {
+    select: (summary: SessionEntrySummary) => boolean;
+    signal: AbortSignal;
+  },
+) {
   // Capture the borrowed keys before selecting a store or awaiting worker admission.
   const keySelection = input.keySelection && structuredClone(input.keySelection);
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
     return memory
       .entries("list", keySelection)
-      .filter(({ sessionKey, entry }) =>
-        matchesPluginHostCleanupSession(sessionKey, entry, input.cleanupSession),
+      .filter((summary) =>
+        restartRecovery
+          ? restartRecovery.select(summary)
+          : matchesPluginHostCleanupSession(
+              summary.sessionKey,
+              summary.entry,
+              input.cleanupSession,
+            ),
       );
   }
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
@@ -301,20 +313,40 @@ export async function readSessionEntrySummariesInWorker(input: SessionEntrySumma
     { ...input, env: scope.env, storePath: scope.storePath ?? input.storePath },
     async ({ reader, database, continuation, assertCurrent }) => {
       assertCurrent();
-      const { entries } = await reader.readEntries(
-        {
-          agentId: database.agentId,
-          storePath: database.path,
-          env: database.env,
-          projection: "list",
-          cleanupSession: input.cleanupSession,
-          keySelection,
-          hydrateSkillPromptRefs: false,
-          readConsistency: input.readConsistency,
-        },
-        continuation,
-      );
-      assertCurrent();
+      const listScope = {
+        agentId: database.agentId,
+        storePath: database.path,
+        env: database.env,
+        projection: "list" as const,
+        cleanupSession: input.cleanupSession,
+        keySelection,
+        hydrateSkillPromptRefs: false,
+        readConsistency: input.readConsistency,
+      };
+      if (!restartRecovery) {
+        const { entries } = await reader.readEntries(listScope, continuation);
+        assertCurrent();
+        return entries;
+      }
+      const entries: SessionEntrySummary[] = [];
+      let after: string | undefined = "";
+      do {
+        restartRecovery.signal.throwIfAborted();
+        const page = await reader.readEntries(
+          { ...listScope, restartRecoveryAfter: after },
+          continuation,
+          undefined,
+          undefined,
+          restartRecovery.signal,
+        );
+        assertCurrent();
+        for (const summary of page.entries) {
+          if (restartRecovery.select(summary)) {
+            entries.push(summary);
+          }
+        }
+        after = page.nextRestartRecoveryKey;
+      } while (after !== undefined);
       return entries;
     },
     { backing: true, dataOnly: true },
