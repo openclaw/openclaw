@@ -54,7 +54,7 @@ test("recovers the same warm keys across pages without returning cold session me
   store.database.db
     .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
     .run(since, "agent:main:row-000");
-  const { baseline, recoveredKeys, recoveryBytes } = await withSessionStoreReaderInWorker(
+  const wire = await withSessionStoreReaderInWorker(
     store.store,
     async (source) => {
       const { database } = source;
@@ -80,17 +80,17 @@ test("recovers the same warm keys across pages without returning cold session me
   );
   const keys = await readPromptCacheRecoveryKeysInWorker(store.store, since);
   expect(keys).toEqual(["agent:main:row-064", "agent:main:row-129"]);
-  const oldRecovery = baseline.entries
+  const oldRecovery = wire.baseline.entries
     .filter(
       ({ sessionKey, entry }) =>
         sessionKey.includes(":row-") &&
         Math.max(entry.lastActivityAt ?? 0, entry.promptCacheKeepWarm?.lastPingAt ?? 0) >= since,
     )
     .map(({ sessionKey }) => sessionKey);
-  expect(baseline.entries).toHaveLength(133);
+  expect(wire.baseline.entries).toHaveLength(133);
   expect(keys).toEqual(oldRecovery);
-  expect(recoveredKeys).toEqual(keys);
-  expect(recoveryBytes).toBeLessThan(serialize(baseline).length);
+  expect(wire.recoveredKeys).toEqual(keys);
+  expect(wire.recoveryBytes).toBeLessThan(serialize(wire.baseline).length);
 });
 
 test("still rejects a cold delivery alias before releasing any candidate keys", async ({

@@ -129,7 +129,7 @@ it("includes every session from a store spanning multiple worker pages", async (
   }
 
   const { store } = await loadCombinedStoreAsync(fleet());
-  expect(Object.keys(store).sort()).toEqual(keys);
+  expect(Object.keys(store).toSorted()).toEqual(keys);
 });
 
 it("sends only the captured state root for physical path observations", async ({ state }) => {
