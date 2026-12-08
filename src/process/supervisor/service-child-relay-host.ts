@@ -122,6 +122,9 @@ export async function createServiceChildRelayAdapter(
   let childError: Error | undefined;
   let childDisconnected = false;
   let childExited = false;
+  // Set while the anchor has reported "prepared" and is parked waiting for a launch
+  // decision that may never arrive (a broker that never calls initiateSpawn's launch).
+  let preparedAwaitingLaunch = false;
   const custody = retainNativeCustody
     ? retainServiceChildNativeCustody({
         child,
@@ -324,6 +327,21 @@ export async function createServiceChildRelayAdapter(
   lineage?.resume();
 
   const onConstructionAbort = () => {
+    if (!useWindowsJobAnchor && preparedAwaitingLaunch && state === "starting") {
+      // The anchor already answered "prepared" and is parked at its launch gate with
+      // no command admitted yet. Ask it to cancel and join its startup-error/closing
+      // receipt, the same receipt-based path #187137 added for refused launches,
+      // instead of severing the control channel before extinction can be proven.
+      preparedAwaitingLaunch = false;
+      cleanupDeadline.begin();
+      const abortError = new Error("service child construction aborted");
+      startup.reject(abortError);
+      constructionAbort.reject(abortError);
+      void sendControlMessage({ type: "cancel", signal: "SIGKILL" }).catch((error: unknown) =>
+        loseIdentity(String(error)),
+      );
+      return;
+    }
     stopServiceChildOwner(child, useLinuxSubreaper);
     // The anchor may still be cleaning its group after relay loss. Keep that
     // uncertainty observable; a later receipt cannot prove this aborted startup extinct.
@@ -457,12 +475,17 @@ export async function createServiceChildRelayAdapter(
       state === "starting" &&
       (params.initiateSpawn || params.prepareTargetSpawn)
     ) {
+      preparedAwaitingLaunch = true;
       grantServiceChildLaunch({
         params,
         isStarting: () => state === "starting",
         sendControlMessage,
-        onError: (error) => loseIdentity(String(error)),
+        onError: (error) => {
+          preparedAwaitingLaunch = false;
+          loseIdentity(String(error));
+        },
         onRefused: (cause) => {
+          preparedAwaitingLaunch = false;
           // No command exists yet: fail startup and join the anchor's startup-error receipt.
           cleanupDeadline.begin();
           startup.reject(cause);
