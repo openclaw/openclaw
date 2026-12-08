@@ -1117,6 +1117,7 @@ class NodeRuntime internal constructor(
     val previousFingerprintSha256: String? = null,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   )
 
   data class VoiceE2eSliceResult(
@@ -4890,6 +4891,9 @@ class NodeRuntime internal constructor(
                   storedFingerprint = storedFingerprint,
                   systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
                   probeResult = tlsProbe,
+                  previouslyConnected =
+                    prefs.gatewayRegistry.entries.value
+                      .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L },
                 )
             ) {
               GatewayTlsTrustDecision.SystemTrusted -> {
@@ -4918,6 +4922,7 @@ class NodeRuntime internal constructor(
                       previousFingerprintSha256 = decision.previousFingerprintSha256,
                       probeFailure = decision.probeFailure,
                       systemTrustAvailable = decision.systemTrustAvailable,
+                      systemTrustLost = decision.systemTrustLost,
                     ),
                 )
               }
@@ -5543,7 +5548,20 @@ class NodeRuntime internal constructor(
 
   suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = chat.rewindSessionAtEntryResult(chat.sessionKey.value, entryId)
 
-  suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = chat.forkSessionAtEntry(chat.sessionKey.value, entryId)
+  internal suspend fun forkChatAtEntry(
+    entryId: String,
+    source: ChatComposerOwner,
+    selectionGeneration: Long,
+  ): SessionForkResult? {
+    val sequence = chatSelectionSeq.get()
+    val result = chat.forkSessionAtEntry(source.sessionKey, entryId) ?: return null
+    synchronized(gatewayDataScopeLock) {
+      if (chatSelectionSeq.get() == sequence && chat.selectionGeneration.value == selectionGeneration) {
+        applyChatSessionSelection(result.sessionKey, source.agentId)
+      }
+    }
+    return result
+  }
 
   suspend fun switchChatSessionBranch(leafEntryId: String): Boolean = chat.switchSessionBranch(chat.sessionKey.value, leafEntryId)
 
@@ -5743,6 +5761,7 @@ class NodeRuntime internal constructor(
     event: String,
     payloadJson: String?,
   ) {
+    val wearGatewayRoute = if (event == "chat") operatorSession.currentEndpointStableId()?.let(::wearSha256Hex) else null
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }
@@ -5827,7 +5846,7 @@ class NodeRuntime internal constructor(
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
-        ?.let { wearProxyBridge()?.publishChat(it) }
+        ?.let { wearProxyBridge()?.publishChat(it, gatewayRoute = wearGatewayRoute) }
     }
   }
 

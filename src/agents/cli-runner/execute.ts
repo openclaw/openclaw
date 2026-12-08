@@ -10,7 +10,6 @@ import {
 } from "../../infra/installation-target-context.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -247,7 +246,7 @@ export async function executePreparedCliRun(
         prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
-        localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
+        agentId: params.agentId,
         config: params.config,
         images: params.images,
         imageOrder: params.imageOrder,
@@ -680,10 +679,13 @@ export async function executePreparedCliRun(
             await restartCliLiveSession(context);
           }
           if (params.forkCliSessionOnResume && useResume) {
-            if (!params.persistCliSessionForkSuccessor) {
+            // A session fork keeps no successor; the successor check below still proves the
+            // CLI branched instead of writing into the source session.
+            const hiddenFork = params.controlOperation === "fork";
+            if (!hiddenFork && !params.persistCliSessionForkSuccessor) {
               throw new Error("CLI session fork successor persistence is unavailable");
             }
-            forkResumeClaimed = (await params.claimCliSessionFork?.()) === true;
+            forkResumeClaimed = hiddenFork || (await params.claimCliSessionFork?.()) === true;
             if (!forkResumeClaimed) {
               throw new Error("CLI session fork marker is no longer available");
             }

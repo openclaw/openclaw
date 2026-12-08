@@ -31,15 +31,20 @@ const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).di
 const keyFor = (input: CaptureInput, memo = input.memo) =>
   digest(JSON.stringify([input.argv, input.home, input.maxHashMemoBytes, memo]));
 
+function fingerprintStat(stat: fs.BigIntStats | undefined) {
+  return stat
+    ? {
+        identity: createHash("sha256")
+          .update([stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":"))
+          .digest("base64"),
+        ctimeNs: stat.ctimeNs,
+      }
+    : { identity: null, ctimeNs: null };
+}
+
 function fingerprint(file: string) {
   try {
-    const stat = fs.lstatSync(file, { bigint: true });
-    return {
-      identity: createHash("sha256")
-        .update([stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":"))
-        .digest("base64"),
-      ctimeNs: stat.ctimeNs,
-    };
+    return fingerprintStat(fs.lstatSync(file, { bigint: true }));
   } catch (error) {
     if (isMissingPathError(error)) {
       return { identity: null, ctimeNs: null };
@@ -101,10 +106,7 @@ export async function captureNodeWorkspaceManifestImpl(
   }
   if (reused && previous) {
     assertCurrent();
-    const envelope = parseRemoteWorkspaceManifestEnvelope(previous.stdout);
-    envelope.metrics.memoHitCount += envelope.metrics.contentHashCount;
-    envelope.metrics.contentHashCount = 0;
-    return JSON.stringify(envelope) + "\n";
+    return previous.stdout;
   }
   previousCapture = undefined;
   let stdout = "";
@@ -120,7 +122,7 @@ export async function captureNodeWorkspaceManifestImpl(
   const startedAtMs = Date.now();
   let reusable = input.argv[2] === "eligible" && input.argv.at(-1) === "memo-v1";
   let witnessBytes = 0;
-  const observe = (file: unknown) => {
+  const observe = (file: unknown, observed?: ReturnType<typeof fingerprint>) => {
     if (!reusable) {
       return;
     }
@@ -133,7 +135,7 @@ export async function captureNodeWorkspaceManifestImpl(
     }
     let stat: ReturnType<typeof fingerprint>;
     try {
-      stat = fingerprint(file);
+      stat = observed ?? fingerprint(file);
     } catch {
       reusable = false;
       return;
@@ -161,8 +163,18 @@ export async function captureNodeWorkspaceManifestImpl(
     ...fs,
     lstatSync: new Proxy(fs.lstatSync, {
       apply(target, receiver, args) {
-        observe(args[0]);
-        return Reflect.apply(target, receiver, args);
+        try {
+          const stat = Reflect.apply(target, receiver, args);
+          // The full inventory already asks for bigint metadata. Seal exactly
+          // that observation before content reads instead of statting it again.
+          observe(args[0], args[1]?.bigint ? fingerprintStat(stat) : undefined);
+          return stat;
+        } catch (error) {
+          if (isMissingPathError(error)) {
+            observe(args[0], fingerprintStat(undefined));
+          }
+          throw error;
+        }
       },
     }),
     existsSync: new Proxy(fs.existsSync, {
@@ -216,7 +228,9 @@ export async function captureNodeWorkspaceManifestImpl(
     // The next call normally carries this capture's bounded hash memo. Both
     // keys admit only exact, already-validated memo bytes, never arbitrary input.
     candidate.keys.add(keyFor(input, JSON.stringify(envelope.memo)));
-    candidate.stdout = stdout;
+    envelope.metrics.memoHitCount += envelope.metrics.contentHashCount;
+    envelope.metrics.contentHashCount = 0;
+    candidate.stdout = JSON.stringify(envelope) + "\n";
     previousCapture = candidate;
   }
   return stdout;

@@ -21,8 +21,8 @@ type InternalSourceReplySinkInput = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
-function hasExternalRouteParam(
-  input: InternalSourceReplySinkInput,
+export function hasExternalRouteParam(
+  input: Pick<InternalSourceReplySinkInput, "toolContext" | "sessionKey">,
   params: Record<string, unknown>,
 ): boolean {
   if (

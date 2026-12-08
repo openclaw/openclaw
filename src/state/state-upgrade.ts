@@ -2,11 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
+import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { normalizeHeartbeatRepairSource } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { tryProjectRetiredHeartbeatConfig } from "../commands/doctor-heartbeat-legacy.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
@@ -29,8 +29,13 @@ import {
   type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import {
+  configRepairMountRefusal,
+  replaceConfigFile,
+  resolveConfigIncludeWriteBoundary,
+} from "../config/mutate.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -91,6 +96,14 @@ export type StateUpgradeResult =
 
 const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
 
+export function measureStateUpgradeStep<T, Args extends unknown[]>(
+  name: string,
+  run: (...args: Args) => T | Promise<T>,
+  ...args: Args
+): Promise<T> {
+  return measureGatewayBootstrapStep(`cli.bootstrap.state-upgrade.${name}`, () => run(...args));
+}
+
 /** The caller retains exclusive state ownership through migration and native close. */
 export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
@@ -102,16 +115,24 @@ export async function upgradeStateDirectory(params: {
   if (!fs.existsSync(stateDir)) {
     return { status: "current" };
   }
-  const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
-  const { snapshot, writeOptions } = await createConfigIO({
-    env,
-    configPath: selectedSnapshot.path,
-    observe: false,
-    pluginValidation: "core-only",
-  }).readConfigFileSnapshotForWrite();
+  const { configIO, snapshot, writeOptions } = await measureStateUpgradeStep(
+    "config-read",
+    async () => {
+      const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
+      const io = createConfigIO({
+        env,
+        configPath: selectedSnapshot.path,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
+    },
+  );
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
-  const inventory = await withDatabaseEngineSelection(initialSelection, () =>
-    discoverDatabases(stateDir, snapshot.config, env),
+  const inventory = await measureStateUpgradeStep("database-inventory", () =>
+    withDatabaseEngineSelection(initialSelection, () =>
+      discoverDatabases(stateDir, snapshot.config, env),
+    ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
@@ -124,8 +145,10 @@ export async function upgradeStateDirectory(params: {
   let convergedBuild: string | undefined;
   if (snapshot.valid && buildId) {
     try {
-      convergedBuild = withDatabaseEngineSelection(initialSelection, () =>
-        readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
+      convergedBuild = await measureStateUpgradeStep("receipt-read", () =>
+        withDatabaseEngineSelection(initialSelection, () =>
+          readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
+        ),
       );
     } catch {
       // The ordinary schema/integrity admission below still owns refusal.
@@ -145,7 +168,9 @@ export async function upgradeStateDirectory(params: {
   let configRepair: AutomaticConfigRepairPlan | null = null;
   if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
     try {
-      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
+      configRepair = await measureStateUpgradeStep("config-plan", () =>
+        planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory),
+      );
     } catch (error) {
       if (!snapshot.valid) {
         throw error;
@@ -163,15 +188,17 @@ export async function upgradeStateDirectory(params: {
     snapshot.includedPaths?.length
   ) {
     try {
-      const plan = await withArtifactPreservingStateReads(async () =>
-        planLegacyConfigWithPluginContracts(
-          await readPluginDoctorContracts({
-            config: snapshot.sourceConfig,
-            env,
-            surface: "configRepair",
-          }),
-          snapshot,
-          writeOptions,
+      const plan = await measureStateUpgradeStep("included-config-plan", () =>
+        withArtifactPreservingStateReads(async () =>
+          planLegacyConfigWithPluginContracts(
+            await readPluginDoctorContracts({
+              config: snapshot.sourceConfig,
+              env,
+              surface: "configRepair",
+            }),
+            snapshot,
+            writeOptions,
+          ),
         ),
       );
       includeRepair = plan?.changes.length ? plan : undefined;
@@ -198,25 +225,15 @@ export async function upgradeStateDirectory(params: {
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
   if (snapshot.valid && (configWritePending || includeRepair)) {
     try {
       const readOnly = resolveIsConfigReadOnly(env);
-      const rootTarget =
-        process.platform === "linux" && !readOnly ? fs.realpathSync(snapshot.path) : undefined;
-      const mounted =
-        rootTarget !== undefined &&
-        fs
-          .readFileSync("/proc/self/mountinfo", "utf8")
-          .split("\n")
-          .some((line) => {
-            const target = decodeMountInfoPath(line.split(" ")[4] ?? "");
-            return target === rootTarget || target === includeTarget;
-          });
-      if (readOnly || mounted) {
+      if (readOnly || configRepairMountRefusal(snapshot.path, includeTarget)) {
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );
@@ -252,8 +269,10 @@ export async function upgradeStateDirectory(params: {
       let dataPlanningFailed = false;
       if (convergenceNeeded || heartbeatMigration) {
         try {
-          dataMigrations = await withArtifactPreservingStateReads(() =>
-            planDoctorStartupMigrations({ cfg: config, env }),
+          dataMigrations = await measureStateUpgradeStep("automation-plan", () =>
+            withArtifactPreservingStateReads(() =>
+              planDoctorStartupMigrations({ cfg: config, env }),
+            ),
           );
         } catch (error) {
           dataPlanningFailed = true;
@@ -268,39 +287,37 @@ export async function upgradeStateDirectory(params: {
       let bestEffortOnly = false;
       let restore: StateUpgradeRestore | undefined;
       try {
-        restore = await beginStateUpgradeRestore(env);
+        restore = await measureStateUpgradeStep("recovery-read", beginStateUpgradeRestore, env);
+        const futureConfig = Boolean(
+          restore &&
+          snapshot.valid &&
+          shouldWarnOnTouchedVersion(VERSION, snapshot.sourceConfig.meta?.lastTouchedVersion),
+        );
+        const restampConfig =
+          futureConfig && !configWritePending && !includeRepair && !heartbeatMigration;
         // Discovery used the original snapshot. A repaired mandatory config needs its own scan.
         legacySources =
           mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
             ? inventory.legacySources
-            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory);
-        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources;
+            : await measureStateUpgradeStep("legacy-sources", () =>
+                hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
+              );
+        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources && !futureConfig;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
         const skipMigration =
           outdated.length === 0 &&
           !configRepair &&
           !includeRepair &&
+          !restampConfig &&
           !legacySources &&
           !hasDataWork &&
           (!convergenceNeeded ||
             !inventory.targets.some((target) => target.kind === "state" && target.version > 0));
-        if (process.platform === "linux" && (configRepair || includeRepair) && !snapshot.valid) {
-          const rootTarget = fs.realpathSync(snapshot.path);
-          if (
-            fs
-              .readFileSync("/proc/self/mountinfo", "utf8")
-              .split("\n")
-              .some((line) => {
-                const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-                return mounted === rootTarget || mounted === includeTarget;
-              })
-          ) {
-            return {
-              status: "refused",
-              reason:
-                "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.",
-            };
+        if (((configRepair || includeRepair) && !snapshot.valid) || restampConfig) {
+          const reason = configRepairMountRefusal(snapshot.path, includeTarget);
+          if (reason) {
+            return { status: "refused", reason };
           }
         }
         if (restore && !skipMigration) {
@@ -329,7 +346,7 @@ export async function upgradeStateDirectory(params: {
           : [
               ...protectedTargets,
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
-              ...(configWritePending || includeRepair
+              ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
               ...(includeRepair && includeTarget
@@ -343,7 +360,9 @@ export async function upgradeStateDirectory(params: {
         // A previous serving process may have stopped before its deferred unlink.
         // Reclaim space inline only on the existing maintenance path.
         if (!skipMigration || defer) {
-          await pruneGenerations(
+          await measureStateUpgradeStep(
+            "recovery-prune",
+            pruneGenerations,
             stateDir,
             restore?.generation ?? buildId ?? VERSION,
             () => [
@@ -377,10 +396,12 @@ export async function upgradeStateDirectory(params: {
             );
           }
         }
-        const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: restoreTargets,
-          config,
-        });
+        const completeRestore = await measureStateUpgradeStep(
+          "recovery-publish",
+          publishStateUpgradeRestore,
+          restore,
+          { targets: restoreTargets, config },
+        );
         if (skipMigration) {
           completeRestore?.();
           return { status: "current" };
@@ -475,39 +496,53 @@ export async function upgradeStateDirectory(params: {
                   },
                 );
               }
+              // The recovery image and credential backup are published; later readers use the live source.
+              admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
               if (
                 protectedTargets.length > 0 ||
                 (!snapshot.valid && (configRepair || includeRepair)) ||
                 heartbeatMigration ||
                 legacySources
               ) {
-                const legacySessionSurfaces = await prepareLegacySessionSurfaces({
-                  config: mandatoryConfig,
-                  env,
-                });
-                const legacyState = await detectLegacyStateMigrations({
-                  cfg: mandatoryConfig,
-                  env,
-                  doctorOnlyStateMigrations: true,
-                  legacySessionSurfaces,
-                });
+                const legacySessionSurfaces = await measureStateUpgradeStep(
+                  "legacy-session-surfaces",
+                  prepareLegacySessionSurfaces,
+                  {
+                    config: mandatoryConfig,
+                    env,
+                  },
+                );
+                const legacyState = await measureStateUpgradeStep(
+                  "legacy-plan",
+                  detectLegacyStateMigrations,
+                  {
+                    cfg: mandatoryConfig,
+                    env,
+                    doctorOnlyStateMigrations: true,
+                    legacySessionSurfaces,
+                  },
+                );
                 const legacyWork = hasRealLegacyWork(legacyState, env, inventory.targets);
                 upgraded ||= legacyWork;
                 // File imports retain their existing Doctor owner, not a subprocess or copy.
                 if (legacyWork) {
-                  const legacy = await autoMigrateLegacyState({
-                    reuseCleanCloseIntegrity: true,
-                    cfg: mandatoryConfig,
-                    env,
-                    doctorOnlyStateMigrations: true,
-                    configIncludedPaths: snapshot.includedPaths,
-                    legacySessionSurfaces,
-                  });
+                  const legacy = await measureStateUpgradeStep(
+                    "legacy-apply",
+                    autoMigrateLegacyState,
+                    {
+                      reuseCleanCloseIntegrity: true,
+                      cfg: mandatoryConfig,
+                      env,
+                      doctorOnlyStateMigrations: true,
+                      configIncludedPaths: snapshot.includedPaths,
+                      legacySessionSurfaces,
+                    },
+                  );
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
-                  await noteSessionTranscriptHealth({
+                  await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
                     cfg: mandatoryConfig,
                     env,
                     shouldRepair: true,
@@ -526,6 +561,21 @@ export async function upgradeStateDirectory(params: {
               }
             } finally {
               await closeOpenClawStateDatabaseAsync();
+            }
+            if (restampConfig) {
+              await replaceConfigFile({
+                sourceConfig: snapshot.sourceConfig,
+                snapshot,
+                io: configIO,
+                afterWrite: { mode: "none", reason: "automatic migration" },
+                writeOptions: {
+                  ...writeOptions,
+                  lastTouchedVersionOverride: VERSION,
+                  skipOutputLogs: true,
+                  skipRuntimeSnapshotRefresh: true,
+                },
+              });
+              upgraded = true;
             }
             let migrationName = "config migration";
             const applyConfigRepairs = async () => {
@@ -566,21 +616,22 @@ export async function upgradeStateDirectory(params: {
                 }
               }
             };
-            // Existing invalid-config repair is mandatory, not optional convergence.
-            if (!snapshot.valid) {
-              await applyConfigRepairs();
+            // Invalid config and a trial's writer reconciliation must finish before startup.
+            if (!snapshot.valid || futureConfig) {
+              await measureStateUpgradeStep("config-apply", applyConfigRepairs);
             }
-            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
             if (upgraded || heartbeatMigration || dataPlanningFailed) {
               try {
-                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+                dataMigrations = await measureStateUpgradeStep("automation-plan", () =>
+                  planDoctorStartupMigrations({ cfg: config, env }),
+                );
               } catch (error) {
                 warnMigration("automation migration planning", error);
               }
             }
             try {
-              if (snapshot.valid) {
-                await applyConfigRepairs();
+              if (snapshot.valid && !futureConfig) {
+                await measureStateUpgradeStep("config-apply", applyConfigRepairs);
               }
               for (const owner of dataMigrations) {
                 if (owner.pending === "none") {
@@ -591,7 +642,7 @@ export async function upgradeStateDirectory(params: {
                   log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
                   continue;
                 }
-                const migrated = await owner.apply();
+                const migrated = await measureStateUpgradeStep("automation-apply", owner.apply);
                 logStateMigrationResult(migrated, log);
                 upgraded ||= migrated.changes.length > 0;
               }
@@ -613,7 +664,9 @@ export async function upgradeStateDirectory(params: {
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
               try {
-                await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env });
+                await measureStateUpgradeStep("receipt-write", () =>
+                  writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env }),
+                );
               } catch (error) {
                 warnMigration("converged build record", error);
               } finally {

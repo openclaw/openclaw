@@ -5,8 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import type { OpenClawConfig } from "../../../config/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
-import { clearBoundaryMaintenanceDeferral } from "../../context-pressure.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
+import {
+  extractObservedOverflowContextWindow,
+  extractObservedOverflowTokenCount,
+  isCompactionFailureError,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import {
   createAssistant,
   createTestSession,
@@ -16,6 +27,7 @@ import {
   agentSessionRunWarmCompaction,
   type AgentSessionEvent,
 } from "../../sessions/agent-session-types.js";
+import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -24,7 +36,10 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
-import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+import {
+  createEngineRequestedCompactionBoundary,
+  createRequestBoundaryCompaction,
+} from "./request-boundary-compaction.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 
 // mock-isolation: records the boundary's lifecycle calls; the real hooks need a Gateway.
@@ -238,8 +253,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   configureAiTransportHost(initialHost);
-  for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true"]) {
-    clearBoundaryMaintenanceDeferral(runId);
+  for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true", "engine-run"]) {
+    clearBoundaryMaintenance(runId);
   }
 });
 
@@ -251,11 +266,15 @@ const isSummaryRequest = (payload: Payload) =>
 async function fixture(
   options: {
     boundary?: boolean;
+    compactBeforeRequest?: (
+      session: AgentSession,
+    ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
     model?: Model;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
+    config?: OpenClawConfig;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -310,8 +329,9 @@ async function fixture(
     vi.fn<NonNullable<Parameters<typeof submitEmbeddedAttemptPrompt>[0]["onModelRequest"]>>();
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withSessionManagerWrite(sessionManager, write);
-  const boundary =
-    options.boundary === false
+  const boundary = options.compactBeforeRequest
+    ? options.compactBeforeRequest(session)
+    : options.boundary === false
       ? undefined
       : createRequestBoundaryCompaction({
           session,
@@ -329,7 +349,12 @@ async function fixture(
             sessionAgentId: "main",
             workspaceDir: "/tmp/warm-workspace",
           },
-          postCompaction: { sessionKey: "agent:main:main", sessionFile: "warm.sqlite" },
+          postCompaction: {
+            sessionKey: "agent:main:main",
+            agentId: "main",
+            sessionFile: "warm.sqlite",
+            ...(options.config ? { config: options.config } : {}),
+          },
         });
   const submit = (prompt = "current request") =>
     submitEmbeddedAttemptPrompt({
@@ -450,6 +475,17 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("summarizes cold when the warm request cannot carry its output in the window", async () => {
+    // The next request (~10.6k) fits the 12k window on its own, but not with 4k of output.
+    replies = ["summary"];
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    // The cold summary asks for its own output ceiling (80% of the 2k reserve).
+    expect(requests[0]?.max_tokens).toBe(1_600);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {
@@ -662,9 +698,246 @@ describe("warm text compaction at the request boundary", () => {
   });
 });
 
+describe("idle summary held by keep-warm", () => {
+  const idleKey = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
+  const heldSummary = "Held summary: the codeword is copper.";
+  const idleOn: OpenClawConfig = { agents: { defaults: { compaction: { idle: true } } } };
+  afterEach(() => {
+    promptCacheKeepWarmState.held.clear();
+  });
+
+  async function idleSession(
+    options: { endedAt?: number; firstKeptEntryId?: string; config?: OpenClawConfig } = {},
+  ) {
+    const manager = SessionManager.inMemory();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    // History above keepRecentTokens and below the threshold: only the held summary compacts.
+    await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(300) }], "stop", 5),
+    );
+    await manager.appendMessageAsync({ role: "user", content: "anything else?", timestamp: 6 });
+    const anchorId = await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10),
+    );
+    if (!anchorId) {
+      throw new Error("Could not append the summarized reply");
+    }
+    promptCacheKeepWarmState.held.set(idleKey, {
+      anchorEntryId: anchorId,
+      route: { provider: model.provider, model: model.id },
+      ttlMs: 5 * 60_000,
+      // The summary response ended six minutes ago: a 5-minute cache is cold.
+      endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
+      result: {
+        summary: heldSummary,
+        firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
+        tokensBefore: 150_000,
+      },
+    });
+    return { manager, ...(await fixture({ history: manager, config: options.config ?? idleOn })) };
+  }
+
+  it("commits a held summary on a cold return without a summary request", async () => {
+    const f = await idleSession();
+    await f.submit("what is the codeword?");
+    // No provider request: the commit ends the attempt and the run retries from it.
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    expect(hookCalls).toEqual(["hooks:before", "post-compaction", "hooks:after"]);
+    expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
+      summary: heldSummary,
+    });
+    const retried = f.manager.buildSessionContext().messages.map((m) => JSON.stringify(m));
+    expect(retried[0]).toContain(heldSummary);
+    expect(retried.slice(1).join("\n")).not.toContain("remember copper");
+    expect(retried.filter((text) => text.includes("what is the codeword?"))).toHaveLength(1);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it("discards a held summary while the cache is still warm", async () => {
+    const f = await idleSession({ endedAt: Date.now() - 60_000 });
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it.each([
+    ["a reply after the summarized one", "reply"],
+    ["a model change", "model_change"],
+    ["another route", "route"],
+    ["kept history off the branch", "kept"],
+    ["keep-warm was turned off", "off"],
+    ["idle compaction was turned off", "idle-off"],
+  ] as const)("discards a held summary after %s", async (_name, change) => {
+    const f = await idleSession({
+      ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
+      ...(change === "off"
+        ? {
+            config: {
+              agents: { defaults: { promptCacheKeepWarm: false, compaction: { idle: true } } },
+            },
+          }
+        : {}),
+      ...(change === "idle-off" ? { config: {} } : {}),
+    });
+    if (change === "reply") {
+      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
+      await f.manager.appendMessageAsync(
+        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
+      );
+    } else if (change === "model_change") {
+      await f.manager.appendModelChange(model.provider, "claude-other");
+    } else if (change === "route") {
+      promptCacheKeepWarmState.held.get(idleKey)!.route.model = "claude-other";
+    }
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it("keeps threshold compaction available when the held commit writes nothing", async () => {
+    const f = await fixture({ config: idleOn });
+    const anchor = f.sessionManager.getEntries().findLast((entry) => entry.type === "message")!;
+    promptCacheKeepWarmState.held.set(idleKey, {
+      anchorEntryId: anchor.id,
+      route: { provider: model.provider, model: model.id },
+      ttlMs: 5 * 60_000,
+      endedAt: Date.now() - 6 * 60_000,
+      result: { summary: heldSummary, firstKeptEntryId: anchor.id, tokensBefore: 7_000 },
+    });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);
+    replies = ["summary"];
+    await f.submit();
+    // The threshold path still sends its own summary and commits it.
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+});
+
 // Sessions written while provider server compaction existed keep its opaque checkpoints on
 // assistant messages. Nothing replays them now: the next request is the visible transcript,
 // and history over the window compacts through the single client path first.
+describe("engine-requested compaction at the request boundary", () => {
+  it.each([
+    ["stops after the settled tool round", { declined: false, safe: true, folded: false }, 1],
+    [
+      "stops after the settled tool round when the engine folds it into a summary",
+      { declined: false, safe: true, folded: true },
+      1,
+    ],
+    [
+      "sends the request once requests are declined",
+      { declined: true, safe: false, folded: false },
+      2,
+    ],
+    [
+      "sends the request while a tool batch is unsettled",
+      { declined: false, safe: false, folded: false },
+      2,
+    ],
+  ] as const)("%s", async (_name, { declined, safe, folded }, sent) => {
+    const manager = SessionManager.inMemory();
+    manager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
+    manager.appendMessage(createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10));
+    const onRequested = vi.fn();
+    const f = await fixture({
+      history: manager,
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
+          session,
+          runId: "engine-run",
+          contextTokenBudget: 8_000,
+          isToolBoundarySafe: () => safe || declined,
+          compactionRequested: () => true,
+          onRequested,
+        });
+        // A non-deferred engine view can replace the settled tool exchange with a summary.
+        return folded
+          ? (streamFn, activeModel, context) =>
+              boundary(streamFn, activeModel, {
+                ...context,
+                messages: [{ role: "user", content: "folded summary", timestamp: 2 }],
+              })
+          : boundary;
+      },
+    });
+    if (declined) {
+      declineEngineCompaction("engine-run");
+    }
+    replies = ["tool", "done"];
+    await f.submit();
+    // The first request has no settled tool round yet; no summary or inflated request is sent.
+    expect(requests).toHaveLength(sent);
+    expect(requests.some(isSummaryRequest)).toBe(false);
+    expect(onRequested).toHaveBeenCalledTimes(sent === 1 ? 1 : 0);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+    const messages = manager.buildSessionContext().messages;
+    expect(
+      messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some((block) => block.type === "toolCall"),
+      ),
+    ).toHaveLength(1);
+    expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+  });
+});
+
+describe("context engine view admission", () => {
+  it.each([
+    // The fixture window is 32,000 tokens.
+    ["sends a view over the reserve that still fits the window", 30_000, 1],
+    ["refuses a view over the window", 33_000, 0],
+  ] as const)("%s", async (_name, viewTokens, sent) => {
+    const manager = SessionManager.inMemory();
+    const f = await fixture({
+      history: manager,
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
+          session,
+          runId: "engine-view-run",
+          contextTokenBudget: 8_000,
+          isToolBoundarySafe: () => true,
+          compactionRequested: () => false,
+          onRequested: () => {},
+        });
+        // The engine's assembled view, not the transcript, is what the provider receives.
+        return (streamFn, activeModel, context, ...rest) =>
+          boundary(
+            streamFn,
+            activeModel,
+            {
+              ...context,
+              messages: [
+                { role: "user", content: "x".repeat(viewTokens * 4), timestamp: 1 },
+                ...context.messages,
+              ],
+            },
+            ...rest,
+          );
+      },
+    });
+    replies = ["done"];
+    await f.submit();
+    expect(requests).toHaveLength(sent);
+    // Overflow recovery reads the refusal from the failed model step.
+    const failed = f.session.messages.findLast((message) => message.role === "assistant");
+    const error = failed?.stopReason === "error" ? failed.errorMessage : undefined;
+    expect(error).toEqual(
+      sent ? undefined : expect.stringMatching(/prompt is too long: \d+ tokens > 32000 maximum/),
+    );
+    if (error) {
+      // Recovery reads the refused size as an overflow and never records it as a serving window.
+      expect(isLikelyContextOverflowError(error)).toBe(true);
+      expect(isCompactionFailureError(error)).toBe(false);
+      expect(extractObservedOverflowTokenCount(error)).toBeGreaterThan(32_000);
+      expect(extractObservedOverflowContextWindow(error)).toBeUndefined();
+    }
+  });
+});
+
 describe("stored provider compaction checkpoints", () => {
   const ciphertext =
     "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";

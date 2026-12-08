@@ -386,6 +386,16 @@ describe("qa mock openai server", () => {
 
     expect(failure.status).toBe(503);
     expect(failure.headers.get("retry-after")).toBe("120");
+    const requests = await getJson(server, "/debug/requests");
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          toolOutputCallId: "call_mock_provider_503",
+          httpStatus: failure.status,
+          httpFinishedAt: expect.any(Number),
+        }),
+      ]),
+    );
     expect(await failure.json()).toEqual({
       error: { type: "server_error", message: "Service Unavailable" },
     });

@@ -34,9 +34,11 @@ error if it persists.
 
 ## Chat history projection recovery
 
-If a session fails with `Active transcript bounded message page is incomplete`,
-update OpenClaw and restart the Gateway. Startup maintenance detects missing
-leading projection rows and rebuilds them from the durable chat history.
+If a session fails with `Active transcript bounded message page is incomplete`
+or a send after `/reset` reports a `UNIQUE constraint failed` error for
+`session_transcript_active_events.message_position`, update OpenClaw and restart
+the Gateway. Startup maintenance rebuilds the affected index from the durable
+chat history when its first row is missing or its positions exceed the saved bounds.
 The rebuild preserves stored events and healthy sessions. Cold-archived sessions
 must be restored before this maintenance can rebuild their projection.
 
@@ -273,6 +275,37 @@ does not reseal the database, so repeating preflight alone repeats verification.
 was unavailable; `maintenance` identifies explicit maintenance inspection.
 These diagnostics do not weaken integrity checks or change the seal lifetime.
 
+### Version migrations keep full verification
+
+An agent database version migration rewrites only the relations it declares and
+checks them individually (`integrity_check` on the schema catalog and each declared table,
+plus `foreign_key_check` for each). The untouched pages of the same physical file
+keep their last full-verification time. When a seal is rejected only because its
+schema identity changed, and its saved catalog's `user_version` is older than the
+build's agent schema version, admission still records `schema-mismatch` and rejects the
+saved catalog and validation facts, but publishes the seal's full-verification time.
+All other seal preconditions still apply: checksum, file metadata from the retained
+descriptor, empty WAL and rollback journal, a full (not quick) verification, matching
+integrity policy and SQLite compile features, and the seven-day limit. The published
+value is the original verification time, so the seven-day limit still runs from the
+last full check. The next clean close writes a current-schema seal with that same
+time. A replaced file, a non-empty journal, an expired or quick-only verification,
+a policy or feature change, or a missing seal (for example after a crash) leaves full
+verification owed.
+
+Doctor's version prelude revokes cached facts before it checks the live source. It
+keeps a current full verification through that revocation, and its own pre-migration
+check still runs. A failed version step revokes admission, and restoring a scoped
+migration backup revokes the restored file's admission, so neither keeps the earlier
+time. Restoring a full-file backup replaces the physical file, which needs fresh
+admission. Same-version catalog changes (additive columns or indexes without a
+version step) and same-version Doctor repairs do not keep it; the Gateway's background
+check still runs after them.
+
+Accepted edge case: a migration that changes a table without declaring it leaves
+damage in that table unchecked until the next full verification. A start whose seal
+is more than seven days past that verification owes one.
+
 Worker admission checks current authority after lease cleanup and before opening
 the native agent database. A refusal at that boundary releases its unopened lease
 without revoking an earlier clean-close seal. Once native opening begins, failed
@@ -386,7 +419,9 @@ requirements remain unchanged. Standalone Doctor's version prelude revokes prior
 before checking the live source, then preserves that receipt through its
 committed version and additive schema phases. Only a full source verification
 supplies full-verification facts; a quick migration leaves full verification
-owed. Ordinary post-migration opens use bounded admission and leave the scan to
+owed, except that a committed version step keeps an earlier full verification of the
+same file (see [version migrations keep full verification](#version-migrations-keep-full-verification)).
+Ordinary post-migration opens use bounded admission and leave the scan to
 Gateway background verification. Updater backups verify private
 images and do not supply a live full source receipt; inline quick migrations also
 retain that verification obligation.
@@ -430,9 +465,11 @@ migration through the whole-database quick check, except in an agent database
 version step: it reads only the schema catalog and the tables the step declares,
 and corruption there refuses the step. Damage confined to an untouched agent table
 does not hold a large store offline for a whole-file scan; a quick result never
-publishes full-verification facts, so the next Gateway start runs the whole-database
-check in the background. Recorded corruption still requires full verification
-before its quarantine is cleared. See
+publishes full-verification facts, so unless the source's earlier full verification
+carries across the step (see
+[version migrations keep full verification](#version-migrations-keep-full-verification)),
+the next Gateway start runs the whole-database check in the background. Recorded corruption still requires full
+verification before its quarantine is cleared. See
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw

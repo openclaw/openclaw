@@ -164,7 +164,7 @@ describe("worker deploy build plugin", () => {
         outDir: path.join(root, "dist"),
         clean: false,
         dts: false,
-        logLevel: "silent",
+        logLevel: "warn",
         inputOptions: async (...args) => {
           const options =
             (typeof config.inputOptions === "function"

@@ -78,7 +78,11 @@ export type AgentAttemptParams = Pick<
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
-    onSuccessfulAuthProfile?: (
-      selection: Pick<RunEmbeddedAgentInternalParams, "authProfileId" | "authProfileIdSource">,
-    ) => void;
+    onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
   };
+
+/** Profile selections of the successful embedded candidate, not fresh session defaults. */
+export type CommandMaintenanceProfiles = Pick<
+  RunEmbeddedAgentInternalParams,
+  "authProfileId" | "authProfileIdSource" | "sessionUserProfileId"
+>;

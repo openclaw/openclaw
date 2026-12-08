@@ -7,6 +7,10 @@ read_when: "You are moving, stopping, or recovering a placed session, or you nee
 
 Dispatch a session to a worker, synchronize its workspace, and move, stop, or recover it. The Gateway retains the conversation and accepted workspace results even when a worker machine is lost.
 
+If a disposable cloud worker disconnects during Stop, OpenClaw waits up to 45 seconds for its node to reconnect. One provider inspection can end that wait sooner if the lease is gone. If the node stays offline, OpenClaw retires the lease even when inspection still reports it active.
+
+The conversation and saved workspace stay intact, and staged results remain available for recovery. Send another message to continue from the last saved workspace. Paired devices and retained disks keep their existing recovery requirements.
+
 ## Retained-disk lifecycle integration
 
 Repository-only cloud profiles may opt in with
@@ -73,7 +77,9 @@ Gateway workspace preflight has a ten-minute budget covering both Git enumeratio
 
 Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. Once dispatch records its destination, the Gateway durably queues your prompt before acknowledging it. The turn waits for active placement. You can keep typing and use **Stop** to cancel the queued turn while the device starts. Provider-reported allocation, boot, repository preparation, enrollment, runtime startup, and snapshot saving appear in the conversation when observed.
 
-If setup fails, **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+Queued input also waits while a prepared device is claimed or refreshed. If setup fails, the turn reports that setup error. **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+
+Once a dedicated cloud device is active, turn admission reuses the provider confirmation recorded during provisioning or reconciliation. New turns don't wait for another provider inspection or an ongoing maintenance inspection. After a Gateway restart, admission needs a new confirmation. If that inspection times out, check provider connectivity, then retry your message. Background reconciliation still detects lost leases and stops their execution authority.
 
 Session lifecycle admission refreshes its maintenance inventory once if another session's worker placement changes during preparation. A change to the admitting session's placement, or another inventory change during the retry, still rejects admission. This requires only a Gateway update and changes no stored data or worker protocol.
 
@@ -198,6 +204,8 @@ For repository-only sessions, checkpoints also retain bounded worker Git deltas.
 
 For each OpenClaw `worker-turn`, the Gateway binds its effective shared GitHub identity into the worker's `exec` launches, using the same [`tools.github`](/gateway/config-tools#tools-github) selection as ordinary Gateway-host exec. When that identity is available, `gh` is authenticated and HTTPS `git push` uses the `gh auth git-credential` helper. The worker checkout carries the session-owned branch name and, for GitHub repositories, an HTTPS `origin`. The agent commits and pushes directly from the worker. At every turn start, the worker fast-forwards its checkout to the session branch on `origin` when the local branch is behind, bringing in history pushed by an earlier worker; a diverged local branch is left untouched. Before advancing, the worker checks whether incoming file paths are blocked by local files or directories, including filesystem aliases. Any file-versus-directory obstruction skips the whole fast-forward and records a warning, preserving the local branch, index, and working-tree bytes even when the blocking path is tracked and clean.
 
+GitHub preparation starts from the authorized launch assignment, overlapping the Gateway connection and handshake. The turn waits for admission and checkout recovery before running tools. Failed startup cancels and joins preparation before removing temporary state.
+
 For Gateway-source worktrees, Stop and reclaim also adopt worker commits when the worker history descends from the dispatch base and the Gateway's managed branch is still at that base. Reclaim fast-forwards the branch with an expected-old-value check; it never force-updates a branch that moved. Uncommitted changes on top of worker commits remain working-tree changes, and unrelated staged changes are preserved. If the worker history diverged, the Gateway branch moved, or staged Gateway changes conflict with worker commits, OpenClaw keeps file-content reconciliation and records a visible transcript note explaining why it did not adopt commits.
 
 Commit transfer uses a Git pack limited to 256 MiB in workspace-result upload v2, selected only when both peers advertise support. Older workers and Gateways continue using v1 file-content reconciliation without adopting worker commits. Repository sessions report unavailable history and retain their file checkpoints. Normal turn reconciliation continues to apply file contents; Gateway-source commit adoption happens during reclaim, and repository-session adoption happens when restoring a checkpoint.
@@ -206,7 +214,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 
@@ -352,6 +360,8 @@ For chat turns using OpenClaw worker-turn mode, the Gateway also records an erro
 The Gateway records interrupted workspace recovery and waits for the node within the normal two-minute worker admission window. Once the worker becomes available and workspace recovery settles, an admitted chat turn whose transcript was saved hands off one automatic follow-up through its own reply owner. It continues the same session from that transcript, before newer queued input. A second node loss during this follow-up does not schedule another continuation. If the worker remains unavailable, saving fails, recovery cannot finish safely, or this execution has no matching continuation owner, the error states that this turn will not be continued automatically. The session remains available for another message after its normal placement recovery.
 
 Worker-turn transcript commits validate the session in their existing database worker, avoiding a separate session-entry read before each commit. The captured session revision is checked again before writing and retained through publication. Final replies follow durable transcript completion; workspace reconciliation and its separate conflict or recovery notices finish in the background. This optimization needs only a Gateway update; transcript storage and the worker protocol are unchanged.
+
+Cloud device turns send their initial chat-history commit and first model request together. The Gateway processes the commit first and rejects inference if that commit fails. The device waits for confirmation before exposing model output or running tools, and aborts any in-flight inference on failure. Later chat-history writes retain their normal confirmation boundary. Update the Gateway and installed worker bundle together; the protocol is unchanged.
 
 Worker-turn live previews are snapshots of the current assistant message. Corrections, shorter previews, and empty replacements update that message without replaying or erasing earlier messages in the turn. Explicit commentary is kept out of answer text, including when its phase arrives at message completion. Live previews are bounded and can be dropped after stream degradation; the committed transcript remains authoritative.
 

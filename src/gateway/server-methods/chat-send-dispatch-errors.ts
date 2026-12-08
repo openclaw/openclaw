@@ -141,6 +141,7 @@ export function resolveChatSendReturnedOutcome(params: {
 
 type PendingDispatchLifecycleError = {
   allowUnstartedFailure?: true;
+  recordFailureNotice?: false;
   terminationFields: ReturnType<typeof resolveAgentRunErrorLifecycleFields>;
   endedAt: number;
   error: string;
@@ -568,6 +569,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
             throw new Error("Chat input was replaced before its failure could be persisted");
           }
         },
+        recordFailureNotice: dispatchError.recordFailureNotice,
         onFailureNoticeRecorded: () => {
           failureNoticeRecorded = true;
         },
@@ -590,7 +592,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
           },
         },
       });
-      if (!failureNoticeRecorded && !hidden && !dispatchError.terminationFields.aborted) {
+      if (
+        dispatchError.recordFailureNotice !== false &&
+        !failureNoticeRecorded &&
+        !hidden &&
+        !dispatchError.terminationFields.aborted
+      ) {
         await admission.recordFailureNotice?.({
           runId: clientRunId,
           error: dispatchError.error,
@@ -624,7 +631,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
     throw error;
   };
 
-  const recordUnstartedFailure = async (failure: { error: string; notice?: string }) => {
+  const recordUnstartedFailure = async (failure: {
+    error: string;
+    notice?: string;
+    recordFailureNotice?: false;
+  }) => {
     if (suppressLifecycle || params.isAgentRunStarted()) {
       return;
     }

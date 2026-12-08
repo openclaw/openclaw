@@ -40,7 +40,15 @@ import { sha256Hex } from "./transport-utils.js";
 const HTTP_CONTINUATION_IDLE_TTL_MS = 90 * 60 * 1000;
 const MAX_HTTP_CONTINUATION_READY_ENTRIES = 1000;
 const MAX_HTTP_CONTINUATION_RETAINED_BYTES = 64 * 1024 * 1024;
-const TURN_HEADERS = new Set(["traceparent", "x-openclaw-turn-id", "x-openclaw-turn-attempt"]);
+// Per-turn and per-run identity headers stay out of the connection identity; the slot key
+// carries the conversation's session, and a fork sends its own run's session headers.
+const RUN_HEADERS = new Set([
+  "traceparent",
+  "x-openclaw-turn-id",
+  "x-openclaw-turn-attempt",
+  "x-openclaw-session-id",
+  "x-client-request-id",
+]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
   Pick<OpenAIResponsesRequestParams, "service_tier" | "max_output_tokens"> & {
@@ -670,7 +678,7 @@ type HttpContinuationIdentity = {
 function connectionIdentity(params: HttpContinuationIdentity): string {
   const headers = Object.entries(resolveAiTransportHeaderSentinels(params.headers) ?? {})
     .map(([name, value]) => [name.toLowerCase(), value] as const)
-    .filter(([name]) => !TURN_HEADERS.has(name))
+    .filter(([name]) => !RUN_HEADERS.has(name))
     .toSorted(([a], [b]) => a.localeCompare(b));
   return sha256Hex(
     JSON.stringify([
@@ -679,6 +687,37 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
       headers,
     ]),
   );
+}
+
+function continuationKey(sessionId: string, identity: HttpContinuationIdentity): string {
+  const owner = getSessionResourceOwnerId(getAiTransportHost());
+  return `${owner}\0${sessionId}\0${connectionIdentity(identity)}`;
+}
+
+/**
+ * A run that reads a conversation without writing it (a session fork) continues from the
+ * writer's last stored response, so it reads the writer's server-side prefix, which can hold
+ * more than a full replay of the same history. Like a steering create it keeps its own settings;
+ * the history check still binds its input to that response. It claims and records nothing, so
+ * the writer's next turn continues its own chain. Without a ready baseline it sends full input.
+ */
+export function readOpenAIResponsesHttpContinuation(
+  params: HttpContinuationIdentity & { sessionId: string; request: ResponsesContinuationRequest },
+): ResponsesContinuationRequest | undefined {
+  const entry = httpContinuationEntries.get(continuationKey(params.sessionId, params));
+  if (
+    entry?.kind !== "ready" ||
+    entry.state.lastRequest.store === false ||
+    params.request.store === false
+  ) {
+    return undefined;
+  }
+  const resolved = resolveResponsesContinuationRequest(
+    entry.state,
+    params.request,
+    "required-input",
+  );
+  return resolved.continuationStatus === "continued" ? resolved.request : undefined;
 }
 
 /** Only the conversation writer's scope reaches the slot; every other run sends full input. */
@@ -691,7 +730,7 @@ export function claimOpenAIResponsesHttpContinuation(
 ) {
   const { sessionId } = params.scope;
   const owner = getAiTransportHost();
-  const key = `${getSessionResourceOwnerId(owner)}\0${sessionId}\0${connectionIdentity(params)}`;
+  const key = continuationKey(sessionId, params);
   const previous = httpContinuationEntries.get(key);
   if (previous?.kind === "claimed") {
     return undefined;

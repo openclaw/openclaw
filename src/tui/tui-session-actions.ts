@@ -510,8 +510,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       for (const receipt of record.inputReceipts ?? []) {
         if (
-          receipt.state === "pending" &&
-          receipt.cancelled &&
+          (receipt.state === "consumed" || receipt.cancelled) &&
           submit.clearPendingSubmit(state, receipt.runId)
         ) {
           dropPendingRun(receipt.runId);
@@ -643,6 +642,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
+    state.initialSessionApplied = true;
     onSessionSelection?.();
     if (changed || !state.historyLoaded) {
       await loadHistory();

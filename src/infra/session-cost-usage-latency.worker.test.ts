@@ -41,8 +41,14 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
     session("fast", END);
     for (let index = 0; index < 6_000; index += 1) {
       const at = START + 7 * DAY + index * 60_000;
-      event.run("fast", index * 2, reply("user"), at, "user");
-      event.run("fast", index * 2 + 1, reply("assistant"), at + 1_000, "assistant");
+      event.run("fast", index * 2, reply("user", { timestamp: at }), at + 1_200, "user");
+      event.run(
+        "fast",
+        index * 2 + 1,
+        reply("assistant", { timestamp: at + 1_000 }),
+        at + 1_300,
+        "assistant",
+      );
     }
     // Past the 12 h bound: not a timed turn.
     event.run(

@@ -37,6 +37,8 @@ export async function restoreCronOperatorSource(params: {
   /** The chat this run executes in, by key; the restored authority lives until that chat is deleted. */
   target?: { agentId: string; sessionKey: string };
   signal?: AbortSignal;
+  /** The caller is starting a process directly on the Gateway host. */
+  executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
 }) {
   if (!params.job.operatorSource) {
@@ -111,10 +113,13 @@ export async function restoreCronOperatorSource(params: {
     };
     assertCurrent();
     operator = await restoreScheduledAutomationOperator({
-      hostCommand:
+      executionHost: params.executionHost,
+      requiredStartScope:
         params.job.payload.kind === "command" ||
         params.job.schedule.kind === "on-exit" ||
-        params.job.schedule.kind === "stream",
+        params.job.schedule.kind === "stream"
+          ? "operator.write"
+          : undefined,
       agentId: target?.agentId ?? source.agentId,
       source: { kind: "gateway", snapshot: source.snapshot },
       context,

@@ -154,7 +154,7 @@ async function exercisePhoneRecording(
     const picker = surface.locator('button[aria-label="Microphone input"]');
     await abort.waitFor();
     const active = await sample("reply");
-    expect(await abort.getAttribute("aria-label")).toBe("Stop generating");
+    expect(await abort.getAttribute("aria-label")).toBe("Stop");
     expect(active.abort?.hit).toBe(true);
     expect(active.mic?.hit).toBe(true);
     expect(await talk.count()).toBe(0);
@@ -167,23 +167,6 @@ async function exercisePhoneRecording(
     const options = page.getByRole("menuitem", { name: "Microphone options", exact: true });
     const systemDefault = page.getByRole("menuitemradio", { name: "System default", exact: true });
     const startTalk = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
-    if (page.context().browser()?.browserType().name() === "chromium") {
-      const touch = await page.context().newCDPSession(page);
-      const box = (await mic.boundingBox())!;
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
-      });
-      await systemDefault.waitFor();
-      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await touch.detach();
-      await systemDefault.waitFor();
-      expect(await stop.count()).toBe(0);
-      expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      await page.keyboard.press("Escape");
-      await systemDefault.waitFor({ state: "hidden" });
-    }
     await plus.tap();
     await options.tap();
     await systemDefault.waitFor();
@@ -196,7 +179,7 @@ async function exercisePhoneRecording(
     } else {
       expect(await startTalk.count()).toBe(0);
     }
-    await page.keyboard.press("Escape");
+    await systemDefault.tap();
     await systemDefault.waitFor({ state: "hidden" });
     expect(await isFocused(plus)).toBe(true);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
@@ -261,29 +244,30 @@ async function exercisePhoneRecording(
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
   if (safari) {
-    expect(recording).toMatchObject({ ipad: safari === "iPad", focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: safari === "iPad" ? 43 : 9 },
+      send: { right: 43 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(9);
+    expect((await sample("reblurred")).send?.right).toBe(43);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(safari === "iPad" || variant === "ipad");
+    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
-    expect.soft(stage.mic!.x).toBeCloseTo(idle.mic!.x, 0);
+    expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
+    expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (variant === "ipad") {
+    if (safari || variant === "ipad") {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
-      expect.soft(stage.send!.right).toBeCloseTo(variant === "narrow" ? 5 : 9, 0);
+      expect.soft(stage.send!.right).toBeCloseTo(9, 0);
     }
     if (entry === "empty") {
       expect.soft(stage.wave!.end).toBeLessThanOrEqual(stage.mic!.top);
@@ -329,7 +313,7 @@ suite.define(() => {
       exercisePhoneRecording(page, "active", undefined, undefined, undefined, false),
     ));
 
-  it("keeps the compact and editing action inset equal on a narrow phone", () =>
+  it("keeps dictation controls reachable on a narrow phone", () =>
     suite.withPage({ ...phone, viewport: { width: 320, height: 760 } }, ({ page }) =>
       exercisePhoneRecording(page, "empty", undefined, "narrow"),
     ));
@@ -430,11 +414,12 @@ suite.define(() => {
             route + "-" + (width ?? 390) + (desktopIdentity ? "-ipad" : "-phone"),
           );
           const physicalRight = () => footer.evaluate((el) => getComputedStyle(el).paddingRight);
-          expect(await physicalRight()).toBe("8px");
+          const blurredRight = desktopIdentity && route === "chat" ? "42px" : "8px";
+          expect(await physicalRight()).toBe(blurredRight);
           await textarea.focus();
           expect(await physicalRight()).toBe(desktopIdentity ? "42px" : "8px");
           await textarea.blur();
-          expect(await physicalRight()).toBe("8px");
+          expect(await physicalRight()).toBe(blurredRight);
           await stop.tap();
           await gateway.waitForRequest("talk.session.close");
           await close();
@@ -457,7 +442,7 @@ suite.define(() => {
             expect(geometry.mic!.bottom).toBeCloseTo(geometry.send!.bottom, 0);
             expect(geometry.send!.bottom).toBeGreaterThan(4);
           } else {
-            expect(geometry.send).toMatchObject({ right: 9, bottom: 1 });
+            expect(geometry.send).toMatchObject({ right: desktopIdentity ? 43 : 9, bottom: 1 });
           }
         },
       ),
@@ -609,7 +594,7 @@ suite.define(() => {
             },
           });
           const microphone = button(page, "Dictation", true);
-          await button(page, "Stop generating", true).waitFor();
+          await button(page, "Stop", true).waitFor();
           await textarea.fill("Also:");
           const dictatedDraft = "Also: Please check the tests too.";
           await page

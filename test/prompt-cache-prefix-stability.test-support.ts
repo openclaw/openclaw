@@ -585,44 +585,36 @@ export function usePrefixStabilityJourney() {
           payload: { kind: "agentTurn", message: "CRON-TICK scheduled turn" },
           delivery: { mode: "none" },
         };
-        if (api === "bedrock-converse-stream") {
-          // Intended behavior: a scheduled job needs a stored inference account, and a provider
-          // that authenticates through the AWS SDK has none, so cron.add refuses it.
-          await expect(client.request("cron.add", cronJob)).rejects.toThrow(
-            /requires a stored inference account/,
-          );
-        } else {
-          // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
-          // trigger).
-          const cronDeadline = Date.now() + 60_000;
-          const job = await client.request<{ id: string }>("cron.add", cronJob);
-          await reached(() => sentToTarget("CRON-TICK"));
-          // The scheduled run settles (its result reaches the chat) before the next step.
-          for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
-            expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200);
-            });
-            runs = await client.request("cron.runs", { id: job.id, limit: 1 });
-          }
-          await settle();
-          await client.request("cron.remove", { id: job.id });
-          step = "cron-first chat";
-          const first = await client.request<{ id: string }>("cron.add", {
-            ...cronJob,
-            sessionTarget: `session:${CRON_FIRST}`,
-            schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
+        // trigger).
+        const cronDeadline = Date.now() + 60_000;
+        const job = await client.request<{ id: string }>("cron.add", cronJob);
+        await reached(() => sentToTarget("CRON-TICK"));
+        // The scheduled run settles (its result reaches the chat) before the next step.
+        for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
+          expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 200);
           });
-          await reached(() => cronFirstRequests.length > 0);
-          await settle();
-          await client.request("cron.remove", { id: first.id });
-          await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
-          const owner = cronFirstRequests.at(-1)!;
-          expect(owner.text).toContain("OWNER turn after a scheduled first turn");
-          // Whole declarations in order: the owner turn lists the scheduled turn's tools.
-          const cronFirstBreaks = prefixBreaks(cronFirstRequests);
-          expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
+          runs = await client.request("cron.runs", { id: job.id, limit: 1 });
         }
+        await settle();
+        await client.request("cron.remove", { id: job.id });
+        step = "cron-first chat";
+        const first = await client.request<{ id: string }>("cron.add", {
+          ...cronJob,
+          sessionTarget: `session:${CRON_FIRST}`,
+          schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        });
+        await reached(() => cronFirstRequests.length > 0);
+        await settle();
+        await client.request("cron.remove", { id: first.id });
+        await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
+        const ownerRequest = cronFirstRequests.at(-1)!;
+        expect(ownerRequest.text).toContain("OWNER turn after a scheduled first turn");
+        // Whole declarations in order: the owner turn lists the scheduled turn's tools.
+        const cronFirstBreaks = prefixBreaks(cronFirstRequests);
+        expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
         // An unrelated chat on a small window: its tool results fill the window inside one run,
         // and the pressure check before the next request acts.
         step = "other chat overflow";

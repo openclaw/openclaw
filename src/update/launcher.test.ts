@@ -503,6 +503,32 @@ describe("resident update launcher", () => {
     });
   });
 
+  it("names the stopped candidate's open phase and readiness in the deadline rollback", async () => {
+    const { prefix, launcher, clock } = await fixture(
+      `
+      process.send({ type: 'openclaw.trial', phase: 'trial' });
+      console.log('MIGRATED');
+    `,
+      undefined,
+      "console.error('[gateway] startup phase: sessions.materialize starting total=73747.7ms; stopped before ready; failing: startup-sidecars; open phases: gateway.request-runtime > sessions.materialize'); process.exit(0)",
+    );
+    await pending(prefix);
+    const run = start(launcher, undefined, clock);
+    await output(run.child, "MIGRATION SETTLED", run.stdout);
+    run.child.stdin.write(JSON.stringify({ advance: 600_001, label: "deadline" }) + "\n");
+    await output(run.child, "OLD", run.stdout);
+    const trial = await readTrial(prefix);
+    expect(trial?.outcome?.reason).toMatch(
+      /^The new version did not finish starting within 10 minutes; attempt 1, last startup phase: sessions\.materialize \(failing: startup-sidecars\) \(PID \d+, \d+ ms, exit 0\)$/,
+    );
+    expect(trial?.outcome?.stderrTail).toContain(
+      "open phases: gateway.request-runtime > sessions.materialize",
+    );
+    expect(run.stderr()).toContain(
+      "last startup phase: sessions.materialize (failing: startup-sidecars)",
+    );
+  });
+
   it("restores the old release ten minutes after migration settles, not twenty", async () => {
     const { prefix, launcher, clock } = await fixture(`
       process.send({ type: 'openclaw.trial', phase: 'trial' });

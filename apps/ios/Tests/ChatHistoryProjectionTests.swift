@@ -128,6 +128,38 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(answer.workRunID, "route")
     }
 
+    func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
+        let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))
+        let model = self.model()
+        defer { model.detachTransport() }
+        model.replaceMessages(await OpenClawChatViewModel.decodeMessages(wire))
+        model.adoptRun(runId: "sample-run", bufferedText: "Writing the summary.")
+        XCTAssertEqual(model.streamingAssistantRunID, "sample-run")
+        XCTAssertFalse(model.toolActivities.contains { !$0.isComplete })
+
+        let transcript = self.checked(self.inputs(model))
+        let groups = transcript.rows.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            guard case let .completedWork(work) = row, work.isActivityRun else { return nil }
+            return work
+        }
+        let steps = groups.map { transcript.toolItems(in: $0.messages, live: model.toolActivities) }
+        XCTAssertEqual(steps.map { $0.map(\.id) }, [
+            ["batch-a", "command-a", "file-1", "file-2", "file-3", "file-4", "chat-1", "chat-2", "chat-3",
+             "search-1", "search-2", "search-3"],
+            ["batch-b", "batch-c", "command-b"],
+            ["batch-d", "lookup-1", "lookup-2", "command-c"],
+        ])
+        XCTAssertEqual(steps.flatMap { $0 }.filter(\.isError).map(\.id), ["batch-b"])
+        XCTAssertEqual(transcript.rows.map { row in
+            row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
+        }, [
+            "Check the sample files.", "[activity]", "The file checks are finished. I’ll check the index.",
+            "[activity]", "The index is ready. I’ll review the two records.", "[activity]",
+            "The records are ready. I’ll write the summary.",
+        ])
+    }
+
     func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {
         let model = self.model()
         defer { model.detachTransport() }

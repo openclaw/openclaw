@@ -80,6 +80,7 @@ sealed interface GatewayTlsTrustDecision {
     val previousFingerprintSha256: String?,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   ) : GatewayTlsTrustDecision
 
   data class Failed(
@@ -172,6 +173,7 @@ internal fun decideGatewayTlsTrust(
   storedFingerprint: String?,
   systemTrustCandidate: Boolean,
   probeResult: GatewayTlsProbeResult,
+  previouslyConnected: Boolean,
 ): GatewayTlsTrustDecision {
   val stored =
     storedFingerprint
@@ -200,6 +202,7 @@ internal fun decideGatewayTlsTrust(
         fingerprintSha256 = observed,
         previousFingerprintSha256 = stored,
         systemTrustAvailable = stored != null && systemTrustCandidate && probeResult.systemTrusted,
+        systemTrustLost = stored == null && systemTrustCandidate && previouslyConnected && !probeResult.systemTrusted,
       )
     }
   }

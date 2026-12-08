@@ -22,7 +22,9 @@ registerParityHostLifecycle();
 
 it("normalizes each live system revision and cache policy once without sharing editable blocks", async () => {
   const revisions = ["First 🦞", "Second"].map((prefix) =>
-    prepareSystemPrompt(`${prefix}\ud800${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`),
+    prepareSystemPrompt(
+      `<!-- openclaw:attempt:STABLE -->\n${prefix}\ud800\n<!-- /openclaw:attempt:STABLE -->${SYSTEM_PROMPT_CACHE_BOUNDARY}<!-- openclaw:attempt:DYNAMIC -->\nDynamic\n<!-- /openclaw:attempt:DYNAMIC -->`,
+    ),
   );
   const sanitize = vi.spyOn(unicode, "sanitizeSurrogates");
   for (const round of [0, 1]) {

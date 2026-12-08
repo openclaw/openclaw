@@ -8,6 +8,7 @@ import {
   type CrabboxOfflineRuntimeSetupOptions,
 } from "./crabbox-worker-offline-archives.js";
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
+import { CRABBOX_RUNTIME_DELTA_SOURCE } from "./crabbox-worker-runtime-delta.js";
 import { CRABBOX_RUNTIME_PRUNING_SOURCE } from "./crabbox-worker-runtime-pruning.js";
 import {
   CRABBOX_RUNTIME_VERIFICATION_SOURCE,
@@ -327,6 +328,65 @@ setPhase("preparation");
     Object.assign(nodeEnv, JSON.parse(desktop.stdout));
   }
   ${CRABBOX_RUNTIME_VERIFICATION_SOURCE}
+  const runTar = (args, packedArchive) => new Promise((resolve, reject) => {
+    const child = spawn(process.platform === "win32" ? "tar.exe" : "tar", args, { env: nodeEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const output = []; let bytes = 0; let failure;
+    const kill = () => {
+      if (!child.pid) return;
+      try {
+        if (process.platform === "win32") {
+          const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
+          if (result.error) failure ||= result.error;
+        }
+        else process.kill(-child.pid, "SIGKILL");
+      } catch (error) { if (error.code !== "ESRCH") failure ||= error; }
+    };
+    const stop = () => { failure ||= downloadAbort.signal.reason; kill(); };
+    const cancel = () => downloadAbort.abort(new Error("Cloud worker runtime extraction cancelled"));
+    const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, 600000);
+    process.once("SIGTERM", cancel); process.once("SIGINT", cancel);
+    downloadAbort.signal.addEventListener("abort", stop, { once: true });
+    const hash = packedArchive ? crypto.createHash("sha512") : undefined;
+    const compressed = packedArchive ? require("node:zlib").createGzip({ level: 1 }) : undefined;
+    compressed?.on("data", (chunk) => hash.update(chunk));
+    const packing = packedArchive ? require("node:stream/promises").pipeline(child.stdout, compressed, fs.createWriteStream(packedArchive, { flags: "wx", mode: 0o600 }), { signal: downloadAbort.signal }).catch((error) => { failure = error; kill(); }) : undefined;
+    if (!packedArchive) child.stdout.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 32 * 1024 * 1024) { failure = new Error("Cloud worker runtime archive listing exceeds its limit"); kill(); }
+      else output.push(chunk);
+    });
+    const stderr = Buffer.alloc(8192); let captured = 0;
+    child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
+    child.once("error", (error) => { failure = error; });
+    child.once("close", async (status, signal) => {
+      await packing;
+      clearTimeout(timeout); process.removeListener("SIGTERM", cancel); process.removeListener("SIGINT", cancel);
+      downloadAbort.signal.removeEventListener("abort", stop);
+      if (failure) return reject(failure);
+      if (status !== 0) {
+        // Drop the partial line rather than send a cut credential to the redactor.
+        const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
+        return reject(subprocessError("Cloud worker runtime archive extraction failed", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
+      }
+      resolve(packedArchive ? hash.digest("base64") : Buffer.concat(output).toString("utf8"));
+    });
+    if (downloadAbort.signal.aborted) stop();
+  });
+  const extractRuntimeArchive = async (archive, packageRoot, expected) => {
+    const names = (await runTar(["-tzf", archive])).trimEnd().split("\\n");
+    const seen = new Set();
+    if (names.length > 250000) throw new Error("Cloud worker runtime archive exceeds its entry limit");
+    for (const name of names) {
+      const relative = name.endsWith("/") ? name.slice(0, -1) : name;
+      if (seen.has(relative) || relative.includes("\\\\") || path.posix.normalize(relative) !== relative || (relative !== "package" && !relative.startsWith("package/")) || relative.split("/").some((part) => !part || part === ".." || part === ".") || (expected && !expected.has(relative))) throw new Error("Cloud worker runtime archive path is unsafe");
+      seen.add(relative);
+    }
+    if (expected && seen.size !== expected.size) throw new Error("Cloud worker runtime delta is incomplete; reprovision the worker");
+    const types = (await runTar(["-tvzf", archive])).trimEnd().split("\\n");
+    if (types.some((entry) => !["-", "d"].includes(entry[0]))) throw new Error("Cloud worker runtime archive contains an unsafe entry type");
+    await runTar(["-xzf", archive, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "-C", packageRoot]);
+  };
+  ${CRABBOX_RUNTIME_DELTA_SOURCE}
   const downloadAttempt = async (artifact, token, archive, offset, reportPhase) => {
     reportPhase("download connection");
     // A reset after the final bytes needs verification, not an unsatisfiable range.
@@ -342,7 +402,7 @@ setPhase("preparation");
     if (pin && !/^[a-f0-9]{64}$/.test(pin)) throw new Error("Cloud worker bootstrap TLS fingerprint is invalid");
     const transport = url.protocol === "https:" ? https : http;
     const request = transport.request(url, {
-      agent: false, headers: { authorization: "Bearer " + token, ...(offset ? { range: "bytes=" + offset + "-" } : {}) }, signal: downloadAbort.signal,
+      agent: false, ...(artifact.representation === "files" ? { method: "POST" } : {}), headers: { authorization: "Bearer " + token, ...(artifact.representation ? { "x-openclaw-artifact": artifact.representation } : {}), ...(artifact.selection !== undefined ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(JSON.stringify(artifact.selection))) } : {}), ...(offset ? { range: "bytes=" + offset + "-" } : {}) }, signal: downloadAbort.signal,
       ...(pin ? { rejectUnauthorized: false, session: Buffer.alloc(0) } : {}),
     });
     // The response/body readers still reject; keep errors observed between their awaits.
@@ -363,7 +423,7 @@ setPhase("preparation");
         if (normalizePin(socket.getPeerCertificate().fingerprint256 ?? "") !== pin) throw new Error("Cloud worker bootstrap TLS fingerprint mismatch");
         reportPhase("download HTTP response");
       }
-      request.end();
+      request.end(artifact.selection !== undefined ? JSON.stringify(artifact.selection) : undefined);
     })().catch((error) => request.destroy(error));
     const response = await pendingResponse;
     try {
@@ -383,6 +443,11 @@ setPhase("preparation");
           catch { /* Other proxy responses remain ordinary HTTP failures. */ }
         }
         throw error;
+      }
+      if (artifact.representation && artifact.bytes === undefined) {
+        artifact.bytes = Number(response.headers["content-length"]);
+        artifact.sha256 = response.headers["x-openclaw-content-sha256"];
+        if (!Number.isSafeInteger(artifact.bytes) || artifact.bytes < 1 || artifact.bytes > 512 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new Error("Cloud worker runtime transfer identity is invalid; rebuild the Gateway");
       }
       if (response.statusCode === 200) {
         // An older Gateway or proxy may ignore Range; never append its full response.
@@ -540,20 +605,31 @@ setPhase("preparation");
     const downloadedWorker = workerBundle ? path.join(stage, "worker.tgz") : undefined;
     const installDir = existingRuntime ? runtimeDir : path.join(stage, "runtime");
     const overlap = downloadedWorker && !existingRuntime;
+    if (!existingRuntime) fs.mkdirSync(installDir, directoryOptions);
+    // Download only: npm and its scripts still wait for the verified runtime payload.
+    const lockDownload = !existingRuntime && bootstrap.install === "npm" && installLock
+      ? downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true).then(() => undefined, (error) => error)
+      : undefined;
     // Both capabilities expire from issuance; installation must not wait for the worker archive.
     await Promise.allSettled([
       (async () => {
         if (existingRuntime) return;
-        await downloadArchive(bootstrap, tokens.nodeBootstrap, archive);
+        const assembledRuntime = await acquireRuntime(archive, stage);
         downloadAbort.signal.throwIfAborted();
-        fs.mkdirSync(installDir, directoryOptions);
         if (bootstrap.install === "npm") {
         let locked = false;
         const warnUnlocked = (reason) => console.error("CRABBOX_WARNING:openclaw-bootstrap-unlocked-install:" + reason);
         if (installLock) {
           try {
             setPhase("lock download");
-            await downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true);
+            const lockError = await lockDownload;
+            if (lockError) throw lockError;
+            if (assembledRuntime) {
+              const lockPath = path.join(installDir, "package-lock.json");
+              const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+              lock.packages["node_modules/openclaw"].integrity = "sha512-" + assembledRuntime.integrity;
+              fs.writeFileSync(lockPath, JSON.stringify(lock));
+            }
             locked = true;
           } catch (error) {
             downloadAbort.signal.throwIfAborted();
@@ -625,60 +701,13 @@ setPhase("preparation");
         }
         } else {
         const packageRoot = path.join(installDir, "node_modules", "openclaw");
-        fs.mkdirSync(packageRoot, { recursive: true, ...directoryOptions });
-        const runTar = (args) => new Promise((resolve, reject) => {
-          const child = spawn(process.platform === "win32" ? "tar.exe" : "tar", args, { env: nodeEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
-          const output = []; let bytes = 0; let failure;
-          const kill = () => {
-            if (!child.pid) return;
-            try {
-              if (process.platform === "win32") {
-                const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
-                if (result.error) failure ||= result.error;
-              }
-              else process.kill(-child.pid, "SIGKILL");
-            } catch (error) { if (error.code !== "ESRCH") failure ||= error; }
-          };
-          const stop = () => { failure ||= downloadAbort.signal.reason; kill(); };
-          const cancel = () => downloadAbort.abort(new Error("Cloud worker runtime extraction cancelled"));
-          const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, 600000);
-          process.once("SIGTERM", cancel); process.once("SIGINT", cancel);
-          downloadAbort.signal.addEventListener("abort", stop, { once: true });
-          child.stdout.on("data", (chunk) => {
-            bytes += chunk.length;
-            if (bytes > 32 * 1024 * 1024) { failure = new Error("Cloud worker runtime archive listing exceeds its limit"); kill(); }
-            else output.push(chunk);
-          });
-          const stderr = Buffer.alloc(8192); let captured = 0;
-          child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
-          child.once("error", (error) => { failure = error; });
-          child.once("close", (status, signal) => {
-            clearTimeout(timeout); process.removeListener("SIGTERM", cancel); process.removeListener("SIGINT", cancel);
-            downloadAbort.signal.removeEventListener("abort", stop);
-            if (failure) return reject(failure);
-            if (status !== 0) {
-              // Drop the partial line rather than send a cut credential to the redactor.
-              const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
-              return reject(subprocessError("Cloud worker runtime archive extraction failed", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
-            }
-            resolve(Buffer.concat(output).toString("utf8"));
-          });
-          if (downloadAbort.signal.aborted) stop();
-        });
-        // Only regular producer-owned files/directories enter the private staging tree.
-        // Listing before extraction prevents tar from following archive links or escaping package/.
-        setPhase("extraction");
-        const names = (await runTar(["-tzf", archive])).trimEnd().split("\\n");
-        const seen = new Set();
-        if (names.length > 250000) throw new Error("Cloud worker runtime archive exceeds its entry limit");
-        for (const name of names) {
-          const relative = name.endsWith("/") ? name.slice(0, -1) : name;
-          if (seen.has(relative) || relative.includes("\\\\") || path.posix.normalize(relative) !== relative || (relative !== "package" && !relative.startsWith("package/")) || relative.split("/").some((part) => !part || part === ".." || part === ".")) throw new Error("Cloud worker runtime archive path is unsafe");
-          seen.add(relative);
+        fs.mkdirSync(path.dirname(packageRoot), { recursive: true, ...directoryOptions });
+        if (assembledRuntime) fs.renameSync(assembledRuntime.root, packageRoot);
+        else {
+          fs.mkdirSync(packageRoot, directoryOptions);
+          setPhase("extraction");
+          await extractRuntimeArchive(archive, packageRoot);
         }
-        const types = (await runTar(["-tvzf", archive])).trimEnd().split("\\n");
-        if (types.some((entry) => !["-", "d"].includes(entry[0]))) throw new Error("Cloud worker runtime archive contains an unsafe entry type");
-        await runTar(["-xzf", archive, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "-C", packageRoot]);
         }
         await verifyRuntime(installDir, true);
       })().catch((error) => {
@@ -686,7 +715,8 @@ setPhase("preparation");
         throw downloadAbort.signal.reason;
       }),
       // The runtime branch owns the overlap marker; downloadArchive retains the worker's error phase.
-      downloadedWorker ? downloadArchive(workerBundle, tokens.workerBundle, downloadedWorker, overlap ? () => {} : setPhase) : undefined,
+      downloadedWorker ? acquireWorkerArchive(downloadedWorker, overlap ? () => {} : setPhase) : undefined,
+      lockDownload,
     ]);
     // A started npm child must close before either branch can release its staging files.
     if (downloadAbort.signal.aborted) throw downloadAbort.signal.reason;
