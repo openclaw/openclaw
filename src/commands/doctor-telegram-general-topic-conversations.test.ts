@@ -108,7 +108,7 @@ describe("doctor Telegram General-topic conversation repair", () => {
       scope,
       legacyRef,
       canonicalRef,
-      async resume(peerId: string) {
+      resume: async (routePeerId: string) => {
         const snapshot = await loadReplySessionInitializationSnapshot(scope);
         const result = await commitReplySessionInitialization({
           ...scope,
@@ -116,7 +116,7 @@ describe("doctor Telegram General-topic conversation repair", () => {
           expectedRevision: snapshot.revision,
           snapshotEntry: snapshot.currentEntry,
           sessionEntry: { ...snapshot.currentEntry!, delivery: delivery(`telegram:${group}`) },
-          routeContext: { peerId },
+          routeContext: { peerId: routePeerId },
         });
         expect(result.ok).toBe(true);
       },
