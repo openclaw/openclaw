@@ -488,7 +488,6 @@ export function buildEmbeddedRunPayloads(params: {
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
-  // Native projections can keep authored silence only as the prepared terminal reply.
   hasIntentionalSilentFinal ||=
     !hasUserFacingReply && params.preparedTerminalReply?.terminalReply.disposition === "silent";
   // Native projections with no assistant text still deliver their committed reply.
