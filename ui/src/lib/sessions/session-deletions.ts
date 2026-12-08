@@ -78,12 +78,42 @@ export function createSessionDeletions(host: DeletionHost) {
   // including rollback. Retired IDs share this owner with the active claim.
   const deletions = new Map<string, DeletionOwner>();
   let deletionCount = 0;
-  const prepareIdentity = () => {
-    const snapshot = host.snapshot();
+  let rowIdentityScope: readonly unknown[] | undefined;
+  let rowIdentities = new WeakMap<
+    GatewaySessionRow,
+    { key: string; agentId: string | null | undefined; identity: string }
+  >();
+  const prepareIdentity = (snapshot = host.snapshot()) => {
     const selectedAgentId = resolveUiSelectedGlobalAgentId(snapshot);
     return (key: string, agentId?: string | null) => {
       const canonical = resolveUiConversationIdentity(snapshot, key, agentId);
       return `${canonical.sessionKey}\0${canonical.agentId ?? normalizeAgentId(agentId ?? selectedAgentId)}`;
+    };
+  };
+  const prepareRowIdentity = () => {
+    const snapshot = host.snapshot();
+    const defaults = snapshot.hello?.snapshot?.sessionDefaults;
+    const scope = [
+      snapshot.assistantAgentId,
+      defaults !== undefined,
+      defaults?.defaultAgentId,
+      defaults?.mainKey,
+      defaults?.mainSessionKey,
+    ];
+    if (!rowIdentityScope || scope.some((value, index) => value !== rowIdentityScope![index])) {
+      rowIdentityScope = scope;
+      rowIdentities = new WeakMap();
+    }
+    const identify = prepareIdentity(snapshot);
+    return (row: GatewaySessionRow, ownerAgentId?: string | null) => {
+      const agentId = row.agentId ?? ownerAgentId;
+      const cached = rowIdentities.get(row);
+      if (cached && cached.key === row.key && cached.agentId === agentId) {
+        return cached.identity;
+      }
+      const identity = identify(row.key, agentId);
+      rowIdentities.set(row, { key: row.key, agentId, identity });
+      return identity;
     };
   };
   const identity = (key: string, agentId?: string | null) => prepareIdentity()(key, agentId);
@@ -355,7 +385,7 @@ export function createSessionDeletions(host: DeletionHost) {
       }
       // A projection shares one snapshot of alias defaults; the next projection
       // prepares them again so reconnects never retain stale session identities.
-      const identify = prepareIdentity();
+      const identify = prepareRowIdentity();
       let rows = result.sessions;
       for (const [id, generation] of deletions) {
         for (const deletion of generation.records) {
@@ -364,7 +394,7 @@ export function createSessionDeletions(host: DeletionHost) {
             deletion.phase === "rollback" &&
             generation.active === deletion &&
             saved &&
-            !rows.some((row) => identify(row.key, row.agentId ?? owner.scope.agentId) === id)
+            !rows.some((row) => identify(row, owner.scope.agentId) === id)
           ) {
             if (rows === result.sessions) {
               rows = rows.slice();
@@ -374,8 +404,7 @@ export function createSessionDeletions(host: DeletionHost) {
         }
       }
       const sessions = rows.filter((row, index) => {
-        const agentId = row.agentId ?? owner.scope.agentId;
-        const generation = deletions.get(identify(row.key, agentId));
+        const generation = deletions.get(identify(row, owner.scope.agentId));
         if (!acceptsGeneration(generation, row.sessionId)) {
           return false;
         }
@@ -403,9 +432,9 @@ export function createSessionDeletions(host: DeletionHost) {
       if (!result) {
         return result;
       }
-      const identify = prepareIdentity();
+      const identify = prepareRowIdentity();
       const sessions = result.sessions.filter((row) => {
-        const id = identify(row.key, row.agentId ?? agentId);
+        const id = identify(row, agentId);
         let owner = deletions.get(id);
         if (!owner) {
           owner = { revision: issuedRevision, sessionId: row.sessionId, records: new Set() };
@@ -477,6 +506,8 @@ export function createSessionDeletions(host: DeletionHost) {
     clear: () => {
       deletions.clear();
       deletionCount = 0;
+      rowIdentities = new WeakMap();
+      rowIdentityScope = undefined;
     },
   };
   return api;
