@@ -76,6 +76,7 @@ export function resolveDiscordInteractionReplyOptions(
     }),
     maxLinesPerMessage: resolveDiscordMaxLinesPerMessage(params),
     chunkMode: resolveChunkMode(params.cfg, "discord", params.accountId),
+    mediaMaxBytes: (params.discordConfig?.mediaMaxMb ?? 100) * 1024 * 1024,
     mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg),
   };
 }
@@ -148,6 +149,7 @@ export async function deliverDiscordInteractionReply(params: {
   payload: ReplyPayload;
   mediaLocalRoots?: readonly string[];
   mediaAccess?: OutboundMediaAccess;
+  mediaMaxBytes?: number;
   componentRoute?: { accountId: string; agentId: string; sessionKey: string };
   textLimit: number;
   maxLinesPerMessage?: number;
@@ -261,6 +263,7 @@ export async function deliverDiscordInteractionReply(params: {
       try {
         // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
         const loaded = await loadWebMedia(url, {
+          maxBytes: params.mediaMaxBytes,
           localRoots: params.mediaLocalRoots,
           ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
         });
