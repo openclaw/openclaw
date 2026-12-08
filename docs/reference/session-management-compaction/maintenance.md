@@ -173,11 +173,12 @@ verify every archive chunk. Exact event matching and latest-assistant reads scan
 newest-first; message-presence reads do the same. Each selective read verifies
 the chunk manifest and fully verifies every chunk it visits, then stops when its
 match is established. It may return without checking older chunks; a selective
-hit does not certify the untouched archive. Active matching checks the retained
-SQLite index and active projections, and a stale projection still uses restoration
-and reconciliation. Repeated reads decompress only visited chunks rather than
-keeping their payloads resident. Conversation writes, model-context reads, and activity-summary
-generation can restore the transcript.
+hit does not certify the untouched archive. Active matching uses the retained
+SQLite index and active projections when present. Legacy archives without the hot
+projection validate their archived index and active records, scanning all chunks;
+stale or unclassified projections still use restoration and reconciliation. Repeated
+reads decompress only visited chunks rather than keeping their payloads resident.
+Conversation writes, model-context reads, and activity-summary generation can restore the transcript.
 Archive/unarchive notifications check recap freshness before loading a transcript;
 a current recap does not trigger restoration. New activity and terminal runs still
 request recap work.

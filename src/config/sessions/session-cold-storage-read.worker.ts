@@ -52,11 +52,11 @@ export function readSessionColdMetadataInWorker(
   return result.found ? result.value : { kind: "cold-metadata", archive: undefined };
 }
 
-/** Active-match freshness is owned by the retained SQLite projections, not the archive copy. */
+/** Hot projections are authoritative when present; absent state marks a legacy archive. */
 function hasCurrentSessionColdActiveProjection(
   database: Pick<OpenClawAgentDatabase, "db">,
   archive: Omit<SessionColdArchive, "archive_blob">,
-): boolean {
+): boolean | undefined {
   const db = getNodeSqliteKysely<DB>(database.db);
   const index = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -65,7 +65,10 @@ function hasCurrentSessionColdActiveProjection(
       .select(["indexed_seq", "needs_rebuild"])
       .where("session_id", "=", archive.session_id),
   );
-  if (!index || index.needs_rebuild !== 0 || index.indexed_seq !== archive.last_seq) {
+  if (!index) {
+    return undefined;
+  }
+  if (index.needs_rebuild !== 0 || index.indexed_seq !== archive.last_seq) {
     return false;
   }
   return !executeSqliteQueryTakeFirstSync(
@@ -91,10 +94,16 @@ function findSessionColdTranscriptEvent(
     diagnostics?: SessionTranscriptMatchDiagnostics;
   },
 ): { event: TranscriptEvent } | undefined {
-  if (selection?.active && !hasCurrentSessionColdActiveProjection(database, archive)) {
+  const activeProjection = selection?.active
+    ? hasCurrentSessionColdActiveProjection(database, archive)
+    : true;
+  const usesLegacyActiveProjection = selection?.active && activeProjection === undefined;
+  if (selection?.active && activeProjection === false) {
     // Stale projections still need the existing restoration/reconciliation owner.
     throw new SessionTranscriptColdError(archive.session_id);
   }
+  let indexReady = !selection?.active || !usesLegacyActiveProjection;
+  let unclassified = false;
   let found: { event: TranscriptEvent } | undefined;
   for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive, true)) {
     const events: Array<{ seq: number; event_json: string }> = [];
@@ -105,6 +114,13 @@ function findSessionColdTranscriptEvent(
       if (record.kind === "event" && selection?.diagnostics) {
         selection.diagnostics.rowsVisited++;
         selection.diagnostics.coldRows++;
+      }
+      if (usesLegacyActiveProjection) {
+        if (record.kind === "index") {
+          indexReady = !record.row.needs_rebuild && record.row.indexed_seq === archive.last_seq;
+        } else if (record.kind === "active" && record.row.context_eligible === null) {
+          unclassified = true;
+        }
       }
       if (found) {
         continue;
@@ -151,9 +167,13 @@ function findSessionColdTranscriptEvent(
         // Match reads retain the hot reader's tolerance for malformed imported event JSON.
       }
     }
-    if (found) {
+    if (found && !usesLegacyActiveProjection) {
       break;
     }
+  }
+  if (usesLegacyActiveProjection && (!indexReady || unclassified)) {
+    // Legacy archives keep their navigation facts in the verified chunk records.
+    throw new SessionTranscriptColdError(archive.session_id);
   }
   return found;
 }
