@@ -2299,7 +2299,6 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .data-table {
-  --data-table-checkbox-col-width: 36px;
   /* Sticky cells and the scrolling row share one opaque card composition. */
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
@@ -2365,14 +2364,6 @@ openclaw-tooltip:last-child > .refresh-button,
   box-shadow: var(--focus-ring);
 }
 
-.data-table-sort-button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  letter-spacing: inherit;
-  text-transform: inherit;
-}
-
 @media (forced-colors: active) {
   /* Forced colors suppresses shadows; outrank the lazy page outline resets. */
   button.channels-item__detail:focus-visible,
@@ -2384,53 +2375,11 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
-.data-table-sort-icon {
-  display: inline-flex;
-  vertical-align: middle;
-  margin-left: 4px;
-  opacity: 0.4;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.data-table-sort-icon svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.5px;
-}
-
-.data-table th[data-sortable]:hover .data-table-sort-icon {
-  opacity: 0.7;
-}
-
-.data-table th[data-sort-dir="asc"] .data-table-sort-icon,
-.data-table th[data-sort-dir="desc"] .data-table-sort-icon {
-  opacity: 1;
-  color: var(--text);
-}
-
-.data-table th[data-sort-dir="desc"] .data-table-sort-icon svg {
-  transform: rotate(180deg);
-}
-
 .data-table td {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--text);
   vertical-align: middle;
-}
-
-.data-table-empty-cell {
-  padding: 46px 16px !important;
-  color: var(--muted);
-  text-align: center;
-}
-
-.data-table-empty-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .data-table tbody tr {
@@ -2445,53 +2394,6 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .data-table tbody:last-child tr:last-child td {
   border-bottom: none;
-}
-
-.data-table .data-table-checkbox-col {
-  width: var(--data-table-checkbox-col-width);
-  min-width: var(--data-table-checkbox-col-width);
-  max-width: var(--data-table-checkbox-col-width);
-  padding-left: 12px !important;
-  padding-right: 4px !important;
-  text-align: center;
-  vertical-align: middle;
-  position: sticky;
-  left: 0;
-  z-index: 2;
-}
-
-.data-table th.data-table-checkbox-col,
-.data-table th.data-table-key-col {
-  z-index: 4;
-  background: var(--bg-elevated);
-}
-
-td.data-table-checkbox-col,
-td.data-table-key-col {
-  background: var(--data-table-row-bg);
-}
-
-.data-table .data-table-key-col {
-  position: sticky;
-  left: var(--data-table-checkbox-col-width);
-  z-index: 2;
-  min-width: 180px;
-}
-
-td.data-table-key-col {
-  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.08);
-}
-
-.data-table-bulk-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--accent-subtle);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
 }
 
 .data-table-pagination {
@@ -2532,13 +2434,6 @@ td.data-table-key-col {
 .data-table-pagination__controls button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-/* The dense footer keeps the select level with its 30px buttons. */
-select.data-table-pagination__size {
-  --settings-control-height: 30px;
-
-  width: auto;
 }
 
 .exec-approval-card {
@@ -3271,7 +3166,6 @@ select.data-table-pagination__size {
   border-radius: 4px;
 }
 
-.data-table-bulk-bar .btn svg,
 .agent-select__option-check svg {
   width: 14px;
   height: 14px;
