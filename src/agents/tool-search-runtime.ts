@@ -193,7 +193,6 @@ function sanitizeToolCallIdPart(value: string): string {
   return safe.slice(0, 120) || "call";
 }
 
-/** A local closed-world MCP tool's entry is the operator's own server, like its result. */
 function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
   return entry.source !== "openclaw" && entry.mcp?.closedWorld !== true;
 }

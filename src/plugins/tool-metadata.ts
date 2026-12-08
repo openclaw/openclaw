@@ -18,7 +18,6 @@ export type PluginToolMcpMeta = {
   operation: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
   excludedFromOpenClawCatalog?: true;
   deniedBySession?: true;
-  /** A local server's `openWorldHint: false` tool: its result and catalog entry add no turn taint. */
   closedWorld?: true;
   /** Server-level instructions advertised by this tool's MCP server, if any. */
   instructions?: string;
