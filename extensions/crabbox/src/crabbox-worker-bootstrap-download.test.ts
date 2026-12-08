@@ -14,8 +14,8 @@ import {
 } from "./crabbox-worker-node-enrollment.test-support.js";
 
 const require = createRequire(import.meta.url);
-const archive = Buffer.from("verified worker archive".repeat(3));
-const runtimeArchive = Buffer.from("verified runtime archive".repeat(3));
+const archive = Buffer.from("verified worker archive".repeat(12));
+const runtimeArchive = Buffer.from("verified runtime archive".repeat(12));
 const workerToken = "Bearer synthetic-worker-archive-token";
 const runtimeToken = "Bearer synthetic-bootstrap-token";
 const resumedRange = `bytes=${Math.floor(archive.length * 0.4)}-`;
@@ -502,22 +502,19 @@ describe("bootstrap artifact download retries", () => {
   );
 
   it.each(["headers", "body"] as const)(
-    "retries a stalled %s attempt after two idle minutes, retaining received bytes",
+    "fails a stalled %s download after 15 idle seconds without retrying",
     async (stall) => {
       const result = await download([{ durationMs: 5 * 60_000, stall }, "success"]);
-      expectDownload(result, 0, {
-        elapsedMs: 2 * 60_000 + 250,
-        requests: [workerToken, workerToken],
-        ranges: [
-          undefined,
-          stall === "body" ? `bytes=${Math.floor(archive.length * 0.4)}-` : undefined,
-        ],
+      expectDownload(result, 1, {
+        elapsedMs: 15_000,
+        requests: [workerToken],
+        ranges: [undefined],
         aborted: [workerToken],
+        delays: [],
       });
       expect(result.output).toContain(
-        "failed (ETIMEDOUT) from https://gateway.example.test; retrying download attempt 2",
+        "download stalled after 15 seconds without progress. Reprovision the worker (download attempt 1)",
       );
-      expect(result.removed.filter(({ bytes }) => bytes > 0)).toEqual([]);
     },
   );
 

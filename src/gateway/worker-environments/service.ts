@@ -708,10 +708,12 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       abandonment?: WorkerEnvironmentAbandonment,
       forceAbandon?: () => Promise<void>,
       authorize?: () => void,
-    ) =>
-      environmentAccess.project(
+    ) => {
+      await preparedPool.cancelPreparation(environmentId, authorize);
+      return environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
-      ),
+      );
+    },
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
     recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>
