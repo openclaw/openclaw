@@ -149,6 +149,13 @@ function collectorCallbacks(entry: SubagentRunRecord, onLaunch?: () => void) {
   });
 }
 
+/**
+ * Upstream #207713's restart-settle error. Its owner, subagent-registry-sweep-settle.ts, keeps the
+ * constant module-private, so upstream's own tests restate it verbatim; this does the same.
+ */
+const SWEEPER_RESTART_INTERRUPTED_ERROR =
+  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+
 const startWrite: WriteRule["match"] = (rows) =>
   rows.some(
     (row) =>
@@ -161,7 +168,19 @@ const durable = () => loadSubagentRegistryFromSqlite();
 async function restartFrom(image: Map<string, SubagentRunRecord>) {
   closeOpenClawStateDatabaseForTest();
   await resetSubagentRegistryForTests({ persist: false });
-  saveSubagentRegistryToSqlite(image);
+  // Every row in the image ran under the crashed process's agent-event lifecycle. Upstream
+  // #206437 never settles a child of the current lifecycle as a crash orphan, and the shared
+  // mocks pin the current generation, so the image carries the earlier one as a real restart does.
+  saveSubagentRegistryToSqlite(
+    new Map(
+      [...image].map(([id, row]) => [
+        id,
+        row.execution.lifecycleGeneration === undefined
+          ? row
+          : { ...row, execution: { ...row.execution, lifecycleGeneration: "crashed-process" } },
+      ]),
+    ),
+  );
   // A new process holds no in-memory write fences: resolve them the way upstream
   // does, by one canonical (non-merge) restore from the durable rows.
   await restoreSubagentRunsFromDisk({ runs: new Map() });
@@ -173,6 +192,9 @@ async function restartFrom(image: Map<string, SubagentRunRecord>) {
     resolveGatewayContext: () => gatewayContext as never,
   };
   await activateSubagentRegistry(gatewayContext.resolveGatewayContext);
+  // Upstream #206437: activation schedules one immediate sweep. Run that sweep here, awaited:
+  // its timer then finds a sweep in progress and drops, so the test's own sweeps never skip.
+  await testing.sweepOnceForTests();
   for (let i = 0; i < 10; i += 1) {
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
@@ -258,7 +280,10 @@ it.each(["landed", "not-landed"] as const)(
       expect(restored?.launchDispatch).toBeUndefined();
       expect(restored?.execution).toMatchObject({
         status: "terminal",
-        outcome: { status: "error", error: expect.stringContaining("did not survive the restart") },
+        outcome: {
+          status: "error",
+          error: expect.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
+        },
       });
       expect(restored?.collectorCompletion).toMatchObject({ status: "failed" });
       expect(restored?.collectorLaunchCleanupPending).toBeUndefined();

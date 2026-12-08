@@ -246,7 +246,7 @@ function endChild(endedAt = Date.now()): void {
 }
 
 /** Restarts from a durable image; returns the restored Gateway's agent dispatch. */
-async function restartFrom(image: Map<string, SubagentRunRecord>) {
+async function restartFrom(image: Map<string, SubagentRunRecord>, afterActivation?: () => void) {
   closeOpenClawStateDatabaseForTest();
   await resetSubagentRegistryForTests({ persist: false });
   saveSubagentRegistryToSqlite(image);
@@ -261,6 +261,11 @@ async function restartFrom(image: Map<string, SubagentRunRecord>) {
     resolveGatewayContext: () => gatewayContext as never,
   };
   await activateSubagentRegistry(gatewayContext.resolveGatewayContext);
+  // What activation itself left, read before its sweep can act.
+  afterActivation?.();
+  // Upstream #206437: activation schedules one immediate sweep. Run that sweep here, awaited:
+  // its timer then finds a sweep in progress and drops, so the test's own sweeps never skip.
+  await testing.sweepOnceForTests();
   await settle();
   return dispatchAgent;
 }
@@ -380,11 +385,12 @@ describe("armed registration: accepted-spawn custody (H1)", () => {
       });
       const registryWarn = vi.spyOn(subagentRegistryLog, "warn");
 
-      const dispatchAgent = await restartFrom(crashImage);
-      // Activation leaves the arm to its owner...
-      expect(liveRow()).toMatchObject({
-        spawnAcceptance: { gatewayRunId },
-        execution: { status: "running" },
+      const dispatchAgent = await restartFrom(crashImage, () => {
+        // Activation leaves the arm to its owner...
+        expect(liveRow()).toMatchObject({
+          spawnAcceptance: { gatewayRunId },
+          execution: { status: "running" },
+        });
       });
       await testing.sweepOnceForTests();
       await testing.sweepOnceForTests();
