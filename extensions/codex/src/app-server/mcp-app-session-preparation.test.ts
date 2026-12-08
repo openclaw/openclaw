@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   start: vi.fn(),
   bundle: vi.fn(),
+  warn: vi.fn(),
   assert: vi.fn(),
   request: vi.fn(),
   ensure: vi.fn(),
@@ -17,6 +18,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", () => ({
   loadCodexBundleMcpThreadConfig: mocks.bundle,
+  embeddedAgentLog: { warn: mocks.warn },
+  formatErrorMessage: (error: unknown) => String(error),
 }));
 // mock-isolation: Thread preparation supplies a fixed user-MCP patch without live runtime setup.
 vi.mock("openclaw/plugin-sdk/codex-mcp-projection", () => ({

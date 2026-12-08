@@ -23,6 +23,13 @@ export type CodexBundleMcpThreadConfig = {
 export type LoadCodexBundleMcpThreadConfigParams = {
   workspaceDir: string;
   agentId?: string;
+  /** App preparation projects credentials; turn metadata leaves them to the policy-filtered owner. */
+  oauthProjection?: {
+    agentDir?: string;
+    allowLiteralOAuthProjection: boolean;
+    onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
+  };
   /** Read-only initialization cannot provision data directories or requester transports. */
   preparationOnly?: true;
   cfg?: OpenClawConfig;

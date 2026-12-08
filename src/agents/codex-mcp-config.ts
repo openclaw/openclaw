@@ -6,12 +6,16 @@
 import crypto from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import {
+  filterStringEntries,
+  normalizeTrimmedStringList,
+} from "@openclaw/normalization-core/string-normalization";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { McpToolGrant } from "../infra/exec-approvals-mcp.js";
 import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
+import { isValidAgentId, normalizeAgentId } from "../routing/session-key.js";
 import { isRecord } from "../utils.js";
 import {
   decodeHeaderEnvPlaceholder,
@@ -25,8 +29,28 @@ import type {
   LoadCodexBundleMcpThreadConfigParams,
 } from "./codex-mcp-config.types.js";
 import { shouldCreateBundleMcpRuntimeForAttempt } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
+
+/** Select servers using the same agent restriction for normal turns and cold Apps. */
+export function isCodexMcpServerAllowedForAgent(
+  server: BundleMcpServerConfig,
+  requestedAgentId: string | undefined,
+): boolean {
+  const codex = isRecord(server.codex) ? server.codex : {};
+  if (!Object.hasOwn(codex, "agents")) {
+    return true;
+  }
+  if (!requestedAgentId) {
+    return false;
+  }
+  const agentId = normalizeAgentId(requestedAgentId);
+  return filterStringEntries(codex.agents).some((entry) => {
+    const candidate = entry.trim();
+    return isValidAgentId(candidate) && normalizeAgentId(candidate) === agentId;
+  });
+}
 
 function assertCodexExactToolFilters(
   serverName: string,
@@ -289,15 +313,64 @@ export async function loadCodexBundleMcpThreadConfigCore(
   // Turns project bundle servers through the policy-filtered user MCP projection;
   // this bundle-only copy serves app-session preparation and approval-mode reads.
   // Configured servers win a name collision, as in the merged surface above.
+  const projection = params.oauthProjection;
   const bundleOnlyConfig = {
     mcpServers: Object.fromEntries(
       Object.entries(effectiveConfig.mcpServers).filter(
-        ([name]) => !Object.hasOwn(enabledConfiguredMcp, name),
+        ([name, server]) =>
+          !Object.hasOwn(enabledConfiguredMcp, name) &&
+          (!projection || isCodexMcpServerAllowedForAgent(server, params.agentId)),
       ),
     ),
   };
+  let projectableConfig: BundleMcpConfig = bundleOnlyConfig;
+  if (projection) {
+    // App preparation is the only consumer of this credential-bearing copy. Normal turns
+    // resolve credentials after native tool policy through the unified user projection.
+    const oauthServers = Object.fromEntries(
+      Object.entries(
+        partitionMcpServersByConnectionScope(bundleOnlyConfig.mcpServers).staticServers,
+      ).filter(([, server]) => requiresMcpBearerProjection(server)),
+    );
+    if (params.preparationOnly && Object.keys(oauthServers).length > 0) {
+      throw new Error(
+        "Native fork preparation cannot resolve MCP bearer credentials. Fork an original imported message instead.",
+      );
+    }
+    let resolvedServers: BundleMcpConfig["mcpServers"] = {};
+    if (projection.allowLiteralOAuthProjection) {
+      resolvedServers = (
+        await resolveMcpBearerBundleConfig({
+          config: { mcpServers: oauthServers },
+          cfg: params.cfg,
+          agentDir: projection.agentDir,
+          tokenProjection: "literal",
+          omitUnavailableOAuthServers: true,
+          onServerUnavailable: projection.onServerUnavailable,
+          signal: projection.signal,
+        })
+      ).config.mcpServers;
+    } else {
+      for (const name of Object.keys(oauthServers)) {
+        projection.onServerUnavailable?.(
+          name,
+          new Error(
+            "MCP OAuth bearer projection is only supported for local app-server connections.",
+          ),
+        );
+      }
+    }
+    projectableConfig = {
+      mcpServers: Object.fromEntries([
+        ...Object.entries(bundleOnlyConfig.mcpServers).filter(
+          ([name]) => !Object.hasOwn(oauthServers, name),
+        ),
+        ...Object.entries(resolvedServers),
+      ]),
+    };
+  }
   const preparedDataDirs = await prepareOwnedBundleMcpDataDirs({
-    config: bundleOnlyConfig,
+    config: projectableConfig,
     prepareDataDirsByServer: bundleMcp.prepareDataDirsByServer ?? {},
   });
   const diagnostics = [...bundleMcp.diagnostics, ...preparedDataDirs.diagnostics];

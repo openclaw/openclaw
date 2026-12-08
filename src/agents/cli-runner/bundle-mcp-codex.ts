@@ -1,19 +1,17 @@
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { SessionToolOverrides } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundle-mcp.types.js";
-import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { isRecord } from "../bundle-mcp-adapter.js";
 import { loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
 import {
   applyCodexSessionMcpToolDenials,
   buildCodexMcpServersConfig,
+  isCodexMcpServerAllowedForAgent,
   normalizeCodexMcpServerConfig,
 } from "../codex-mcp-config.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -45,6 +43,7 @@ type CodexThreadConfigObject = { [key: string]: CodexThreadConfigValue };
 
 type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
+  signal?: AbortSignal;
   agentId?: string;
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
@@ -52,24 +51,6 @@ type CodexUserMcpServersProjectionOptions = {
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   preparedNativeMcpPolicy?: PreparedNativeMcpPolicy;
 };
-
-function isCodexMcpServerAllowedForAgent(
-  server: BundleMcpServerConfig,
-  options: CodexUserMcpServersProjectionOptions | undefined,
-): boolean {
-  const codex = isRecord(server.codex) ? server.codex : {};
-  if (!Object.hasOwn(codex, "agents")) {
-    return true;
-  }
-  if (!options?.agentId) {
-    return false;
-  }
-  const agentId = normalizeAgentId(options.agentId);
-  return filterStringEntries(codex.agents).some((entry) => {
-    const candidate = entry.trim();
-    return isValidAgentId(candidate) && normalizeAgentId(candidate) === agentId;
-  });
-}
 
 /**
  * Applies Codex-only agent scoping before OpenClaw resolves credentials or opens transports.
@@ -80,7 +61,7 @@ export function resolveCodexMcpToolOverridesForAgent(
   options: Pick<CodexUserMcpServersProjectionOptions, "agentId" | "toolOverrides">,
 ): Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny"> | undefined {
   const deniedServerNames = Object.entries(cfg?.mcp?.servers ?? {})
-    .filter(([, server]) => !isCodexMcpServerAllowedForAgent(server, options))
+    .filter(([, server]) => !isCodexMcpServerAllowedForAgent(server, options?.agentId))
     .map(([name]) => name);
   if (deniedServerNames.length === 0) {
     return options.toolOverrides;
@@ -113,7 +94,7 @@ function selectCodexProjectableMcpServers(
       const allowed =
         serverOverride !== false &&
         (serverOverride === true || server.enabled !== false) &&
-        isCodexMcpServerAllowedForAgent(server, options);
+        isCodexMcpServerAllowedForAgent(server, options?.agentId);
       if (!allowed) {
         return false;
       }
@@ -170,6 +151,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     tokenProjection: "literal",
     omitUnavailableOAuthServers: true,
     onServerUnavailable: options?.onServerUnavailable,
+    signal: options?.signal,
   });
   const mcp_servers: CodexThreadConfigObject = Object.fromEntries(
     Object.entries(resolvedConfig.config.mcpServers).map(([name, server]) => [
@@ -302,6 +284,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       {
         agentId,
         agentDir: run.agentDir,
+        signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
         onServerUnavailable: params.onServerUnavailable,
         toolOverrides: scopedToolOverrides,
