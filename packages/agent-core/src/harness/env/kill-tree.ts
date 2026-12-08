@@ -525,26 +525,42 @@ function signalUnixGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
 
 /**
  * The live members of one process group, for when the group signal itself is denied.
- * Linux only: each pid must still name `pgid` as its group in /proc, so this reaches
- * exactly the processes kill(-pgid) would have, never a reused pid outside the group.
- * Descendants come before the leader; members `ps` finds outside the leader's tree
- * (reparented after their parent exited) follow.
+ * Linux only: scans /proc for every pid whose stat still names `pgid` as its group, so
+ * this reaches exactly the processes kill(-pgid) would have, also after the leader has
+ * exited, and never a reused pid outside the group. The leader, while it exists, comes last.
  */
 function readLinuxProcessGroupMembers(pgid: number): number[] {
   if (process.platform !== "linux") {
     return [];
   }
-  const candidates = new Set<number>();
-  for (const entry of collectUnixProcessTree(pgid) ?? []) {
-    candidates.add(entry.pid);
+  const members: number[] = [];
+  let proc: ReturnType<typeof opendirSync> | undefined;
+  try {
+    proc = opendirSync("/proc");
+    for (let entry = proc.readSync(); entry; entry = proc.readSync()) {
+      const pid = parseProcessGroupId(entry.name);
+      if (
+        pid &&
+        pid !== pgid &&
+        pid !== process.pid &&
+        parseProcessGroupId(readProcStatFields(pid)?.[2]) === pgid
+      ) {
+        members.push(pid);
+      }
+    }
+  } catch {
+    // An unreadable /proc leaves only the members found so far.
+  } finally {
+    try {
+      proc?.closeSync();
+    } catch {
+      // Directory cleanup must not prevent signaling the members found.
+    }
   }
-  for (const member of readUnixProcessGroupMembers(pgid)) {
-    candidates.add(member);
+  if (parseProcessGroupId(readProcStatFields(pgid)?.[2]) === pgid) {
+    members.push(pgid);
   }
-  return [...candidates].filter(
-    (member) =>
-      member !== process.pid && parseProcessGroupId(readProcStatFields(member)?.[2]) === pgid,
-  );
+  return members;
 }
 
 function runTaskkill(args: string[], onExit?: (code: number | null) => void): Promise<void> {

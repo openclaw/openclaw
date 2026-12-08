@@ -382,7 +382,7 @@ describe("provider local service shutdown", () => {
 
   // Some sandboxes refuse group signals (kill(-pgid)) with EPERM and deliver only single-pid signals.
   it.runIf(process.platform === "linux")(
-    "stops a detached service and its group member when group signals are denied",
+    "stops a detached service and its SIGTERM-resistant group member when group signals are denied",
     async () => {
       const port = await fixture.claimPort();
       const memberPidPath = path.join(tempDirs.make("local-service-group-"), "member.pid");
@@ -392,7 +392,7 @@ describe("provider local service shutdown", () => {
         serviceTarget(
           port,
           "local-group-signal-denied",
-          `const {spawn}=require("node:child_process");const fs=require("node:fs");const http=require("node:http");const child=spawn(process.execPath,["-e","setInterval(()=>{},1000);"],{stdio:"ignore"});fs.writeFileSync(${JSON.stringify(memberPidPath)},String(child.pid));http.createServer((req,res)=>res.end("ok")).listen(${port},"127.0.0.1");`,
+          `const {spawn}=require("node:child_process");const fs=require("node:fs");const http=require("node:http");const child=spawn(process.execPath,["-e",'process.on("SIGTERM",()=>{});setInterval(()=>{},1000);'],{stdio:"ignore"});fs.writeFileSync(${JSON.stringify(memberPidPath)},String(child.pid));http.createServer((req,res)=>res.end("ok")).listen(${port},"127.0.0.1");`,
         ),
       );
       const kill = denySignals((signalled) => signalled < 0);

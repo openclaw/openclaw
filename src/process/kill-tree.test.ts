@@ -84,6 +84,17 @@ const grandchildPid = rootPid + 2;
 const foreignPid = rootPid + 3;
 
 function mockProcTree(nodes: Record<number, ProcFixture>) {
+  const listTasks = opendirSyncMock.getMockImplementation();
+  opendirSyncMock.mockImplementation((dir: string) => {
+    if (dir !== "/proc") {
+      return listTasks?.(dir);
+    }
+    const entries = ["self", ...Object.keys(nodes)];
+    return {
+      readSync: () => (entries.length ? { name: entries.shift() } : null),
+      closeSync: vi.fn(),
+    };
+  });
   readFileSyncMock.mockImplementation((filePath: string) => {
     const match = filePath.match(/^\/proc\/(\d+)\/(stat|status|task\/\d+\/children)$/);
     const pid = Number(match?.[1]);
@@ -324,6 +335,29 @@ describe("killProcessTree", () => {
       [childPid, "SIGKILL"],
       [rootPid, "SIGKILL"],
     ]);
+  });
+
+  it("on Linux kills a SIGTERM-resistant group member after its leader exits", async () => {
+    denyGroupSignals();
+    const nodes: Record<number, ProcFixture> = {
+      [rootPid]: { starttime: "100", children: [childPid, foreignPid] },
+      [childPid]: { starttime: "101", ppid: rootPid, pgid: rootPid },
+      [foreignPid]: { starttime: "103", ppid: rootPid, pgid: foreignPid },
+    };
+    mockProcTree(nodes);
+    killProcessTree(rootPid, { graceMs: 10, detached: true });
+    // The leader exits on SIGTERM; its child ignores it, is reparented, and keeps the group.
+    delete nodes[rootPid];
+    nodes[childPid] = { ...nodes[childPid], ppid: 1 };
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signalCalls(killSpy)).toEqual([
+      [-rootPid, "SIGTERM"],
+      [childPid, "SIGTERM"],
+      [rootPid, "SIGTERM"],
+      [-rootPid, "SIGKILL"],
+      [childPid, "SIGKILL"],
+    ]);
+    expect(killSpy).not.toHaveBeenCalledWith(foreignPid, expect.anything());
   });
 
   it.each([
