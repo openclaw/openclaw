@@ -112,6 +112,11 @@ async function resolveSpeechListingApiKey(params: {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.provider,
       cfg: params.cfg,
+      // Preserve provider-owned credential ordering (e.g. xAI's documented
+      // env-key precedence, #103446): environment and configured keys win
+      // over a saved profile; the store supplies the key only when nothing
+      // else does.
+      credentialPrecedence: "env-first",
     });
     return typeof auth.apiKey === "string" && auth.apiKey.trim() ? auth.apiKey : undefined;
   } catch {

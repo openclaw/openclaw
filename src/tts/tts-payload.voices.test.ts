@@ -106,6 +106,50 @@ it("lists voices with a saved key while preserving explicit and alias-configured
           await expect(
             listSpeechVoices({ provider: "azure-speech", cfg: aliasConfigured }),
           ).resolves.toMatchObject([{ id: "azure-voice", name: "Azure Voice" }]);
+          expectedAzureKey = "saved-azure-key";
+        },
+      );
+    },
+  ));
+
+it("preserves xAI's environment-key precedence over a saved profile", async () =>
+  withOpenClawTestState(
+    {
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+        XAI_API_KEY: "env-xai-key",
+      },
+    },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "xai:manual": { type: "api_key", provider: "xai", key: "saved-xai-key" },
+        },
+      });
+
+      const expected = "env-xai-key";
+      await withServer(
+        (request, response) => {
+          const authorized = request.headers.authorization === `Bearer ${expected}`;
+          response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              voices: authorized ? [{ voice_id: "xai-voice", name: "Xai Voice" }] : [],
+            }),
+          );
+        },
+        async (baseUrl) => {
+          const cfg: OpenClawConfig = {
+            tts: { providers: { xai: { baseUrl } } },
+          };
+          await state.writeConfig(cfg);
+          setRuntimeConfigSnapshot(cfg, cfg);
+          // Environment key wins over the saved profile (#103446 ordering).
+          await expect(listSpeechVoices({ provider: "xai", cfg })).resolves.toMatchObject([
+            { id: "xai-voice" },
+          ]);
         },
       );
     },
