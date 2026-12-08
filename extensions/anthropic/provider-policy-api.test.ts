@@ -67,6 +67,34 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
+  it.each([false, true])(
+    "does not globally select a saved native account reference (ordered: %s)",
+    (ordered) => {
+      const model = "anthropic/claude-sonnet-4-5";
+      const config: OpenClawConfig = {
+        auth: {
+          profiles: { "claude-cli:account": { provider: "claude-cli", mode: "api_key" } },
+          ...(ordered ? { order: { "claude-cli": ["claude-cli:account"] } } : {}),
+        },
+        agents: {
+          defaults: {
+            model: { primary: model, fallbacks: ["anthropic/claude-haiku-4-5"] },
+            subagents: { model },
+          },
+          entries: { main: {}, other: {} },
+        },
+      };
+      expect(applyConfigDefaults({ config, env: {} })).toEqual(config);
+      config.agents!.entries!.main = {
+        model: { primary: model + "@claude-cli:account", fallbacks: [] },
+        models: { [model]: { agentRuntime: { id: "claude-cli" } } },
+      };
+      const selected = applyConfigDefaults({ config, env: {} });
+      expect(selected).toEqual(config);
+      expect(applyConfigDefaults({ config: selected, env: {} })).toEqual(config);
+    },
+  );
+
   it("publishes native Claude profiles retired from generic auth", () => {
     expect(deprecatedProfileIds).toEqual(["anthropic:claude-cli"]);
   });
