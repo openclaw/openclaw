@@ -2289,11 +2289,16 @@ div.shell.shell--onboarding {
   padding-block: var(--sidebar-automations-row-pad);
 }
 
-.sidebar-automations__name,
 .sidebar-automations__byline {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-automations__name,
+.sidebar-automations__identity {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .sidebar-automations__name {
@@ -2304,7 +2309,8 @@ div.shell.shell--onboarding {
   line-height: var(--sidebar-automations-name-line);
 }
 
-.sidebar-automations__byline {
+.sidebar-automations__byline,
+.sidebar-automations__identity {
   color: color-mix(in srgb, var(--muted) 80%, transparent);
   font-size: var(--control-ui-text-sm);
   line-height: calc(16px * var(--control-ui-text-scale));

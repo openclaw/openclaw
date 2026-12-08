@@ -11,6 +11,8 @@ sidebarTitle: "Manage jobs"
 
 Day-to-day operation of stored jobs: copy-ready CLI examples, the management commands, run history semantics, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
 
+In the Control UI, the **Automations** sidebar shows the job ID below each automation that shares a display name with another job, so you can tell the rows apart before opening them.
+
 In the Control UI, **Start now** starts an automation immediately. Open **Activity history** to review its activity. **Delete** removes the automation and stops future activity; the confirmation explains that this can’t be undone. An automation’s owner needs automation access to edit it. Admins can also edit it.
 
 Before upgrading, run `openclaw cron list --all --json` and note the `id` of

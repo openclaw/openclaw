@@ -53,6 +53,49 @@ it("lists every automation, past the first page of the inventory", async () => {
   );
 });
 
+it("shows the exact job identity only when automation rows share a visible name", async () => {
+  const jobs = [
+    {
+      id: "11111111-2222-4222-8222-aaaaaaaaaaaa",
+      name: "Regional report",
+      enabled: true,
+      updatedAtMs: 0,
+    },
+    {
+      id: "11111111-2222-4222-8222-bbbbbbbbbbbb",
+      name: "South",
+      displayName: "Regional report",
+      enabled: true,
+      updatedAtMs: 0,
+    },
+    {
+      id: "11111111-2222-4222-8222-cccccccccccc",
+      name: "Nightly summary",
+      enabled: true,
+      updatedAtMs: 0,
+    },
+  ];
+  inventory.read.mockResolvedValueOnce({
+    jobs,
+    total: jobs.length,
+    offset: 0,
+    hasMore: false,
+    nextOffset: null,
+  });
+  const gateway = createGatewayHarness({} as GatewayBrowserClient);
+  gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
+  const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+  const { sidebar } = await mountSidebarContext(context);
+  Object.assign(sidebar, { connected: true, navigationView: "automations" });
+  await sidebar.updateComplete;
+  const row = (id: string) =>
+    sidebar.querySelector(`a.sidebar-automations__row[href$="?job=${id}"]`);
+  await waitForSolid(() => expect(row(jobs[2].id)).not.toBeNull());
+  expect(row(jobs[0].id)?.textContent).toContain(jobs[0].id);
+  expect(row(jobs[1].id)?.textContent).toContain(jobs[1].id);
+  expect(row(jobs[2].id)?.textContent).not.toContain(jobs[2].id);
+});
+
 it("keeps a failed compact inventory reachable and retries its own read", async () => {
   inventory.read.mockRejectedValueOnce(new Error("Compact inventory unavailable"));
   const gateway = createGatewayHarness({} as GatewayBrowserClient);

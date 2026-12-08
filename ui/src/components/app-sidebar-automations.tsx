@@ -185,6 +185,18 @@ export function SidebarAutomations(props: {
           : direction * (leftMs - rightMs);
       });
   });
+  const duplicateNames = createMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const job of inventory().jobs) {
+      const name = job.displayName ?? job.name;
+      if (seen.has(name)) {
+        duplicates.add(name);
+      }
+      seen.add(name);
+    }
+    return duplicates;
+  });
   const failedOrStopped = (job: CronCompactJob) =>
     job.autoDisabled || job.lastRunStatus === "error";
   const failing = (job: CronCompactJob) =>
@@ -249,6 +261,7 @@ export function SidebarAutomations(props: {
     ) : undefined;
   };
   const Row = (row: { job: CronCompactJob; group: SidebarGroup }) => {
+    const name = () => row.job.displayName ?? row.job.name;
     const current = () => props.host.activeRouteId === "cron" && openedJob() === row.job.id;
     return (
       <a
@@ -258,8 +271,11 @@ export function SidebarAutomations(props: {
         onClick={(event) => handleNavigationClick(event, () => openJob(row.job))}
       >
         <span class="sidebar-automations__copy">
-          <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
+          <span class="sidebar-automations__name">{name()}</span>
           <span class="sidebar-automations__byline">{automationByline(row.job, row.group)}</span>
+          <Show when={duplicateNames().has(name())}>
+            <bdi class="sidebar-automations__identity">{row.job.id}</bdi>
+          </Show>
         </span>
         <Show
           when={row.job.runningAtMs === undefined}
