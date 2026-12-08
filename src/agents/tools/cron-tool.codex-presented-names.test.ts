@@ -30,7 +30,6 @@ function mcpTool(serverName: string, toolName: string): AnyAgentTool {
   return tool;
 }
 
-/** A Codex creator turn: native shell plus configured MCP tools on natively projected servers. */
 async function codexCreator(
   mcpTools: AnyAgentTool[] = [mcpTool("crm", "orders_query")],
 ): Promise<Parameters<typeof executeCron>[1]> {

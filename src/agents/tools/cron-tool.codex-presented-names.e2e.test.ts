@@ -38,7 +38,6 @@ function mcpTool(serverName: string, toolName: string): AnyAgentTool {
   return tool;
 }
 
-/** The automations tool as a Codex creator turn builds it: native code mode plus native MCP servers. */
 async function codexAutomationsTool(
   mcpTools = [mcpTool("crm", "orders_query"), mcpTool("crm", "orders_summary")],
 ) {
@@ -122,7 +121,6 @@ it("saves Codex-presented tool names under canonical names through a real Gatewa
           }),
         ).rejects.toThrow(`"${selector}" cannot be carried from this creator turn`);
       }
-      // Codex rewrites `wispr-flow` and `orders-query`, so `mcp__*` must not save crm alone.
       const mixed = await codexAutomationsTool([
         mcpTool("crm", "orders_query"),
         mcpTool("wispr-flow", "search"),

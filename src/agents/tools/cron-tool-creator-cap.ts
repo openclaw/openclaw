@@ -22,7 +22,6 @@ type NormalizedCronCreatorTool = Exclude<CronCreatorToolAllowlistEntry, string>;
 type CronCreatorCapCaptureOptions = {
   /** Backend-projected native capabilities; must be exact vocabulary names. */
   canonicalToolNames?: readonly string[];
-  /** Model-visible names the backend presents for those capabilities, such as Codex `exec_command` for `exec`. */
   canonicalToolAliases?: Readonly<Partial<Record<string, string>>>;
   /**
    * Restrict-only pin for a native `exec` entry. Set only by a caller that knows
@@ -130,8 +129,6 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
       const meta = toolMeta?.(tool);
       const pluginId =
         typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
-      // A runtime may present a captured tool under its own spelling, such as Codex's
-      // `mcp__<server>__<tool>` for a natively projected MCP tool.
       const presentedName =
         aliasName ??
         (typeof meta?.aliasName === "string" ? normalizeToolPolicyName(meta.aliasName) : undefined);

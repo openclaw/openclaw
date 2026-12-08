@@ -304,7 +304,6 @@ describe("cron tool creator cap", () => {
       ],
     ];
     for (const [requested, expected] of cases) {
-      // A glob is never proven covered without complete authority, whatever its spelling.
       expect(cronCreateRequiresCreatorAuthority(job(requested), creator)).toBe(
         requested.some((entry) => entry.includes("*")),
       );
@@ -313,7 +312,6 @@ describe("cron tool creator cap", () => {
       expect(created.payload.toolsAllow).toEqual(expected);
     }
 
-    // Only spellings the creator's runtime recorded are carried; nothing is rewritten.
     for (const unavailable of ["mcp__automations", "mcp__other__orders_query", "shell"]) {
       expect(cronCreateRequiresCreatorAuthority(job([unavailable]), creator)).toBe(true);
       expect(() => capCronJobToolsAllowOnCreate(job([unavailable]), creator)).toThrow(

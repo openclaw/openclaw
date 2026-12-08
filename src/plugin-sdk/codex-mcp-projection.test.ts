@@ -138,7 +138,6 @@ describe("codex MCP projection", () => {
     ).toEqual([
       { name: "crm__orders_query", pluginId: "bundle-mcp", aliasName: "mcp__crm__orders_query" },
       { name: "billing__status", pluginId: "bundle-mcp", aliasName: "mcp__billing__status" },
-      // Not projected as native Codex MCP, so Codex never shows it as `mcp__dynamic__lookup`.
       { name: "dynamic__lookup", pluginId: "bundle-mcp" },
       { name: "read" },
       { name: "exec", aliasName: "exec_command", execOrigin: "native" },

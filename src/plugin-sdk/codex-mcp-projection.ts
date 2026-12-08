@@ -32,14 +32,10 @@ export type CodexTtsProvenanceTransfer = AgentHarnessTtsProvenanceTransfer;
 // A shell-disabled custom model invalidates read/exec inference; Codex exposes no shell_type fact.
 // Write, patch, and process remain unobserved model/sandbox capabilities and are never inferred.
 const CODEX_NATIVE_CRON_CREATOR_AUTHORITY = ["read", "exec"] as const;
-// Codex presents its native shell to the model as `exec_command`.
 const CODEX_NATIVE_CRON_CREATOR_ALIASES = { exec: "exec_command" } as const;
-// Codex names a native MCP tool `mcp__<server>__<tool>`, rewriting other characters and
-// hashing on collision or overflow. Only names it keeps verbatim get a recorded alias.
 const CODEX_VERBATIM_MCP_NAME_PART = /^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*$/;
 const CODEX_MAX_TOOL_NAME_LENGTH = 128;
 
-/** The exact name Codex shows for a natively projected MCP tool, when it is predictable. */
 function resolveCodexNativeMcpToolName(
   tool: AnyAgentTool,
   nativeMcpServerNames: ReadonlySet<string>,
@@ -105,7 +101,6 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
   tools: readonly AnyAgentTool[],
   options: {
     nativeToolSurfaceEnabled?: boolean;
-    /** Configured MCP servers this thread projects as native Codex MCP. */
     nativeMcpServerNames?: readonly string[];
   } = {},
 ) {
@@ -113,9 +108,6 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
     await import("../agents/tools/cron-tool.js");
   const available = tools.filter(isAgentToolExecutionAvailable);
   const nativeMcpServerNames = new Set(options.nativeMcpServerNames);
-  // Native MCP tools get aliases only when Codex keeps every native MCP tool name verbatim, so
-  // a selector such as `mcp__<server>__*` or `mcp__*` covers every tool it names or matches
-  // nothing; it can never save a silent subset.
   if (
     available.some((tool) => {
       const mcp = getPluginToolMeta(tool)?.mcp;
