@@ -30,6 +30,27 @@ async function openCompact(page: Page) {
 }
 
 suite.define(() => {
+  it("restores the overlay opener only when dismissal removes the focused control", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { methodResponses });
+      await page.goto(suite.server.baseUrl + "debug");
+      const opener = page.getByRole("button", { name: "Open overlay" });
+      const panel = page.getByRole("complementary", { name: "System busyness" });
+      for (const key of ["Enter", "Escape"]) {
+        await opener.press("Enter");
+        await panel.getByRole("button", { name: "Close", exact: true }).press(key);
+        await panel.waitFor({ state: "hidden" });
+        expect(await opener.evaluate((element) => element === document.activeElement)).toBe(true);
+      }
+      await opener.press("Enter");
+      await panel.waitFor();
+      const outside = page.getByRole("textbox", { name: "Params (JSON)" });
+      await outside.press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      expect(await outside.evaluate((element) => element === document.activeElement)).toBe(true);
+    });
+  });
+
   it("remembers dragged placement through reload, resizing and quick size transitions", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, reducedMotion: "no-preference" },
