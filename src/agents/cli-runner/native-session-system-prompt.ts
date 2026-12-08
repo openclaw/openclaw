@@ -1,28 +1,38 @@
 import { LruCache } from "../../infra/lru-cache.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import { isClaudeCliBackendId, normalizeCliModel } from "./helpers.js";
+import { findCliModelAlias, isClaudeCliBackendId, normalizeCliModel } from "./helpers.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const sessionPrompts = new LruCache<string>(256);
 const replyPrompts = new LruCache<{ systemPrompt: string; contextWindow?: string }>(256);
 
 const sessionKey = (backendId: string, sessionId: string) => `${backendId}\0${sessionId}`;
-const replyKey = (backendId: string, sessionId: string, modelId: string, replyId: string) =>
-  `${sessionKey(backendId, sessionId)}\0${modelId}\0${replyId}`;
+function withoutWindowSuffix(model: string, backend: ResolvedCliBackend): string {
+  const suffix = "[1m]";
+  return isClaudeCliBackendId(backend.id) && backend.resolveModelId && model.endsWith(suffix)
+    ? model.slice(0, -suffix.length)
+    : model;
+}
+
+function replyKey(
+  backend: ResolvedCliBackend,
+  sessionId: string,
+  resolvedModel: string,
+  replyId: string,
+) {
+  return `${sessionKey(backend.id, sessionId)}\0${withoutWindowSuffix(resolvedModel, backend)}\0${replyId}`;
+}
 
 export function resolveCliModelSelection(modelId: string, backend: ResolvedCliBackend) {
-  const suffix = "[1m]";
-  const supportsSuffix = isClaudeCliBackendId(backend.id) && backend.resolveModelId !== undefined;
-  const explicitWindow = supportsSuffix && modelId.endsWith(suffix);
-  const normalized = normalizeCliModel(
-    explicitWindow ? modelId.slice(0, -suffix.length) : modelId,
-    backend.config,
-  );
-  const aliasWindow = supportsSuffix && normalized.endsWith(suffix);
-  return {
-    modelId: aliasWindow ? normalized.slice(0, -suffix.length) : normalized,
-    contextWindow: explicitWindow || aliasWindow ? "1m" : undefined,
-  };
+  const requested = modelId.trim();
+  const exact = findCliModelAlias(requested, backend.config);
+  const selected = exact || requested;
+  const bare = withoutWindowSuffix(selected, backend);
+  if (bare === selected) {
+    return { modelId: selected, contextWindow: undefined };
+  }
+  const model = exact ? bare : normalizeCliModel(bare, backend.config);
+  return { modelId: withoutWindowSuffix(model, backend), contextWindow: "1m" };
 }
 
 export function rememberNativeSessionSystemPrompt(
@@ -45,11 +55,10 @@ export function rememberNativeReplyPrompt(
   sessionId: string,
   replyId: string,
 ): void {
-  const selection = resolveCliModelSelection(
-    context.params.nativeModelId ?? context.modelId,
-    context.backendResolved,
-  );
-  replyPrompts.set(replyKey(context.backendResolved.id, sessionId, selection.modelId, replyId), {
+  const model =
+    context.params.nativeModelId ??
+    resolveCliModelSelection(context.modelId, context.backendResolved).modelId;
+  replyPrompts.set(replyKey(context.backendResolved, sessionId, model, replyId), {
     systemPrompt: context.systemPrompt,
     contextWindow: context.params.contextWindow,
   });
@@ -61,6 +70,5 @@ export function readNativeReplyPrompt(
   normalizedCatalogModel: string,
   replyId: string,
 ) {
-  const selection = resolveCliModelSelection(normalizedCatalogModel, backend);
-  return replyPrompts.peek(replyKey(backend.id, sessionId, selection.modelId, replyId));
+  return replyPrompts.peek(replyKey(backend, sessionId, normalizedCatalogModel, replyId));
 }

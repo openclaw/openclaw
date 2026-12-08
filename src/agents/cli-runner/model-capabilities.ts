@@ -95,6 +95,9 @@ export function resolveCliModelCapabilities(params: {
   let modelContextTokens = contextTokenCandidates.length
     ? Math.min(...contextTokenCandidates)
     : DEFAULT_CONTEXT_TOKENS;
+  if (params.backend.id === "claude-cli" && params.run.contextWindow === "200k") {
+    modelContextTokens = Math.min(modelContextTokens, 200_000);
+  }
   // Session-selectable context windows (catalog `contextWindows`, e.g. Claude
   // CLI 200k/1m) cap the resolved window here: the fixed provider contract in
   // resolveAnthropicFixedContextWindow deliberately ignores catalog scalars,
