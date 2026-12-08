@@ -37,6 +37,10 @@ import {
   type ReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
+import {
+  claimSessionControllerInput,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -64,7 +68,9 @@ import {
   type FollowupRun,
   type QueueSettings,
 } from "./queue.js";
+import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
+import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -832,6 +838,61 @@ describe("runReplyAgent active steering", () => {
       runId: undefined,
       activeRunId: undefined,
     });
+  });
+
+  it("lets human input supersede a running plan follow-up it cannot steer", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    const plan = createQueueTestRun(
+      { prompt: "Check the plan", messageId: "plan-nudge", planFollowup: { sessionId: "session" } },
+      { agentId: "main", sessionId: "session", sessionKey: "main" },
+    );
+    expect(enqueueQueuedFollowupRun("main", plan, createQueueSettings({ mode: "steer" }))).toBe(
+      true,
+    );
+    const claim = await claimSessionControllerInput(plan);
+    const planTurn = createReplyOperation({
+      sessionKey: "main",
+      sessionId: "session",
+      turnKind: "queued_followup",
+      resetTriggered: false,
+      upstreamAbortSignal: claim.abortController.signal,
+      mailboxClaim: claim,
+    });
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    // The automatic turn keeps the requester but not the human turn's tool authority.
+    await planTurn.bindToolAuthoritySnapshotAsync({
+      requesterPrincipalKey: prepareReplyToolAuthority(followupRun).requesterPrincipalKey,
+      fingerprint: () => "plan-followup-authority",
+      project: () => "plan-followup-authority",
+    });
+    planTurn.setPhase("running");
+    try {
+      await expect(run()).resolves.toBeUndefined();
+
+      expect(state.backendQueueMessageMock).not.toHaveBeenCalled();
+      expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+      expect(planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+      expect(state.activeBackendCancelMock).toHaveBeenCalledWith("superseded");
+      expect(warning).toHaveBeenCalledWith("steering rejected; applying follow-up policy", {
+        reason: "tool_authority_mismatch",
+        superseded: "plan-followup",
+        disposition: "followup-policy",
+        channel: "whatsapp",
+        sessionKey: planTurn.key,
+        runId: undefined,
+        activeRunId: "plan-run",
+      });
+    } finally {
+      planTurn.complete();
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+    }
   });
 
   it("keeps the continuing Telegram task's typing alive after an accepted steer", async () => {

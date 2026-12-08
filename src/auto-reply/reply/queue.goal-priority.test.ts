@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import {
+  attachSessionControllerInputOperation,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { createQueueTestRun as createRun, createQueueSettings } from "./queue.test-helpers.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
@@ -110,4 +113,52 @@ it("lets user input displace a queued plan follow-up, but not automatic work dis
   const user = createRun({ prompt: "New user instruction", messageId: "user-1" });
   expect(enqueue(user, policy)).toBe(true);
   expect(getExistingFollowupQueue(key)?.items).toEqual([user]);
+});
+const createPlan = () =>
+  createRun({
+    prompt: "Check the plan",
+    messageId: "plan-nudge",
+    planFollowup: { sessionId: "sess" },
+  });
+async function runClaimed(run: FollowupRun) {
+  enqueue(run);
+  const claim = await claimSessionControllerInput(run);
+  const operation = createReplyOperation({
+    sessionKey: key,
+    sessionId: "sess",
+    turnKind: "queued_followup",
+    resetTriggered: false,
+    upstreamAbortSignal: claim.abortController.signal,
+    mailboxClaim: claim,
+  });
+  operation.setPhase("running");
+  return {
+    claim,
+    operation,
+    async [Symbol.asyncDispose]() {
+      operation.complete();
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+    },
+  };
+}
+it("lets human input supersede an in-flight plan follow-up", async () => {
+  await using turn = await runClaimed(createPlan());
+  expect(supersedeReplyPlanFollowup(turn.operation)).toBe(true);
+  expect(turn.operation.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+  expect(turn.operation.abortSignal.aborted).toBe(true);
+});
+it("keeps in-flight Goal work", async () => {
+  await using goal = await runClaimed(createGoal());
+  expect(supersedeReplyPlanFollowup(goal.operation)).toBe(false);
+  expect(goal.operation.result).toBeNull();
+});
+it("keeps a plan follow-up that already joined human input", async () => {
+  await using plan = await runClaimed(createPlan());
+  const user = createRun({ prompt: "Joined instruction", messageId: "user-joined" });
+  enqueue(user);
+  attachSessionControllerInputOperation(user, plan.operation);
+  expect(plan.claim.sources).toHaveLength(2);
+  expect(supersedeReplyPlanFollowup(plan.operation)).toBe(false);
+  expect(plan.operation.result).toBeNull();
 });

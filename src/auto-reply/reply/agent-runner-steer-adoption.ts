@@ -30,6 +30,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
@@ -192,10 +193,19 @@ export async function runActiveReplySteer(
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);
+    // A running plan check cannot adopt human input under its own authority. Like a queued
+    // automatic successor, it yields to that input instead of holding it for a whole turn.
+    const supersededPlanFollowup =
+      !queueCapRejected &&
+      isInboundUserMessage &&
+      activeReplyOperation !== undefined &&
+      isCurrentOwner() &&
+      supersedeReplyPlanFollowup(activeReplyOperation);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
       ...(error ? { error: error.slice(0, 512) } : {}),
+      ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
       channel:
         followupRun.originatingChannel ??

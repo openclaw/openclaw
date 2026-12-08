@@ -13,6 +13,7 @@ import { waitForReplyOperationOwnerSettlement } from "./session-controller.settl
 import {
   activeSessionOperations,
   getAttachedBackend,
+  getSessionControllerEntryForOperation,
   getSessionControllerOperation,
   isReplyOperationPreBackendPhase,
   isReplyRunCompacting,
@@ -99,6 +100,27 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
     }).aborted;
   }
   return false;
+}
+
+/**
+ * Supersedes a running plan follow-up so queued human input runs next. The check asks
+ * whether remaining plan steps still fit the latest user instructions; new input answers
+ * that. Any other claimed source (a joined steer, Goal work, an announce) keeps the turn.
+ */
+export function supersedeReplyPlanFollowup(operation: ReplyOperation): boolean {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  if (
+    claim?.operation !== operation ||
+    claim.sources.length === 0 ||
+    !claim.sources.every((source) => source.planFollowup)
+  ) {
+    return false;
+  }
+  return stopSession({
+    source: "supersede",
+    capture: captureSessionControllerStop({ operations: [operation] }),
+    cancelOperation: (selected) => selected.supersede(),
+  }).aborted;
 }
 
 /** A throwing lifecycle probe cannot prove live work, so it counts as stopped. */
