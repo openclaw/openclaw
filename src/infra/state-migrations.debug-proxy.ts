@@ -236,77 +236,6 @@ function readLegacyDebugProxyCapture(detected: {
   const eventsSql =
     "SELECT " + CAPTURE_EVENT_COLUMNS.join(", ") + " FROM capture_events ORDER BY ts, id";
   const blobDirs = new Set<string>();
-  function* blobs(): Generator<LegacyCaptureBlobRow> {
-    const db = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
-    try {
-      assertTableColumns(db, "capture_sessions", [
-        "id",
-        "started_at",
-        "ended_at",
-        "mode",
-        "source_scope",
-        "source_process",
-        "proxy_url",
-        "db_path",
-        "blob_dir",
-      ]);
-      assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
-      // SAFETY: The query projects one non-null text column aliased as blob_id.
-      const blobIds = db
-        .prepare(
-          "SELECT DISTINCT data_blob_id AS blob_id FROM capture_events WHERE data_blob_id IS NOT NULL ORDER BY data_blob_id",
-        )
-        .iterate() as Iterable<{ blob_id: string }>;
-      const references = db.prepare(
-        "SELECT event.ts, event.content_type, session.blob_dir FROM capture_events AS event LEFT JOIN capture_sessions AS session ON session.id = event.session_id WHERE event.data_blob_id = ? ORDER BY event.ts, event.id",
-      );
-      for (const { blob_id: blobId } of blobIds) {
-        let candidateDir: string | undefined;
-        let blobPath: string | undefined;
-        let contentType: string | null = null;
-        let createdAt = Number.POSITIVE_INFINITY;
-        // SAFETY: The reference query projects these exact three named columns.
-        const rows = references.iterate(blobId) as Iterable<{
-          ts: number | bigint;
-          content_type: string | null;
-          blob_dir: string | null;
-        }>;
-        for (const row of rows) {
-          const dir = row.blob_dir ?? detected.blobDir;
-          candidateDir ??= dir;
-          if (!blobPath) {
-            const candidate = path.join(dir, blobId + ".bin.gz");
-            if (safeStatSync(candidate)?.isFile()) {
-              blobPath = candidate;
-            }
-          }
-          if (!contentType && row.content_type) {
-            contentType = row.content_type;
-          }
-          createdAt = Math.min(createdAt, normalizeSqliteInteger(row.ts) ?? 0);
-        }
-        candidateDir ??= detected.blobDir;
-        blobPath ??= path.join(candidateDir, blobId + ".bin.gz");
-        const data = fs.readFileSync(blobPath);
-        const raw = gunzipSync(data);
-        const sha256 = sha256Hex(raw);
-        if (sha256.slice(0, 24) !== blobId) {
-          throw new Error("legacy debug proxy blob hash mismatch: " + blobPath);
-        }
-        blobDirs.add(path.dirname(blobPath));
-        yield {
-          blobId,
-          contentType,
-          sizeBytes: raw.byteLength,
-          sha256,
-          data,
-          createdAt: Number.isFinite(createdAt) ? createdAt : 0,
-        };
-      }
-    } finally {
-      db.close();
-    }
-  }
   const sessionCount = countLegacyRows(
     detected,
     "SELECT count(*) AS count FROM (SELECT id FROM capture_sessions UNION SELECT session_id FROM capture_events WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = session_id))",
@@ -318,17 +247,97 @@ function readLegacyDebugProxyCapture(detected: {
   );
   const counterDb = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
   try {
+    assertTableColumns(counterDb, "capture_sessions", [
+      "id",
+      "started_at",
+      "ended_at",
+      "mode",
+      "source_scope",
+      "source_process",
+      "proxy_url",
+      "db_path",
+      "blob_dir",
+    ]);
+    assertTableColumns(counterDb, "capture_events", CAPTURE_EVENT_COLUMNS);
     counterDb.exec("PRAGMA temp_store = FILE");
-    counterDb.exec(`
-      CREATE TEMP TABLE legacy_debug_proxy_event_counts (
-        identity TEXT PRIMARY KEY,
-        seen_count INTEGER NOT NULL,
-        existing_count INTEGER NOT NULL
-      )
-    `);
+    counterDb.exec(
+      [
+        "CREATE TEMP TABLE legacy_debug_proxy_event_counts (",
+        "identity TEXT PRIMARY KEY,",
+        "seen_count INTEGER NOT NULL,",
+        "existing_count INTEGER NOT NULL",
+        ")",
+      ].join(" "),
+    );
   } catch (error) {
     counterDb.close();
     throw error;
+  }
+  function* blobs(): Generator<LegacyCaptureBlobRow> {
+    // SAFETY: The ordered query projects these exact four named columns.
+    const references = counterDb
+      .prepare(
+        "SELECT event.data_blob_id AS blob_id, event.ts, event.content_type, session.blob_dir " +
+          "FROM capture_events AS event " +
+          "LEFT JOIN capture_sessions AS session ON session.id = event.session_id " +
+          "WHERE event.data_blob_id IS NOT NULL " +
+          "ORDER BY event.data_blob_id, event.ts, event.id",
+      )
+      .iterate() as Iterable<{
+      blob_id: string;
+      ts: number | bigint;
+      content_type: string | null;
+      blob_dir: string | null;
+    }>;
+    let activeBlobId: string | undefined;
+    let candidateBlobPath: string | undefined;
+    let contentType: string | null = null;
+    let createdAt = Number.POSITIVE_INFINITY;
+    function* finishBlob(): Generator<LegacyCaptureBlobRow> {
+      if (activeBlobId === undefined) {
+        return;
+      }
+      const blobPath = candidateBlobPath ?? path.join(detected.blobDir, activeBlobId + ".bin.gz");
+      const data = fs.readFileSync(blobPath);
+      const raw = gunzipSync(data);
+      const sha256 = sha256Hex(raw);
+      if (sha256.slice(0, 24) !== activeBlobId) {
+        throw new Error("legacy debug proxy blob hash mismatch: " + blobPath);
+      }
+      blobDirs.add(path.dirname(blobPath));
+      yield {
+        blobId: activeBlobId,
+        contentType,
+        sizeBytes: raw.byteLength,
+        sha256,
+        data,
+        createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+      };
+    }
+    for (const row of references) {
+      if (activeBlobId !== row.blob_id) {
+        if (activeBlobId !== undefined) {
+          yield* finishBlob();
+        }
+        activeBlobId = row.blob_id;
+        candidateBlobPath = undefined;
+        contentType = null;
+        createdAt = Number.POSITIVE_INFINITY;
+      }
+      if (!candidateBlobPath) {
+        const candidate = path.join(row.blob_dir ?? detected.blobDir, row.blob_id + ".bin.gz");
+        if (safeStatSync(candidate)?.isFile()) {
+          candidateBlobPath = candidate;
+        }
+      }
+      if (!contentType && row.content_type) {
+        contentType = row.content_type;
+      }
+      createdAt = Math.min(createdAt, normalizeSqliteInteger(row.ts) ?? 0);
+    }
+    if (activeBlobId !== undefined) {
+      yield* finishBlob();
+    }
   }
   const selectEventCounts = counterDb.prepare(
     "SELECT seen_count AS seenCount, existing_count AS existingCount FROM legacy_debug_proxy_event_counts WHERE identity = ?",

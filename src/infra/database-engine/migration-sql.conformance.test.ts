@@ -48,6 +48,78 @@ function writeLegacyCapture(sourcePath: string, sessionId = "migration-session")
   insert.run(sessionId, "GET", 200, 1000, "");
 }
 
+function writeLegacyBlobReferences(params: {
+  sourcePath: string;
+  blobDir: string;
+  sessionId: string;
+  count: number;
+}): string[] {
+  fs.mkdirSync(params.blobDir, { recursive: true });
+  using source = openNodeSqliteDatabase(params.sourcePath);
+  const insertEvent = source.prepare(
+    "INSERT INTO capture_events (session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id, content_type, data_blob_id, data_sha256) VALUES (?, ?, 'synthetic', 'test', 'http', 'response', 'response', ?, 'application/octet-stream', ?, ?)",
+  );
+  const blobIds: string[] = [];
+  for (let index = 0; index < params.count; index++) {
+    const raw = Buffer.from("legacy blob payload " + params.sourcePath + " " + index);
+    const sha256 = createHash("sha256").update(raw).digest("hex");
+    const blobId = sha256.slice(0, 24);
+    blobIds.push(blobId);
+    fs.writeFileSync(path.join(params.blobDir, `${blobId}.bin.gz`), gzipSync(raw));
+    insertEvent.run(params.sessionId, 1000 + index, `blob-flow-${index}`, blobId, sha256);
+  }
+  return blobIds;
+}
+
+function withBlobReferenceScans<T>(
+  sourcePath: string,
+  run: () => T,
+): { result: T; queries: string[] } {
+  const queries: string[] = [];
+  const nativeOpen = nodeSqlite.openNodeSqliteDatabase;
+  const guardedOpen = vi
+    .spyOn(nodeSqlite, "openNodeSqliteDatabase")
+    .mockImplementation((filename, options) => {
+      const db = nativeOpen(filename, options);
+      if (path.resolve(filename) !== path.resolve(sourcePath)) {
+        return db;
+      }
+      const prepare = db.prepare.bind(db);
+      return new Proxy(db, {
+        get(target, property) {
+          if (property === "prepare") {
+            return (sql: string) => {
+              const statement = prepare(sql);
+              if (!sql.includes("FROM capture_events AS event")) {
+                return statement;
+              }
+              return new Proxy(statement, {
+                get(inner, key) {
+                  if (key === "iterate") {
+                    const iterate = inner.iterate.bind(inner);
+                    return (...args: Parameters<typeof iterate>) => {
+                      queries.push(sql);
+                      return iterate(...args);
+                    };
+                  }
+                  const value = Reflect.get(inner, key, inner);
+                  return typeof value === "function" ? value.bind(inner) : value;
+                },
+              });
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+  try {
+    return { result: run(), queries };
+  } finally {
+    guardedOpen.mockRestore();
+  }
+}
+
 for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !mixedAgentConnection)(
     `${engine} migration SQL portability`,
@@ -119,6 +191,81 @@ for (const engine of ["sqlite", "postgres"] as const) {
           }
         }));
 
+      it("falls back to the detected blob directory after stored session paths", () =>
+        withEngineStoreAdmission(() => {
+          const database = openOpenClawStateDatabase();
+          const sourcePath = path.join(pair.root, "debug-proxy-fallback-test", "capture.sqlite");
+          const blobDir = path.join(path.dirname(sourcePath), "blobs");
+          const staleBlobDir = path.join(path.dirname(sourcePath), "old-blobs");
+          const sessionId = "fallback-migration-session";
+          writeLegacyCapture(sourcePath, sessionId);
+          {
+            using source = openNodeSqliteDatabase(sourcePath);
+            source
+              .prepare("UPDATE capture_sessions SET blob_dir = ? WHERE id = ?")
+              .run(staleBlobDir, sessionId);
+          }
+          const blobId = writeLegacyBlobReferences({
+            sourcePath,
+            blobDir,
+            sessionId,
+            count: 1,
+          })[0];
+          const migrated = migrateLegacyDebugProxyCaptureSidecar({
+            stateDir: pair.root,
+            detected: { sourcePath, blobDir, hasLegacy: true },
+          });
+
+          expect(migrated.warnings).toEqual([]);
+          expect(
+            database.db
+              .prepare("SELECT count(*) AS count FROM capture_blobs WHERE blob_id = ?")
+              .get(blobId ?? ""),
+          ).toEqual({ count: 1 });
+          expect(fs.existsSync(sourcePath + ".migrated")).toBe(true);
+          expect(fs.existsSync(blobDir + ".migrated")).toBe(true);
+        }));
+
+      it("streams distinct blob references in one pass", () =>
+        withEngineStoreAdmission(() => {
+          const database = openOpenClawStateDatabase();
+          const sourcePath = path.join(
+            pair.root,
+            "debug-proxy-reference-scan-test",
+            "capture.sqlite",
+          );
+          const blobDir = path.join(path.dirname(sourcePath), "blobs");
+          const sessionId = "reference-scan-session";
+          const blobCount = 32;
+          writeLegacyCapture(sourcePath, sessionId);
+          const blobIds = writeLegacyBlobReferences({
+            sourcePath,
+            blobDir,
+            sessionId,
+            count: blobCount,
+          });
+          const { result: migrated, queries } = withBlobReferenceScans(sourcePath, () =>
+            migrateLegacyDebugProxyCaptureSidecar({
+              stateDir: pair.root,
+              detected: { sourcePath, blobDir, hasLegacy: true },
+            }),
+          );
+
+          expect(migrated.warnings).toEqual([]);
+          expect(queries).toHaveLength(1);
+          expect(queries[0]).toContain("ORDER BY event.data_blob_id");
+          const placeholders = blobIds.map(() => "?").join(", ");
+          expect(
+            database.db
+              .prepare(
+                "SELECT count(*) AS count FROM capture_blobs WHERE blob_id IN (" +
+                  placeholders +
+                  ")",
+              )
+              .get(...blobIds),
+          ).toEqual({ count: blobCount });
+        }));
+
       it("keeps a large legacy sidecar until its streamed blob batch verifies", () =>
         withEngineStoreAdmission(() => {
           const database = openOpenClawStateDatabase();
@@ -126,7 +273,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           const blobDir = path.join(path.dirname(sourcePath), "blobs");
           const sessionId = "large-migration-session";
           writeLegacyCapture(sourcePath, sessionId);
-          const raw = Buffer.from("verified capture payload");
+          const raw = Buffer.from("verified capture payload " + pair.root);
           const sha256 = createHash("sha256").update(raw).digest("hex");
           const blobId = sha256.slice(0, 24);
           fs.mkdirSync(blobDir, { recursive: true });
