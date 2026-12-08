@@ -162,3 +162,15 @@ it("keeps a plan follow-up that already joined human input", async () => {
   expect(supersedeReplyPlanFollowup(plan.operation)).toBe(false);
   expect(plan.operation.result).toBeNull();
 });
+it("keeps a plan follow-up whose answer is already committed", async () => {
+  await using plan = await runClaimed(createPlan());
+  plan.operation.freezeAbort();
+  expect(supersedeReplyPlanFollowup(plan.operation)).toBe(false);
+  expect(plan.operation.result).toBeNull();
+});
+it("keeps a plan follow-up that already accepted steered input", async () => {
+  await using plan = await runClaimed(createPlan());
+  plan.operation.markSteeredInputAccepted({ inboundAudio: false });
+  expect(supersedeReplyPlanFollowup(plan.operation)).toBe(false);
+  expect(plan.operation.result).toBeNull();
+});

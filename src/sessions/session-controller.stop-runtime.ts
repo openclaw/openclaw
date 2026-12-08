@@ -8,6 +8,7 @@ import {
   type ReplyRunInterruptTarget,
   type SessionControllerInput,
 } from "./session-controller.contracts.js";
+import { hasSteeredReplyInput } from "./session-controller.original-reply.js";
 import { resolveActiveReplyOperationForSessionId } from "./session-controller.queries.js";
 import { waitForReplyOperationOwnerSettlement } from "./session-controller.settlement.js";
 import {
@@ -15,6 +16,7 @@ import {
   getAttachedBackend,
   getSessionControllerEntryForOperation,
   getSessionControllerOperation,
+  isReplyOperationAbortable,
   isReplyOperationPreBackendPhase,
   isReplyRunCompacting,
 } from "./session-controller.state.js";
@@ -103,16 +105,19 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
 }
 
 /**
- * Supersedes a running plan follow-up so queued human input runs next. The check asks
- * whether remaining plan steps still fit the latest user instructions; new input answers
- * that. Any other claimed source (a joined steer, Goal work, an announce) keeps the turn.
+ * Supersedes a running plan follow-up so queued human input runs next. Nobody asked for
+ * this automatic turn, and its prompt re-checks remaining steps against the latest user
+ * instructions, which the queued input now carries. A turn that joined other input
+ * (claimed or steered), Goal work, or an answer already committed for delivery keeps running.
  */
 export function supersedeReplyPlanFollowup(operation: ReplyOperation): boolean {
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   if (
     claim?.operation !== operation ||
     claim.sources.length === 0 ||
-    !claim.sources.every((source) => source.planFollowup)
+    !claim.sources.every((source) => source.planFollowup) ||
+    hasSteeredReplyInput(operation) ||
+    !isReplyOperationAbortable(operation)
   ) {
     return false;
   }

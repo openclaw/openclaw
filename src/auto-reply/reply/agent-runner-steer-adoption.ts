@@ -107,6 +107,25 @@ function resolveAcceptedSteerRunId(params: ActiveReplySteerParams): string {
   );
 }
 
+/**
+ * A running plan follow-up cannot adopt its requester's new message under its own authority.
+ * Like a queued automatic successor, it yields to that queued message instead of holding it
+ * for a whole automatic turn. Another participant's message never stops someone else's work.
+ */
+export function yieldPlanFollowupToQueuedInput(
+  followupRun: FollowupRun,
+  activeReplyOperation: ReplyOperation | undefined,
+): boolean {
+  return (
+    activeReplyOperation !== undefined &&
+    followupRun.currentInboundEventKind !== "room_event" &&
+    (!followupRun.run.inputProvenance ||
+      followupRun.run.inputProvenance.kind === "external_user") &&
+    !hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation) &&
+    supersedeReplyPlanFollowup(activeReplyOperation)
+  );
+}
+
 export async function runActiveReplySteer(
   params: ActiveReplySteerParams,
 ): Promise<"handled" | ReplyPayload> {
@@ -193,14 +212,10 @@ export async function runActiveReplySteer(
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);
-    // A running plan check cannot adopt human input under its own authority. Like a queued
-    // automatic successor, it yields to that input instead of holding it for a whole turn.
     const supersededPlanFollowup =
       !queueCapRejected &&
-      isInboundUserMessage &&
-      activeReplyOperation !== undefined &&
       isCurrentOwner() &&
-      supersedeReplyPlanFollowup(activeReplyOperation);
+      yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),

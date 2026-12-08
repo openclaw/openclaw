@@ -840,8 +840,7 @@ describe("runReplyAgent active steering", () => {
     });
   });
 
-  it("lets human input supersede a running plan follow-up it cannot steer", async () => {
-    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  async function startPlanFollowupTurn() {
     const plan = createQueueTestRun(
       { prompt: "Check the plan", messageId: "plan-nudge", planFollowup: { sessionId: "session" } },
       { agentId: "main", sessionId: "session", sessionKey: "main" },
@@ -858,6 +857,28 @@ describe("runReplyAgent active steering", () => {
       upstreamAbortSignal: claim.abortController.signal,
       mailboxClaim: claim,
     });
+    return {
+      planTurn,
+      // The automatic turn keeps its requester but not the human turn's tool authority.
+      start: async (requesterPrincipalKey: string | undefined) => {
+        await planTurn.bindToolAuthoritySnapshotAsync({
+          requesterPrincipalKey,
+          fingerprint: () => "plan-followup-authority",
+          project: () => "plan-followup-authority",
+        });
+        planTurn.setPhase("running");
+      },
+      async [Symbol.asyncDispose]() {
+        planTurn.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      },
+    };
+  }
+
+  it("lets human input supersede a running plan follow-up it cannot steer", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
     const { followupRun, run } = createMinimalRun({
       isActive: true,
       shouldSteer: true,
@@ -865,34 +886,76 @@ describe("runReplyAgent active steering", () => {
       bindActiveAuthority: false,
       activeBackendRunId: "plan-run",
     });
-    // The automatic turn keeps the requester but not the human turn's tool authority.
-    await planTurn.bindToolAuthoritySnapshotAsync({
-      requesterPrincipalKey: prepareReplyToolAuthority(followupRun).requesterPrincipalKey,
-      fingerprint: () => "plan-followup-authority",
-      project: () => "plan-followup-authority",
-    });
-    planTurn.setPhase("running");
-    try {
-      await expect(run()).resolves.toBeUndefined();
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
 
-      expect(state.backendQueueMessageMock).not.toHaveBeenCalled();
-      expect(parkedSteer.fallback).toHaveBeenCalledOnce();
-      expect(planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
-      expect(state.activeBackendCancelMock).toHaveBeenCalledWith("superseded");
-      expect(warning).toHaveBeenCalledWith("steering rejected; applying follow-up policy", {
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(state.backendQueueMessageMock).not.toHaveBeenCalled();
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(state.activeBackendCancelMock).toHaveBeenCalledWith("superseded");
+    expect(warning).toHaveBeenCalledWith("steering rejected; applying follow-up policy", {
+      reason: "tool_authority_mismatch",
+      superseded: "plan-followup",
+      disposition: "followup-policy",
+      channel: "whatsapp",
+      sessionKey: plan.planTurn.key,
+      runId: undefined,
+      activeRunId: "plan-run",
+    });
+  });
+
+  it("lets a Gateway-rejected steer supersede a running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    vi.mocked(enqueueFollowupRun).mockReturnValueOnce(true);
+    const { followupRun, run } = createMinimalRun({
+      opts: {
+        messageInjectionDisposition: "rejected",
+        messageInjectionRejection: { status: "rejected", reason: "tool_authority_mismatch" },
+      },
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.objectContaining({
         reason: "tool_authority_mismatch",
         superseded: "plan-followup",
-        disposition: "followup-policy",
-        channel: "whatsapp",
-        sessionKey: planTurn.key,
-        runId: undefined,
-        activeRunId: "plan-run",
-      });
-    } finally {
-      planTurn.complete();
-      releaseSessionControllerClaim(claim);
-      await claim.settlement.promise;
-    }
+        disposition: "followup-queued",
+      }),
+    );
+  });
+
+  it("keeps another requester's running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start("another-requester");
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
   });
 
   it("keeps the continuing Telegram task's typing alive after an accepted steer", async () => {
