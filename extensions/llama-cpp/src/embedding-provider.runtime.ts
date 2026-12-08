@@ -39,6 +39,7 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
+  canonicalSource: string,
 ) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   // Direct commands do not consume the managed preset, so a new default cannot
@@ -60,17 +61,19 @@ async function prepareEmbeddingServer(
     preset && !/^(?:hf|huggingface):/iu.test(embeddingSource)
       ? await sha256File(embeddingModelPath)
       : undefined;
+  const pinnedAlias = embeddingSource !== canonicalSource;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
     embeddingSha256: sha256,
+    embeddingPinnedSource: pinnedAlias ? canonicalSource : undefined,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return { sha256, changed: server.embeddingWeightsChanged };
+  return { sha256: pinnedAlias ? undefined : sha256, changed: server.embeddingWeightsChanged };
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -84,7 +87,7 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  const weights = await prepareEmbeddingServer(options, embeddingSource);
+  const weights = await prepareEmbeddingServer(options, embeddingSource, identity.model);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");

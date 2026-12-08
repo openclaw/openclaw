@@ -26,6 +26,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
+  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
 } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import * as llamaServerInstall from "./llama-server-install.js";
@@ -88,12 +89,18 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = async (port: number, reconcileBaseUrl?: string, file?: string) =>
+const prepareEmbedding = async (
+  port: number,
+  reconcileBaseUrl?: string,
+  file?: string,
+  embeddingPinnedSource?: string,
+) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: file ?? "/models/embedding.gguf",
     embeddingSha256: file ? await llamaServerInstall.sha256File(file) : undefined,
+    embeddingPinnedSource,
     port,
     reconcileBaseUrl,
   });
@@ -386,6 +393,28 @@ it("retires shared embedding weights when their file is replaced", async () => {
   expect(state.unloads).toBe(2);
   await fs.rm(file);
   await vi.waitFor(() => expect(next?.aborted).toBe(true));
+});
+
+it("keeps a released pinned alias resident and refuses changed bytes at its observed file", async () => {
+  const { presetPath } = await createPresetFixture("pinned-alias");
+  const origin = await createReloadServer();
+  const file = path.join(path.dirname(presetPath), LEGACY_LLAMA_CPP_EMBEDDING_MODEL.cacheFile);
+  const prepare = async () =>
+    (
+      await prepareEmbedding(
+        origin.port,
+        origin.baseUrl,
+        file,
+        LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source,
+      )
+    ).embeddingWeightsChanged;
+  await fs.writeFile(file, "GGUF-original");
+  const original = await prepare();
+  await reconcileManagedLlamaServer(origin, original);
+  expect(origin.state.unloads).toBe(0);
+  await fs.writeFile(file, "GGUF-different");
+  await expect(prepare()).rejects.toThrow("different contents");
+  expect(original?.aborted).toBe(true);
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {

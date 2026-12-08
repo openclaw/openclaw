@@ -74,7 +74,13 @@ const resolvedModelArtifacts = new Map<string, ModelArtifact>(); // Presets rema
 type PresetRevision = {
   preset: string;
   applied?: string;
-  weights?: { file: string; digest: string; changed: AbortController; pending: boolean };
+  weights?: {
+    file: string;
+    digest: string;
+    pin?: string;
+    changed: AbortController;
+    pending: boolean;
+  };
 };
 const presetRevisions = new Map<string, PresetRevision>();
 const runPresetTransition = createAsyncLock();
@@ -397,6 +403,7 @@ async function updatePreset(
     reconcileOrigin?: string;
     initialContents?: string;
     embeddingSha256?: string;
+    embeddingPinnedSource?: string;
   },
 ): Promise<AbortSignal | undefined> {
   return runPresetTransition(async () => {
@@ -417,15 +424,30 @@ async function updatePreset(
     revision.preset = `${presetPath}\0${next}`;
     const file = params.embeddingModelPath;
     const digest = params.embeddingSha256;
+    const previous = revision.weights;
+    const pin = params.embeddingPinnedSource
+      ? defaultArtifact(params.embeddingPinnedSource)?.expectedSha256
+      : undefined;
+    const sameWeights =
+      previous?.file === file && previous?.digest === digest && previous?.pin === pin;
     if (
       file &&
-      (revision.weights?.file !== file ||
-        revision.weights?.changed.signal.aborted ||
-        (digest && revision.weights?.digest !== digest))
+      (previous?.file !== file || (digest && (!sameWeights || previous?.changed.signal.aborted)))
     ) {
-      revision.weights?.changed.abort();
+      previous?.changed.abort();
+      if (pin && previous && !sameWeights && digest !== pin) {
+        throw new Error(
+          `The cached file for ${params.embeddingPinnedSource} has different contents. Restore its pinned GGUF at ${file}, or choose a separate path for the replacement model.`,
+        );
+      }
       revision.weights = digest
-        ? { file, digest, changed: await watchVerifiedLlamaFile(file, digest), pending: true }
+        ? {
+            file,
+            digest,
+            pin,
+            changed: await watchVerifiedLlamaFile(file, digest),
+            pending: !pin || previous !== undefined,
+          }
         : undefined;
     }
     presetRevisions.set(params.reconcileOrigin, revision);
@@ -523,6 +545,7 @@ export async function prepareManagedLlamaServer(params: {
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
   embeddingSha256?: string;
+  embeddingPinnedSource?: string;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -654,6 +677,7 @@ export async function prepareManagedLlamaServer(params: {
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
       embeddingSha256: params.embeddingSha256,
+      embeddingPinnedSource: params.embeddingPinnedSource,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
       mediaModels: params.mediaModels,
