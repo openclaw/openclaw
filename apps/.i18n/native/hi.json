@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "मैन्युअल Gateway",
     "native.android.e79f32b0af7b8ab2": "सार्वजनिक Gateway के लिए wss:// या Tailscale Serve आवश्यक है. ws:// की अनुमति localhost, .local होस्ट, Android एमुलेटर और निजी LAN IP पतों के लिए है.",
     "native.android.e7e32633960b9a05": "अपरिष्कृत",
+    "native.android.e7eaeee76840b1ea": "मूल चैट चुनें और अपना जवाब फिर से दर्ज करें।",
     "native.android.e811d66091630de4": "ऑडियो रोकें",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "पठन सूची",

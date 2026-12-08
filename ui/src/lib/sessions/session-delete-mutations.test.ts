@@ -39,6 +39,78 @@ async function loadedHarness() {
 }
 
 describe("optimistic session deletion", () => {
+  it("reuses unrelated row identities while applying a session event", async () => {
+    const h = await loadedHarness();
+    const scopes = [2, 3].map((limit) => ({ agentId: "main", limit }));
+    for (const scope of scopes) {
+      h.hold(scope);
+      await h.sessions.refreshList(scope);
+    }
+    const beta = h.rows()!.find((row) => row.key === h.beta.key);
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      h.emitEvent({
+        type: "event",
+        event: "sessions.changed",
+        payload: {
+          sessionKey: h.alpha.key,
+          agentId: "main",
+          sessionId: h.alpha.sessionId,
+          reason: "patch",
+          updatedAt: 2,
+          label: "Updated alpha",
+        },
+      });
+      expect(h.rows()?.find((row) => row.key === h.alpha.key)?.label).toBe("Updated alpha");
+      expect(h.rows()?.find((row) => row.key === h.beta.key)).toBe(beta);
+      for (const scope of scopes) {
+        expect(
+          h.sessions.listSnapshot(scope).result?.sessions.find((row) => row.key === h.alpha.key)
+            ?.label,
+        ).toBe("Updated alpha");
+        expect(
+          h.sessions.listSnapshot(scope).result?.sessions.find((row) => row.key === h.beta.key)
+            ?.sessionId,
+        ).toBe(h.beta.sessionId);
+      }
+      expect(identify.mock.calls.filter(([, key]) => key === h.beta.key)).toHaveLength(0);
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
+  it("refreshes cached row identities when Home routing becomes global", async () => {
+    const h = createSessionDeletionHarness();
+    const alias = { ...h.alpha, key: "main", agentId: "work", sessionId: "work-home" };
+    h.gateway.snapshot.hello = {
+      snapshot: {
+        sessionDefaults: {
+          defaultAgentId: "work",
+          mainKey: "main",
+          mainSessionKey: "agent:work:main",
+        },
+      },
+    } as GatewayHelloOk;
+    h.gateway.snapshot.assistantAgentId = "work";
+    h.setRows([alias]);
+    await h.sessions.refresh({ agentId: "work", force: true });
+    expect(h.rows()).toEqual([alias]);
+    h.gateway.snapshot.hello = {
+      snapshot: {
+        sessionDefaults: { defaultAgentId: "work", mainKey: "main", mainSessionKey: "global" },
+      },
+    } as GatewayHelloOk;
+    const operation = h.sessions.delete("global", {
+      agentId: "work",
+      expectedSessionId: alias.sessionId,
+    });
+    expect(h.rows()).toEqual([]);
+    const response = await h.waitForDeleteRequest("global");
+    response.resolve({ deleted: false });
+    await operation;
+    expect(h.rows()).toEqual([alias]);
+  });
+
   it("does not resolve deletion identities for a loaded roster without deletion claims", async () => {
     const h = await loadedHarness();
     const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");

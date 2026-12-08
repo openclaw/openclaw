@@ -35,8 +35,9 @@ export function createSandboxReadOperations(params: SandboxFileOperationsParams)
       params.bridge.resolvePath({ filePath: absolutePath, cwd: params.root }).hostPath
         ? decodeReadTextBuffer({ buffer })
         : decodeReadTextBuffer({ buffer, platform: "linux" }),
-    readFile: (absolutePath: string, signal?: AbortSignal) =>
+    readFile: (absolutePath: string, signal?: AbortSignal, maxBytes?: number) =>
       params.bridge.readFile({
+        ...(maxBytes === undefined ? {} : { maxBytes }),
         filePath: absolutePath,
         cwd: params.root,
         signal: signal ?? params.abortSignal,

@@ -34,6 +34,7 @@ import {
   createInternalExecutionPreparer,
   readInternalExecutionControl,
 } from "./agent-tools.execution-preparer.js";
+import { validateToolExecutionParams } from "./agent-tools.execution-validation.js";
 import {
   copyCodeModeControlToolIdentity,
   getCodeModeExecBeforeHookMetadata,
@@ -225,6 +226,7 @@ export function toToolDefinitions(
                 adjustedParams: hookOutcome.params,
                 finalizerMode: "adapter",
               });
+              await validateToolExecutionParams(toolCallId, executeParams);
               const decision = control ? await control.pause(executeParams) : undefined;
               if (decision && !decision.launch) {
                 return { content: [], details: { status: "skipped" } };
