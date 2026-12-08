@@ -100,7 +100,6 @@ function releaseResult(run, jobs, platform) {
         "Release job details could not be retrieved. The release outcome and store acceptance are unconfirmed.",
     };
   }
-  // The notification job is still running in this same attempt.
   const completedJobs = jobs.filter((job) => job.status === "completed");
   const releaseName = `Prepare and upload ${platform} release`;
   const release = completedJobs.find((job) => job.name === releaseName);
@@ -176,8 +175,6 @@ async function main() {
   if (!results.every((result) => ["success", "failure", "cancelled", "skipped"].includes(result))) {
     throw new NotificationError("The qualification and upload job results are invalid.");
   }
-  // The workflow has no final conclusion until this job finishes. Use its
-  // completed dependencies rather than querying the still-running parent.
   const run = {
     id: Number(process.env.GITHUB_RUN_ID),
     run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
