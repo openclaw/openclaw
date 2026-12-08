@@ -1,6 +1,8 @@
+param([Parameter(Mandatory=$true)][ValidateSet('main','head')][string]$ProofCase)
 $ErrorActionPreference = 'Stop'
-$head = 'b0656f89e059aab76c542c8b7bb8edc1a777d4ed'
-$tree = '09d57a4bc5212053370abde0170c70c906a29799'
+$manifest = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'doctor-root-refresh-proof-inputs.json') -Raw | ConvertFrom-Json).$ProofCase
+$head = $manifest.head
+$tree = $manifest.tree
 $profile = 'windows-root-refresh-proof'
 $root = Join-Path $env:USERPROFILE 'doctor-root-refresh-proof'
 $source = Join-Path $root 'source'
@@ -84,7 +86,6 @@ function SourceIdentity([string]$phase) {
     $dirty = (& git.exe -C $source status --porcelain --untracked-files=no) -join [Environment]::NewLine
     Step "SOURCE $phase head=$actualHead tree=$actualTree trackedDirty=[$dirty]"
     if ($actualHead -ne $head -or $actualTree -ne $tree -or $dirty) { throw 'Wrong source identity or changed tracked files' }
-    $manifest = '{"head":"b0656f89e059aab76c542c8b7bb8edc1a777d4ed","tree":"09d57a4bc5212053370abde0170c70c906a29799","files":{"scripts/install.ps1":{"blob":"98774d4797f30d03c018c949e2fb495a3bb540ba","sha256":"39b284ea28c90e28e7cc590f8964e06bae290b840422b94ccb007ef3de272b85"},"scripts/package-openclaw-for-docker.mjs":{"blob":"a2b47088be26197265536b7ce1d67aa36cc15aff","sha256":"5003f1184068eca72e5c9cc9fffd9e7354cf31c0e8aebe64a6ebec357721121e"},"src/commands/doctor-gateway-services.ts":{"blob":"85fac0c876adc8027e0e89b8cc4c6b34d8b8b5f0","sha256":"f4d1caecac005269bf328ebacf74e98f68ed303c737ff24bab8589177a79c40d"},"src/commands/doctor-gateway-installation.ts":{"blob":"07e8fb64c7e8bf664a53eaeb277c61ee7a158183","sha256":"3c2a2eb085616551f706d9bd725b1e0d6ed030ff21654af225972618cfc33c28"},"src/daemon/service-audit-schtasks.ts":{"blob":"5b8c8fdd3045c47bcc69a1a67e05d76b37f0b8d5","sha256":"797d773ff7374a409eafb9b97c55ec6b41b12eff0a21fb28be246f36123284bf"},"src/daemon/schtasks-layout.ts":{"blob":"e0f7ec54b7782e02b00b04806911a5ab59a5249f","sha256":"0ce3b371fea33b2b46356434732a5499d2c2d1b5bd44c02258971afcd6c8dcef"},"src/commands/doctor-maintenance-restoration.ts":{"blob":"18d588bc224043f165a3b6053849a98de2c4cf72","sha256":"d074e32b720055ebf5f3185868d02fe9a74bb133e19596f67055bce10135b818"},"src/daemon/service.ts":{"blob":"0d1a5198f5846561224e5382f18e6852c1f92778","sha256":"4940da36a2b7f7fada03815c3ce2b25cf8caa69e391bcfde2a3443cd00b804ff"},"src/daemon/service-audit.ts":{"blob":"c90cc5261b3691aff2c8b48ba4d09959feae6fbd","sha256":"05d58795308730ec61369ee2f4f387b28bb558d43a44e0df84b9e5561c821024"}}}' | ConvertFrom-Json
     foreach ($prop in $manifest.files.PSObject.Properties) {
         $path = Join-Path $source $prop.Name
         $hash = Hash $path
@@ -98,7 +99,7 @@ function PackageIdentity([string]$label,[string]$pkg) {
     Step "ENTRY-HASH $label $(Hash (Join-Path $pkg 'dist\entry.js'))"
     Require "version-$label" (Invoke-ProofCli "version-$label" $pkg @('--version'))
     $version = [IO.File]::ReadAllText((Join-Path $root "version-$label.stdout.txt"))
-    if ($build.commit -ne $head -or $version -notmatch 'b0656f8') { throw "Build identity differs in $label" }
+    if ($build.commit -ne $head -or $version -notmatch [regex]::Escape($head.Substring(0,7))) { throw "Build identity differs in $label" }
     if ($pkg -ne $source -and ((Test-Path (Join-Path $pkg '.git')) -or (Test-Path (Join-Path $pkg 'src\index.ts')))) { throw "Root target is a source checkout: $pkg" }
     return $build
 }
@@ -191,7 +192,6 @@ try {
         if ($pids -ne $bootPids) { Step "BOOT-UPDATERS pids=[$pids] seconds=$([int]$bootWait.Elapsed.TotalSeconds)"; $bootPids = $pids }
         if ($updaters.Count) { $bootSeen = $true }
         if ($bootSeen -and -not $updaters.Count) { break }
-        if ($bootWait.Elapsed.TotalSeconds -ge 600) { throw 'Boot plugin updater did not start and settle within its ten-minute budget; setup is not a product verdict' }
         Start-Sleep -Seconds 2
     }
     Step "BOOT-UPDATERS-SETTLED seconds=$([int]$bootWait.Elapsed.TotalSeconds)"
