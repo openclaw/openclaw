@@ -2,7 +2,6 @@ import type { AgentActivityItem } from "../../../../../packages/gateway-protocol
 import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 
-/** A run status change, such as fast mode turning off, shown as a muted line instead of a tool row. */
 export function ChatStatusNote(props: { item: AgentActivityItem }) {
   const label = () =>
     props.item.itemId === "fast-mode-auto:off"

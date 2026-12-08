@@ -251,6 +251,9 @@ function prepareActivityGroup(
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
+    (cardGroups.length === 0 &&
+      visibleActivity.length > 0 &&
+      visibleActivity.every((item) => item.kind === "status")) ||
     (!activeGroup &&
       !headline &&
       !reviewOutcome &&

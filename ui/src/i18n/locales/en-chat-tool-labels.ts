@@ -9,7 +9,7 @@ const enChatToolLabels = {
       subagentResult: "Subagent result",
       statusNote: {
         fastModeOff: "Fast mode turned off for the rest of this run",
-        fastModeOn: "Fast mode turned on",
+        fastModeOn: "Fast mode is back on for the next run",
       },
       patch: {
         move: "Move {source} → {path}",
