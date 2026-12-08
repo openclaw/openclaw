@@ -900,10 +900,11 @@ describe("canonical in-place migration", () => {
         });
         expect(
           fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
-        ).toEqual([path.basename(obsolete)]);
+        ).toEqual([path.basename(agentPreimage), path.basename(obsolete)].toSorted());
         expect(cleanup).toHaveLength(1);
         await cleanup[0]!(new AbortController().signal);
         expect(fs.existsSync(obsolete)).toBe(false);
+        expect(fs.existsSync(agentPreimage)).toBe(true);
         expect(fs.readFileSync(manifestPath, "utf8")).toBe(encoded);
         expect(fs.statSync(preimage)).toMatchObject({
           dev: imageIdentity.dev,

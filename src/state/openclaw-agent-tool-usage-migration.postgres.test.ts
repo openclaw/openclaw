@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/tool-usage.kernel.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { createPostgresEngineTestFixture } from "../infra/database-engine/engine-store.test-support.js";
+import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 
@@ -45,10 +46,12 @@ describe.skipIf(!connection)("PostgreSQL tool usage migration", () => {
       expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
         schema_version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
-      // v42/v43 are strict; v44 only adds nullable member access.
+      // The current strict floor equals the schema version, so the physical metadata omits
+      // the redundant min_reader column value while admission still enforces that floor.
       expect(upgraded.prepare("SELECT min_reader FROM openclaw_schema_meta").get()).toEqual({
-        min_reader: 43,
+        min_reader: null,
       });
+      expect(getPostgresPhysicalFacts(upgraded)?.minReader).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
       expect(readAgentToolUsageInDatabase(upgraded, 100).rows).toEqual([]);
       upgraded.runTransaction(() => {
         const state = beginAgentToolUsageInDatabase(upgraded, 100, "synthetic-live-run");
@@ -81,7 +84,9 @@ describe.skipIf(!connection)("PostgreSQL tool usage migration", () => {
         expect(readAgentToolUsageInDatabase(upgraded, later).rows).toEqual([]);
       });
       fixture.invalidate();
-      expect(() => fixture.open(source)).toThrow(/minimum reader 43; this build supports 41/iu);
+      expect(() => fixture.open(source)).toThrow(
+        new RegExp(`minimum reader ${OPENCLAW_AGENT_SCHEMA_VERSION}; this build supports 41`, "iu"),
+      );
     });
   });
 });

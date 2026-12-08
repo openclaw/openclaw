@@ -29,6 +29,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_V22_SQL,
 } from "./openclaw-agent-schema-v22.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
+import { AGENT_SEARCH_CASE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
@@ -576,12 +577,12 @@ it.each([45, 46])(
   },
 );
 
-it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
+it("finishes the v47 authority upgrade without scanning unchanged session tables", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
     const pathname = path("version-only.sqlite");
     using db = new DatabaseSync(pathname);
-    db.exec(getOpenClawAgentMigrationSchema(46));
-    seedVersion(db, 46);
+    db.exec(getOpenClawAgentMigrationSchema(AGENT_SEARCH_CASE_SCHEMA_VERSION));
+    seedVersion(db, AGENT_SEARCH_CASE_SCHEMA_VERSION);
     const entry = { sessionId: "large-0", payload: "x".repeat(1024 * 1024) };
     const insert = db.prepare(
       "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
@@ -606,6 +607,7 @@ it("finishes a version-only v46 upgrade without scanning unchanged session table
         );
         expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
           "PRAGMA integrity_check('schema_meta');",
+          "PRAGMA integrity_check('session_recipient_authority');",
         ]);
       } finally {
         observer.restore();

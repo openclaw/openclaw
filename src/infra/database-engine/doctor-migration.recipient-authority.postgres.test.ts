@@ -414,7 +414,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 4
     await admin.end();
   });
 
-  it("exports upstream's 40 losslessly, restores it exactly, and migrates it to 46", async () => {
+  it("exports upstream's 40 losslessly, restores it exactly, and migrates it to the current schema", async () => {
     const { agentPath, namespace } = await agentStore("upstream40", upstream40, 40);
     const before = await snapshot(namespace);
     expect(before.tables.session_recipient_authority).toBeUndefined();
@@ -457,7 +457,18 @@ describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 4
       before.tables.session_creation_operations,
     );
     expect(after.tables.transcript_events).toBe(before.tables.transcript_events);
-    expect(after.tables.session_transcript_fts).toBe(before.tables.session_transcript_fts);
+    const beforeSearch = JSON.parse(before.tables.session_transcript_fts!) as Array<
+      Record<string, unknown>
+    >;
+    const afterSearch = JSON.parse(after.tables.session_transcript_fts!) as Array<
+      Record<string, unknown>
+    >;
+    expect(afterSearch.map(({ openclaw_search_folded: _folded, ...row }) => row)).toEqual(
+      beforeSearch,
+    );
+    expect(afterSearch.map((row) => row.openclaw_search_folded)).toEqual(
+      beforeSearch.map((row) => row.openclaw_search),
+    );
     expect(await widenedPayload(namespace)).toBe(true);
     expect(await rows(`SELECT version FROM "${namespace}".openclaw_schema_meta`)).toEqual([
       { version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) },

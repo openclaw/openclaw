@@ -746,12 +746,9 @@ it.skipIf(!connection)(
   },
 );
 
-it.skipIf(!connection).each([
-  { created: 43, floor: 43 },
-  { created: 44, floor: 44 },
-])(
-  "keeps the stored reader floor of a PostgreSQL store created at v$created through every later step",
-  ({ created, floor }) => {
+it.skipIf(!connection).each([{ created: 43 }, { created: 44 }])(
+  "raises the reader floor of a PostgreSQL store created at v$created at the strict authority step",
+  ({ created }) => {
     withEngineStoreAdmission(() => {
       const step = agentEngineSchema.postgresMigrations!.find(
         (candidate) => candidate.version === created + 1,
@@ -774,11 +771,11 @@ it.skipIf(!connection).each([
       expect(getPostgresPhysicalFacts(old)).toMatchObject({ version: created, minReader: created });
       old.close();
       fixture.invalidate();
-      // The v45 step declares floor 43; a store created at v44 already records 44.
+      // The v48 authority step raises either historical floor to the current strict floor.
       const upgraded = fixture.open(agentEngineSchema);
       expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
         version: agentEngineSchema.version,
-        minReader: floor,
+        minReader: agentEngineSchema.minReader,
       });
       upgraded.close();
     });

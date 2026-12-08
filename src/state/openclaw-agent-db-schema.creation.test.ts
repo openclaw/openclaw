@@ -57,7 +57,7 @@ describe("fresh agent schema admission", () => {
         role: "agent",
         agent_id: "fresh",
         schema_version: OPENCLAW_AGENT_SCHEMA_VERSION,
-        min_reader: 45,
+        min_reader: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
 
       const observed = observeHostDataSql();

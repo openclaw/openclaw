@@ -34,8 +34,10 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  agentReaderFloor,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -258,7 +260,7 @@ describe("startup canonical ownership", () => {
   });
 
   it.each(["sealed", "unsealed", "policy-changed", "wal", "expired"] as const)(
-    "carries only a sealed source's full verification across an in-place agent version step (%s)",
+    "re-verifies the strict agent authority step before carrying its new seal (%s)",
     async (source) => {
       const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-seal-"));
       dirs.push(stateDir);
@@ -274,10 +276,12 @@ describe("startup canonical ownership", () => {
       await closeOpenClawStateDatabaseAsync();
       retireSqliteDatabaseAdmissionForPath(agentPath);
       {
-        // Model the prior release's file: one version behind, closed with its own seal.
+        // Model the v47 file, including its reader floor and the absence of v48's table.
         using agent = new DatabaseSync(agentPath);
-        agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
-          UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+        agent.exec(`DROP TABLE session_recipient_authority;
+          PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+          UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+            min_reader = ${agentReaderFloor(undefined, AGENT_SEARCH_CASE_SCHEMA_VERSION)};
           PRAGMA wal_checkpoint(TRUNCATE);`);
       }
       if (source !== "unsealed") {
@@ -288,7 +292,7 @@ describe("startup canonical ownership", () => {
           schema: "prior",
           policy: source === "policy-changed" ? current.policy + 1 : current.policy,
         };
-        const prior = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+        const prior = AGENT_SEARCH_CASE_SCHEMA_VERSION;
         const verifiedAt =
           source === "expired" ? Date.now() - 8 * 24 * 60 * 60 * 1_000 : seal.verifiedAt;
         writeSqliteCleanCloseSeal(agentPath, "prior", fs.statSync(agentPath, { bigint: true }), {
@@ -310,6 +314,7 @@ describe("startup canonical ownership", () => {
         fs.unlinkSync(`${agentPath}.seal`);
       }
       const log = { info: vi.fn(), warn: vi.fn() };
+      const upgradeStartedAt = Date.now();
       const lock = await acquireGatewayLock({
         env,
         role: "sqlite-maintenance",
@@ -322,13 +327,14 @@ describe("startup canonical ownership", () => {
       } finally {
         await lock?.release();
       }
-      const expected = source === "sealed" ? { verifiedAt: seal.verifiedAt } : undefined;
-      // Startup's background verifier runs only without this receipt.
+      // The v48 table and reader floor change require a new full verification even when the
+      // v47 source carried a valid seal.
       openOpenClawAgentDatabase(options);
-      expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
+      const expected = readSqliteDatabaseIntegrityVerification(agentPath);
+      expect(expected?.verifiedAt).toBeGreaterThanOrEqual(upgradeStartedAt);
       closeOpenClawAgentDatabasesForTest();
       if (source === "sealed") {
-        // The new seal keeps the original time and the existing stored shape.
+        // The new seal keeps the existing stored shape and records the new verification.
         const payload = JSON.parse(
           JSON.parse(fs.readFileSync(`${agentPath}.seal`, "utf8")).payload,
         );
@@ -345,18 +351,14 @@ describe("startup canonical ownership", () => {
           "identity",
         ]);
         expect(payload.identity).toEqual(sqliteDatabaseSealSchemaFor("agent")!.identity);
-        expect(payload.verifiedAt).toBe(seal.verifiedAt);
+        expect(payload.verifiedAt).toBe(expected?.verifiedAt);
       }
       retireSqliteDatabaseAdmissionForPath(agentPath);
-      // The next process reuses the clean-close seal only when the source had one.
+      // The next process reuses the post-upgrade clean-close seal.
       const restarted = openOpenClawAgentDatabase(options);
       expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
       const refusal = readSqliteDatabaseCleanCloseRefusal(restarted.db);
-      if (source === "sealed") {
-        expect(refusal).toBeUndefined();
-      } else {
-        expect(refusal).toBeDefined();
-      }
+      expect(refusal).toBeUndefined();
     },
   );
 });

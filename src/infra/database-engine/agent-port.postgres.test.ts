@@ -154,10 +154,10 @@ describe.skipIf(!connection)("agent database port", () => {
   });
 
   it.each([
-    { recorded: 43, published: 43 },
+    { recorded: OPENCLAW_AGENT_SCHEMA_VERSION, published: null },
     { recorded: undefined, published: null },
   ])(
-    "keeps the source reader floor ($recorded) through a port to PostgreSQL and back",
+    "keeps the effective current reader floor ($recorded) through a port to PostgreSQL and back",
     async ({ recorded, published }) => {
       const descriptor = await agentPortProvider.loadDescriptor();
       using source = openNodeSqliteDatabase(":memory:");

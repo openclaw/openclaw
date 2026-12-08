@@ -493,7 +493,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       const old = fixture.open();
       expect(getPostgresPhysicalFacts(old)).toMatchObject({
         version: 46,
-        minReader: 45,
+        minReader: source.version,
         schemaHash: "034b50b3a4252bd876ae53004faa82a78d2748fea6336bbfa0216e84325bf5cb",
       });
       registerOpenClawAgentDatabaseIdentity(old);
@@ -530,18 +530,14 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       old.close();
       fixture.invalidate();
       const upgraded = fixture.open(agentEngineSchema);
-      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({ version: 47, minReader: 45 });
+      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
+        version: agentEngineSchema.version,
+        minReader: agentEngineSchema.minReader,
+      });
       fixture.invalidate();
-      const previousReader = fixture.open(source);
-      expect(
-        previousReader
-          .prepare(
-            "SELECT message_id FROM session_transcript_fts WHERE openclaw_search @@ to_tsquery('searchabletail')",
-          )
-          .get(),
-      ).toEqual({ message_id: "control-id" });
-      previousReader.close();
-      fixture.invalidate();
+      expect(() => fixture.open(source)).toThrow(
+        new RegExp(`requires minimum reader ${agentEngineSchema.minReader}`, "u"),
+      );
       expect(() =>
         fixture.open({
           ...source,
@@ -549,7 +545,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
           minReader: undefined,
           version: 44,
         }),
-      ).toThrow(/requires minimum reader 45/);
+      ).toThrow(new RegExp(`requires minimum reader ${agentEngineSchema.minReader}`, "u"));
       return upgraded.schema;
     });
     await appendTranscriptMessage(target, {

@@ -949,8 +949,43 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
           expect(result.warnings).toEqual([]);
           closeOpenClawStateDatabaseForTest();
           expect(await readAgent()).toEqual([{ value_json: '"after"' }]);
-          expect(admit(candidate, agentPath)?.version).toBe(candidate.version);
-          expect(await readAgentCatalog(client, agentNamespace)).toEqual(targetAgentCatalog);
+          expect(admit(candidate, agentPath)).toMatchObject({
+            version: candidate.version,
+            minReader: candidate.minReader,
+          });
+          // A historical upgrade retains the optional metadata floor column, while a fresh
+          // current store omits it. Compare every other catalog fact byte-for-byte.
+          expect(await readAgentCatalog(client, agentNamespace)).toEqual(
+            [
+              ...targetAgentCatalog,
+              JSON.stringify({
+                kind: "column",
+                table: "openclaw_schema_meta",
+                value: {
+                  name: "min_reader",
+                  type: "bigint",
+                  default: null,
+                  identity: false,
+                  nullable: true,
+                  position: 7,
+                },
+              }),
+              JSON.stringify({
+                kind: "columnDefinition",
+                table: "openclaw_schema_meta",
+                value: {
+                  name: "min_reader",
+                  default: null,
+                  identity: "",
+                  collation: "-",
+                  generated: "",
+                },
+              }),
+            ].toSorted(),
+          );
+          expect(
+            await rows(`SELECT min_reader FROM "${agentNamespace}".openclaw_schema_meta`),
+          ).toEqual([{ min_reader: null }]);
           expect(await readAllocation()).toEqual([{ last_value: "72", is_called: true }]);
           expect(await readNavigationFunction()).toEqual([
             { proisstrict: true, proconfig: ["search_path=pg_catalog"] },

@@ -25,7 +25,7 @@ import {
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
 import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { AGENT_SEARCH_CASE_SCHEMA_VERSION, agentReaderFloor } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -73,10 +73,12 @@ async function preparePriorProcess(source: PriorProcess) {
     return { env, pathname, verifiedAt: seal.verifiedAt };
   }
   {
-    // The prior release's file: one version behind, closed with its own seal.
+    // The v47 file has its own floor and no v48 recipient-authority table.
     using agent = new DatabaseSync(pathname);
-    agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
-      UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+    agent.exec(`DROP TABLE session_recipient_authority;
+      PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+      UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+        min_reader = ${agentReaderFloor(undefined, AGENT_SEARCH_CASE_SCHEMA_VERSION)};
       PRAGMA wal_checkpoint(TRUNCATE);`);
   }
   const verifiedAt = source === "expired" ? Date.now() - 8 * day : seal.verifiedAt;
@@ -84,7 +86,7 @@ async function preparePriorProcess(source: PriorProcess) {
     writeSqliteCleanCloseSeal(pathname, "prior", fs.statSync(pathname, { bigint: true }), {
       verifiedAt,
       facts: String(seal.facts)
-        .replace(/"userVersion":\d+/u, `"userVersion":${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`)
+        .replace(/"userVersion":\d+/u, `"userVersion":${AGENT_SEARCH_CASE_SCHEMA_VERSION}`)
         .replace(
           `["sqlite.full-verification",false,${seal.verifiedAt}]`,
           `["sqlite.full-verification",false,${verifiedAt}]`,
@@ -98,17 +100,22 @@ async function preparePriorProcess(source: PriorProcess) {
   } finally {
     await lock?.release();
   }
+  const upgradedVerifiedAt = readSqliteDatabaseIntegrityVerification(pathname)?.verifiedAt;
+  if (upgradedVerifiedAt === undefined) {
+    throw new Error("Strict-schema migration did not publish a full verification receipt");
+  }
+  expect(upgradedVerifiedAt).toBeGreaterThanOrEqual(verifiedAt);
   if (source === "replaced") {
     // A restore puts a different physical file at the same path after the step committed.
     const copy = `${pathname}.restored`;
     fs.copyFileSync(pathname, copy);
     fs.renameSync(copy, pathname);
   }
-  return { env, pathname, verifiedAt };
+  return { env, pathname, verifiedAt: upgradedVerifiedAt };
 }
 
 it.each(["version-step", "crash", "crash-then-step", "expired", "replaced"] as const)(
-  "deferred startup scans unless a committed version step carried the full verification (%s)",
+  "deferred startup uses the committed strict-schema verification after a version step (%s)",
   async (source) => {
     const { env, pathname, verifiedAt } = await preparePriorProcess(source);
     const verifyIntegrity = vi.fn(verifyAgentDatabaseStartupIntegrity);
@@ -148,11 +155,11 @@ it.each(["version-step", "crash", "crash-then-step", "expired", "replaced"] as c
         await owner.stop();
       }
     });
-    if (source === "version-step") {
+    if (source !== "crash" && source !== "replaced") {
       expect(verifyIntegrity).not.toHaveBeenCalled();
       expect(readSqliteDatabaseIntegrityVerification(pathname)).toEqual({ verifiedAt });
     } else {
-      // The whole-file scan stays owed: no proof survived to this file and process.
+      // A crash before migration or a replacement after it has no proof for this file.
       expect(verifyIntegrity).toHaveBeenCalledOnce();
     }
   },
