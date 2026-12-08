@@ -3034,7 +3034,9 @@ final class TalkModeManager {
     }
 
     private nonisolated static func matchesChatEvent(_ event: EventFrame, runId: String) -> Bool {
-        guard event.event == "chat", let payload = event.payload else { return false }
+        guard event.event == "chat", let payload = event.payload,
+              payload.dictionaryValue?["runId"]?.stringValue == runId
+        else { return false }
         let chatEvent = try? GatewayPayloadDecoding.decode(
             payload,
             as: OpenClawChatEventPayload.self)
