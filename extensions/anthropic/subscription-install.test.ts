@@ -98,7 +98,11 @@ it.skipIf(process.platform === "win32")(
           policy: { hostnameAllowlist: ["claude.ai", "downloads.claude.ai"] },
         }),
       );
-      const installer = mocks.run.mock.calls[0][0][1];
+      const invocation = mocks.run.mock.calls[0];
+      if (!invocation) {
+        throw new Error("Expected an installer invocation");
+      }
+      const installer = invocation[0][1];
       await expect(fs.stat(installer)).rejects.toMatchObject({ code: "ENOENT" });
     }),
 );

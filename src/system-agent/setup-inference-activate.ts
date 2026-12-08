@@ -711,6 +711,7 @@ async function verifyAndActivateCandidate(
               await revalidate(await readSnapshot());
               await preserveSetupInferenceSessions({
                 config: cfg,
+                candidateConfig: sourceCandidate,
                 agentId: routeAgentId,
                 assertCurrent: () => throwIfSetupInferenceCancelled(params),
                 captureUndo,

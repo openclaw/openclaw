@@ -6,7 +6,11 @@ import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/cont
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-record.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProofEnabled, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -486,6 +490,7 @@ suite.define(() => {
         };
         const gateway = await installMockGateway(page, {
           subscriptionInitialHistory: false,
+          featureMethods: [...defaultControlUiFeatureMethods, "users.self"],
           sessionKey,
           assistantName: "Observatory",
           // The typed hold applies again after reload and releases the normal hello payload.
@@ -842,6 +847,19 @@ suite.define(() => {
             throw new Error("Expected a client instance ID in the connect request");
           }
           await gateway.deferNext("chat.startup");
+          await gateway.setMethodResponse("users.self", {
+            profile: {
+              id: "profile-b",
+              displayName: null,
+              emails: [],
+              avatarMime: null,
+              hasAvatar: false,
+              githubIdentity: null,
+              mergedInto: null,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          });
           await gateway.resolveDeferred("connect", {
             ...hello,
             // Presence attribution alone does not change the authenticated storage owner.

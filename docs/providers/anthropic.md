@@ -34,6 +34,27 @@ select a model. Cancelling stops the owned installer, but does not uninstall
 software it already installed. On a remote Gateway all installation happens
 there under its OS user, never on the computer running your browser.
 
+### Installation ownership and platform limits
+
+Anthropic owns the installer, supported OS versions, binary layout, and native
+updates. OpenClaw only adapts its official shell or PowerShell installer to the
+existing consent and process lifecycle. It installs only when the executable is
+missing: it does not take over existing package-managed installations, install
+shells, repair distributions, elevate permissions, or relax execution policy.
+
+- **macOS:** the Gateway service must use the intended OS user's home and have
+  access to that user's native credential storage. Executable discovery does
+  not prove Keychain login is available; OpenClaw does not unlock Keychain.
+- **Windows:** native installation uses PowerShell under the Gateway user and
+  honors its script policy. A service account's installation and credentials
+  are separate from the person using the browser.
+- **WSL:** a Gateway running in WSL uses the Linux installer inside that
+  distribution, not the Windows installation or browser user's credentials.
+- **Containers/read-only hosts:** installation needs a writable Gateway home.
+  Persist that home and OpenClaw state, including native account directories,
+  across container replacement. Read-only deployments must provision the CLI
+  externally; sign-in still needs writable persistent native credential storage.
+
 Choose a model from that account's native menu. **Verify only** tests it without
 changing your current model or connection. **Verify and switch** tests the exact
 account and model, then selects it for new chats on the chosen Claw. The switch

@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
-import path from "node:path";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/provider-auth";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { createTempDownloadTarget } from "openclaw/plugin-sdk/temp-path";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 import { resolveClaudeCatalogHomeDir } from "./session-catalog-home.js";
 
@@ -64,7 +64,10 @@ export async function installClaudeSubscriptionRuntime(
     throw new Error("Claude Code installation declined. Your current connection is unchanged.");
   }
   ctx.signal?.throwIfAborted();
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-claude-install-"));
+  const target = await createTempDownloadTarget({
+    prefix: "claude-install",
+    fileName: plan.filename,
+  });
   const progress = ctx.prompter.progress(`Installing Claude Code on ${host}…`);
   let completion: string | undefined;
   try {
@@ -77,7 +80,7 @@ export async function installClaudeSubscriptionRuntime(
       signal: ctx.signal,
       auditContext: "claude-subscription-install",
     });
-    const installer = path.join(directory, plan.filename);
+    const installer = target.path;
     try {
       if (!response.ok) {
         throw new Error(`Claude Code installer download failed (HTTP ${response.status}).`);
@@ -115,6 +118,6 @@ export async function installClaudeSubscriptionRuntime(
   } finally {
     progress.stop(completion);
     resolveClaudeTerminalExecutable(env, { refresh: true });
-    await fs.rm(directory, { recursive: true, force: true });
+    await target.cleanup();
   }
 }

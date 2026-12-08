@@ -41,6 +41,7 @@ function followsDefault(entry: SessionEntry): boolean {
 
 export async function preserveSetupInferenceSessions(params: {
   config: OpenClawConfig;
+  candidateConfig: OpenClawConfig;
   agentId: string;
   assertCurrent: () => void;
   captureUndo: (undo: () => Promise<void>) => void;
@@ -50,7 +51,11 @@ export async function preserveSetupInferenceSessions(params: {
   if (!model) {
     return;
   }
-  const canPreserve = (entry: SessionEntry) => {
+  const candidateModel = resolveDefaultModelForAgent({ cfg: params.candidateConfig, agentId });
+  const candidateAuthProfileId = splitTrailingAuthProfile(
+    resolveNativeModelPrimary(params.candidateConfig, agentId) ?? "",
+  ).profile;
+  const canPreserve = (entry: SessionEntry, sessionKey: string) => {
     if (followsDefault(entry)) {
       return true;
     }
@@ -58,7 +63,31 @@ export async function preserveSetupInferenceSessions(params: {
       return false;
     }
     const selected = resolveSessionModelRef(config, entry, agentId);
-    return selected?.provider === model.provider && selected.model === model.model;
+    if (!selected) {
+      return false;
+    }
+    if (selected.provider === model.provider && selected.model === model.model) {
+      return true;
+    }
+    const beforeAuth = resolveCommandAuthProfileSelection({ sessionEntry: entry });
+    const afterAuth = resolveCommandAuthProfileSelection({
+      sessionEntry: entry,
+      configuredAuthProfileId:
+        selected.provider === candidateModel?.provider && selected.model === candidateModel?.model
+          ? candidateAuthProfileId
+          : undefined,
+    });
+    const runtime = (cfg: OpenClawConfig) =>
+      resolveEffectiveAgentRuntime({
+        cfg,
+        agentId,
+        sessionKey,
+        provider: selected.provider,
+        modelId: selected.model,
+        sessionEntry: entry,
+        mode: "execution",
+      });
+    return beforeAuth?.id !== afterAuth?.id || runtime(config) !== runtime(params.candidateConfig);
   };
   const configuredAuthProfileId = splitTrailingAuthProfile(
     resolveNativeModelPrimary(config, agentId) ?? "",
@@ -88,11 +117,18 @@ export async function preserveSetupInferenceSessions(params: {
     if (
       parseAgentSessionKey(sessionKey)?.agentId !== agentId ||
       isInternalSessionEffectsKey(sessionKey) ||
-      !canPreserve(entry)
+      !canPreserve(entry, sessionKey)
     ) {
       continue;
     }
     let selectedModel = model;
+    if (entry.modelOverrideSource === "user") {
+      const selected = resolveSessionModelRef(config, entry, agentId);
+      if (!selected) {
+        continue;
+      }
+      selectedModel = selected;
+    }
     if (followsDefault(entry) && config.channels?.modelByChannel) {
       const origin = sessionDeliveryOrigin(entry);
       const channel = sessionDeliveryChannel(entry);
@@ -121,10 +157,12 @@ export async function preserveSetupInferenceSessions(params: {
         selectedModel = resolved.ref;
       }
     }
+    const selectedIsDefault =
+      selectedModel.provider === model.provider && selectedModel.model === model.model;
     const before = selectionSnapshot(entry);
     const auth = resolveCommandAuthProfileSelection({
       sessionEntry: entry,
-      configuredAuthProfileId,
+      configuredAuthProfileId: selectedIsDefault ? configuredAuthProfileId : undefined,
     });
     const after: ReturnType<typeof selectionSnapshot> = {
       ...before,
@@ -132,8 +170,12 @@ export async function preserveSetupInferenceSessions(params: {
       modelOverride: selectedModel.model,
       modelOverrideSource: entry.modelOverrideSource === "user" ? "user" : "auto",
       modelOverrideRouteResolution: "resolved",
-      modelOverrideFallbackOriginProvider: selectedModel.provider,
-      modelOverrideFallbackOriginModel: selectedModel.model,
+      ...(entry.modelOverrideSource !== "user" || selectedIsDefault
+        ? {
+            modelOverrideFallbackOriginProvider: selectedModel.provider,
+            modelOverrideFallbackOriginModel: selectedModel.model,
+          }
+        : {}),
       agentRuntimeOverride: resolveEffectiveAgentRuntime({
         cfg: config,
         agentId,
@@ -160,7 +202,7 @@ export async function preserveSetupInferenceSessions(params: {
     await patchSessionEntryCore(
       { agentId, storePath, sessionKey },
       (current) =>
-        canPreserve(current) && isDeepStrictEqual(selectionSnapshot(current), before)
+        canPreserve(current, sessionKey) && isDeepStrictEqual(selectionSnapshot(current), before)
           ? after
           : null,
       {

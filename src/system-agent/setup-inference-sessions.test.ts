@@ -86,6 +86,7 @@ it("preserves old routing and activity while a new default-source conversation u
   const beforeOther = await read(other);
   await preserveSetupInferenceSessions({
     config,
+    candidateConfig: config,
     agentId: "main",
     assertCurrent: () => {},
     captureUndo: () => {},
@@ -208,6 +209,7 @@ it("preserves the same chat across transcript replacement without overwriting a 
   });
   await preserveSetupInferenceSessions({
     config,
+    candidateConfig: config,
     agentId: "main",
     assertCurrent: () => {},
     captureUndo: () => {},
@@ -251,6 +253,7 @@ it("uses activation recovery for partial session writes and retains newer user s
       prepareSessions: (captureUndo) =>
         preserveSetupInferenceSessions({
           config,
+          candidateConfig: config,
           agentId: "main",
           assertCurrent: () => {},
           captureUndo,
@@ -283,6 +286,7 @@ it("restores preserved sessions when config activation fails before credential p
       prepareSessions: (captureUndo) =>
         preserveSetupInferenceSessions({
           config,
+          candidateConfig: config,
           agentId: "main",
           assertCurrent: () => {},
           captureUndo,
@@ -316,6 +320,7 @@ it("undoes a config write that persisted before failing, before restoring defaul
       prepareSessions: (captureUndo) =>
         preserveSetupInferenceSessions({
           config,
+          candidateConfig: config,
           agentId: "main",
           assertCurrent: () => {},
           captureUndo,
@@ -351,6 +356,7 @@ it("preserves channel-selected runtimes and automatic accounts while leaving loc
   };
   await preserveSetupInferenceSessions({
     config: cfg,
+    candidateConfig: cfg,
     agentId: "main",
     assertCurrent: () => {},
     captureUndo: () => {},
@@ -386,4 +392,89 @@ it("preserves channel-selected runtimes and automatic accounts while leaving loc
       sessionEntry: retained,
     }),
   ).toBe("openclaw");
+});
+
+it("preserves an explicit alternate model when its runtime changes for new chats", async () => {
+  const old = await seed("explicit-alternate", {
+    providerOverride: "anthropic",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+    authProfileOverride: "anthropic:api",
+    authProfileOverrideSource: "auto",
+  });
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: { model: { primary: "openai/default", fallbacks: ["backup/model"] } },
+      entries: { main: { models: { "anthropic/chosen": { agentRuntime: { id: "openclaw" } } } } },
+    },
+  };
+  const candidate: OpenClawConfig = {
+    agents: {
+      ...cfg.agents,
+      entries: {
+        main: {
+          model: "anthropic/chosen@claude-cli:new",
+          models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    },
+  };
+  await preserveSetupInferenceSessions({
+    config: cfg,
+    candidateConfig: candidate,
+    agentId: "main",
+    assertCurrent: () => {},
+    captureUndo: () => {},
+  });
+  const retained = await read(old);
+  expect(retained).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+    agentRuntimeOverride: "openclaw",
+    authProfileOverride: "anthropic:api",
+    authProfileOverrideSource: "user",
+    updatedAt: 100,
+  });
+  expect(resolveSessionRetainedDefaultModel(retained)).toBeUndefined();
+  expect(
+    resolveEffectiveAgentRuntime({
+      cfg: candidate,
+      agentId: "main",
+      provider: "anthropic",
+      modelId: "chosen",
+      sessionEntry: retained,
+    }),
+  ).toBe("openclaw");
+});
+
+it("preserves a channel account without importing the old default's different provider", async () => {
+  const channel = await seed("channel-other-provider", {
+    chatType: "direct",
+    authProfileOverride: "openai:work",
+    authProfileOverrideSource: "auto",
+    delivery: {
+      kind: "external",
+      route: { channel: "telegram" },
+      context: { channel: "telegram" },
+      origin: { provider: "telegram" },
+    },
+  });
+  const cfg: OpenClawConfig = {
+    ...config,
+    channels: { modelByChannel: { telegram: { "*": "openai/selected" } } },
+  };
+  await preserveSetupInferenceSessions({
+    config: cfg,
+    candidateConfig: cfg,
+    agentId: "main",
+    assertCurrent: () => {},
+    captureUndo: () => {},
+  });
+  expect(await read(channel)).toMatchObject({
+    providerOverride: "openai",
+    modelOverride: "selected",
+    authProfileOverride: "openai:work",
+    authProfileOverrideSource: "user",
+  });
 });
