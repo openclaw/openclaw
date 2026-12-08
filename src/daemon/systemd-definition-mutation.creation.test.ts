@@ -3,10 +3,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileUtf8 } from "./exec-file.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
+import { stageSystemdService } from "./systemd-install.js";
 import { systemdManagerVersionProbe } from "./systemd-user-bus.test-support.js";
 
 vi.mock("./exec-file.js", () => ({ execFileUtf8: vi.fn() }));
@@ -77,4 +79,23 @@ describe.skipIf(process.platform === "win32")("systemd publication directory cre
       expect(chmod).not.toHaveBeenCalled();
     },
   );
+
+  it("publishes the unit in XDG_CONFIG_HOME", async () => {
+    const env = {
+      HOME: path.join(root, "home"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      XDG_RUNTIME_DIR: path.join(root, "runtime"),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${root}/bus`,
+      OPENCLAW_STATE_DIR: path.join(root, "state"),
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-xdg-proof",
+    };
+    await fs.mkdir(env.HOME, { mode: 0o700 });
+    await stageSystemdService({
+      env,
+      stdout: new PassThrough(),
+      programArguments: ["/usr/bin/openclaw", "gateway", "run"],
+    });
+    const unit = path.join(env.XDG_CONFIG_HOME, "systemd/user/openclaw-xdg-proof.service");
+    expect(await fs.readFile(unit, "utf8")).toContain("ExecStart=/usr/bin/openclaw gateway run");
+  });
 });

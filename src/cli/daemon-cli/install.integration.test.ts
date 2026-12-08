@@ -179,6 +179,7 @@ describe("runDaemonInstall integration", () => {
     await fs.mkdir(tempHome, { mode: 0o700 });
     configPath = path.join(tempHome, "openclaw.json");
     process.env.HOME = accountHome;
+    delete process.env.XDG_CONFIG_HOME;
     process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${path.join(accountHome, "bus")}`;
     process.env.OPENCLAW_STATE_DIR = tempHome;
     process.env.OPENCLAW_CONFIG_PATH = configPath;

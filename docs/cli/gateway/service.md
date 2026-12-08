@@ -20,6 +20,10 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
+On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
+`XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
+Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
+
 When `openclaw gateway install` runs from `npx`, `pnpm dlx`, or another
 temporary copy, the service runs the same OpenClaw version from the `npm` folder
 of the state directory (`~/.openclaw/npm` by default) instead, because the
