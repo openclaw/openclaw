@@ -116,9 +116,15 @@ it.each([
         expect(ctx.config.memory).toBeUndefined();
       }
       expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
-      const targetOnly = buildLlamaServerPreset(preset, {
+      const configured = {
         ...prepared,
-        chatModel: { ...prepared.chatModel, draft: undefined },
+        configuredChatModelIds: result.configPatch?.models?.providers?.["llama-cpp"]?.models.map(
+          (model) => model.id,
+        ),
+      };
+      const targetOnly = buildLlamaServerPreset(preset, {
+        ...configured,
+        chatModel: { ...configured.chatModel, draft: undefined },
       });
       expect(targetOnly).not.toContain("spec-draft");
       expect(targetOnly).not.toContain("spec-type");
@@ -127,11 +133,11 @@ it.each([
         .replace(/spec-draft-model = [^\n]+/u, "spec-draft-model = /custom/draft.gguf");
       expect(
         buildLlamaServerPreset(custom, {
-          ...prepared,
-          chatModel: { ...prepared.chatModel, draft: undefined },
+          ...configured,
+          chatModel: { ...configured.chatModel, draft: undefined },
         }),
       ).toContain("spec-draft-model = /custom/draft.gguf");
-      const automaticSetup = buildLlamaServerPreset(custom, prepared);
+      const automaticSetup = buildLlamaServerPreset(custom, configured);
       expect(automaticSetup).toContain("spec-draft-model = /custom/draft.gguf");
       expect(automaticSetup).not.toContain("; OpenClaw managed draft companion");
     }
