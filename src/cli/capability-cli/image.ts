@@ -248,6 +248,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             targetIds: new Set([
               ...MODEL_COMMAND_SECRET_TARGET_IDS,
               "tools.media.image.request.headers.*",
+              "tools.media.image.request.auth.token",
             ]),
             agent,
           });

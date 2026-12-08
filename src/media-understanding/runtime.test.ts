@@ -394,7 +394,10 @@ describe("media-understanding runtime", () => {
             image: {
               baseUrl: "http://default.test",
               headers: { Authorization: "default" },
-              request: { headers: { "X-Default-Only": "private" } },
+              request: {
+                headers: { "X-Default-Only": "private" },
+                auth: { mode: "authorization-bearer", token: "default" },
+              },
             },
             models: [
               { provider: "other", model: "selected", capabilities: ["image"] },
@@ -404,7 +407,10 @@ describe("media-understanding runtime", () => {
                 capabilities: ["image"],
                 baseUrl,
                 headers: { "X-Vision": "selected", authorization: "old" },
-                request: { headers: { Authorization: "selected" } },
+                request: {
+                  headers: { Authorization: "selected" },
+                  auth: { mode: "authorization-bearer", token: "selected" },
+                },
                 ...profiles,
               },
             ],
@@ -421,7 +427,7 @@ describe("media-understanding runtime", () => {
           headers: {
             ...(separate ? {} : { "X-Default-Only": "private" }),
             "X-Vision": "selected",
-            Authorization: "selected",
+            Authorization: "Bearer selected",
           },
         },
         ...profiles,

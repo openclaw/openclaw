@@ -118,7 +118,7 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await capability.parseAsync(args, { from: "user" });
 }
 
-it("authenticates the default image model without requiring an unused model's secret", async () =>
+it.each(["model", "image"])("uses %s-scoped image auth without unused secrets", async (scope) =>
   withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
     vi.mocked(media.describeImageFile).mockRestore();
     const describe = vi
@@ -137,10 +137,15 @@ it("authenticates the default image model without requiring an unused model's se
         },
       },
     });
+    const vision = model("vision", envKey);
+    const { baseUrl, request, ...entry } = vision;
     const cfg: OpenClawConfig = {
       agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
       tools: {
-        media: { models: [model("vision", envKey), model("unused", "UNSET_IMAGE_TEST_HEADER")] },
+        media: {
+          models: [scope === "image" ? entry : vision, model("unused", "UNSET_IMAGE_TEST_HEADER")],
+          ...(scope === "image" ? { image: { baseUrl, request } } : {}),
+        },
       },
     };
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
@@ -156,7 +161,8 @@ it("authenticates the default image model without requiring an unused model's se
         },
       }),
     );
-  }));
+  }),
+);
 
 it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
   withOpenClawTestState(
