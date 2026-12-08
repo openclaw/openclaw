@@ -34,6 +34,10 @@ import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
+import {
+  describeSpawnWorkspaceForTurn,
+  type SpawnWorkspacePolicy,
+} from "../../spawn-requester-policy.js";
 import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
@@ -97,6 +101,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
   capabilityToolNames: Set<string>;
+  spawnWorkspacePolicy?: SpawnWorkspacePolicy;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
   supportsTurnInstructionReferences?: boolean;
@@ -545,6 +550,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
+        ...describeSpawnWorkspaceForTurn(
+          params.spawnWorkspacePolicy ?? "standard",
+          !params.isRawModelRun &&
+            !params.workerPlacement &&
+            params.capabilityToolNames.has("sessions_spawn"),
+        ),
       ];
       if (readRunOperatorAuthority(attempt)?.participationCeiling) {
         fragments.push({

@@ -95,6 +95,10 @@ import {
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
+import {
+  describeSpawnWorkspaceForTurn,
+  resolveSpawnWorkspacePolicy,
+} from "../spawn-requester-policy.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
@@ -1542,12 +1546,16 @@ async function prepareCliRunContextWithinReadFence(
         thinkLevel: params.thinkLevel,
         // Operator-kept orchestration tools that survived every later native-tool cap.
         nativeDelegationTools: keptManagedNativeTools(managedNativeTools, params, backendResolved),
-        runtimeContextFragments: extraPrompt.turn
-          ? [
-              ...(params.runtimeContextFragments ?? []),
-              buildCurrentTurnInstructions(extraPrompt.turn),
-            ]
-          : params.runtimeContextFragments,
+        runtimeContextFragments: [
+          ...(params.runtimeContextFragments ?? []),
+          ...(extraPrompt.turn ? [buildCurrentTurnInstructions(extraPrompt.turn)] : []),
+          ...describeSpawnWorkspaceForTurn(
+            resolveSpawnWorkspacePolicy(
+              nativeMcpCapabilityProfile.policy.inheritedToolPolicySource,
+            ),
+            promptTools.some((tool) => tool.name === "sessions_spawn"),
+          ),
+        ],
         sessionTarget: params.isolatedCompletion ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));

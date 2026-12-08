@@ -16,6 +16,7 @@ import {
   resolveRequesterOriginForChild,
   resolveSpawnRequesterConversationTarget,
 } from "../../spawn-requester-origin.js";
+import { resolveSpawnWorkspacePolicy } from "../../spawn-requester-policy.js";
 import {
   mapToolContextToSpawnedRunMetadata,
   resolveSpawnedWorkspaceInheritance,
@@ -59,21 +60,26 @@ export async function resolveSubagentChildPlan(params: {
   spawnedBy?: Parameters<typeof resolveRunProjectRequester>[1];
 }) {
   const requestedCwd = normalizeOptionalString(params.request.cwd);
-  const senderRestricted = params.ctx.inheritedToolPolicySource === "sender";
+  const workspacePolicy = resolveSpawnWorkspacePolicy(params.ctx.inheritedToolPolicySource);
   const participationRoot = params.operatorAuthority?.participationCeiling?.source?.root;
   const requesterRoot =
     participationRoot ?? params.ctx.sessionPermissionPolicy?.root ?? params.ctx.workspaceDir;
   if (
-    senderRestricted &&
+    workspacePolicy === "inherit-only" &&
     (params.request.worktree ||
       params.request.projectId ||
       (requestedCwd &&
         (!requesterRoot || resolveUserPath(requestedCwd) !== resolveUserPath(requesterRoot))))
   ) {
-    return rejectSubagentSpawnRequest(
-      "forbidden",
-      "This sender's helpers must keep the requester's workspace and session root. Omit cwd, projectId, and worktree.",
-    );
+    return {
+      ok: false as const,
+      result: {
+        status: "forbidden",
+        workspacePolicy,
+        error:
+          "This sender's helpers must keep the requester's workspace and session root. Omit cwd, projectId, and worktree.",
+      } satisfies SpawnSubagentResult,
+    };
   }
   const toolSpawnMetadata = mapToolContextToSpawnedRunMetadata(params.ctx);
   const inheritedWorkspaceDir =
@@ -136,7 +142,9 @@ export async function resolveSubagentChildPlan(params: {
     }).sandboxed;
   const childCwd =
     requestedCwd ??
-    ((senderRestricted || participationRoot) && !childRuntimeSandboxed ? requesterRoot : undefined);
+    ((workspacePolicy === "inherit-only" || participationRoot) && !childRuntimeSandboxed
+      ? requesterRoot
+      : undefined);
   const spawnedCwd = childCwd ? resolveUserPath(childCwd) : undefined;
   const sandboxError = resolveSpawnSandboxError({
     backend: "subagent",

@@ -31,6 +31,7 @@ import {
   toCopilotError,
 } from "./attempt-config.js";
 import { completeCopilotAttempt } from "./attempt-finalize.js";
+import { isRawCopilotModelRun } from "./attempt-mode.js";
 import { resolveCopilotAttemptSandbox } from "./attempt-prepare.js";
 import { createCopilotSessionSetup } from "./attempt-session-setup.js";
 import {
@@ -510,6 +511,7 @@ export async function runCopilotExecution(context: {
       });
     }
     const messageOptions = await createMessageOptions(attemptInput, {
+      includeInboundContext: !settledToolFinalization && !isRawCopilotModelRun(attemptInput),
       effectiveCwd,
       effectiveWorkspaceDir,
       provider: poolAcquire.provider,
@@ -527,7 +529,7 @@ export async function runCopilotExecution(context: {
       sentTurnStarted = true;
       input.userTurnTranscriptRecorder?.markSentToProvider?.();
       if (!hasNativePromptHook) {
-        emitLlmInput(attemptInput.prompt);
+        emitLlmInput(messageOptions.prompt);
       }
       const result = await session.sendAndWait(messageOptions, input.timeoutMs);
       await bridge.awaitDeltaChain();
