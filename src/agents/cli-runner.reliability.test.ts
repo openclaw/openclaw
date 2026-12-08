@@ -503,9 +503,14 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
 
-  it.each([false, true])(
-    "recovers a rejected plugin fork from its captured branch only for the same account (changed=%s)",
-    async (changed) => {
+  const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
+  it.each([
+    [rejectedCheckpoint, false],
+    [rejectedCheckpoint, true],
+    ["No conversation found with session ID: parent", false],
+  ] as const)(
+    "recovers a rejected plugin fork from its captured branch only for the same account (%s, changed=%s)",
+    async (stderr, changed) => {
       const context = checkpointContext({ sessionKey: "agent:main:fork", cliSessionId: "parent" });
       if (changed) {
         context.effectiveAuthProfileId = "another-account";
@@ -516,10 +521,7 @@ describe("runCliAgent reliability", () => {
         content: "Remember PELICAN",
         timestamp: 1,
       });
-      queueRuns(
-        { exitCode: 1, stderr: "No message found with message.uuid of: assistant-before-stall" },
-        { stdout: "fresh answer" },
-      );
+      queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
       const result = runPreparedCliAgent(
         withParams(context, {
           controlOperation: "fork",

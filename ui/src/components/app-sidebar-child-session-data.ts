@@ -406,9 +406,11 @@ export function finishSidebarChildSessionLoad(
     queries.get(parentKey)?.observation?.dispose();
     queries.delete(parentKey);
   }
-  const next = new Set(owner.loadingChildSessionKeys);
-  next.delete(parentKey);
-  owner.loadingChildSessionKeys = next;
+  if (owner.loadingChildSessionKeys.has(parentKey)) {
+    const next = new Set(owner.loadingChildSessionKeys);
+    next.delete(parentKey);
+    owner.loadingChildSessionKeys = next;
+  }
   owner.requestSessionDataUpdate();
 }
 
