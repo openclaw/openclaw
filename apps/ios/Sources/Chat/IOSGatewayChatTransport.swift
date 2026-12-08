@@ -93,6 +93,13 @@ ChatPRReaderTransport {
     }
 
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
+
+    /// Every `chat.history` page obeys the same byte cap, including the first one read when a
+    /// session opens. An uncapped first page makes the gateway answer with up to its 512 KB
+    /// default (`chat-history-handler.ts`), which the phone must transfer and decode in full
+    /// before the transcript can appear. Older rows still load through the reader-driven
+    /// paging, which already used this cap per page.
+    static let historyPageMaxBytes = 256 * 1024
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -920,7 +927,7 @@ ChatPRReaderTransport {
             agentID: target.agentID,
             inputRunIDs: inputRunIDs,
             cursor: cursor,
-            maxBytes: cursor == nil ? nil : 256 * 1024)
+            maxBytes: Self.historyPageMaxBytes)
         return try await self.gateway.request(
             method: request.method,
             params: request.params,
