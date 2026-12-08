@@ -534,5 +534,7 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
 export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<void> {
   await turn.previewLifecycle.cleanup({
     failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
+    // A message-tool answer is already in the chat; the progress placeholder is stale.
+    clearFailed: turn.suppressSilentReplyFallback,
   });
 }
