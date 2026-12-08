@@ -103,6 +103,7 @@ internal fun canTakeExternalTalkStart(
  * Android access comes in through the constructor so the rules stay unit-testable on the JVM.
  * [talkActive] must already be true while a Talk start is in progress, not only once audio runs.
  */
+@MainThread
 internal class ExternalTalkControl(
   private val controlEnabled: () -> Boolean,
   private val deviceLocked: () -> Boolean,
@@ -126,7 +127,6 @@ internal class ExternalTalkControl(
   val pendingStart: StateFlow<Boolean> = pendingStartMutable
 
   /** Applies one external request and returns what was decided, so the caller can bring OpenClaw to the front. */
-  @MainThread
   fun handle(command: TalkLaunchCommand): ExternalTalkAction {
     val now = nowMs()
     dropStalePendingStart(now)
@@ -180,7 +180,6 @@ internal class ExternalTalkControl(
   }
 
   /** Claim delivery once, but retain the ID across the microphone permission dialog. */
-  @MainThread
   fun claimPendingStart(): Long? {
     dropStalePendingStart(nowMs())
     if (!pendingStartMutable.value) return null
@@ -192,7 +191,6 @@ internal class ExternalTalkControl(
     return pendingId
   }
 
-  @MainThread
   fun activatePendingStart(
     id: Long,
     foreground: Boolean,
@@ -212,19 +210,16 @@ internal class ExternalTalkControl(
     return externalSession != null
   }
 
-  @MainThread
   fun cancelPendingStart(id: Long) {
     if (pendingId == id) cancelPendingStart()
   }
 
-  @MainThread
   fun cancelPendingStart() {
     if (pendingId != null) lastStartAtMs = null
     pendingId = null
     pendingStartMutable.value = false
   }
 
-  @MainThread
   fun onControlDisabled() {
     cancelPendingStart()
     lastStartAtMs = null
@@ -251,7 +246,7 @@ internal fun logExternalTalkControl(message: String) {
 
 /**
  * Tells the user why the button in another app did nothing, and where to turn the feature on. A text
- * toast needs no microphone and no foreground, so it also works from the STOP_TALK broadcast.
+ * toast needs no microphone and no foreground.
  */
 internal fun showExternalTalkControlDisabledHint(context: Context) {
   Toast
