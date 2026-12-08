@@ -25,6 +25,7 @@ import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts
 import {
   detectImageReferences,
   hasHydratableMediaImages,
+  buildPromptImageFailureNotice,
 } from "../embedded-agent-runner/run/images.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
@@ -87,6 +88,8 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  /** Images the input gate could not load; the turn continues with a notice. */
+  promptImageFailedCount?: number;
   forkImages?: ImageContent[];
   freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -270,6 +273,9 @@ export async function executePreparedCliRun(
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;
+  if (options?.promptImageFailedCount) {
+    prompt = `${prompt.trimEnd()}\n\n${buildPromptImageFailureNotice(options.promptImageFailedCount)}`;
+  }
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
   const invocationBackend = manualCompaction

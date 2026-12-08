@@ -388,6 +388,15 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
   return loaded.images;
 }
 
+/** Lenient loader for the input gate: an unreadable image degrades the turn instead of aborting it. */
+export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) {
+  const loaded = await hydrateCliPromptImages(params);
+  if (loaded.failureDescription) {
+    cliBackendLog.warn(`${loaded.failureDescription}; continuing the turn without them`);
+  }
+  return { images: loaded.images, failedMediaCount: loaded.failedMediaCount };
+}
+
 /** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
 export function selectCliForkImages(
   prompt: string,
