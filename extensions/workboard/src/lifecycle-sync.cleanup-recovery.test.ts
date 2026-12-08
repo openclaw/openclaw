@@ -146,6 +146,45 @@ describe("Workboard managed-worktree cleanup recovery", () => {
     await expectCleaned(card.id, 2);
   });
 
+  it("waits for Gateway run settlement before attempting lossless cleanup", async () => {
+    const managedPath = path.join(dir, "managed-worktree");
+    fs.mkdirSync(managedPath);
+    const card = await createManagedCard({ managedPath });
+    let settled = false;
+    const waitForRun = vi.fn(async () => {
+      await Promise.resolve();
+      settled = true;
+      return { status: "ok" as const };
+    });
+    removeIfLossless.mockImplementationOnce(async () => {
+      if (!settled) {
+        return false; // The still-active command owns the workspace lease.
+      }
+      fs.rmdirSync(managedPath);
+      return true;
+    });
+    const worktrees = { removeIfLossless };
+    await expect(
+      syncWorkboardSubagentEnded({
+        store,
+        runtime: { worktrees, subagent: { waitForRun } },
+        event: {
+          targetSessionKey: SESSION_KEY,
+          runId: RUN_ID,
+          endedAt: card.updatedAt + 1,
+          outcome: "ok",
+        },
+      }),
+    ).resolves.toBe(1);
+
+    expect((await store.get(card.id))?.metadata?.automation?.workspace).toEqual({
+      kind: "worktree",
+      path: SOURCE_PATH,
+      branch: "main",
+    });
+    expect(waitForRun).toHaveBeenCalledExactlyOnceWith({ runId: RUN_ID });
+  });
+
   it("does not clean a matched card after a newer running attempt wins the race", async () => {
     const card = await createManagedCard();
     const newerSessionKey = "agent:newer:subagent:workboard-cleanup-recovery";
@@ -161,7 +200,7 @@ describe("Workboard managed-worktree cleanup recovery", () => {
     await expect(
       syncWorkboardSubagentEnded({
         store,
-        worktrees: { removeIfLossless },
+        runtime: { worktrees: { removeIfLossless }, subagent: { waitForRun: vi.fn() } },
         event: {
           targetSessionKey: SESSION_KEY,
           runId: RUN_ID,

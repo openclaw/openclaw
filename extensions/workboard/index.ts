@@ -196,7 +196,7 @@ export default definePluginEntry({
       store.runOperation(async () => {
         await syncWorkboardSubagentEnded({
           store,
-          worktrees: api.runtime.worktrees,
+          runtime: api.runtime,
           event,
           onMatched: automationNudge.nudge,
         });
