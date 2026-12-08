@@ -254,6 +254,7 @@ export type CreateGatewaySessionParams = {
   armSessionDiffBaselineCapture?: boolean;
   beforeCreateCommit?: (
     entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+    isNew: boolean,
   ) => Promise<void>;
   afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
   /** Non-throwing notification of the exact newly committed row, before initial-turn work. */

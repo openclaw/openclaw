@@ -967,8 +967,8 @@ async function createGatewaySessionInScope(
             cwd: runtimeCwd,
             isNew: createdNewEntry,
           });
-          if (createdNewEntry && params.beforeCreateCommit) {
-            await params.beforeCreateCommit(prepared.entry);
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
           }
           return prepared;
         }

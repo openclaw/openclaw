@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate as setImmediatePromise } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
@@ -18,8 +17,6 @@ import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
-import * as admission from "../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -367,44 +364,31 @@ describe("gateway server cron", () => {
     await request("cron.add", makeCronJob("First reminder"));
     const wake = (text: string) => request("wake", { mode: "next-heartbeat", text });
     expect((await wake("x".repeat(2001))).error?.message).toContain("prompt limit");
-    const db = openOpenClawStateDatabase().db;
-    db.exec(`CREATE TRIGGER reject_deferred_notice BEFORE INSERT ON plugin_state_entries
-      WHEN NEW.plugin_id = 'core:cron-deferred-notices'
-      BEGIN SELECT RAISE(ABORT, 'synthetic notice save failure'); END`);
-    try {
-      expect((await wake("Unsaved")).error?.message).toMatch(
-        /register plugin state entry|synthetic notice save failure/i,
-      );
-    } finally {
-      db.exec("DROP TRIGGER reject_deferred_notice");
-    }
-    const savedNotice = db.prepare(
+    const savedNotice = openOpenClawStateDatabase().db.prepare(
       "SELECT 1 FROM plugin_state_entries WHERE plugin_id = 'core:cron-deferred-notices' AND json_extract(value_json, '$.text') = ?",
     );
-    {
-      let refused = false;
-      using _ = sqliteWorkerOwnerProbe.admission(admission, (writeRequest, grant, admit) => {
-        if (
-          writeRequest.stage === "commit" &&
-          isRecord(writeRequest.facts) &&
-          isRecord(writeRequest.facts.publication) &&
-          writeRequest.facts.publication.kind === "session-entry-replacements" &&
-          savedNotice.get("No destination")
-        ) {
-          refused = true;
-          throw new Error("synthetic session commit refusal");
-        }
-        admit(writeRequest, grant);
+    const writer =
+      await import("../config/sessions/session-accessor.sqlite-replacement-projection.js");
+    const write = writer.applySessionEntryCreationReplacement;
+    using writes = vi
+      .spyOn(writer, "applySessionEntryCreationReplacement")
+      .mockImplementationOnce(async () => {
+        expect(savedNotice.get("No destination")).toBeDefined();
+        throw new Error("session write refused");
+      })
+      .mockImplementationOnce(async (params) => {
+        await write(params);
+        throw new Error("session commit result lost");
       });
-      expect((await wake("No destination")).ok).toBe(false);
-      expect(refused).toBe(true);
-      expect(savedNotice.get("No destination")).toBeUndefined();
-      expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
-    }
+    expect((await wake("No destination")).error?.message).toContain("session write refused");
+    expect(savedNotice.get("No destination")).toBeUndefined();
+    expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
     expect(
       (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,
     ).toEqual({ ok: false });
     expect((await wake("Deploy finished")).payload).toEqual({ ok: true });
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(savedNotice.get("Deploy finished")).toBeDefined();
     expect((await request("sessions.resolve", { key: "main" })).payload).toMatchObject({
       key: "agent:main:main",
     });

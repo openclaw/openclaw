@@ -3,7 +3,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { resolveMainSessionKeyFromConfig as resolveMainKey } from "../config/sessions.js";
-import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import type { HooksConfig, HookMappingConfig } from "../config/types.hooks.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import {
@@ -231,6 +234,29 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
   setHookAgentRoster();
   await withHooksServer(async (post, reject) => {
     await post("wake", { text: "Ping" }, { status: 401, token: null });
+
+    const handoff = await import("../auto-reply/reply/session-event-handoff.js");
+    const capture = handoff.captureSessionEventTargetForHost;
+    using _ = vi
+      .spyOn(handoff, "captureSessionEventTargetForHost")
+      .mockImplementationOnce(async (...args) => {
+        const target = await capture(...args);
+        expect(target.sessionId).toBe("");
+        replaceSessionEntrySync(
+          { agentId: "hooks", sessionKey: HOOKS_MAIN_SESSION_KEY, storePath: target.storePath },
+          { sessionId: "independent-main", updatedAt: Date.now() },
+        );
+        return target;
+      });
+    const refused = await post(
+      "wake",
+      { text: "Keep the captured destination", agentId: "hooks", mode: "next-heartbeat" },
+      { status: 503 },
+    );
+    await expect(refused.json()).resolves.toMatchObject({
+      error: expect.stringContaining("main conversation opened"),
+    });
+    expect(peekSystemEvents(HOOKS_MAIN_SESSION_KEY)).toEqual([]);
 
     const wake = () => post("wake", { text: "Ping", mode: "next-heartbeat" });
     await Promise.all([wake(), wake()]);

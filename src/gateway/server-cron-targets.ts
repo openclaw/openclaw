@@ -324,7 +324,9 @@ export function createGatewayCronTargetResolver(
       if (
         target.sessionId ||
         !incoming?.createIfMissing ||
-        (incoming.expectedTarget && incoming.notice.custody?.kind !== "manual") ||
+        (incoming.expectedTarget &&
+          !target.capturedEmptyDefaultMain &&
+          incoming.notice.custody?.kind !== "manual") ||
         resolveCronTarget({ agentId }).sessionKey !== sessionKey
       ) {
         return accept();
@@ -387,9 +389,15 @@ export function createGatewayCronTargetResolver(
             incoming.assertCurrent();
             assertSessionEventTargetCurrent(target);
           },
-          beforeCreateCommit: async (entry) => {
-            await accept(entry);
-            reserved = entry;
+          beforeCreateCommit: async (entry, isNew) => {
+            if (isNew) {
+              await accept(entry);
+              reserved = entry;
+            } else if (target.capturedEmptyDefaultMain) {
+              throw new Error(
+                "The main conversation opened while the webhook was waiting. Send the webhook again.",
+              );
+            }
           },
         });
         if (!created.ok) {
@@ -415,11 +423,11 @@ export function createGatewayCronTargetResolver(
           ) {
             target.sessionId = current.sessionId;
             target.lifecycleRevision = current.lifecycleRevision;
-          } else {
-            withdrawAutomationSystemEvents("durableKey", incoming.id);
-            releaseRequesters(key, [incoming.id]);
-            await store.delete(incoming.id);
+            return undefined;
           }
+          withdrawAutomationSystemEvents("durableKey", incoming.id);
+          releaseRequesters(key, [incoming.id]);
+          await store.delete(incoming.id);
         }
         throw error;
       }
