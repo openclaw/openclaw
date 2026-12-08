@@ -275,6 +275,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               return false;
             }
             state.chatError = state.lastError = null;
+            const owner = this.headerOutcomeOwner;
             const result = await requestChatAbort(state.client, {
               sessionKey: row.key,
               agentId: row.agentId,
@@ -282,7 +283,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               sessionAbortable: true,
             });
             if (!result.ok) {
-              this.publishHeaderError(result.error);
+              this.publishHeaderError(result.error, owner);
             }
             return result.ok;
           }

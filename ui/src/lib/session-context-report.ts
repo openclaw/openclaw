@@ -150,6 +150,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
             item.sessionId === movedFrom.sessionId,
         );
         const extra = movedRow?.usage;
+        const countersIncomplete = Boolean(
+          response.partial ||
+          row?.computing ||
+          (movedFrom && (moved?.partial || !movedRow || movedRow.computing)),
+        );
         const usage =
           own && extra
             ? {
@@ -176,17 +181,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           cost: usage
             ? {
                 usd: usage.totalCost,
-                partial: Boolean(
-                  response.partial ||
-                  row?.computing ||
-                  usage.missingCostEntries ||
-                  moved?.partial ||
-                  movedRow?.computing ||
-                  (movedFrom && !movedRow),
-                ),
+                partial: countersIncomplete || Boolean(usage.missingCostEntries),
                 unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
                 // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
-                cacheHitRate: response.partial || row?.computing ? null : promptCacheHitRate(usage),
+                cacheHitRate: countersIncomplete ? null : promptCacheHitRate(usage),
                 input: usage.input,
                 output: usage.output,
               }
