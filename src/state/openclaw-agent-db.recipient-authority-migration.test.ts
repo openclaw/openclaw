@@ -15,6 +15,10 @@ import { withoutAgentCreationOperations } from "./openclaw-agent-creation-operat
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { ensureSessionKeyContractSchemaInTransaction } from "./openclaw-agent-db-schema-helpers.js";
+import {
+  assertCurrentAgentSchemaMetadata,
+  readExistingAgentSchemaMeta,
+} from "./openclaw-agent-db-schema-read.js";
 import { migrateSessionRecipientAuthorityInTransaction } from "./openclaw-agent-db-session-migrations.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -26,7 +30,10 @@ import {
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "./openclaw-agent-db.test-support.js";
 import { withoutAgentMemberAccess } from "./openclaw-agent-member-access-schema.js";
 import { withoutAgentPendingInputEndings } from "./openclaw-agent-pending-input-endings-schema.js";
-import { withoutSessionRecipientAuthoritySchema } from "./openclaw-agent-recipient-authority-schema.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  withoutSessionRecipientAuthoritySchema,
+} from "./openclaw-agent-recipient-authority-schema.js";
 import { materializeV21WorkerAgentDatabase } from "./openclaw-agent-schema-v21.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "./openclaw-agent-schema-v24.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -253,6 +260,13 @@ describe("openclaw agent database", () => {
     }
   });
 
+  it("declares a strict PostgreSQL reader floor for the recipient-authority step", () => {
+    const step = agentEngineSchema.postgresMigrations?.find(
+      (migration) => migration.version === AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+    );
+    expect(step?.minReader).toBe(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION);
+  });
+
   // Stores below 46 take lazy additive ensures; none may install recipient authority outside its
   // versioned step (Doctor's v16 repair refuses an unexpected table).
   it("installs only the session-key contract on a store that lacks it", () => {
@@ -293,6 +307,36 @@ describe("openclaw agent database", () => {
     expect(withoutSessionRecipientAuthoritySchema(OPENCLAW_AGENT_SCHEMA_SQL)).toBe(
       readCapturedAgentSchema("openclaw-agent-schema-v45.sql"),
     );
+  });
+
+  it("publishes a strict SQLite floor when the recipient-authority step crosses", async () => {
+    const env = { OPENCLAW_STATE_DIR: createTempStateDir() };
+    const databasePath = stageAgentDatabase(
+      env,
+      readCapturedAgentSchema("openclaw-agent-schema-v45.sql"),
+      AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION - 1,
+    );
+    const migrated = await migrateAndOpenLegacyAgentDatabaseForTest({ agentId: "main", env });
+    const metadata = readExistingAgentSchemaMeta(migrated.db);
+    expect(
+      migrated.db.prepare("SELECT min_reader FROM schema_meta WHERE meta_key = 'primary'").get(),
+    ).toEqual({ min_reader: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION });
+    expect(() =>
+      assertCurrentAgentSchemaMetadata(
+        metadata,
+        "main",
+        databasePath,
+        AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION - 1,
+      ),
+    ).toThrow();
+    expect(() =>
+      assertCurrentAgentSchemaMetadata(
+        metadata,
+        "main",
+        databasePath,
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+      ),
+    ).not.toThrow();
   });
 
   it("migrates a schema-24 database that lacks recipient authority", async () => {

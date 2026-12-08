@@ -67,20 +67,24 @@ it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep"
       using db = new DatabaseSync(file);
       db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
     }
-    // The derived nullable-column steps since v43 retain the agent's existing floor.
-    await preflightStateUpgrade(env, {});
+    // Recipient authority raises the floor even when the predecessor is additive.
+    const before45 = fs.readFileSync(file);
+    await expect(preflightStateUpgrade(env, {})).rejects.toThrow(/cannot restore.*Move.*retry/is);
+    expect(fs.readFileSync(file)).toEqual(before45);
     {
       using db = new DatabaseSync(file);
       db.exec(`PRAGMA user_version = ${AGENT_MEMBER_ACCESS_SCHEMA_VERSION - 1}`);
     }
-    await preflightStateUpgrade(env, {});
+    const before43 = fs.readFileSync(file);
+    await expect(preflightStateUpgrade(env, {})).rejects.toThrow(/cannot restore.*Move.*retry/is);
+    expect(fs.readFileSync(file)).toEqual(before43);
     {
       using db = new DatabaseSync(file);
       db.exec(`PRAGMA user_version = ${AGENT_MEMBER_ACCESS_SCHEMA_VERSION - 2}`);
     }
-    const before = fs.readFileSync(file);
+    const before42 = fs.readFileSync(file);
     await expect(preflightStateUpgrade(env, {})).rejects.toThrow(/cannot restore.*Move.*retry/is);
-    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readFileSync(file)).toEqual(before42);
     expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
   },
 );

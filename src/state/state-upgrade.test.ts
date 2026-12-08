@@ -454,7 +454,9 @@ describe("canonical in-place migration", () => {
       expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
       expect(
         fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
-      ).toEqual([]);
+      ).toEqual(
+        trial ? [`openclaw-agent.sqlite.pre-${resolveRuntimeServiceBuildId() ?? VERSION}`] : [],
+      );
       {
         using state = new DatabaseSync(statePath);
         expect(state.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
@@ -500,7 +502,7 @@ describe("canonical in-place migration", () => {
         });
         expect(
           agent.prepare("SELECT min_reader FROM schema_meta WHERE meta_key = 'primary'").get(),
-        ).toEqual({ min_reader: 43 });
+        ).toEqual({ min_reader: OPENCLAW_AGENT_SCHEMA_VERSION });
       }
       await expect(
         executeExistingOpenClawStateRead(
@@ -513,9 +515,11 @@ describe("canonical in-place migration", () => {
       });
       const generation = resolveRuntimeServiceBuildId() ?? VERSION;
       const preimage = `${statePath}.pre-${generation}`;
+      const agentPreimage = `${agentPath}.pre-${generation}`;
       const configPreimage = `${env.OPENCLAW_CONFIG_PATH}.pre-${generation}`;
       expect(fs.existsSync(manifestPath)).toBe(trial);
       expect(fs.existsSync(preimage)).toBe(trial);
+      expect(fs.existsSync(agentPreimage)).toBe(trial);
       expect(fs.existsSync(configPreimage)).toBe(trial);
       if (trial) {
         const encoded = fs.readFileSync(manifestPath, "utf8");
@@ -527,10 +531,12 @@ describe("canonical in-place migration", () => {
         expect(manifest).toMatchObject({ v: 1, runId: "in-place-floor" });
         expect(manifest.files.filter((file) => file.preimage !== null)).toEqual([
           { live: statePath, preimage },
+          { live: agentPath, preimage: agentPreimage },
           { live: env.OPENCLAW_CONFIG_PATH, preimage: configPreimage },
         ]);
         expect(fs.readFileSync(configPreimage, "utf8")).toBe(authoredConfig);
-        expect(manifest.files.some((file) => file.live.startsWith(agentPath))).toBe(false);
+        using agentImage = new DatabaseSync(agentPreimage, { readOnly: true });
+        expect(agentImage.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
         expect(fs.statSync(preimage).ino).not.toBe(stateIdentity.ino);
         {
           using image = new DatabaseSync(preimage, { readOnly: true });

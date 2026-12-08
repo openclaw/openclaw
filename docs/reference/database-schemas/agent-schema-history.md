@@ -476,8 +476,9 @@ Doctor-owned session entries remain unchanged for Doctor repair. Transcript byte
 retention, and permissions are unchanged. Doctor's declared backup scope for the step is
 the new table alone.
 
-Older builds refuse schema 46; rollback requires the pre-upgrade database backup and
-matching build, not lower version markers.
+The recipient-authority step publishes `min_reader` at the recipient-authority schema
+version in SQLite and PostgreSQL. Older builds refuse schema 46; rollback requires the
+pre-upgrade database backup and matching build, not lower version markers.
 
 ### Session hot facts and snapshots
 
