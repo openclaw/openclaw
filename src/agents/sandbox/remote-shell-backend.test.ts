@@ -620,10 +620,24 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
       script: "printf aborted",
       signal: controller.signal,
     });
-    const deadline = Date.now() + 3000;
+    let abortedRunSettled = false;
+    void abortedRun.then(
+      () => {
+        abortedRunSettled = true;
+      },
+      () => {
+        abortedRunSettled = true;
+      },
+    );
+    const deadline = Date.now() + 5000;
+    let markerSeen = false;
     while (Date.now() < deadline) {
+      if (abortedRunSettled) {
+        break;
+      }
       try {
         await fs.access(pausedMarker);
+        markerSeen = true;
         break;
       } catch {
         await new Promise<void>((resolve) => {
@@ -631,6 +645,11 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
         });
       }
     }
+    if (!markerSeen) {
+      controller.abort(new Error("upload readiness marker timed out"));
+      await abortedRun.catch(() => {});
+    }
+    expect(markerSeen).toBe(true);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 60);
     });
@@ -640,9 +659,21 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
 
     const followup = await backend.runShellCommand({ script: "printf recovered" });
     expect(followup.stdout.toString("utf8")).toBe("recovered");
-    const prepared = await backend.buildExecSpec({ command: "printf exec-ok", env: {} });
-    expect(prepared.argv.length).toBeGreaterThan(0);
-    await backend.finalizeExec?.({ finalizeToken: prepared.finalizeToken });
+    const prepared = await backend.buildExecSpec({
+      command: "printf exec-ok",
+      env: {},
+      usePty: false,
+    });
+    try {
+      expect(prepared.argv.length).toBeGreaterThan(0);
+    } finally {
+      await backend.finalizeExec?.({
+        status: "completed",
+        exitCode: 0,
+        timedOut: false,
+        token: prepared.finalizeToken,
+      });
+    }
     const uploaded = await fs.readFile(
       path.join(backend.remoteWorkspaceDir, ".openclaw", "sandbox-skills", "large-skill.bin"),
     );
