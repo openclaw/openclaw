@@ -10,6 +10,10 @@ import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import {
+  captureBillingRoutesBeforeAuthStoreWrite,
+  reportCommittedBillingRouteChanges,
+} from "../../config/mutate.billing-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
@@ -83,6 +87,30 @@ export async function modelsAuthOrderGetCommand(
   );
 }
 
+/** Saves an agent's profile order and reports moves between its resolved billing routes. */
+export async function saveModelAuthProfileOrder(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  agentDir: string;
+  provider: string;
+  order: string[] | null;
+}): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
+  const { cfg, agentId, agentDir, provider, order } = params;
+  const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg, agentId);
+  const store = await setAuthProfileOrder({ agentDir, provider, order });
+  if (!store) {
+    return null;
+  }
+  const billingRouteWarnings = previousRoutes?.size
+    ? await reportCommittedBillingRouteChanges({
+        before: cfg,
+        after: cfg,
+        authStoreChange: { before: previousRoutes, agentId },
+      })
+    : [];
+  return { store, billingRouteWarnings };
+}
+
 export async function modelsAuthOrderUpdateCommand(
   opts: { provider: string; agent?: string; order: string[] | null },
   runtime: RuntimeEnv,
@@ -119,7 +147,9 @@ export async function modelsAuthOrderUpdateCommand(
     }
   }
 
-  const updated = await setAuthProfileOrder({
+  const updated = await saveModelAuthProfileOrder({
+    cfg,
+    agentId,
     agentDir,
     provider: providerKey,
     order: requested,
@@ -136,13 +166,13 @@ export async function modelsAuthOrderUpdateCommand(
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Provider: ${provider}`);
   const effectiveStore = requested
-    ? updated
+    ? updated.store
     : await ensureAuthProfileStoreAsync(agentDir, {
         externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
       });
   runtime.log(
     requested
-      ? `Auth profile order override: ${describeOrder(updated, provider, cfg).join(", ")}`
+      ? `Auth profile order override: ${describeOrder(updated.store, provider, cfg).join(", ")}`
       : `Auth profile order override cleared; ${describeEffectiveOrder(effectiveStore, cfg, provider)}.`,
   );
   await refreshRunningGatewayAuthState(agentId, "update", runtime);

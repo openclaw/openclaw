@@ -104,6 +104,44 @@ describe("ModelProvidersPage profile actions", () => {
     expectAbsent(page, ".model-providers__profile");
   });
 
+  it("shows the billing notice after successfully changing profile priority", async () => {
+    const { context, request } = createHarness("main");
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.append(shell);
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
+    const originalRequest = request.getMockImplementation()!;
+    const notice = "Billing route changed for the main model.";
+    let order = ["openai:one", "openai:two"];
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "models.authOrderSet") {
+        order = [...((params as ModelsAuthOrderSetParams).profileIds ?? [])];
+        return { provider: "openai", profileIds: order, billingRouteWarnings: [notice] };
+      }
+      if (method === "models.authStatus") {
+        return createAuthStatus([{ profileOrder: order, profileOrderStored: true }]);
+      }
+      return originalRequest(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    await expandProvider(page, "openai");
+    const grip = await waitForSolid(() => {
+      const button = page.querySelector<HTMLButtonElement>(
+        '[data-profile-id="openai:one"] .model-providers__profile-grip',
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+
+    await waitForSolid(() => expect(toast.toasts[0]?.options.message).toBe(notice));
+    await toast.updateComplete;
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(toast.textContent).toContain(notice));
+    expect(order).toEqual(["openai:two", "openai:one"]);
+  });
+
   it("keeps the latest queued order through paused and resumed configuration work", async () => {
     const { context, notifyRuntimeConfig, request, runtimeConfig } = createHarness("main");
     const page = appendPage(context);
