@@ -9,6 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveSlackAccount } from "../accounts.js";
+import { isSlackAppContext } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
@@ -87,6 +88,7 @@ export function createSlackMessageHandler(params: {
     debounceMs: number;
     buffered?: ReturnType<NonNullable<SlackIngressTurnLifecycle["onDebounceBuffered"]>>;
     replyRootSessionKey?: string;
+    agentViewRootTs?: string;
     retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
     cfg: ctx.cfg,
@@ -94,6 +96,7 @@ export function createSlackMessageHandler(params: {
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
     canAppend: (entry, [first]) =>
+      entry.agentViewRootTs === first?.agentViewRootTs &&
       entry.replyRootSessionKey === first?.replyRootSessionKey &&
       entry.buffered?.laneKey === first?.buffered?.laneKey,
     buildKey: (entry) =>
@@ -514,6 +517,15 @@ export function createSlackMessageHandler(params: {
       opts.source !== "block_action" &&
       debounceMs > 0 &&
       shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
+    let agentViewRootTs: string | undefined;
+    if (canDebounce && conversationKey && channel.startsWith("D")) {
+      if (isSlackAppContext(resolvedMessage.app_context)) {
+        await ctx.recordSlackAgentView();
+      }
+      if (await ctx.isSlackAgentView()) {
+        agentViewRootTs = ts;
+      }
+    }
     if (!canDebounce && conversationKey) {
       const pendingKeys = pendingTopLevelDebounceKeys.get(conversationKey);
       if (pendingKeys && pendingKeys.size > 0) {
@@ -531,10 +543,9 @@ export function createSlackMessageHandler(params: {
     const dispatchCompletion = opts.awaitDispatch ? createDeferred<boolean>() : undefined;
     await debouncer.enqueue({
       debounceMs,
+      agentViewRootTs,
       buffered:
-        canDebounce && conversationKey
-          ? opts.turnAdoptionLifecycle?.onDebounceBuffered?.()
-          : undefined,
+        canDebounce && debounceKey ? opts.turnAdoptionLifecycle?.onDebounceBuffered?.() : undefined,
       message: resolvedMessage,
       replyRootSessionKey,
       opts: {
