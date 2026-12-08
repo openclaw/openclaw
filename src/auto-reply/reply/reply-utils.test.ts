@@ -357,6 +357,34 @@ it("keeps repeated final-tag examples in reasoning without leaking or rescanning
   expect(stream.sourceText).toBe("<think>" + sample.repeat(3_000) + "</think><final></final>");
 });
 
+it("reports the appended source only for chunks appended verbatim", () => {
+  const held = createStreamingDirectiveAccumulator();
+  held.consume("N");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["", ""]);
+  held.consume("ot silent");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["Not silent", undefined]);
+  held.consume(" and more");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["Not silent and more", " and more"]);
+
+  for (const chunks of [
+    ["N", "O_RE", "PLY", "\n", "Checking."],
+    [" <th", "ink>Hidden</think>\n", "<fin", "al>NO_", "REPLY", "</final>"],
+    ["<think>plan</think><fin", "al>Visible", " reply", "</final>"],
+    ["Checking [", "[audio_", "as_voice]] ", "[[reply", "_to_current]]", " now."],
+    ["Checking\nM", "EDI", "A: ./fixture.txt", "\nnext"],
+  ]) {
+    const stream = createStreamingDirectiveAccumulator();
+    for (const [index, chunk] of chunks.entries()) {
+      const previous = stream.sourceText;
+      stream.consume(chunk, { final: index === chunks.length - 1 });
+      expect(stream.sourceText.startsWith(previous)).toBe(true);
+      if (stream.sourceAppend !== undefined) {
+        expect(stream.sourceAppend).toBe(stream.sourceText.slice(previous.length));
+      }
+    }
+  }
+});
+
 it("streams whitespace-only chunks after visible text", () => {
   const chunks = ["X", "\n\n", "```text", "\n", "a b", "\n", "```", " ", "done", "\n"];
   const accumulator = createStreamingDirectiveAccumulator();
