@@ -137,6 +137,13 @@ If the message tool is unavailable under the active tool policy, OpenClaw falls 
 
 For direct chats and any other source event, `messages.visibleReplies: "message_tool"` applies the same tool-only behavior globally; `messages.groupChat.visibleReplies` remains the more specific override for group/channel rooms. Internal WebChat direct turns default to automatic final-reply delivery so Pi and Codex receive the same visible-reply contract.
 
+With [Decision assistance](/concepts/experimental-features#decision-assistance) enabled,
+a configured [Decision Model](/concepts/decision-models#group-participation), and
+mention gating disabled, embedded harnesses decide whether to reply before
+starting generation. Invitations and useful opportunities use ordinary tools,
+streaming, and delivery; chatter can be recorded without starting an agent run.
+Generic CLI backends and unavailable Decision Models keep ordinary behavior.
+
 Accepted group/channel requests normally receive an answer, but an explicit token-only `NO_REPLY` can end them silently in either delivery mode. `NO_REPLY` discards anything written this turn that was not sent, so send confirmations before ending silently. `agents.defaults.silentReply.group: "allow"` or a `surfaces.<id>.silentReply.group` override permits optional handling of unaddressed requests; it is not needed to honor explicit silence. Empty output still needs recovery. The legacy `HEARTBEAT_OK` marker does not request silence; update workspace instructions that use it to stay quiet to say `NO_REPLY` instead. See [Silent replies](/concepts/messages#silent-replies).
 
 Plugin-owned conversation bindings are the exception. Once a plugin binds a thread and claims the inbound turn, the plugin's returned reply is the visible binding response; it does not need `message(action=send)`. That reply is plugin runtime output, not private model final text.
@@ -249,7 +256,7 @@ This does not change group admission, mention gating, or reply routing.
 
 Yes — this works well if your "personal" traffic is **DMs** and your "public" traffic is **groups**.
 
-Why: in single-agent mode, DMs typically land in the **main** session key (`agent:main:main`), while groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"`. If you enable sandboxing with `mode: "non-main"`, those group sessions run in the configured sandbox backend while your main DM session stays on-host. Docker is the default backend if you do not choose one.
+In single-agent mode, DMs typically share the **main** conversation (`agent:main:main`). External DMs use a separate per-account runtime policy key, so `mode: "non-main"` sandboxes their tools and reply attachments. Groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"` and run in the configured sandbox too. Local main-session turns stay on the host. Docker is the default backend if you don't choose one.
 
 <Warning>
 A room configured with `groupScope: "main"` is a main session and is not
@@ -259,8 +266,8 @@ into main when you rely on that sandbox boundary.
 
 This gives you one agent "brain" (shared workspace + memory), but two execution postures:
 
-- **DMs**: full tools (host)
-- **Groups**: sandbox + restricted tools
+- **Local main-session turns**: full tools on the host
+- **External DMs and separate group sessions**: sandbox and configured restricted tools
 
 <Note>
 If you need truly separate workspaces/personas ("personal" and "public" must never mix), use a second agent + bindings. See [Multi-Agent Routing](/concepts/multi-agent).

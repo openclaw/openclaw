@@ -163,7 +163,9 @@ export async function runPreparedEmbeddedLoop(
   const usageAccumulator = createUsageAccumulator();
   let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   let overloadProfileRotations = 0;
-  const terminalRetryState = createEmbeddedRunTerminalRetryState();
+  const terminalRetryState = createEmbeddedRunTerminalRetryState(
+    params.toolBindings?.knowledge_scribe === "memory",
+  );
   // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   // Presentation survives retry attempts, but a newer tool result must clear stale text.

@@ -66,6 +66,13 @@ Use the phase-specific hooks for new plugins:
   a tool-backed capability and the same turn must be allowed to call that
   tool. See [Authorized prompt
   enrichment](/plugins/hooks/prompt-and-session#authorized-prompt-enrichment).
+  Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment.
+  The Decision tool prefilter can then narrow the available tools before the hook runs.
+  Before reading plugin-private data for a tool, check
+  `ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)`. Return early if
+  the route is absent. The embedded runner
+  verifies a direct, Tool Search or Code Mode binding. When a harness cannot
+  attest the final route, the hook skips that lookup.
 - `heartbeat_prompt_contribution`: retains its public name for receipt-owned
   proactive automation jobs and returns `prependContext` or `appendContext`.
   It adds monitoring context without changing user-initiated turns. It does not
@@ -386,8 +393,7 @@ augmentation.
 - `ctx.completedTurn`: `{ sessionId, entryId }` of the transcript entry that
   ended the turn. Pass it as `through` to `api.runtime.subagent.runForkedTurn`
   to review the finished turn in the background. It is absent when the runtime
-  recorded no final entry, such as CLI backends or a turn superseded before it
-  finished.
+  recorded no final entry, such as a turn superseded before it finished.
 - `ctx.turnTainted` reports turn provenance on `agent_end`, `before_agent_finalize`,
   `before_prompt_build`, `llm_input`, `llm_output`, `before_compaction`, and `after_compaction`.
   `true` means the runtime observed a network-marked tool result or inherited taint;

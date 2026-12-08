@@ -5,7 +5,7 @@ import { gatewayStartupUnavailableDetails } from "../../packages/gateway-protoco
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
 /** A foreground read waits at most this long for a store that has never published. */
-export const SESSION_PROJECTION_COLD_READ_MS = 10_000;
+const SESSION_PROJECTION_COLD_READ_MS = 10_000;
 
 /** Uses the startup-unavailable contract; dispatch adds the method so clients retry it. */
 export function sessionProjectionNotReady() {

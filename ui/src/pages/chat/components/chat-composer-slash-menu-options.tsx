@@ -103,7 +103,7 @@ export function SlashArgumentOptions(props: {
               />
             </Show>
           }
-          name={arg}
+          name={arg || `/${state().slashMenuCommand?.name}`}
         />
       )}
     </For>

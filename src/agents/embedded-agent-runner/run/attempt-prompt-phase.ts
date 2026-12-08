@@ -162,6 +162,8 @@ export async function runEmbeddedAttemptPromptPhase(
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
+      getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
+      workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
@@ -488,6 +490,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 compactBeforeRequest: createEngineRequestedCompactionBoundary({
                   session: activeSession,
                   runId: attempt.runId,
+                  contextTokenBudget: promptContext.contextTokenBudget,
                   isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                   compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
                   onRequested: () => {
@@ -563,6 +566,7 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {

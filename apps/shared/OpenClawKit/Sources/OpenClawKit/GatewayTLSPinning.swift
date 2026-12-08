@@ -8,12 +8,29 @@ public struct GatewayTLSParams: Equatable, Sendable {
     public let expectedFingerprint: String?
     public let allowTOFU: Bool
     public let storeKey: String?
+    public let requiresSystemTrust: Bool
 
-    public init(required: Bool, expectedFingerprint: String?, allowTOFU: Bool, storeKey: String?) {
+    public init(
+        required: Bool,
+        expectedFingerprint: String?,
+        allowTOFU: Bool,
+        storeKey: String?,
+        requiresSystemTrust: Bool = false)
+    {
         self.required = required
         self.expectedFingerprint = expectedFingerprint
         self.allowTOFU = allowTOFU
         self.storeKey = storeKey
+        self.requiresSystemTrust = requiresSystemTrust
+    }
+
+    public func requiringSystemTrust() -> Self {
+        Self(
+            required: true,
+            expectedFingerprint: self.expectedFingerprint,
+            allowTOFU: false,
+            storeKey: self.storeKey,
+            requiresSystemTrust: true)
     }
 }
 
@@ -119,8 +136,12 @@ enum GatewayTLSValidationPolicy {
         observedFingerprint: String?,
         allowTOFU: Bool,
         required: Bool,
-        systemTrustOk: Bool) -> GatewayTLSChallengeDecision
+        systemTrustOk: Bool,
+        requiresSystemTrust: Bool = false) -> GatewayTLSChallengeDecision
     {
+        if requiresSystemTrust, !systemTrustOk {
+            return .reject(observedFingerprint == nil ? .certificateUnavailable : .untrustedCertificate)
+        }
         if let expectedFingerprint {
             guard let observedFingerprint else {
                 return .reject(.certificateUnavailable)
@@ -221,7 +242,8 @@ public enum GatewayTLSServerTrust {
             observedFingerprint: fingerprint,
             allowTOFU: params.allowTOFU,
             required: params.required,
-            systemTrustOk: systemTrustOk)
+            systemTrustOk: systemTrustOk,
+            requiresSystemTrust: params.requiresSystemTrust)
         {
         case let .accept(acceptedFingerprint, enforcePin, saveFirstUse):
             guard saveFirstUse else {

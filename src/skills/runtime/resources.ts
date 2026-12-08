@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -394,7 +395,21 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: skill.description,
       revision: bundle.revision,
-      files,
+      // Delivery is turn-local: favor wire size over the library reader's one-byte strings.
+      // Node RPCs escape this JSON again inside paramsJSON; binary resources stay base64.
+      files: bundle.files.map(({ path: filePath, bytes, executable }) => {
+        const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+        const file: SkillLibraryFile =
+          text !== undefined &&
+          Buffer.byteLength(JSON.stringify(JSON.stringify(text))) <=
+            Math.ceil(bytes.length / 3) * 4 + 6
+            ? { path: filePath, content: text }
+            : { path: filePath, content: bytes.toString("base64"), encoding: "base64" };
+        if (executable) {
+          file.executable = true;
+        }
+        return file;
+      }),
     });
   }
   const delivery = {
@@ -411,7 +426,11 @@ export async function prepareSkillResourceDelivery(
 export async function materializeSkillResources(
   delivery: SkillResourceDelivery,
   assertCurrent: () => void,
-  scope?: { sessionId: string; workspaceDir: string },
+  scope?: {
+    sessionId: string;
+    workspaceDir: string;
+    onPhase?: (phase: "lock-start" | "lock-ready" | "files-start" | "files-ready") => void;
+  },
 ) {
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Invalid skill resource delivery.");
@@ -441,6 +460,7 @@ export async function materializeSkillResources(
     : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-skill-resources-"));
   // The lock covers deletion as well as use. Only a definitely dead process may
   // surrender a crashed turn's path; elapsed time never evicts a live reader.
+  scope?.onPhase?.("lock-start");
   const lock = scope
     ? await acquireFileLock(directory, {
         retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
@@ -448,6 +468,7 @@ export async function materializeSkillResources(
         staleRecovery: "remove-if-definitely-stale",
       })
     : undefined;
+  scope?.onPhase?.("lock-ready");
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () =>
     (cleanupPromise ??= (async () => {
@@ -458,6 +479,7 @@ export async function materializeSkillResources(
       }
     })());
   try {
+    scope?.onPhase?.("files-start");
     if (scope) {
       assertCurrent();
       await fs.rm(directory, { recursive: true, force: true });
@@ -505,6 +527,7 @@ export async function materializeSkillResources(
         disableModelInvocation: skill.modelVisible === false,
       });
     }
+    scope?.onPhase?.("files-ready");
     assertCurrent();
     const rewritePaths = (text: string) =>
       pathMappings.reduce(

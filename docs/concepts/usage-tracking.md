@@ -71,7 +71,9 @@ Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
 zero totals. Session rows without a usage summary show **—**, not zero; measured
 zero values remain visible as zero. Available partial totals stay visible; if a
-refresh fails, select **Refresh** to try again.
+refresh fails, select **Refresh** to try again. A refresh that exhausts worker
+memory leaves the affected totals incomplete and waits five minutes before
+accepting another refresh for the same sessions.
 
 In a selected session's conversation details, search ignores case and matches
 canonically equivalent composed and decomposed Unicode text. Filtering does not
@@ -81,6 +83,8 @@ Detailed report batches share one short wait per agent for pending usage updates
 Session reports have a 15-second data-read budget. If it expires, completed
 batches remain visible as a partial report, with a hint to narrow the date
 range or select a session. Partial totals are not complete billing totals.
+If OpenClaw reaches its memory limit while reading usage, narrow the date range
+or select one session and try again.
 Disconnecting still cancels the request without publishing a response. The
 `usage.cost` method has the same 15-second budget; when no summary is available
 in time, it returns an unavailable error rather than zero totals. Its
@@ -440,10 +444,13 @@ Pipe a value through verbs left to right; a non-verb segment is the fallback.
 | `num`           | compact count                         | `272000 -> 272k`                  |
 | `fixed:N`       | N decimals (`0..100`, default 2)      | `0.0377`                          |
 | `dur`           | seconds to duration                   | `14820 -> 4h07m`                  |
+| `durms`         | milliseconds to duration              | `45000 -> 45s`                    |
 | `pct`           | append `%`                            | `96 -> 96%`                       |
 | `inv`           | `100 - x`                             | for used to remaining             |
 | `alias:TABLE`   | lookup in `aliases`, echo if unlisted | `medium -> 🌗`                    |
 | `meter:W:SCALE` | W-cell glyph bar over a 0-100 value   | `[⣿⣿⠐⠐⠐]` (`meter:1` = one glyph) |
+
+Use `{timing.duration_ms|durms}` to show response time in a custom footer.
 
 `fixed:N` accepts only a complete decimal integer from 0 through 100. Invalid
 precision arguments make that interpolation empty.

@@ -17,6 +17,7 @@ import {
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
 import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
   installTranscriptDomMocks,
@@ -714,6 +715,7 @@ it.each([
   const dispose = mount();
   onTestFinished(() => {
     dispose();
+    expect(state.readNativeOffset).toBeNull();
     resetTranscriptTestDom();
   });
   update();
@@ -725,6 +727,7 @@ it.each([
   }
   expect(virtualizer.scrollOffset).toBe(400);
   expect(element.scrollTop).toBe(300);
+  expect(state.readNativeOffset?.()).toBe(300);
 
   // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
@@ -742,4 +745,13 @@ it.each([
     update();
     expect(element.scrollTop).toBe(expected);
   }
+  expect(state.readNativeOffset?.()).toBe(expected);
+  scrollHeight = 100;
+  element.scrollTop = 0;
+  publishTranscriptScroll(element, {
+    type: "resize",
+    viewport: { clientHeight: 100, scrollHeight: 100, scrollTop: 0 },
+    scrollCorrection: { before: expected, after: 0 },
+  });
+  expect(state.readNativeOffset?.()).toBe(0);
 });

@@ -234,7 +234,7 @@ WhatsApp can render exec and plugin approval prompts as `👍`/`👎` reactions,
 
 `approvals.exec` and `approvals.plugin` are independent; enabling WhatsApp as a channel only links the transport and sends nothing unless the matching approval family is enabled and routed there. Session mode delivers native emoji approvals only for approvals that originate from WhatsApp. Target mode uses the shared forwarding pipeline for explicit targets and does not create separate approver-DM fanout.
 
-WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
+WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). In groups, the approver must also satisfy the effective `groupPolicy` and `groupAllowFrom` sender policy. Opening DMs does not override a restricted group's sender list; deliberately open groups remain open. `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
 
 <a id="question-reactions" />
 
@@ -405,10 +405,12 @@ A liveness check sent to your own number can therefore become agent input with `
   </Accordion>
 
   <Accordion title="Pending group history injection">
+    If you forget to tag the bot, you can edit your group message to add a WhatsApp @mention while the message is still in pending history. Once the bot has received that message as part of a turn, editing it won't start another reply.
+
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
-    If a mention is refused because another member’s turn is still running, unread group messages remain available for the next mention.
+    If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
 
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`

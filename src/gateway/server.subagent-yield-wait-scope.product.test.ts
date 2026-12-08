@@ -130,7 +130,6 @@ async function startModelServer(
             writeToolCall(response, "sessions_send", {
               sessionKey: receipt.childSessionKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: CLAIM,
             });
@@ -181,7 +180,6 @@ async function startModelServer(
           writeToolCall(response, "sessions_send", {
             sessionKey: leaf.childSessionKey,
             mode: "followup",
-            watch: true,
             timeoutSeconds: 0,
             message: CLAIM,
           });

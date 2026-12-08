@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
@@ -6,6 +7,10 @@ import {
   clearGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  isCompletionReportInputProvenance,
+  type InputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -86,7 +91,7 @@ export function compactSubagentRunForMemory(entry: SubagentRunRecord): SubagentR
   const compact = copySubagentRunRuntimeOwner(entry, {
     ...entry,
     // A sliced preview can otherwise retain the entire original V8 string.
-    task: Buffer.from(entry.task.slice(0, 160), "utf16le").toString("utf16le"),
+    task: Buffer.from(truncateUtf16Safe(entry.task, 160), "utf16le").toString("utf16le"),
     ...(entry.completion ? { completion: { ...entry.completion } } : {}),
     ...(entry.delivery ? { delivery: { ...entry.delivery } } : {}),
   });
@@ -347,12 +352,30 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   /**
    * The spawning run's model for a completion turn in the requester session. Only a child this
-   * session spawned counts: the turn's completion events name the child, never the model.
+   * session spawned counts: the turn names the child (a completion event, or a completion
+   * report's source session), never the model.
    */
-  getCompletionProducingRunModel(requesterSessionKey: string, childSessionKey: string) {
+  getCompletionProducingRunModel(
+    requesterSessionKey: string | undefined,
+    turn: {
+      internalEvents?: readonly { childSessionKey: string }[];
+      inputProvenance?: InputProvenance;
+    },
+  ) {
+    if (!requesterSessionKey) {
+      return undefined;
+    }
+    const childSessionKeys = new Set(turn.internalEvents?.map((event) => event.childSessionKey));
+    if (
+      turn.inputProvenance?.sourceSessionKey &&
+      isCompletionReportInputProvenance(turn.inputProvenance)
+    ) {
+      childSessionKeys.add(turn.inputProvenance.sourceSessionKey);
+    }
     for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
-      const model =
-        child.childSessionKey === childSessionKey ? this.getProducingRunModel(child) : undefined;
+      const model = childSessionKeys.has(child.childSessionKey)
+        ? this.getProducingRunModel(child)
+        : undefined;
       if (model) {
         return model;
       }

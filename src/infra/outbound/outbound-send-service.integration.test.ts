@@ -42,6 +42,7 @@ const route = {
 // Sends one message from an isolated producer through a plugin action; returns destination history.
 async function sendThroughPluginAction(
   handleAction: (cfg: OpenClawConfig) => Promise<AgentToolResult<unknown>>,
+  sourceReplySessionKey?: string,
 ): Promise<{ coreSends: number; history: unknown[] }> {
   return await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const dir = tempDirs.make("openclaw-plugin-visible-");
@@ -80,17 +81,24 @@ async function sendThroughPluginAction(
             dryRun: false,
             transcriptRoute: route,
             idempotencyKey: "outer-action-identity",
-            input: { cfg, action: "send", params, sessionKey: "agent:main:isolated-automation" },
+            input: {
+              cfg,
+              action: "send",
+              params,
+              sessionKey: "agent:main:isolated-automation",
+              sourceReplySessionKey,
+            },
           },
         }),
       ).resolves.toMatchObject({ handledBy: "plugin" });
       const entry = loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath });
-      expect(entry).toBeDefined();
-      const events = await loadTranscriptEvents({
-        sessionKey: route.sessionKey,
-        sessionId: entry!.sessionId,
-        storePath,
-      });
+      const events = entry
+        ? await loadTranscriptEvents({
+            sessionKey: route.sessionKey,
+            sessionId: entry.sessionId,
+            storePath,
+          })
+        : [];
       return {
         coreSends,
         history: events.map(readTranscriptEventMessage).flatMap((m) => (m ? [m.content] : [])),
@@ -103,20 +111,29 @@ async function sendThroughPluginAction(
 
 const visibleRow = [{ type: "text", text: "Visible plugin message" }];
 
-it("records a plugin action's durable send in destination history once", async () => {
-  // Telegram's action runtime sends through this SDK owner, then returns the native receipt.
-  const result = await sendThroughPluginAction(async (cfg) => {
-    const sent = await sendDurableMessageBatch({
-      cfg,
-      channel: "telegram",
-      to: "123",
-      payloads: [{ text: "Visible plugin message" }],
-      durability: "required",
-    });
-    expect(sent.status).toBe("sent");
-    return { content: [], details: { ok: true, messageId: "platform-message" } };
+// Telegram's action runtime sends through this SDK owner under the plugin context's policy
+// key, then returns the native receipt.
+const sendDurablyUnderPolicyKey = async (cfg: OpenClawConfig) => {
+  const sent = await sendDurableMessageBatch({
+    cfg,
+    channel: "telegram",
+    to: "123",
+    payloads: [{ text: "Visible plugin message" }],
+    durability: "required",
+    session: { key: "agent:main:isolated-automation" },
   });
+  expect(sent.status).toBe("sent");
+  return { content: [], details: { ok: true, messageId: "platform-message" } };
+};
+
+it("records a plugin action's durable send in destination history once", async () => {
+  const result = await sendThroughPluginAction(sendDurablyUnderPolicyKey);
   expect(result).toEqual({ coreSends: 1, history: [visibleRow] });
+});
+
+it("does not record a plugin action's durable send into the run's own session", async () => {
+  const result = await sendThroughPluginAction(sendDurablyUnderPolicyKey, route.sessionKey);
+  expect(result).toEqual({ coreSends: 1, history: [] });
 });
 
 it("records a receipt-only plugin action in destination history once", async () => {

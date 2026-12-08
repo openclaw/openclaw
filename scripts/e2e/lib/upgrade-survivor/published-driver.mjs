@@ -805,11 +805,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       bytes: installedTree.bytes,
       contributors: installedTree.contributors.slice(0, 10),
     });
-    assert.deepEqual(
-      evaluateInstalledPackageBudget(installedTree),
-      [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
-    );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
     if (!observedTarget) {
       await ready("after-ready", port);
@@ -839,8 +834,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     inspectIncognito("incognito-artifacts-after");
     if (sqliteBefore) {
-      // Only the candidate's Doctor converts reclamation mode: during a Doctor-bridged update,
-      // or, after a resident activation that runs no Doctor, at the candidate's next Doctor.
       const converted =
         publishedDriverActivationPath({
           updateSteps: result.steps,
@@ -865,8 +858,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           "Resident activation changed a store",
         );
       }
-      // Doctor converts only in update repair mode. The installed npm frontend may still be
-      // the driver, so run the serving candidate's own Doctor.
       env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
       try {
         await run("repeat-maintenance", process.execPath, [
@@ -891,8 +882,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       );
       if (!converted) {
         assertPublishedDriverReclaimed(seededSqlite, repeatedSqlite);
-        // The candidate must serve the stores its Doctor converted. Stop it here: a Gateway
-        // stopped right after readiness can outlast the final stop's short cap.
         await run("restart-after-repeat", path.join(bin, "systemctl"), [
           "--user",
           "start",
@@ -906,6 +895,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         ]);
       }
     }
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(

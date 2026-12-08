@@ -51,8 +51,6 @@ export function assertPublishedDriverResidentVerification(verification, build) {
 const candidateDoctorWorker = /(?:^|\/)update-migrated-finalize\.worker\.js\s+--doctor(?:\s|$)/u;
 
 /**
- * Name the activation path an update actually ran. Only the candidate's Doctor converts
- * SQLite reclamation; resident activation of a prepared release runs no Doctor.
  * @param {{updateSteps?: Array<{command?: string, exitCode?: number}>, recordedSteps?: Array<{step?: string}>, selectedRelease?: {leased?: boolean}}} update
  * @returns {"candidate-doctor" | "resident"}
  */

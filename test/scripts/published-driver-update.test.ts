@@ -5,7 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   inspectPublishedDriverSqlite,
-  markPublishedDriverSessionEntryValid,
   publishedDriverSqliteTargets,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-sqlite.mjs";
 import {
@@ -15,13 +14,7 @@ import {
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-update.mjs";
-import {
-  type CanonicalSessionValidationRow,
-  validateCanonicalSessionRow,
-} from "../../src/config/sessions/session-canonical-row.js";
 import { resolveExtendedStablePackage } from "../../src/infra/update-check.js";
-import { LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL } from "../../src/state/openclaw-agent-schema-history.js";
-import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
@@ -182,62 +175,18 @@ it.each([
   },
 );
 
-it("seeds a session row that Gateway admission accepts", () => {
-  const db = new DatabaseSync(":memory:");
-  try {
-    // Released agent schemas reset entry_valid to 0 after every raw insert.
-    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
-    db.exec(LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL);
-    const key = "agent:main:reclamation";
-    const sessionId = "published-driver-reclamation";
-    db.prepare(
-      "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at) VALUES(?,?,?,?)",
-    ).run(
-      key,
-      sessionId,
-      JSON.stringify({ sessionId, updatedAt: 1_700_000_000_000 }),
-      1_700_000_000_000,
-    );
-    const row = (): CanonicalSessionValidationRow => {
-      const stored = db
-        .prepare("SELECT entry_valid, entry_json FROM session_nodes WHERE session_key=?")
-        .get(key);
-      return {
-        session_key: key,
-        current_session_id: sessionId,
-        entry_valid: Number(stored?.entry_valid),
-        entry_json: String(stored?.entry_json),
-        parent_session_key: null,
-        spawned_by: null,
-        fork_source_session_key: null,
-        retained_window_id: null,
-      };
-    };
-    expect(() => validateCanonicalSessionRow(row())).toThrow(
-      `invalid persisted session row requires repair for ${key}`,
-    );
-    markPublishedDriverSessionEntryValid(db, key);
-    expect(() => validateCanonicalSessionRow(row())).not.toThrow();
-    expect(row().entry_valid).toBe(1);
-  } finally {
-    db.close();
-  }
-});
-
 it("names the activation path from the steps the update ran", () => {
   const doctorWorker = {
     command:
       "/usr/local/bin/node /tmp/npm/lib/node_modules/openclaw/dist/infra/update-migrated-finalize.worker.js --doctor",
     exitCode: 0,
   };
-  // 2026.11.7 bridges through the candidate's Doctor; no prepared release is selected.
   expect(
     publishedDriverActivationPath({
       updateSteps: [{ command: "npm i -g /tmp/openclaw-current.tgz", exitCode: 0 }, doctorWorker],
       recordedSteps: [{ step: "candidate-doctor" }, { step: "openclaw doctor" }],
     }),
   ).toBe("candidate-doctor");
-  // 2026.12.3 activates a leased prepared release and runs no Doctor.
   expect(
     publishedDriverActivationPath({
       updateSteps: [{}, {}],
@@ -245,7 +194,6 @@ it("names the activation path from the steps the update ran", () => {
       selectedRelease: { leased: true },
     }),
   ).toBe("resident");
-  // A failed Doctor worker converted nothing, so neither path is proven.
   expect(() =>
     publishedDriverActivationPath({
       updateSteps: [{ ...doctorWorker, exitCode: 1 }],
