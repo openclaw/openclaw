@@ -8,6 +8,7 @@ import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -34,8 +35,14 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
-import { prepareModelRunCapabilities } from "../model-catalog-lookup.js";
+import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
+import {
+  resolveConfiguredThinkingDefault,
+  resolveThinkingSelection,
+} from "../model-thinking-default.js";
+import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   createAgentRunRestartAbortError,
@@ -44,17 +51,20 @@ import {
 } from "../run-termination.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { measureAgentStartup } from "../startup-timing.js";
-import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
+import {
+  normalizeThinkingCatalogProviders,
+  resolveEffectiveAgentRuntime,
+} from "../thinking-runtime.js";
 import {
   createAgentAttemptLifecycleCallbacks,
   resetAgentAttemptLifecycle,
   type AgentAttemptLifecycleState,
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
-import type { AgentAttemptParams, CommandMaintenanceProfiles } from "./attempt-execution.types.js";
+import type { CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
 import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
-import { prepareCommandThinking, withCommandThinkingClamp } from "./model-selection.js";
+import { withCommandThinkingClamp } from "./model-selection.js";
 import {
   markRunNeverStarted,
   shouldReportPreStartFailure,
@@ -395,45 +405,79 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               sessionKey,
               sessionEntry: attemptSessionEntry,
             });
+          const candidateConfiguredThinkLevel =
+            immutableThinkLevel ??
+            resolveConfiguredThinkingDefault({
+              cfg,
+              agentId: sessionAgentId,
+              provider: providerOverride,
+              model: modelOverride,
+            });
           const changedCandidate =
             providerOverride !== params.modelSelection.provider ||
             modelOverride !== params.modelSelection.model;
-          const hook = runOptions.resolvedModelSelection;
-          const primary =
-            !changedCandidate &&
-            !runOptions.isFallbackRetry &&
-            (!hook || (hook.provider === providerOverride && hook.modelId === modelOverride)) &&
-            (candidateRuntime === "openclaw" ||
-              candidateRuntime === "auto" ||
-              candidateRuntime === "default")
-              ? params.modelSelection.primaryThinking
-              : undefined;
-          const {
-            requestedLevel,
-            level: candidateThinkLevel,
-            thinkingModel,
+          let candidateThinkingCatalog = changedCandidate
+            ? (params.modelSelection.loadDeferredThinkingCatalog?.() ?? thinkingCatalog)
+            : thinkingCatalog;
+          if (
+            pluginsEnabled &&
+            (candidateConfiguredThinkLevel !== "off" || candidateRuntime !== "openclaw")
+          ) {
+            const { loadProviderScopedThinkingCatalog } =
+              await import("../model-catalog.runtime.js");
+            const runtimeCatalog = normalizeThinkingCatalogProviders(
+              await loadProviderScopedThinkingCatalog({
+                config: cfg,
+                provider: providerOverride,
+                model: modelOverride,
+                agentRuntime: candidateRuntime,
+                agentId: sessionAgentId,
+                workspaceDir,
+              }),
+            );
+            if (findModelInCatalog(runtimeCatalog, providerOverride, modelOverride)) {
+              candidateThinkingCatalog = createModelVisibilityPolicy({
+                cfg,
+                catalog: runtimeCatalog,
+                defaultProvider,
+                ...(defaultModel
+                  ? { defaultModel: { provider: defaultProvider, model: defaultModel } }
+                  : {}),
+                agentId: sessionAgentId,
+                allowManifestNormalization: true,
+                allowPluginNormalization: true,
+                ...modelManifestContext,
+              }).catalog;
+            }
+          }
+          const thinkingModel = findModelInCatalog(
+            candidateThinkingCatalog ?? [],
+            providerOverride,
+            modelOverride,
+          );
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerOverride,
+            modelId: modelOverride,
+            wireModelId: thinkingModel?.id,
+            modelParams: thinkingModel?.params,
+            runtime: candidateRuntime,
+            policy: resolveProviderModelProfilePolicy({ provider: providerOverride }),
+            previous: params.modelSelection.preparedModelProfile,
+          });
+          const { requestedLevel, level: candidateThinkLevel } = resolveThinkingSelection({
+            cfg,
+            agentId: sessionAgentId,
+            provider: providerOverride,
+            model: modelOverride,
+            level: candidateConfiguredThinkLevel,
+            catalog: candidateThinkingCatalog,
+            agentRuntime: candidateRuntime,
             preparedModelProfile,
-            configuredLevel: candidateConfiguredThinkLevel,
-            thinkingCatalog: candidateThinkingCatalog,
-          } = primary ??
-          (await prepareCommandThinking(
-            params.prepared,
-            { provider: providerOverride, model: modelOverride, agentRuntime: candidateRuntime },
-            {
-              level: immutableThinkLevel,
-              catalog:
-                changedCandidate && params.modelSelection.loadDeferredThinkingCatalog
-                  ? params.modelSelection.loadDeferredThinkingCatalog()
-                  : thinkingCatalog,
-              defaultProvider,
-              defaultModel,
-              previous: params.modelSelection.preparedModelProfile,
-            },
-          ));
+          });
           effectiveTurnThinkLevel = candidateThinkLevel;
           effectiveTurnThinkingCatalog = candidateThinkingCatalog;
           try {
-            const attempt: AgentAttemptParams = {
+            const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
               preparedRunAdmission: params.preparedRunAdmission,
               providerOverride,
@@ -441,7 +485,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               preparedModelProfile,
               ...prepareModelRunCapabilities(
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
-                [providerOverride, modelOverride, primary ? "openclaw" : candidateRuntime],
+                [providerOverride, modelOverride, candidateRuntime],
               ),
               configuredAuthProfileId:
                 runOptions.authProfileId ??
@@ -515,11 +559,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               emitLifecycleStart: () => lifecycle.emitStart(),
               deferTerminalLifecycle: true,
               deferredLifecycle,
-            };
-            const run = () => attemptExecutionRuntime.runAgentAttempt(attempt);
-            const candidateResult = await ((primary && params.modelSelection.withPrimaryListing)?.(
-              run,
-            ) ?? run());
+            });
             return withCommandThinkingClamp(candidateResult, {
               requestedLevel,
               candidateThinkLevel,

@@ -83,7 +83,6 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   isCurrent: () => boolean;
   withRefreshStatus: (catalog: ModelCatalogSnapshot) => ModelCatalogSnapshot;
   readFullModelCatalog: () => ModelCatalogSnapshot | undefined;
-  readPendingModelListing?: PreparedModelRuntimeSnapshot["readPendingModelListing"];
   readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
   recheckNativeLogin: (options?: { force?: boolean }) => void | Promise<void>;
   refreshExpiredModelCatalog: () => void;

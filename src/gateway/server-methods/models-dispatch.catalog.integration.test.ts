@@ -25,9 +25,6 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
   const provider = "opencode";
   const model = "live-only-model";
   const modelRef = `${provider}/${model}`;
-  const listingStarted = createDeferred();
-  const releaseListing = createDeferred();
-  let coldTurn = true;
   const inferenceStarted = createDeferred();
   const imageStarted = createDeferred();
   const releaseInference = createDeferred();
@@ -40,14 +37,11 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
     body: { model: string; max_tokens: number; messages: unknown[] };
   }> = [];
   const providerWork: Promise<void>[] = [];
-  let advertised = [{ id: model, name: "Live-only model" }];
+  let advertised: Array<{ id: string; name: string }> = [];
   const endpoint = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/v1/models") {
       response.writeHead(200, { "content-type": "application/json" });
-      listingStarted.resolve();
-      void releaseListing.promise.then(() =>
-        response.end(JSON.stringify({ object: "list", data: advertised })),
-      );
+      response.end(JSON.stringify({ object: "list", data: advertised }));
       return;
     }
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
@@ -61,13 +55,11 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
         requestHeader: request.headers["x-dispatch-request"],
         body: JSON.parse(await readText(request)),
       });
-      if (!coldTurn) {
-        inferenceStarted.resolve();
-        if (requests.length === 2) {
-          imageStarted.resolve();
-        }
-        await releaseInference.promise;
+      inferenceStarted.resolve();
+      if (requests.length === 2) {
+        imageStarted.resolve();
       }
+      await releaseInference.promise;
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(catalogReply("chatcmpl-discovered-model", model, "CATALOG_DISPATCH_REPLY"));
     })();
@@ -93,7 +85,6 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
         register(api) {
           api.registerProvider({
             id: ${JSON.stringify(provider)}, label: "Dispatch fixture", auth: [],
-            resolveThinkingProfile: () => ({ levels: [{ id: "off" }], defaultLevel: "off" }),
             ${catalogDiscoverySource(provider, baseUrl, {
               wrappedRows: true,
               error: "Fixture discovery failed",
@@ -101,14 +92,7 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
                 input: ["text", "image"],
                 maxTokens: 1536,
                 headers: { "X-Catalog-Model": "discovered-generation" },
-                reasoning: true,
-                compat: {
-                  maxTokensField: "max_tokens",
-                  thinkingFormat: "openai",
-                  supportsReasoningEffort: true,
-                  supportedReasoningEfforts: ["low"],
-                  thinkingLevels: ["off", "low"],
-                },
+                compat: { maxTokensField: "max_tokens" },
               },
             })},
           });
@@ -122,7 +106,6 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
     models: catalogTransportModels(provider, "configured-transport"),
     agents: catalogAgents(state, {
       skipBootstrap: true,
-      model: { primary: modelRef },
       modelPolicy: { allow: [`${provider}/*`] },
     }),
     tools: { profile: "minimal" },
@@ -139,30 +122,10 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
     order: { [provider]: [`${provider}:default`, `${provider}:alternate`] },
   });
   await using gateway = await startModelsGateway(state, cfg, token);
-  using _ = {
-    [Symbol.dispose]: () => {
-      releaseListing.resolve();
-      releaseInference.resolve();
-    },
-  };
+  using _ = { [Symbol.dispose]: () => releaseInference.resolve() };
   const { client, server } = gateway;
   const rpc = catalogSessionRpc(client);
   await server.startupSettled;
-  await waitFor(listingStarted.promise, "Initial provider listing did not start");
-  const accepted = await client.request<{ runId: string }>("agent", {
-    agentId: "main",
-    message: "Reply briefly.",
-    thinking: "low",
-    idempotencyKey: "first-listing",
-  });
-  releaseListing.resolve();
-  const outcome = await rpc.wait(accepted.runId);
-  expect(outcome, outcome.error).toMatchObject({ status: "ok" });
-  expect(requests.splice(0).map(({ body }) => body)).toMatchObject([
-    { model, reasoning_effort: "low" },
-  ]);
-  coldTurn = false;
-  advertised = [];
   const refresh = () =>
     client.request<ModelsListResult>("models.list", {
       agentId: "main",

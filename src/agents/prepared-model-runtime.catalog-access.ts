@@ -1,6 +1,5 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -66,7 +65,6 @@ import {
 } from "./prepared-model-runtime.publication-events.js";
 import { preparedSyntheticAuthProviderScope } from "./prepared-model-runtime.synthetic-auth.js";
 import type {
-  PendingModelListing,
   PreparedModelCatalogInventory,
   PreparedModelCatalogRefreshOptions,
   PreparedNativeModelSelection,
@@ -135,7 +133,7 @@ export function createPersistentModelCatalogAccess(
     configuredRuntimeModels: params.catalogFacts.configuredRuntimeModels,
     nativeCatalogAcquired: !hasNativeCatalog,
   };
-  let pending: (PendingCatalogAcquisition & { listing: PendingModelListing }) | undefined;
+  let pending: PendingCatalogAcquisition | undefined;
   let nativePending: Promise<ModelCatalogSnapshot> | undefined;
   const assertCurrent = () =>
     assertPreparedModelRuntimeInputCurrent(params.agentFacts.input, params.isCurrent);
@@ -660,7 +658,6 @@ export function createPersistentModelCatalogAccess(
       }
       attempt.failed(error, scope, "provider");
     };
-    const listing = createDeferredCore<Awaited<ReturnType<PendingModelListing>>>();
     // Generation custody spans both phases so native demand never finds it retired; custody
     // holds no plugin, so a slow native lookup does not defer reloads.
     const promise = runWithPreparedPluginGeneration(params, async () => {
@@ -678,13 +675,6 @@ export function createPersistentModelCatalogAccess(
         attempt.published(demand.providers, "provider", () =>
           publishCatalog(candidate, "provider"),
         );
-        listing.resolve(
-          published.catalog &&
-            published.inventory && {
-              catalog: published.catalog,
-              runtimeModels: published.inventory.runtimeModels,
-            },
-        );
       }
       const catalog = includeNative
         ? await acquireNativeCatalog(
@@ -700,21 +690,13 @@ export function createPersistentModelCatalogAccess(
       }
       return catalog;
     }).finally(() => {
-      listing.resolve(undefined);
       pending = undefined;
       if (requireNativeProviderOwnership) {
         attempt.setPending(undefined, "replay");
       }
       retryFailedDiscovery();
     });
-    pending = {
-      ...demand,
-      promise,
-      listing: (provider) =>
-        (demand.providers ?? eligibleProviders).includes(normalizeProvider(provider))
-          ? listing.promise
-          : undefined,
-    };
+    pending = { ...demand, promise };
     return promise;
   };
   const retryFailedDiscovery = retry.createFailedDiscoveryRetry(
@@ -738,7 +720,6 @@ export function createPersistentModelCatalogAccess(
     isCurrent: params.isCurrent,
     withRefreshStatus: attempt.withRefreshStatus,
     loadAuth: (scope) => loadScopedModelCatalogAuth(authOwner, scope),
-    readPendingModelListing: () => pending?.listing,
     readFullModelCatalog: () => {
       assertCurrent();
       return published.catalog;

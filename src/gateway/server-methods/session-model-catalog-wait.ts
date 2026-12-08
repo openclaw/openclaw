@@ -1,10 +1,10 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../../packages/gateway-client/src/timeouts.js";
 import {
   ErrorCodes,
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
-import { MODEL_CATALOG_WAIT_MS } from "../../agents/model-catalog-timeouts.js";
 
 export class SessionModelCatalogUnavailableError extends Error {
   readonly error = errorShape(ErrorCodes.UNAVAILABLE, this.message, { retryable: true });
@@ -31,7 +31,7 @@ export function createSessionModelCatalogWait(
         stop();
       }
       // Leave response headroom below the Gateway client's request budget.
-      deadline ??= performance.now() + MODEL_CATALOG_WAIT_MS;
+      deadline ??= performance.now() + (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
         stop();

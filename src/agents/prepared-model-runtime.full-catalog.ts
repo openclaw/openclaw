@@ -432,7 +432,6 @@ export function createPreparedModelRuntimeSnapshot(
       : {}),
     modelCatalog: catalogAccess.withRefreshStatus(modelCatalog),
     readFullModelCatalog: catalogAccess.readFullModelCatalog,
-    readPendingModelListing: catalogAccess.readPendingModelListing,
     readPendingScopedNativeRefresh: catalogAccess.readPendingScopedNativeRefresh,
     recheckNativeLogin: catalogAccess.recheckNativeLogin,
     refreshExpiredModelCatalog: catalogAccess.refreshExpiredModelCatalog,
