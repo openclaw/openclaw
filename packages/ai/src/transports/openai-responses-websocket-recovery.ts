@@ -9,7 +9,7 @@ import {
 import { safeDebugValue } from "./openai-responses-debug.js";
 import {
   createResponsesStreamWithRecovery,
-  hasResponsesRecoveryOutput,
+  hasRecoveryOutput,
   isInvalidEncryptedContentError,
   isResponsesItemConflict,
   readResponsesRecoveryFailure,
@@ -66,7 +66,7 @@ export function createRecoverableResponsesWebSocketStream<
       try {
         for await (const event of trackedWebSocketStream) {
           const record = isRecord(event) ? event : undefined;
-          outputObserved ||= hasResponsesRecoveryOutput(record);
+          outputObserved ||= hasRecoveryOutput(record);
           const failure = readResponsesRecoveryFailure(record);
           if (isResponsesItemConflict(failure) && !outputObserved && output.content.length === 0) {
             throw new OpenAIResponsesWebSocketSafeRetryError(

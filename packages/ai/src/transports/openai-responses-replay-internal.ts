@@ -53,7 +53,7 @@ export function readResponsesRecoveryFailure(event: Record<string, unknown> | un
       : undefined;
 }
 
-export function hasResponsesRecoveryOutput(event: Record<string, unknown> | undefined): boolean {
+export function hasRecoveryOutput(event: Record<string, unknown> | undefined): boolean {
   const response = isRecord(event?.response) ? event.response : undefined;
   return (
     (Array.isArray(response?.output) &&
@@ -486,7 +486,7 @@ export async function createResponsesStreamWithRecovery(params: {
               : providerStream;
             for await (const event of preparedStream) {
               const record = isRecord(event) ? event : undefined;
-              outputObserved ||= hasResponsesRecoveryOutput(record);
+              outputObserved ||= hasRecoveryOutput(record);
               const failure = readResponsesRecoveryFailure(record);
               if (
                 isRecord(failure) &&
