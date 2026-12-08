@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { buildLlamaServerPreset } from "./llama-server-preset.js";
 import { LLAMA_CPP_MODEL_RECIPES, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
@@ -118,9 +119,10 @@ it.each([
       expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
       const configured = {
         ...prepared,
-        configuredChatModelIds: result.configPatch?.models?.providers?.["llama-cpp"]?.models.map(
-          (model) => model.id,
-        ),
+        configuredChatModelIds: expectDefined(
+          result.configPatch?.models?.providers?.["llama-cpp"]?.models,
+          "configured chat models",
+        ).map((configuredModel) => configuredModel.id),
       };
       const targetOnly = buildLlamaServerPreset(preset, {
         ...configured,
