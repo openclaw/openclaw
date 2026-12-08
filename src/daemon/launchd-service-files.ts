@@ -652,12 +652,14 @@ export async function stageLaunchAgentBunRuntime({
     throw new Error("A persistent OpenClaw installation is required.");
   }
   const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
+  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
   const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
-  const savedLibrary = savedValue && path.resolve(command.workingDirectory ?? "/", savedValue);
+  const savedLibrary =
+    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
   const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
   const sqliteLibrary =
     requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
-      ? path.resolve(requestedLibrary)
+      ? absoluteBunSqliteLibraryPath(requestedLibrary)
       : undefined;
   effectiveEnv.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary ?? savedLibrary;
   const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
@@ -694,6 +696,7 @@ export async function stageLaunchAgentBunRuntime({
           contents: buildLaunchAgentEnvironmentFile(fileEntries),
           mode: LAUNCH_AGENT_ENV_FILE_MODE,
           definitionTransaction: publication.hooks,
+          beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
         });
       }
       await publishLaunchAgentPlist({

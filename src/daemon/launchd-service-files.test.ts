@@ -341,10 +341,15 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     ]);
     expect(await fs.readFile(envFile)).toEqual(before);
     await fs.unlink(library);
+    const { ino } = await fs.stat(envFile);
+    native.ownership.mockRejectedValueOnce(new Error("system-owned"));
+    await expect(refresh()).rejects.toThrow("system-owned");
+    expect((await fs.stat(envFile)).ino).toBe(ino);
     await refresh();
-    expect((await readLaunchAgentProgramArguments(env))?.environment?.OPENCLAW_SQLITE_LIBRARY).toBe(
-      replacement,
-    );
+    const installed =
+      (await readLaunchAgentProgramArguments(env))?.environment?.OPENCLAW_SQLITE_LIBRARY ?? "";
+    expect(path.isAbsolute(installed)).toBe(true);
+    expect(await fs.realpath(installed)).toBe(await fs.realpath(replacement));
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const saved = await fs.readFile(plistPath);
     const job = await decodeLaunchdPlistMetadata(saved);
