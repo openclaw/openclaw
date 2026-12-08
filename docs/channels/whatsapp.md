@@ -400,7 +400,7 @@ A liveness check sent to your own number can therefore become agent input with `
 
     Authorized group voice notes are transcribed before mention gating when the body is only `<media:audio>`, so saying the bot mention in the voice note can trigger the reply. If the transcript still does not mention the bot, it stays in pending group history instead of the raw placeholder.
 
-    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text.
+    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text. Ad titles, descriptions, and source URLs also stay in this metadata when a quick follow-up text is combined with the ad reply.
 
   </Accordion>
 

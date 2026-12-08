@@ -45,10 +45,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -228,8 +232,18 @@ class WearChatEventFlowTest {
         original.send()
         // The immutable PendingIntent shadow reuses its Intent; Binder delivers a copy to the Activity.
         val launch = Intent(checkNotNull(shadowOf(app).nextStartedActivity))
-        if (warm) flow.warmLaunch(WearLaunchTarget.Chat, launch) else flow.observeMainActivity(WearLaunchTarget.Chat, launch, coldPhone = true)
+        if (warm) {
+          val status = CompletableDeferred<Unit>()
+          flow.statusGate = status
+          flow.warmLaunch(WearLaunchTarget.Chat, launch)
+          flow.emit("final", sessionKey = "agent:main:proof")
+          status.complete(Unit)
+          flow.idle()
+        } else {
+          flow.observeMainActivity(WearLaunchTarget.Chat, launch, coldPhone = true)
+        }
         assertEquals(chatB, flow.state.selectedSession?.key)
+        assertFalse(flow.state.loading)
         flow.send()
         assertEquals(listOf(chatB), flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
@@ -244,6 +258,80 @@ class WearChatEventFlowTest {
       }
     }
   }
+
+  @Test
+  fun notificationOpenedOfflineRequiresItsOriginalChatOnReconnect() =
+    withFlow { flow ->
+      val chatB = "agent:main:chat-b"
+      flow.offListSessionKey = chatB
+
+      fun reconnect() {
+        flow.changeReachablePhone(null)
+        flow.vm.openNotificationSession(chatB, "phone-a", "gateway-a")
+        flow.idle()
+        flow.changeReachablePhone("phone-a")
+      }
+
+      flow.sessionsFails = true
+      reconnect()
+      flow.sessionsFails = false
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(chatB, flow.state.selectedSession?.key)
+
+      val history = CompletableDeferred<Unit>()
+      flow.historyGate = history
+      flow.historyFails = true
+      flow.historyErrorCode = "gateway_changed"
+      reconnect()
+      flow.gatewayRoute = "gateway-b"
+      flow.historyFails = false
+      history.complete(Unit)
+      flow.idle()
+      assertNull(flow.state.selectedSession)
+      assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+
+      val lookup = CompletableDeferred<Unit>()
+      flow.gatewayRoute = "gateway-a"
+      flow.sessionsGate = lookup
+      flow.sessionsFails = true
+      reconnect()
+      flow.gatewayRoute = "gateway-b"
+      flow.sessionsFails = false
+      lookup.complete(Unit)
+      flow.idle()
+      assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+    }
+
+  @Test
+  fun pickerChoicesSupersedeASuspendedNotificationOpen() =
+    withFlow { flow ->
+      flow.rejectAgentSelection = true
+      flow.offListSessionKey = "agent:main:chat-b"
+      flow.vm.refresh()
+      flow.idle()
+      val chatA = checkNotNull(flow.state.selectedSession)
+
+      fun choose(action: () -> Unit) {
+        val status = CompletableDeferred<Unit>()
+        flow.statusGate = status
+        flow.vm.openNotificationSession("agent:main:chat-b", "phone-a", "gateway-a")
+        flow.emit("delta", text = "Reply from A")
+        flow.emit("final", message = Json.parseToJsonElement("""{"role":"assistant","content":"Reply from A"}""").jsonObject)
+        action()
+        status.complete(Unit)
+        flow.idle()
+      }
+
+      choose { flow.vm.openSession(chatA) }
+      assertEquals(chatA.key, flow.state.selectedSession?.key)
+      choose { flow.vm.selectAgent("other") }
+      assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+      assertEquals(chatA.key, flow.state.selectedSession?.key)
+    }
 
   @Test
   fun reconnectRestoresTheWatchChatOnlyOnTheSamePhone() =
@@ -3521,6 +3609,9 @@ class WearChatEventFlowTest {
     var statusGate: CompletableDeferred<Unit>? = null
     var statusFails = false
     var sessionsFails = false
+    var sessionsGate: CompletableDeferred<Unit>? = null
+    var rejectAgentSelection = false
+    var offListSessionKey: String? = null
     var historyErrorCode = "internal_error"
     var abortFails = false
     var abortAccepted = true
@@ -3847,9 +3938,22 @@ class WearChatEventFlowTest {
       val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
       rpcs += request.method
       val responseSequence = sequence
-      val historyError = request.method == WearRpcMethod.ChatHistory && historyFails
-      val sendError = WearRpcError(sendErrorCode, "Send result unavailable").takeIf { request.method == WearRpcMethod.ChatSend && sendFails }
-      val failed = historyError || sendError != null || (request.method == WearRpcMethod.ChatAbort && abortFails) || (request.method == WearRpcMethod.ProxyStatus && statusFails) || (request.method == WearRpcMethod.SessionsList && sessionsFails)
+      val lookupKey =
+        request.params["selectedSessionKey"]
+          ?.jsonPrimitive
+          ?.content
+          ?.takeIf { request.params["gatewayRoute"]?.jsonPrimitive?.content == gatewayRoute }
+      val unavailable = WearRpcError("internal_error", "Request unavailable")
+      val error =
+        when (request.method) {
+          WearRpcMethod.ChatHistory -> unavailable.copy(code = historyErrorCode).takeIf { historyFails }
+          WearRpcMethod.ChatSend -> WearRpcError(sendErrorCode, "Send result unavailable").takeIf { sendFails }
+          WearRpcMethod.ChatAbort -> unavailable.takeIf { abortFails }
+          WearRpcMethod.ProxyStatus -> unavailable.takeIf { statusFails }
+          WearRpcMethod.SessionsList -> (if (lookupKey == null) unavailable else WearRpcError("gateway_changed", "Chat's Gateway is offline")).takeIf { sessionsFails }
+          WearRpcMethod.AgentsSelect -> WearRpcError("not_found", "Agent is no longer available").takeIf { rejectAgentSelection }
+          else -> null
+        }
       val result =
         when (request.method) {
           WearRpcMethod.ProxyStatus -> {
@@ -3861,7 +3965,13 @@ class WearChatEventFlowTest {
                 connectionFailure?.let { put("failure", it) }
                 if (gatewayRoute != null) put("activeAgentId", "main")
                 put("activeSessionKey", "agent:main:proof")
-                if (sessionSearchList != null) put("capabilities", Json.parseToJsonElement("""["session-search-pagination"]"""))
+                val capabilities =
+                  buildJsonArray {
+                    if (rejectAgentSelection) add("agent-controls")
+                    if (sessionSearchList != null) add("session-search-pagination")
+                    if (offListSessionKey != null) add("scoped-session-selection-lookup")
+                  }
+                if (capabilities.isNotEmpty()) put("capabilities", capabilities)
                 phoneActiveChat?.let { (agent, chat) ->
                   put("activeAgentId", agent)
                   put("activeSessionKey", chat)
@@ -3871,12 +3981,21 @@ class WearChatEventFlowTest {
             snapshot
           }
 
+          WearRpcMethod.AgentsList -> {
+            Json.parseToJsonElement("""{"agents":[{"id":"main"},{"id":"other"}]}""")
+          }
+
+          WearRpcMethod.AgentsSelect -> {
+            buildJsonObject {}
+          }
+
           WearRpcMethod.SessionsList -> {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))
+              lookupKey?.let { put("selectedSessionValid", it == offListSessionKey) }
               gatewayRoute?.let { put("gatewayRoute", it) }
-            }
+            }.also { sessionsGate?.await() }
           }
 
           WearRpcMethod.ChatHistory -> {
@@ -3941,9 +4060,9 @@ class WearChatEventFlowTest {
         WearProtocolCodec.encode(
           WearMessage.Response(
             requestId = request.requestId,
-            ok = !failed,
-            result = result.takeUnless { failed },
-            error = sendError ?: WearRpcError(if (historyError) historyErrorCode else "internal_error", "Request unavailable").takeIf { failed },
+            ok = error == null,
+            result = result.takeIf { error == null },
+            error = error,
             eventStreamId = "epoch-a",
             eventSequence = responseSequence,
           ),

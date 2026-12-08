@@ -1,7 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
+import { prepareRuntimeAuthProfileStoreSnapshotReader } from "../agents/auth-profiles/runtime-snapshots.js";
 import { resolveModelContextTokenProjection } from "../agents/context.js";
 import { resolveAutoAgentHarnessId } from "../agents/harness/support.js";
+import type { CliRuntimeAuthDirectories } from "../agents/model-runtime-aliases.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -49,7 +51,29 @@ export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
   const effective = new Map<string, string>();
   const placement = new Map<string, ReturnType<typeof projectWorkerPlacementAgentRuntime>>();
   const contexts = new Map<string, ReturnType<typeof resolveModelContextTokenProjection>>();
+  const authReaders = new WeakMap<
+    NodeJS.ProcessEnv,
+    Map<string, ReturnType<typeof prepareRuntimeAuthProfileStoreSnapshotReader>>
+  >();
   return {
+    readAuthStore(this: void, agentId: string, directories: CliRuntimeAuthDirectories) {
+      const env = directories.env ?? process.env;
+      let readers = authReaders.get(env);
+      if (!readers) {
+        readers = new Map();
+        authReaders.set(env, readers);
+      }
+      let read = readers.get(agentId);
+      if (!read) {
+        read = prepareRuntimeAuthProfileStoreSnapshotReader(
+          directories.agentDir,
+          () => directories.inheritedAuthDir,
+          env,
+        );
+        readers.set(agentId, read);
+      }
+      return read();
+    },
     placement(this: void, runtime: Parameters<typeof projectWorkerPlacementAgentRuntime>[0]) {
       const key = JSON.stringify(runtime);
       let value = placement.get(key);

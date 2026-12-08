@@ -499,6 +499,8 @@ Code Mode also includes that guidance in the returned value's `message` field.
 This exemption uses private runtime provenance, not tool-authored `gated` or
 `status` fields.
 
+<a id="on-demand-tools" />
+
 ### Deferred tools
 
 With Tool Search or Code Mode active, `computer` and `github_publish` can stay
