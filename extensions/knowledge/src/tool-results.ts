@@ -620,12 +620,17 @@ export function leanToolResults(
         pageChars: 300,
       });
       if (matches.length) {
-        result.fileMatches = matches.map(({ id: path, line, text, handle }) => ({
-          path,
-          attachment: handle === undefined ? undefined : Number(handle),
-          line: Number(line),
-          text,
-        }));
+        result.fileMatches = matches.map(({ id: path, line, text, handle }) => {
+          const match: NonNullable<typeof result.fileMatches>[number] = {
+            path,
+            line: Number(line),
+            text,
+          };
+          if (handle !== undefined) {
+            match.attachment = Number(handle);
+          }
+          return match;
+        });
       }
       return result;
     }),
