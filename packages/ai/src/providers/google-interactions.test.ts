@@ -312,7 +312,8 @@ describe("google-interactions provider", () => {
       vi.stubGlobal("fetch", fetchMock);
       const context: Context = {
         ...basicContext,
-        systemPrompt: "Keep instructions inline.",
+        systemPrompt:
+          "<!-- openclaw:attempt:STABLE -->\nKeep instructions inline.\n<!-- /openclaw:attempt:STABLE -->",
         tools: [
           {
             name: "lookup",
