@@ -185,7 +185,9 @@ export async function requestBuzzFederatedAssertion(params: {
       if (response.status === 408 || response.status === 429 || response.status >= 500) {
         throw new Error(message);
       }
-      throw new BuzzFederatedIdentityDeniedError(message);
+      throw new BuzzFederatedIdentityDeniedError(
+        `${message} Check that the adapter supports NIP-FA agent assertions and authorizes this bot, then reconnect the Buzz account.`,
+      );
     }
     let payload: Record<string, unknown>;
     try {

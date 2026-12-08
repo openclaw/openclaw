@@ -199,23 +199,32 @@ describe("Buzz federated relay authentication", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("reports a refused grant without exposing the adapter response", async () => {
-    const secretKey = generateSecretKey();
-    vi.mocked(fetchWithSsrFGuard).mockResolvedValueOnce({
-      response: Response.json({ detail: accessToken }, { status: 401 }),
-      finalUrl: adapterBaseUrl,
-      release: async () => {},
-    });
-    await expect(
-      requestBuzzFederatedAssertion({
-        relayUrl: "wss://relay.example.test",
-        secretKey,
-        agentGrant: testGrant(secretKey, getPublicKey(generateSecretKey())),
-      }),
-    ).rejects.toEqual(
-      new BuzzFederatedIdentityDeniedError(
-        "Buzz identity adapter rejected the agent grant. Renew the bot's grant.",
-      ),
-    );
-  });
+  it.each([
+    {
+      status: 401,
+      message: "Buzz identity adapter rejected the agent grant. Renew the bot's grant.",
+    },
+    {
+      status: 403,
+      message:
+        "Buzz identity adapter refused the assertion request (HTTP 403). Check that the adapter supports NIP-FA agent assertions and authorizes this bot, then reconnect the Buzz account.",
+    },
+  ])(
+    "reports HTTP $status with recovery guidance and without exposing the adapter response",
+    async ({ status, message }) => {
+      const secretKey = generateSecretKey();
+      vi.mocked(fetchWithSsrFGuard).mockResolvedValueOnce({
+        response: Response.json({ detail: accessToken }, { status }),
+        finalUrl: adapterBaseUrl,
+        release: async () => {},
+      });
+      await expect(
+        requestBuzzFederatedAssertion({
+          relayUrl: "wss://relay.example.test",
+          secretKey,
+          agentGrant: testGrant(secretKey, getPublicKey(generateSecretKey())),
+        }),
+      ).rejects.toEqual(new BuzzFederatedIdentityDeniedError(message));
+    },
+  );
 });
