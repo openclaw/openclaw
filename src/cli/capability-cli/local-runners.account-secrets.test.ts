@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ok } from "@openclaw/normalization-core/result";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
@@ -10,7 +11,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
-import * as mediaRegistry from "../../media-understanding/provider-registry.js";
+import * as mediaRunner from "../../media-understanding/runner.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -21,7 +22,6 @@ import * as video from "../../video-generation/runtime.js";
 import { registerCapabilityCli } from "../capability-cli.js";
 import * as commandSecretRequest from "../command-secret-gateway-request.js";
 import { runWithLocalStateOwner } from "../local-state-owner.js";
-import { listUnderstandingProviders } from "./media-providers.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
 
@@ -158,22 +158,14 @@ it("authenticates the default image model without requiring an unused model's se
     );
   }));
 
-it("uses the selected Deepgram proxy bearer for transcription and readiness", async () =>
+it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
   withOpenClawTestState(
-    {
-      env: {
-        [envKey]: apiKey,
-        UNSET_AUDIO_TEST_TOKEN: undefined,
-        GATEWAY_ONLY_AUDIO_FIXTURE: undefined,
-        DEEPGRAM_API_KEY: undefined,
-      },
-    },
+    { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined } },
     async (state) => {
       const audioModel = (name: string, id: string) => ({
-        provider: "deepgram",
+        provider: "openai",
         model: name,
         capabilities: ["audio" as const],
-        baseUrl: "https://proxy.example/v1",
         request: {
           auth: {
             mode: "authorization-bearer" as const,
@@ -181,33 +173,31 @@ it("uses the selected Deepgram proxy bearer for transcription and readiness", as
           },
         },
       });
-      const nova = audioModel("nova-3", envKey);
-      vi.mocked(media.transcribeAudioFile).mockRestore();
-      const gateway = vi
-        .spyOn(commandSecretRequest, "callGatewaySecretsResolve")
-        .mockImplementation(async ({ targetIds, allowedPaths }) => {
-          const pathSegments = ["tools", "media", "models", "1", "request", "auth", "token"];
-          if (
-            targetIds.size === 1 &&
-            targetIds.has("tools.media.models[].request.auth.token") &&
-            allowedPaths?.has("tools.media.models[1].request.auth.token")
-          ) {
-            return { assignments: [{ pathSegments, value: apiKey }] };
-          }
-          throw new Error("Unsupported target in fixture Gateway");
-        });
-      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        tools: {
+          media: {
+            models: [
+              audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
+              audioModel("whisper-1", envKey),
+            ],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      vi.spyOn(mediaRunner, "buildProviderRegistry").mockReturnValue(
         new Map([
           [
-            "deepgram",
+            "openai",
             {
-              id: "deepgram",
-              capabilities: ["audio"],
-              defaultModels: { audio: "nova-3" },
-              transcribeAudio: async ({ model, request }) => {
-                expect(model).toBe("nova-3");
+              id: "openai",
+              transcribeAudioWithContext: async ({ model, request }) => {
+                expect(model).toBe("whisper-1");
                 expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
-                return { text: "fixture transcript", model };
+                return ok({ text: "fixture transcript", model });
               },
             },
           ],
@@ -215,50 +205,20 @@ it("uses the selected Deepgram proxy bearer for transcription and readiness", as
       );
       const file = path.join(state.workspaceDir, "input.wav");
       await writeFile(file, Buffer.alloc(4096));
-      const deepgram = { baseUrl: nova.baseUrl, request: nova.request, models: [] };
-      const pinned = {
-        models: [
-          audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
-          audioModel(nova.model, "GATEWAY_ONLY_AUDIO_FIXTURE"),
-        ],
-      };
-      const automatic = { audio: { enabled: true } };
-      const capability = {
-        audio: { baseUrl: "https://proxy.example/default", request: nova.request },
-        models: [{ provider: "deepgram", model: nova.model, baseUrl: nova.baseUrl }],
-      };
-      for (const settings of [pinned, automatic, capability]) {
-        gateway.mockClear();
-        const cfg: OpenClawConfig = {
-          agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-          tools: { media: settings },
-          ...(settings === automatic ? { models: { providers: { deepgram } } } : {}),
-        };
-        setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
-        await runLocalCapability([
-          "audio",
-          "transcribe",
-          "--file",
-          file,
-          ...(settings === automatic ? [] : ["--model", "deepgram/nova-3"]),
-        ]);
-        expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-          outputs: [{ text: "fixture transcript" }],
-        });
-        expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
-          { id: "deepgram", available: true, selected: true },
-        ]);
-        if (settings !== pinned) {
-          expect(gateway).not.toHaveBeenCalled();
-        }
-      }
-      const disabled = {
-        models: { providers: { deepgram } },
-        tools: { media: { audio: { enabled: false } } },
-      };
-      expect(await listUnderstandingProviders("audio", disabled, "ops")).toMatchObject([
-        { id: "deepgram", available: false, selected: false },
+      await runLocalCapability([
+        "audio",
+        "transcribe",
+        "--file",
+        file,
+        "--model",
+        "openai/whisper-1",
       ]);
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+        expect.objectContaining({
+          ok: true,
+          outputs: [{ path: file, text: "fixture transcript", kind: "audio.transcription" }],
+        }),
+      );
     },
   ));
 

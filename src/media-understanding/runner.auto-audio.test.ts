@@ -238,7 +238,8 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
-  it("keeps per-file Deepgram model and language choices ahead of configured options", async () => {
+  it("uses the proxy bearer and keeps the per-file Deepgram model and language", async () => {
+    resolveAuth.mockResolvedValueOnce({ source: "fixture", mode: "api-key" });
     const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
     transcribeAudio.mockResolvedValue({ text: "ok" });
     await runAudio({
@@ -246,7 +247,15 @@ describe("runCapability provider options", () => {
         audio: {
           providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
         },
-        models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
+        models: [
+          {
+            provider: "deepgram",
+            model: "nova-3",
+            capabilities: ["audio"],
+            baseUrl: "https://proxy.example/v1",
+            request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
+          },
+        ],
       }),
       providerRegistry: registry({ deepgram: { transcribeAudio } }),
       request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
@@ -255,6 +264,7 @@ describe("runCapability provider options", () => {
       model: "nova-3",
       language: "en-GB",
       query: undefined,
+      request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
     });
   });
 

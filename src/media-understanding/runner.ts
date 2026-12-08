@@ -79,11 +79,10 @@ export {
 export { buildMediaUnderstandingRegistry as buildProviderRegistry } from "./provider-registry.js";
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
-type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] &
-  Pick<MediaRequestOverrides, "resolveAudioBearerToken"> & {
-    providerRegistry: ProviderRegistry;
-    capability: MediaUnderstandingCapability;
-  };
+type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
+  providerRegistry: ProviderRegistry;
+  capability: MediaUnderstandingCapability;
+};
 /**
  * A provider registry, or a memoized factory that builds one on first use.
  * `runCapability` receives the factory form so a turn that never needs the
@@ -389,14 +388,10 @@ async function resolveAutoEntries(
 export async function listMediaUnderstandingAttempts(
   params: AutoModelSelectionParams,
 ): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
-  const config = params.cfg.tools?.media?.[params.capability];
-  if (config?.enabled === false) {
-    return [];
-  }
   const entries = resolveModelEntries({
     cfg: params.cfg,
     capability: params.capability,
-    config,
+    config: params.cfg.tools?.media?.[params.capability],
     providerRegistry: params.providerRegistry,
   });
   if (entries.length === 0) {
@@ -407,14 +402,17 @@ export async function listMediaUnderstandingAttempts(
     }
   }
   const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
-  for (const { entry, secretOwnerId, configuredModelIndex } of entries) {
+  for (const { entry, secretOwnerId } of entries) {
     attempts.push({
       entry,
       available: await isMediaModelEntryAvailable({
-        ...params,
+        capability: params.capability,
+        cfg: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
         entry,
         secretOwnerId,
-        configuredModelIndex,
+        providerRegistry: params.providerRegistry,
       }),
     });
   }
@@ -709,7 +707,6 @@ export async function runCapability(
         ? resolveAutoAudioEntries({
             ...params,
             providerRegistry,
-            resolveAudioBearerToken: params.request?.resolveAudioBearerToken,
             // Auto entries have no entry-level language; keep empty overrides intentional.
             language: params.request?.language ?? config.language,
           })

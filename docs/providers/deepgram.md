@@ -221,17 +221,8 @@ Twilio media frames can be forwarded directly.
   </Accordion>
   <Accordion title="Proxy and custom endpoints">
     Override endpoints or headers on the Deepgram `tools.media.models[]` entry when using a proxy.
-    For a proxy that accepts a bearer token, set `baseUrl` to the proxy endpoint,
-    `request.auth.mode` to `"authorization-bearer"`, and `request.auth.token` to the
-    proxy credential. The bearer alone is sufficient for audio transcription.
-    To share a bearer, set it alongside the proxy URL in `tools.media.audio` or
-    `models.providers.deepgram`. Audio-wide bearers require a base URL because
-    they can apply to multiple providers. Models can override the path on that origin.
-    A different origin requires its own bearer.
-    Local CLI commands resolve inherited bearer references using the local
-    configuration. To use a Gateway-only reference with the CLI, set the bearer
-    explicitly on the selected model.
-    If you also set `headers.Authorization`, that header takes precedence.
+    To transcribe without a Deepgram API key, set `baseUrl`, `request.auth.mode`
+    (`"authorization-bearer"`), and `request.auth.token` directly on that entry.
   </Accordion>
   <Accordion title="Output behavior">
     Output follows the same audio rules as other providers (size caps, timeouts,
