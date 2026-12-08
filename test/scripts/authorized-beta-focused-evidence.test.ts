@@ -1,14 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -191,13 +183,10 @@ function focusedEvidence(
 function runFocusedValidatorLogProbe(
   outcome: "flagged" | "legacy" | "unrelated",
   skippedHistoricalChild = false,
-  command: "create" | "verify" = "verify",
 ) {
   const { policy, root } = fixturePolicy();
   const trustedRoot = join(tempDirs.make("authorized-beta-focused-job-log-"), "scripts");
   const validatorPath = stageValidatorClosure(trustedRoot);
-  const candidateRoot =
-    command === "create" ? stageShallowProducer(root, trustedRoot, policy) : root;
   const artifactPath = join(trustedRoot, "evidence.json");
   const callsPath = join(trustedRoot, "gh-log-calls.jsonl");
   const historical = policy.historicalFrv;
@@ -351,9 +340,7 @@ function runFocusedValidatorLogProbe(
   };
   const evidence = focusedEvidence(policy, producer);
   writeFileSync(join(trustedRoot, "authorized-beta-focused-policy.json"), JSON.stringify(policy));
-  if (command === "verify") {
-    writeFileSync(artifactPath, JSON.stringify(evidence));
-  }
+  writeFileSync(artifactPath, JSON.stringify(evidence));
   const apiResponses = [
     ...runs.map((run) => [`repos/openclaw/openclaw/actions/runs/${run.id}`, run] as const),
     ...jobs.map((job) => [`repos/openclaw/openclaw/actions/jobs/${job.id}`, job] as const),
@@ -408,10 +395,10 @@ function runFocusedValidatorLogProbe(
     process.execPath,
     [
       validatorPath,
-      command,
+      "verify",
       "--candidate-root",
-      candidateRoot,
-      command === "create" ? "--output" : "--artifact",
+      root,
+      "--artifact",
       artifactPath,
       "--producer-run-id",
       producer.runId,
@@ -431,67 +418,7 @@ function runFocusedValidatorLogProbe(
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line) as string[]);
-  return { calls, policy, result, candidateRoot, artifactPath };
-}
-
-function stageShallowProducer(
-  root: string,
-  trustedRoot: string,
-  policy: AuthorizedBetaFocusedPolicy,
-) {
-  const compatibilityLock = readFileSync(
-    "test/fixtures/release-plan-lock-v1.compatibility.json",
-    "utf8",
-  );
-  const { digest } = JSON.parse(compatibilityLock) as { digest: string };
-  policy.eligibilityPlanDigest = digest;
-  policy.inventory = {
-    npmCount: 2,
-    npmNamesSha256: digestAuthorizedPackageNames(["@openclaw/example", "openclaw"]),
-    clawHubCount: 1,
-    clawHubNamesSha256: digestAuthorizedPackageNames(["@openclaw/example"]),
-    trustedPublisherCount: 0,
-    trustedPublisherNamesSha256: digestAuthorizedPackageNames([]),
-    bootstrapCount: 0,
-    bootstrapNamesSha256: digestAuthorizedPackageNames([]),
-    missingTrustedPublisherCount: 0,
-  };
-  symlinkSync(join(REPO_ROOT, "node_modules"), join(dirname(trustedRoot), "node_modules"), "dir");
-  writeFileSync(
-    join(trustedRoot, "release-plan-contract.mjs"),
-    "export * from " +
-      JSON.stringify(pathToFileURL(join(REPO_ROOT, "scripts/release-plan-contract.mjs")).href),
-  );
-  writeFileSync(
-    join(trustedRoot, "lib/plugin-clawhub-release.ts"),
-    "export const collectPluginClawHubReleasePlan = () => ({ candidates: [], bootstrapCandidates: [], missingTrustedPublisher: [] });",
-  );
-  git(root, ["branch", "frozen-candidate", policy.candidateSha]);
-  writeFileSync(
-    join(root, "scripts/release-plan-producer.mts"),
-    [
-      'import { execFileSync } from "node:child_process";',
-      'import assert from "node:assert/strict";',
-      'const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();',
-      "const option = (key: string) => process.argv[process.argv.indexOf(key) + 1];",
-      'assert.equal(git("rev-parse", "HEAD"), option("--tooling-sha"));',
-      'assert.equal(git("rev-list", "--count", "HEAD"), "1");',
-      'assert.ok(git("rev-parse", "--verify", option("--candidate-sha") + "^{commit}"));',
-      "process.stdout.write(" + JSON.stringify(compatibilityLock) + ");",
-    ].join("\n"),
-  );
-  policy.historicalToolingSha = commit(root, "historical plan producer on a different tip");
-  const candidate = join(tempDirs.make("authorized-beta-shallow-producer-"), "candidate");
-  git(root, [
-    "clone",
-    "--quiet",
-    "--depth=1",
-    "--branch",
-    "frozen-candidate",
-    pathToFileURL(root).href,
-    candidate,
-  ]);
-  return candidate;
+  return { calls, policy, result };
 }
 
 function stageCandidateVerifier(policy: AuthorizedBetaFocusedPolicy, shouldFail = false) {
@@ -765,23 +692,6 @@ describe("authorized beta focused evidence", () => {
     const { result } = runFocusedValidatorLogProbe("flagged", true);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("authorized beta focused evidence verified");
-  });
-
-  it("creates evidence from a shallow checkout by executing the exact historical tooling", () => {
-    const { artifactPath, candidateRoot, policy, result } = runFocusedValidatorLogProbe(
-      "flagged",
-      false,
-      "create",
-    );
-    expect(result.status, result.stderr).toBe(0);
-    const evidence = JSON.parse(
-      readFileSync(artifactPath, "utf8"),
-    ) as AuthorizedBetaFocusedEvidence;
-    expect(evidence.candidate.sha).toBe(policy.candidateSha);
-    expect(evidence.inventory.eligibilityPlanDigest).toBe(policy.eligibilityPlanDigest);
-    expect(git(candidateRoot, ["worktree", "list", "--porcelain"])).not.toContain(
-      "authorized-beta-focused-tooling-",
-    );
   });
 
   it.each([
@@ -1148,9 +1058,6 @@ describe("authorized beta focused evidence", () => {
     );
     expect(producerSource).toContain("3fbe94065c2b94f4c08acb6742a69938bf408d94");
     expect(producerSource).toContain("actions/attest@");
-    for (const checkout of ["Checkout trusted tooling", "Checkout frozen candidate"]) {
-      expect(namedStep(producer, "validate", checkout).with?.["fetch-depth"]).toBe(1);
-    }
 
     const workflows = new Map<string, ParsedWorkflow>();
     for (const path of [

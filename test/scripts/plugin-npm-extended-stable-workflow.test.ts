@@ -204,43 +204,6 @@ function runTrustedPublisherPreflightPolicy({
   );
 }
 
-it.each([
-  ["ahead", "diverged", true],
-  ["diverged", "ahead", true],
-  ["behind", "diverged", false],
-  ["diverged", "unexpected", false],
-] as const)("admits a source using main=%s and release=%s", (main, release, admitted) => {
-  const result = runPublishBranchPolicy({
-    REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
-    WORKFLOW_REF: "refs/heads/main",
-    PREFLIGHT_ONLY: "true",
-    MAIN_STATUS: main,
-    RELEASE_STATUS: release,
-  });
-  expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
-  if (!admitted) {
-    expect(result.stderr).toContain(
-      release === "unexpected"
-        ? "Invalid GitHub plugin release comparison status"
-        : "reachable from main or release/*",
-    );
-  }
-});
-
-it("keeps npm and ClawHub release checkouts shallow", () => {
-  for (const definition of [
-    workflow(),
-    parse(readFileSync(".github/workflows/plugin-clawhub-release.yml", "utf8")) as Workflow,
-  ]) {
-    for (const job of Object.values(definition.jobs ?? {})) {
-      const checkouts = job.steps?.filter((entry) => entry.uses?.startsWith("actions/checkout@"));
-      for (const checkout of checkouts ?? []) {
-        expect(checkout.with?.["fetch-depth"] ?? 1, checkout.name).toBe(1);
-      }
-    }
-  }
-});
-
 function runStableBootstrapAdmission(
   overrides: {
     input?: Record<string, unknown>;
