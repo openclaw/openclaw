@@ -31,13 +31,25 @@ export function describeDelegatedChangePolicyApproval(
       ? "Explicit approval is required to acknowledge this non-ClawHub plugin source."
       : undefined;
   }
+  if (operation.kind === "template-install" && sessionFullAccessConsent) {
+    if (
+      operation.acknowledgeCapabilities?.some((entry) =>
+        Object.values(entry.capabilityGrantsByPluginId).some(
+          (grants) => grants.hooks.allowConversationAccess.effective,
+        ),
+      )
+    ) {
+      return "These Template dependencies grant conversation access beyond this session. Review that standing grant separately.";
+    }
+    return undefined;
+  }
   if (
     operation.kind === "template-install" &&
     (operation.acknowledgeClawHubRisk ||
       operation.acknowledgeCapabilities?.some((entry) => entry.acknowledgeRiskWarning) ||
       operation.acknowledgeSkillWarnings?.length)
   ) {
-    return "This Template or one of its dependencies has a trust warning. Review the exact artifact and warnings above. Trust exceptions require this exact human approval; Full Access and model-supplied acknowledgements alone do not grant consent. Deny to keep it uninstalled.";
+    return "This Template or one of its dependencies has a trust warning. Review the exact artifact and warnings above. Without explicit session Full access consent, trust exceptions require this exact human approval; inferred access and model-supplied acknowledgements alone do not grant consent. Deny to keep it uninstalled.";
   }
   if (
     operation.kind !== "config-set" &&

@@ -371,8 +371,9 @@ describe("sessions.patch", () => {
         await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "full" });
         const requestClient = client();
         requestClient.connect.scopes = ["operator.admin"];
-        if (synthetic)
+        if (synthetic) {
           requestClient.internal = { ...requestClient.internal, syntheticClient: true };
+        }
         const respond = await mutate(
           "sessions.patch",
           { key: sessionKey, permissionMode: "full" },

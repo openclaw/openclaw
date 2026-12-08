@@ -122,9 +122,28 @@ to other agents requires direct operator administration or human approval for
 the exact change. A model cannot automatically approve its own permission
 increase. Delegation and child runs retain their restrictive inherited ceilings.
 Plugin capability acceptance that grants conversation access beyond the installing
-session also requires a separate approval. Template trust-warning exceptions keep
-their exact-review requirement. Session consent does not establish standing
-authority for future sessions or persistent watchers.
+session also requires a separate approval. For a Template installation within the
+grant, explicit Full access supplies consent for the exact reviewed Template and
+dependency warnings. Changed plans, capabilities and artifact tokens still fail
+validation. Other modes and inferred Full access keep their existing approval
+requirements.
+
+An action can have lasting effects without granting future authority: installing
+a plugin or Template, changing configuration, or creating a permitted automation
+is not excluded merely because it persists. The session selection does not mint
+Full access consent for later sessions or change their admission policies.
+
+For peer session messages, each endpoint owns its consent. Explicit Full access
+satisfies that session’s `ask` decision; source-turn tightening still applies.
+A Full access sender does not approve a recipient without its own consent, and
+neither endpoint approves an ancestor’s separate restriction. `never`, target
+access, exact-message and lifetime checks remain enforced. Communication policy
+is not changed to `always`.
+
+For node commands, explicit session consent also satisfies OpenClaw’s source-side
+strict-inline review while the effective execution policy remains full/off. The
+node still prepares the command and enforces its own deny, ask and strict-inline
+settings. No human approval is fabricated or forwarded on this automatic path.
 
 When approval is required, runs from messaging channels ask the
 requesting chat for approval: native approval cards where the channel supports
