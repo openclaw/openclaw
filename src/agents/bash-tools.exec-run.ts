@@ -496,6 +496,12 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              // Suppress only the source's extra review. The node still prepares
+              // the command and enforces its own policy; no approval is forged.
+              strictInlineEval:
+                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+                  ? false
+                  : defaults?.strictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -615,6 +621,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
+          startedByRunId: defaults?.runId,
           // The producing turn's policy key applies only when the notice returns to its own session.
           runtimePolicySessionKey:
             notifySessionKey === (defaults?.runSessionKey ?? defaults?.sessionKey)
@@ -638,7 +645,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           },
         });
         bindShellProcess(run.session, receipt);
-        run.session.startedByRunId = defaults?.runId;
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();

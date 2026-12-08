@@ -164,6 +164,12 @@ export function captureResidentUserProfileAccess(
   };
 }
 
+/** Revision of the catalog inputs to projectCatalogUserProfileIdentity, not display metadata. */
+export function readUserProfileSharingRevision(pathname: string): object | undefined {
+  const catalog = profileCatalogs.get(pathname);
+  return catalog?.valid ? profileSharingRevisions.get(catalog.rows) : undefined;
+}
+
 /** Committed canonical row identity is the revision of catalog-derived avatar facts. */
 export function readResidentUserProfileRevision(profileId: string, pathname: string) {
   const catalog = profileCatalogs.get(pathname);
@@ -247,6 +253,23 @@ const profileMutationPublications = new Set<ProfileMutationPublication>();
 let stopCatalogEvents: (() => void) | undefined;
 let stopBindingEvents: (() => void) | undefined;
 let profileCatalogHandles = new WeakMap<EngineConnection, Map<string, ProfileDisplayRow>>();
+const profileSharingRevisions = new WeakMap<Map<string, ProfileDisplayRow>, object>();
+
+function publishProfileSharingChange(
+  rows: Map<string, ProfileDisplayRow>,
+  previous: ProfileDisplayRow | undefined,
+  next: ProfileDisplayRow | undefined,
+) {
+  if (
+    previous?.id !== next?.id ||
+    previous?.merged_into !== next?.merged_into ||
+    (previous?.role ?? null) !== (next?.role ?? null) ||
+    (previous?.githubLogin ?? null) !== (next?.githubLogin ?? null) ||
+    !isDeepStrictEqual(previous?.openclawIdAccountIds, next?.openclawIdAccountIds)
+  ) {
+    profileSharingRevisions.set(rows, {});
+  }
+}
 
 function supersedeBindingPublications(
   identity: DatabasePathIdentity,
@@ -380,6 +403,7 @@ export function retainUserProfileMutationPublication(
           (!witness.late || isDeepStrictEqual(row, previous)) &&
           !isDeepStrictEqual(row, observed)
         ) {
+          publishProfileSharingChange(catalog.rows, row, observed);
           if (observed) {
             catalog.rows.set(profileId, observed);
           } else {
@@ -568,6 +592,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
         valid: true,
         leases: catalog?.leases ?? new Set(),
       };
+      profileSharingRevisions.set(catalog.rows, {});
       refreshObserver = true;
       for (const [locator, current] of profileCatalogs) {
         if (current === previous) {
@@ -677,10 +702,11 @@ export async function prepareUserProfileIdentity(
 export function stageUserProfileCatalogChange(db: EngineConnection, profileIds: string[]): void {
   const catalog = profileCatalogHandles.get(db);
   if (catalog) {
-    const rows = selectProfileAccessEntries(db, profileIds);
+    const rows = new Map(selectProfileAccessEntries(db, profileIds));
     stageSqliteTransactionState(db, {
       commit: () => {
         for (const id of profileIds) {
+          publishProfileSharingChange(catalog, catalog.get(id), rows.get(id));
           catalog.delete(id);
         }
         for (const [id, row] of rows) {
