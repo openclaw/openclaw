@@ -363,6 +363,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
+      afterEngineCompaction: attempt.afterEngineCompaction,
       userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
       // Only the outer accepted-turn owner may advance an admitted engine.
       deferredTurn: attempt.onContextEngineTurnCandidate

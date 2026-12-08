@@ -220,6 +220,7 @@ export async function runPreparedEmbeddedLoop(
       isTurnTainted: turnTaintState.isTainted,
     });
     let authRetryPending = false;
+    let nextAttemptAfterEngineCompaction: true | undefined;
     // The handed-off transcript holds the earlier candidate's tool side effects.
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
@@ -285,6 +286,9 @@ export async function runPreparedEmbeddedLoop(
       params.onAttemptStart?.();
       const runtimeAuthRetry: boolean = authRetryPending;
       authRetryPending = false;
+      // Consume before dispatch: a failure in this attempt can choose a different retry.
+      const afterEngineCompaction: true | undefined = nextAttemptAfterEngineCompaction;
+      nextAttemptAfterEngineCompaction = undefined;
       if (thinkLevel !== undefined) {
         attemptedThinking.add(thinkLevel);
       }
@@ -323,6 +327,7 @@ export async function runPreparedEmbeddedLoop(
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
+              afterEngineCompaction,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -516,6 +521,7 @@ export async function runPreparedEmbeddedLoop(
         }
         if (recovery.action === "retry") {
           authRetryPending = recovery.authRetryPending;
+          nextAttemptAfterEngineCompaction = recovery.afterEngineCompaction;
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
           continue;

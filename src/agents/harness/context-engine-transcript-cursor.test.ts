@@ -80,7 +80,7 @@ describe("context engine transcript cursor contract", () => {
     );
   });
 
-  it("bootstraps, resumes appends, and rebuilds after replacement through the public SDK", async () => {
+  async function checkRetryCursor(requested: boolean) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const target = {
       ...createTurnTarget(storePath, "context-engine-cursor"),
@@ -163,7 +163,12 @@ describe("context engine transcript cursor contract", () => {
       const first = await appendTurnMessage(target, "user", "first", 1_000);
       await appendTurnMessage(target, "assistant", "second", 2_000, first?.messageId);
       const recorder = createUserTurnTranscriptRecorder({
-        message: { role: "user", content: "third", timestamp: 3_000, idempotencyKey: "third:user" },
+        message: {
+          role: "user",
+          content: "third",
+          timestamp: 3_000,
+          idempotencyKey: "third:user",
+        },
         target,
         updateMode: "none",
       });
@@ -190,12 +195,13 @@ describe("context engine transcript cursor contract", () => {
         modelId: "test",
         deferredTurn: { prompt: "third", availableTools: new Set() },
         userTurnTranscriptRecorder: recorder,
-        getPrePromptMessageCount: () => 1,
+        afterEngineCompaction: requested ? true : undefined,
+        getPrePromptMessageCount: () => (requested ? 1 : 0),
       });
       await agent.transformContext?.([admitted.message], new AbortController().signal);
-      expect(visibleOnRetry).toEqual(["first", "second"]);
-      await finish();
       const history = ["first", "second", "third", "fourth"];
+      expect(visibleOnRetry).toEqual(requested ? ["first", "second"] : history);
+      await finish();
       expect(projectedMessages.map(readMessageContent)).toEqual(history);
 
       await appendTurnMessage(target, "user", "failed turn", 5_000);
@@ -217,5 +223,6 @@ describe("context engine transcript cursor contract", () => {
     } finally {
       clearRuntimeConfigSnapshot();
     }
-  });
+  }
+  it.each([true, false])("fences the SDK cursor only on an engine retry (%s)", checkRetryCursor);
 });

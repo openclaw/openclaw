@@ -139,6 +139,8 @@ export type EmbeddedRunAttemptInternalParams<
     | "joinObservation"
     | "onMemoryFlushModelProgress"
   > & {
+    /** This physical attempt directly retries a compaction requested by the context engine. */
+    afterEngineCompaction?: true;
     /** Spawn preference from the exact session entry already captured by run admission. */
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     /** Best-effort, attempt-owned accumulator; never forwarded to other harnesses. */

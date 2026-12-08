@@ -623,7 +623,7 @@ it.each([
   },
 );
 
-it("assembles committed history with the read-only runtime context and preserves a pending tool exchange", async () => {
+async function checkRetryHistory(requested: boolean) {
   const { input, agent, messages, assertActive } = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const [previous] = messages;
@@ -638,7 +638,11 @@ it("assembles committed history with the read-only runtime context and preserves
   call.stopReason = "toolUse";
   const result = makeTextToolResult("read-1", "read", "file contents", false, 2);
   messages.push(user, call, result);
-  const summary = { role: "user" as const, content: "Recent history. ".repeat(100), timestamp: 0 };
+  const summary = {
+    role: "user" as const,
+    content: "Recent history. ".repeat(100),
+    timestamp: 0,
+  };
   using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
   byteLimit.mockReturnValue(4096);
   const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
@@ -661,6 +665,7 @@ it("assembles committed history with the read-only runtime context and preserves
   Object.assign(input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
   Object.assign(input.attempt, {
     contextTokenBudget: 64_000,
+    afterEngineCompaction: requested ? true : undefined,
     replayCurrentTranscript: true,
     onContextEngineTurnCandidate: vi.fn(),
     userTurnTranscriptRecorder: {
@@ -668,8 +673,12 @@ it("assembles committed history with the read-only runtime context and preserves
     },
   });
   await prepareEmbeddedAttemptHistory(input, assertActive);
-  expect(assemble.mock.calls[0]?.[0].messages).toEqual([previous]);
-  expect(agent.state.messages).toEqual([summary, user, call, expect.objectContaining(result)]);
+  expect(assemble.mock.calls[0]?.[0].messages).toEqual(
+    requested ? [previous] : [previous, user, call, expect.objectContaining(result)],
+  );
+  expect(agent.state.messages).toEqual(
+    requested ? [summary, user, call, expect.objectContaining(result)] : [user],
+  );
   const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
   expect(runtimeContext).toMatchObject({
     cwd: "/tmp/s11-hierarchy/task",
@@ -678,4 +687,5 @@ it("assembles committed history with the read-only runtime context and preserves
     llm: { complete: expect.any(Function) },
   });
   expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
-});
+}
+it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);

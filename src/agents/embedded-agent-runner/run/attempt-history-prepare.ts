@@ -272,6 +272,7 @@ export async function prepareEmbeddedAttemptHistory(
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
   // A retry can restore the uncommitted turn from the transcript before the engine assembles.
   const admittedKey =
+    attempt.afterEngineCompaction &&
     (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
     attempt.onContextEngineTurnCandidate &&
     activeContextEngine?.info.transcriptSemantics?.currentTurnFence ===

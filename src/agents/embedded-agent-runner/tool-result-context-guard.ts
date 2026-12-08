@@ -248,6 +248,7 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
+  afterEngineCompaction?: true;
   userTurnTranscriptRecorder?: Pick<
     UserTurnTranscriptRecorder,
     "message" | "getPersistedMessage" | "getAdmissionReceipt"
@@ -316,8 +317,9 @@ export function installContextEngineLoopHook(params: {
     const key = (recorder?.getPersistedMessage?.() ?? recorder?.message)?.idempotencyKey;
     const userIndex = findPersistedUserMessageIndex(providerMessages, key);
     const countedHistory = params.deferredTurn ? (initialCount ?? 0) : providerMessages.length;
-    const restoredKey = userIndex >= 0 && userIndex < countedHistory ? key : undefined;
-    const historyLength = restoredKey ? userIndex : countedHistory;
+    const historyLength = userIndex < 0 ? countedHistory : Math.min(userIndex, countedHistory);
+    const restoredKey =
+      params.afterEngineCompaction && historyLength < countedHistory ? key : undefined;
     const firstRestoredView = lastSeenLength === null && restoredKey !== undefined;
     if (
       transcriptMessages.length <= prePromptMessageCount &&
@@ -401,7 +403,7 @@ export function installContextEngineLoopHook(params: {
         budget,
       };
       const assembled = await runWithSessionTranscriptReadFence(
-        recorder?.getAdmissionReceipt(),
+        params.afterEngineCompaction ? recorder?.getAdmissionReceipt() : undefined,
         () => contextEngine.assemble(assemblyInput),
       );
       signal?.throwIfAborted();

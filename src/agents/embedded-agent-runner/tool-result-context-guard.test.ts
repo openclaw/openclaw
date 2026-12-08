@@ -343,17 +343,18 @@ describe("installContextEngineLoopHook", () => {
     const history = makeUser("earlier turn");
     const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-    const retry = () =>
+    const retry = (afterEngineCompaction?: true) =>
       hook(
         { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
         {
+          afterEngineCompaction,
           deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
           // On an in-place retry the completed exchange is already in the initial history.
           getPrePromptMessageCount: () => 4,
           userTurnTranscriptRecorder: { message: user, getAdmissionReceipt: () => undefined },
         },
       );
-    const { run } = retry();
+    const { run } = retry(true);
     using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
     byteLimit.mockReturnValue(4096);
     engine.assemble.mockImplementation(async ({ messages }) => ({
@@ -370,6 +371,7 @@ describe("installContextEngineLoopHook", () => {
       estimatedTokens: 0,
     }));
     const restored = [history, user, call, output];
+    expect(await retry().run(restored)).toEqual(restored);
     const view = await run(restored);
     expect(view).toEqual([history, user, call, folded]);
     expect(view[2]).toBe(call);
@@ -383,7 +385,7 @@ describe("installContextEngineLoopHook", () => {
     expect(offered[1]).toEqual(user);
     expect(offered[1]).not.toBe(user);
     const continuation = makeUser("Continue from the completed read.");
-    expect(await retry().run([...restored, continuation])).toEqual([...view, continuation]);
+    expect(await retry(true).run([...restored, continuation])).toEqual([...view, continuation]);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];

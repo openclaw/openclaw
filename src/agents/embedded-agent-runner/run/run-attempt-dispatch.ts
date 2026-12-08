@@ -391,6 +391,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : undefined;
   const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
+    ...(input.afterEngineCompaction ? { afterEngineCompaction: true as const } : {}),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
