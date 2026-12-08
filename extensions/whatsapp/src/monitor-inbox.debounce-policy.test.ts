@@ -29,6 +29,71 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
   }).messages[0]!;
 }
 
+it("uses the latest text and native mention for edits to buffered group messages", async () => {
+  const cfg: OpenClawConfig = {
+    channels: { whatsapp: { groupPolicy: "open" } },
+    messages: { inbound: { byChannel: { whatsapp: 10_000 } } },
+  };
+  const turns: Array<[string | undefined, string | undefined]> = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "buffered-edit-test" }),
+    verbose: false,
+    connectionId: "buffered-edit",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 1,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push([ctx.MessageSid, ctx.RawBody]);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const tagged = (text: string): proto.IMessage => ({
+    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
+  });
+  const message = (id: string, group: string, content: proto.IMessage, n: number) => ({
+    ...groupMessage(id, "", n, "111", group),
+    message: content,
+  });
+  const edit = (id: string, group: string, target: string, content: proto.IMessage) =>
+    message(
+      id,
+      group,
+      {
+        editedMessage: {
+          message: { protocolMessage: { type: 14, key: { id: target }, editedMessage: content } },
+        },
+      },
+      1,
+    );
+  const { sock, listener } = await startInboxMonitor(handler, { cfg });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        message("control", "401", tagged("control @123"), 0),
+        message("remove", "402", tagged("old @123"), 0),
+        edit("remove-edit", "402", "remove", { conversation: "corrected without a tag" }),
+        message("keep", "403", tagged("old @123"), 0),
+        edit("keep-edit", "403", "keep", tagged("corrected @123")),
+      ],
+    });
+    await settleInboundWork();
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns.toSorted(([left], [right]) => (left ?? "").localeCompare(right ?? ""))).toEqual([
+    ["control", "control @123"],
+    ["keep", "corrected @123"],
+  ]);
+});
+
 it("keeps corrections to unread group text and dispatches only the edit with a native mention", async () => {
   const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
   const control = createDeferred<void>();
