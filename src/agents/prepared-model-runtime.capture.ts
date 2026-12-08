@@ -23,7 +23,7 @@ const catalogCaptures = new WeakMap<
   {
     models: ReadonlyMap<string, readonly Model[]> | undefined;
     catalog: ModelCatalogSnapshot | undefined;
-    admittedCatalog: ModelCatalogSnapshot;
+    capturedCatalog: NonNullable<PreparedModelRuntimeSnapshot["capturedModelCatalog"]>;
     capturedSnapshot: PreparedModelRuntimeSnapshot;
     memo: Map<string, Promise<Model>>;
   }
@@ -55,18 +55,25 @@ export function capturePreparedModelRuntimeCatalog(
 ): PreparedModelRuntimeSnapshot {
   const models = source?.readPublishedModels?.();
   const catalog = source?.readFullModelCatalog?.();
+  const pendingListing = source?.readPendingModelListing?.();
   let cached = catalogCaptures.get(snapshot);
-  if (!cached || cached.models !== models || cached.catalog !== catalog) {
+  if (
+    !cached ||
+    cached.models !== models ||
+    cached.catalog !== catalog ||
+    cached.capturedCatalog.pendingListing !== pendingListing
+  ) {
     const nativeCatalog =
       catalog &&
       (catalog.entries.some((entry) => entry.nativeRuntime) ||
         catalog.routeVariants.some((entry) => entry.nativeRuntime));
-    const hasCatalogFacts =
-      catalog &&
-      (catalog.entries.length > 0 ||
-        catalog.routeVariants.length > 0 ||
-        snapshot.modelCatalog.entries.length > 0 ||
-        snapshot.modelCatalog.routeVariants.length > 0);
+    const shouldCaptureCatalog =
+      pendingListing !== undefined ||
+      (catalog &&
+        (catalog.entries.length > 0 ||
+          catalog.routeVariants.length > 0 ||
+          snapshot.modelCatalog.entries.length > 0 ||
+          snapshot.modelCatalog.routeVariants.length > 0));
     const admittedCatalog = nativeCatalog
       ? mergePreparedNativeCatalog(catalog, {
           ...catalog,
@@ -74,18 +81,19 @@ export function capturePreparedModelRuntimeCatalog(
           routeVariants: [...catalog.routeVariants, ...snapshot.modelCatalog.routeVariants],
         })
       : (catalog ?? snapshot.modelCatalog);
+    const capturedCatalog = {
+      admitted: admittedCatalog,
+      published: catalog ?? snapshot.modelCatalog,
+      pendingListing,
+    };
     cached = {
       models,
       catalog,
-      admittedCatalog,
-      // Preserve bare configured owners when there are no capability rows to capture.
-      capturedSnapshot: hasCatalogFacts
+      capturedCatalog,
+      capturedSnapshot: shouldCaptureCatalog
         ? Object.freeze({
             ...snapshot,
-            capturedModelCatalog: {
-              admitted: admittedCatalog,
-              published: catalog ?? snapshot.modelCatalog,
-            },
+            capturedModelCatalog: capturedCatalog,
             ...(nativeCatalog
               ? { modelCatalog: mergePreparedNativeCatalog(catalog, snapshot.modelCatalog) }
               : {}),
@@ -95,9 +103,8 @@ export function capturePreparedModelRuntimeCatalog(
     };
     catalogCaptures.set(snapshot, cached);
   }
-  const pendingListing = source?.readPendingModelListing?.();
   const capturedNative = cached.capturedSnapshot;
-  if (!models?.size && !pendingListing) {
+  if (!models?.size) {
     if (capturedNative !== snapshot) {
       copyPreparedModelRuntimeAuthBindings(snapshot, capturedNative);
     }
@@ -105,11 +112,7 @@ export function capturePreparedModelRuntimeCatalog(
   }
   const captured: PreparedModelRuntimeSnapshot = Object.freeze({
     ...capturedNative,
-    capturedModelCatalog: {
-      admitted: cached.admittedCatalog,
-      published: cached.catalog ?? snapshot.modelCatalog,
-      pendingListing,
-    },
+    capturedModelCatalog: cached.capturedCatalog,
     readPublishedModels: () => models,
     routeModelResolutionMemo: cached.memo,
     createStores: (publishedModels, selectedModel) =>
