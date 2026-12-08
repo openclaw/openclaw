@@ -62,15 +62,6 @@ const CAPTURE_EVENT_COLUMNS = [
   "meta_json",
 ] as const satisfies readonly (keyof DB["capture_events"])[];
 
-type LegacyCaptureBlobRow = {
-  blobId: string;
-  contentType: string | null;
-  sizeBytes: number;
-  sha256: string;
-  data: Buffer;
-  createdAt: number;
-};
-
 class LegacyDebugProxyConflictError extends Error {
   constructor(
     readonly kind: "blob" | "session",
@@ -139,12 +130,10 @@ function normalizeSqliteInteger(value: number | bigint | null): number | null {
   return value === null ? null : sqliteNumber(value);
 }
 
-function readLegacyDebugProxyCapture(params: { sourcePath: string; blobDir: string }): {
-  sessions: LegacyCaptureSessionRow[];
-  events: LegacyCaptureEventRow[];
-  blobs: LegacyCaptureBlobRow[];
-  blobDirs: string[];
-} {
+function withLegacyDebugProxyCapture<T>(
+  params: { sourcePath: string },
+  migrate: (source: DatabaseSync) => T,
+): T {
   const db = openNodeSqliteDatabase(params.sourcePath, {
     readOnly: true,
   });
@@ -161,88 +150,231 @@ function readLegacyDebugProxyCapture(params: { sourcePath: string; blobDir: stri
       "blob_dir",
     ]);
     assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
-    const sessions = db
-      .prepare(
-        `SELECT id, started_at, ended_at, mode, source_scope, source_process, proxy_url, blob_dir
-         FROM capture_sessions
-         ORDER BY started_at ASC, id ASC`,
-      )
-      .all() as LegacyCaptureSessionRow[];
-    const events = db
-      .prepare(
-        `SELECT ${CAPTURE_EVENT_COLUMNS.join(", ")}
-         FROM capture_events
-         ORDER BY ts ASC, id ASC`,
-      )
-      .all() as LegacyCaptureEventRow[];
-    const sessionIds = new Set(sessions.map((session) => session.id));
-    for (const event of events) {
-      if (sessionIds.has(event.session_id)) {
-        continue;
-      }
-      sessions.push({
-        id: event.session_id,
-        started_at: event.ts,
-        ended_at: null,
-        mode: "implicit",
-        source_scope: event.source_scope,
-        source_process: event.source_process,
-        proxy_url: null,
-        blob_dir: params.blobDir,
-      });
-      sessionIds.add(event.session_id);
-    }
-
-    const blobEvents = new Map<string, LegacyCaptureEventRow[]>();
-    for (const event of events) {
-      if (!event.data_blob_id) {
-        continue;
-      }
-      const rows = blobEvents.get(event.data_blob_id) ?? [];
-      rows.push(event);
-      blobEvents.set(event.data_blob_id, rows);
-    }
-    const blobDirBySession = new Map(
-      sessions.map((session) => [session.id, session.blob_dir] as const),
-    );
-    const usedBlobDirs = new Set<string>();
-    const blobs: LegacyCaptureBlobRow[] = [];
-    for (const [blobId, referencingEvents] of blobEvents) {
-      const candidateBlobDirs = [
-        ...new Set([
-          ...referencingEvents.map(
-            (event) => blobDirBySession.get(event.session_id) ?? params.blobDir,
-          ),
-          params.blobDir,
-        ]),
-      ];
-      const blobPath =
-        candidateBlobDirs
-          .map((blobDir) => path.join(blobDir, `${blobId}.bin.gz`))
-          .find((candidate) => safeStatSync(candidate)?.isFile()) ??
-        path.join(candidateBlobDirs[0] ?? params.blobDir, `${blobId}.bin.gz`);
-      const data = fs.readFileSync(blobPath);
-      const raw = gunzipSync(data);
-      const sha256 = sha256Hex(raw);
-      if (sha256.slice(0, 24) !== blobId) {
-        throw new Error(`legacy debug proxy blob hash mismatch: ${blobPath}`);
-      }
-      usedBlobDirs.add(path.dirname(blobPath));
-      blobs.push({
-        blobId,
-        contentType: referencingEvents.find((event) => event.content_type)?.content_type ?? null,
-        sizeBytes: raw.byteLength,
-        sha256,
-        data,
-        createdAt: Math.min(
-          ...referencingEvents.map((event) => normalizeSqliteInteger(event.ts) ?? 0),
-        ),
-      });
-    }
-    return { sessions, events, blobs, blobDirs: [...usedBlobDirs] };
+    return migrate(db);
   } finally {
     db.close();
   }
+}
+
+type LegacyCaptureBlobRow = {
+  blobId: string;
+  contentType: string | null;
+  sizeBytes: number;
+  sha256: string;
+  data: Buffer;
+  createdAt: number;
+};
+
+type LegacyDebugProxyCapture = {
+  sessions: Iterable<LegacyCaptureSessionRow>;
+  events: Iterable<LegacyCaptureEventRow>;
+  blobs: Iterable<LegacyCaptureBlobRow>;
+  blobDirs: Set<string>;
+  eventCounts: {
+    get(identity: string): { seenCount: number; existingCount: number } | undefined;
+    insert(identity: string, seenCount: number, existingCount: number): void;
+    update(identity: string, seenCount: number): void;
+    close(): void;
+  };
+  sessionCount: number;
+  eventCount: number;
+  blobCount: number;
+};
+
+function* readLegacyRows<T>(
+  params: { sourcePath: string },
+  sql: string,
+  ...bindings: SQLInputValue[]
+): Generator<T> {
+  const db = openNodeSqliteDatabase(params.sourcePath, { readOnly: true });
+  try {
+    assertTableColumns(db, "capture_sessions", [
+      "id",
+      "started_at",
+      "ended_at",
+      "mode",
+      "source_scope",
+      "source_process",
+      "proxy_url",
+      "db_path",
+      "blob_dir",
+    ]);
+    assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
+    for (const row of db.prepare(sql).iterate(...bindings)) {
+      // SAFETY: Each internal caller pairs its SQL projection with the corresponding T.
+      yield row as T;
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function countLegacyRows(params: { sourcePath: string }, sql: string): number {
+  return withLegacyDebugProxyCapture(params, (db) => {
+    // SAFETY: The scalar query aliases its sole aggregate projection as count.
+    const row = db.prepare(sql).get() as { count?: number | bigint } | undefined;
+    return row?.count === undefined ? 0 : sqliteNumber(row.count);
+  });
+}
+
+function readLegacyDebugProxyCapture(detected: {
+  sourcePath: string;
+  blobDir: string;
+}): LegacyDebugProxyCapture {
+  const sessionsSql = [
+    "SELECT id, started_at, ended_at, mode, source_scope, source_process, proxy_url, blob_dir FROM capture_sessions",
+    "UNION ALL",
+    "SELECT event.session_id,",
+    "(SELECT ts FROM capture_events WHERE session_id = event.session_id ORDER BY ts, id LIMIT 1),",
+    "NULL, 'implicit',",
+    "(SELECT source_scope FROM capture_events WHERE session_id = event.session_id ORDER BY ts, id LIMIT 1),",
+    "(SELECT source_process FROM capture_events WHERE session_id = event.session_id ORDER BY ts, id LIMIT 1),",
+    "NULL, ? FROM (SELECT DISTINCT session_id FROM capture_events) AS event",
+    "WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = event.session_id)",
+    "ORDER BY 2, 1",
+  ].join(" ");
+  const eventsSql =
+    "SELECT " + CAPTURE_EVENT_COLUMNS.join(", ") + " FROM capture_events ORDER BY ts, id";
+  const blobDirs = new Set<string>();
+  function* blobs(): Generator<LegacyCaptureBlobRow> {
+    const db = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
+    try {
+      assertTableColumns(db, "capture_sessions", [
+        "id",
+        "started_at",
+        "ended_at",
+        "mode",
+        "source_scope",
+        "source_process",
+        "proxy_url",
+        "db_path",
+        "blob_dir",
+      ]);
+      assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
+      // SAFETY: The query projects one non-null text column aliased as blob_id.
+      const blobIds = db
+        .prepare(
+          "SELECT DISTINCT data_blob_id AS blob_id FROM capture_events WHERE data_blob_id IS NOT NULL ORDER BY data_blob_id",
+        )
+        .iterate() as Iterable<{ blob_id: string }>;
+      const references = db.prepare(
+        "SELECT event.ts, event.content_type, session.blob_dir FROM capture_events AS event LEFT JOIN capture_sessions AS session ON session.id = event.session_id WHERE event.data_blob_id = ? ORDER BY event.ts, event.id",
+      );
+      for (const { blob_id: blobId } of blobIds) {
+        let candidateDir: string | undefined;
+        let blobPath: string | undefined;
+        let contentType: string | null = null;
+        let createdAt = Number.POSITIVE_INFINITY;
+        // SAFETY: The reference query projects these exact three named columns.
+        const rows = references.iterate(blobId) as Iterable<{
+          ts: number | bigint;
+          content_type: string | null;
+          blob_dir: string | null;
+        }>;
+        for (const row of rows) {
+          const dir = row.blob_dir ?? detected.blobDir;
+          candidateDir ??= dir;
+          if (!blobPath) {
+            const candidate = path.join(dir, blobId + ".bin.gz");
+            if (safeStatSync(candidate)?.isFile()) {
+              blobPath = candidate;
+            }
+          }
+          if (!contentType && row.content_type) {
+            contentType = row.content_type;
+          }
+          createdAt = Math.min(createdAt, normalizeSqliteInteger(row.ts) ?? 0);
+        }
+        candidateDir ??= detected.blobDir;
+        blobPath ??= path.join(candidateDir, blobId + ".bin.gz");
+        const data = fs.readFileSync(blobPath);
+        const raw = gunzipSync(data);
+        const sha256 = sha256Hex(raw);
+        if (sha256.slice(0, 24) !== blobId) {
+          throw new Error("legacy debug proxy blob hash mismatch: " + blobPath);
+        }
+        blobDirs.add(path.dirname(blobPath));
+        yield {
+          blobId,
+          contentType,
+          sizeBytes: raw.byteLength,
+          sha256,
+          data,
+          createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+        };
+      }
+    } finally {
+      db.close();
+    }
+  }
+  const sessionCount = countLegacyRows(
+    detected,
+    "SELECT count(*) AS count FROM (SELECT id FROM capture_sessions UNION SELECT session_id FROM capture_events WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = session_id))",
+  );
+  const eventCount = countLegacyRows(detected, "SELECT count(*) AS count FROM capture_events");
+  const blobCount = countLegacyRows(
+    detected,
+    "SELECT count(DISTINCT data_blob_id) AS count FROM capture_events WHERE data_blob_id IS NOT NULL",
+  );
+  const counterDb = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
+  try {
+    counterDb.exec("PRAGMA temp_store = FILE");
+    counterDb.exec(`
+      CREATE TEMP TABLE legacy_debug_proxy_event_counts (
+        identity TEXT PRIMARY KEY,
+        seen_count INTEGER NOT NULL,
+        existing_count INTEGER NOT NULL
+      )
+    `);
+  } catch (error) {
+    counterDb.close();
+    throw error;
+  }
+  const selectEventCounts = counterDb.prepare(
+    "SELECT seen_count AS seenCount, existing_count AS existingCount FROM legacy_debug_proxy_event_counts WHERE identity = ?",
+  );
+  const insertEventCounts = counterDb.prepare(
+    "INSERT INTO legacy_debug_proxy_event_counts (identity, seen_count, existing_count) VALUES (?, ?, ?)",
+  );
+  const updateEventCounts = counterDb.prepare(
+    "UPDATE legacy_debug_proxy_event_counts SET seen_count = ? WHERE identity = ?",
+  );
+  return {
+    sessions: readLegacyRows<LegacyCaptureSessionRow>(
+      { sourcePath: detected.sourcePath },
+      sessionsSql,
+      detected.blobDir,
+    ),
+    events: readLegacyRows<LegacyCaptureEventRow>({ sourcePath: detected.sourcePath }, eventsSql),
+    blobs: blobs(),
+    blobDirs,
+    eventCounts: {
+      get(identity) {
+        // SAFETY: SELECT aliases the two INTEGER counters to these property names.
+        return selectEventCounts.get(identity) as
+          | { seenCount: number; existingCount: number }
+          | undefined;
+      },
+      insert(identity, seenCount, existingCount) {
+        insertEventCounts.run(identity, seenCount, existingCount);
+      },
+      update(identity, seenCount) {
+        updateEventCounts.run(seenCount, identity);
+      },
+      close() {
+        if (counterDb.isOpen) {
+          try {
+            counterDb.exec("DROP TABLE legacy_debug_proxy_event_counts");
+          } finally {
+            counterDb.close();
+          }
+        }
+      },
+    },
+    sessionCount,
+    eventCount,
+    blobCount,
+  };
 }
 
 function eventValues(event: LegacyCaptureEventRow): SQLInputValue[] {
@@ -491,18 +623,16 @@ export function migrateLegacyDebugProxyCaptureSidecar(params: {
           `INSERT INTO capture_events (${CAPTURE_EVENT_COLUMNS.join(", ")})
            VALUES (${CAPTURE_EVENT_COLUMNS.map(() => "?").join(", ")})`,
         );
-        const existingCounts = new Map<string, number>();
-        const seenCounts = new Map<string, number>();
         for (const event of legacy.events) {
           const values = eventValues(event);
-          const key = JSON.stringify(values);
-          const seenCount = (seenCounts.get(key) ?? 0) + 1;
-          seenCounts.set(key, seenCount);
-          let existingCount = existingCounts.get(key);
-          if (existingCount === undefined) {
-            const row = existingEventCount(values);
-            existingCount = row?.count ?? 0;
-            existingCounts.set(key, existingCount);
+          const identity = JSON.stringify(values);
+          const counts = legacy.eventCounts.get(identity);
+          const seenCount = (counts?.seenCount ?? 0) + 1;
+          const existingCount = counts?.existingCount ?? existingEventCount(values)?.count ?? 0;
+          if (counts) {
+            legacy.eventCounts.update(identity, seenCount);
+          } else {
+            legacy.eventCounts.insert(identity, seenCount, existingCount);
           }
           if (seenCount > existingCount) {
             insertEvent.run(...values);
@@ -511,10 +641,12 @@ export function migrateLegacyDebugProxyCaptureSidecar(params: {
       },
       { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } },
     );
+    legacy.eventCounts.close();
     changes.push(
-      `Migrated ${legacy.sessions.length} debug proxy capture ${legacy.sessions.length === 1 ? "session" : "sessions"}, ${legacy.events.length} ${legacy.events.length === 1 ? "event" : "events"}, and ${legacy.blobs.length} ${legacy.blobs.length === 1 ? "blob" : "blobs"} → shared SQLite state`,
+      `Migrated ${legacy.sessionCount} debug proxy capture ${legacy.sessionCount === 1 ? "session" : "sessions"}, ${legacy.eventCount} ${legacy.eventCount === 1 ? "event" : "events"}, and ${legacy.blobCount} ${legacy.blobCount === 1 ? "blob" : "blobs"} → shared SQLite state`,
     );
   } catch (err) {
+    legacy.eventCounts.close();
     const detail =
       err instanceof LegacyDebugProxyConflictError
         ? `${err.kind} ${err.id} already exists with different data`

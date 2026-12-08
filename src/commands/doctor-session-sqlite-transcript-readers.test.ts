@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { prepareTranscriptPayload } from "../config/sessions/transcript-payload.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -22,15 +23,42 @@ function seed(sessionId: string, events: (string | null)[], table = "transcript_
   const insert = database.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, ?)`);
   events.forEach((eventJson, seq) => insert.run(sessionId, seq, 20 + seq, eventJson));
 }
-function snapshot(events: string[], headerSession?: string, firstSeq = 0) {
+function digest(rows: Array<{ eventJson: string; seq: number; createdAt?: number }>) {
+  const hash = createHash("sha256");
+  for (const row of rows) {
+    hash.update(
+      JSON.stringify(
+        row.createdAt === undefined
+          ? [row.seq, row.eventJson]
+          : [row.createdAt, row.eventJson, row.seq],
+      ),
+    );
+  }
+  return { count: rows.length, sha256: hash.digest("hex") };
+}
+function labelSnapshot(events: string[], firstSeq = 0) {
   return {
     ok: true,
-    rows: events.map((eventJson, seq) => ({
-      eventJson,
-      seq: seq + firstSeq,
-      ...(headerSession ? { createdAt: 20 + seq } : {}),
+    snapshot: digest(events.map((eventJson, index) => ({ eventJson, seq: index + firstSeq }))),
+    updates: events.map((eventJson, index) => ({
+      eventJson: JSON.stringify(JSON.parse(eventJson)),
+      seq: index + firstSeq,
     })),
-    ...(headerSession ? { sessionKey: `agent:main:${headerSession}` } : {}),
+    hasMalformedRow: false,
+  };
+}
+function headerSnapshot(events: string[], headerSession: string, firstSeq = 0) {
+  return {
+    ok: true,
+    snapshot: digest(
+      events.map((eventJson, index) => ({
+        eventJson,
+        seq: index + firstSeq,
+        createdAt: 20 + index,
+      })),
+    ),
+    createdAt: events.map((_, index) => 20 + index),
+    sessionKey: `agent:main:${headerSession}`,
   };
 }
 
@@ -56,7 +84,9 @@ it("selects legacy headerless sessions by first sequence and full JSON semantics
     "\u{10000}",
   ]);
   expect(reader.headerlessSnapshot("invalid", accept)).toMatchObject({ ok: false });
-  expect(reader.headerlessSnapshot("candidate", accept)).toEqual(snapshot([event], "candidate", 7));
+  expect(reader.headerlessSnapshot("candidate", accept)).toEqual(
+    headerSnapshot([event], "candidate", 7),
+  );
 });
 
 it("preserves exact compressed payloads in label and header repair snapshots", () => {
@@ -80,9 +110,11 @@ it("preserves exact compressed payloads in label and header repair snapshots", (
   }
   const reader = new ReadOnlySqliteTranscriptReader(database);
   expect(reader.headerlessSessionIds(() => {})).toEqual(["compressed"]);
-  expect(reader.labelRepairSnapshot("compressed", accept, accept)).toEqual(snapshot(originals));
+  expect(reader.labelRepairSnapshot("compressed", accept, accept)).toEqual(
+    labelSnapshot(originals),
+  );
   expect(reader.headerlessSnapshot("compressed", accept)).toEqual(
-    snapshot(originals, "compressed"),
+    headerSnapshot(originals, "compressed"),
   );
   expect(reader.sessionIds()).toEqual(["compressed"]);
   database.exec(`
@@ -119,7 +151,11 @@ it("closes a rejected header snapshot before the next database operation", () =>
   tables();
   seed("rejected", ['{"type":"message","id":"first"}', '{"type":"session","id":"rejected"}']);
   const reader = new ReadOnlySqliteTranscriptReader(database);
-  expect(reader.headerlessSnapshot("rejected", () => false)).toEqual({ ok: true, rows: [] });
+  expect(reader.headerlessSnapshot("rejected", () => false)).toMatchObject({
+    ok: true,
+    createdAt: [],
+    snapshot: { count: 0 },
+  });
   // A live native cursor would keep this schema write locked.
   expect(() => database.exec("DROP TABLE transcript_events")).not.toThrow();
 });
@@ -156,5 +192,51 @@ it.each([
     ok: false,
     error: { message: expect.stringMatching(/malformed JSON/iu) },
   });
-  expect(read("healthy")).toEqual(snapshot(healthyEvents, header ? "healthy" : undefined));
+  expect(read("healthy")).toEqual(
+    header ? headerSnapshot(healthyEvents, "healthy") : labelSnapshot(healthyEvents),
+  );
+});
+
+it("keeps only exact digests and repair outputs for whole-session snapshots", () => {
+  tables();
+  const legacy = JSON.stringify({ type: "message", needsRepair: true });
+  const large = JSON.stringify({ type: "message", content: "x".repeat(1_000_000) });
+  seed("large", [legacy, large]);
+  const reader = new ReadOnlySqliteTranscriptReader(database);
+  const hash = createHash("sha256")
+    .update(JSON.stringify([0, legacy]))
+    .update(JSON.stringify([1, large]))
+    .digest("hex");
+  const normalized = JSON.stringify({ type: "message", needsRepair: false });
+
+  expect(
+    reader.labelRepairSnapshot(
+      "large",
+      (event) => {
+        if (typeof event !== "object" || event === null || !("needsRepair" in event)) {
+          return false;
+        }
+        (event as { needsRepair: boolean }).needsRepair = false;
+        return true;
+      },
+      (eventJson) => eventJson.includes("needsRepair"),
+    ),
+  ).toEqual({
+    ok: true,
+    snapshot: { count: 2, sha256: hash },
+    updates: [{ seq: 0, eventJson: normalized }],
+    hasMalformedRow: false,
+  });
+  expect(reader.headerlessSnapshot("large", () => true)).toEqual({
+    ok: true,
+    snapshot: {
+      count: 2,
+      sha256: createHash("sha256")
+        .update(JSON.stringify([20, legacy, 0]))
+        .update(JSON.stringify([21, large, 1]))
+        .digest("hex"),
+    },
+    createdAt: [20, 21],
+    sessionKey: "agent:main:large",
+  });
 });

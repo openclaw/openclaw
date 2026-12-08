@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { gzipSync } from "node:zlib";
+import { describe, expect, it, vi } from "vitest";
 import { CONFIG_AUDIT_SCOPE } from "../../config/io.audit.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { SYSTEM_AGENT_AUDIT_SCOPE } from "../../system-agent/audit.js";
+import * as nodeSqlite from "../node-sqlite.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { createLegacyAuditDatabaseWitness } from "../state-migrations.audit-backup.js";
 import { migrateLegacyDebugProxyCaptureSidecar } from "../state-migrations.debug-proxy.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
-function writeLegacyCapture(sourcePath: string): void {
+function writeLegacyCapture(sourcePath: string, sessionId = "migration-session"): void {
   fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
   using source = openNodeSqliteDatabase(sourcePath);
   source.exec(`
@@ -32,18 +34,18 @@ function writeLegacyCapture(sourcePath: string): void {
     `);
   source
     .prepare(
-      "INSERT INTO capture_sessions VALUES ('migration-session', 100, NULL, 'record', 'synthetic', 'test', NULL, ?, ?)",
+      "INSERT INTO capture_sessions VALUES (?, 100, NULL, 'record', 'synthetic', 'test', NULL, ?, ?)",
     )
-    .run(sourcePath, path.join(path.dirname(sourcePath), "blobs"));
+    .run(sessionId, sourcePath, path.join(path.dirname(sourcePath), "blobs"));
   const insert = source.prepare(
     `INSERT INTO capture_events (
         session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id,
         method, status, close_code, data_text
-      ) VALUES ('migration-session', 100, 'synthetic', 'test', 'http', 'request', 'request', 'flow', ?, ?, ?, ?)`,
+      ) VALUES (?, 100, 'synthetic', 'test', 'http', 'request', 'request', 'flow', ?, ?, ?, ?)`,
   );
-  insert.run(null, null, null, null);
-  insert.run(null, null, null, null);
-  insert.run("GET", 200, 1000, "");
+  insert.run(sessionId, null, null, null, null);
+  insert.run(sessionId, null, null, null, null);
+  insert.run(sessionId, "GET", 200, 1000, "");
 }
 
 for (const engine of ["sqlite", "postgres"] as const) {
@@ -115,6 +117,162 @@ for (const engine of ["sqlite", "postgres"] as const) {
             ).toEqual(expected);
             expect(fs.existsSync(sourcePath)).toBe(false);
           }
+        }));
+
+      it("keeps a large legacy sidecar until its streamed blob batch verifies", () =>
+        withEngineStoreAdmission(() => {
+          const database = openOpenClawStateDatabase();
+          const sourcePath = path.join(pair.root, "debug-proxy", "capture.sqlite");
+          const blobDir = path.join(path.dirname(sourcePath), "blobs");
+          const sessionId = "large-migration-session";
+          writeLegacyCapture(sourcePath, sessionId);
+          const raw = Buffer.from("verified capture payload");
+          const sha256 = createHash("sha256").update(raw).digest("hex");
+          const blobId = sha256.slice(0, 24);
+          fs.mkdirSync(blobDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(blobDir, `${blobId}.bin.gz`),
+            gzipSync(Buffer.from("wrong payload")),
+          );
+          {
+            using source = openNodeSqliteDatabase(sourcePath);
+            const insert = source.prepare(
+              "INSERT INTO capture_events (session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id, data_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            );
+            for (let index = 0; index < 2048; index++) {
+              insert.run(
+                sessionId,
+                200,
+                "synthetic",
+                "test",
+                "http",
+                "request",
+                "request",
+                `flow-${index}`,
+                "payload",
+              );
+            }
+            insert.run(
+              sessionId,
+              200,
+              "synthetic",
+              "test",
+              "http",
+              "request",
+              "request",
+              "flow-0",
+              "payload",
+            );
+            source
+              .prepare(
+                "INSERT INTO capture_events (session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id, content_type, data_blob_id, data_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                sessionId,
+                3000,
+                "synthetic",
+                "test",
+                "http",
+                "response",
+                "response",
+                "blob-flow",
+                "text/plain",
+                blobId,
+                sha256,
+              );
+          }
+
+          const nativeOpen = nodeSqlite.openNodeSqliteDatabase;
+          const guardedOpen = vi
+            .spyOn(nodeSqlite, "openNodeSqliteDatabase")
+            .mockImplementation((filename, options) => {
+              const db = nativeOpen(filename, options);
+              if (path.resolve(filename) !== path.resolve(sourcePath)) {
+                return db;
+              }
+              const prepare = db.prepare.bind(db);
+              return new Proxy(db, {
+                get(target, property) {
+                  if (property === "prepare") {
+                    return (sql: string) => {
+                      const statement = prepare(sql);
+                      if (sql.startsWith("PRAGMA table_info")) {
+                        return statement;
+                      }
+                      return new Proxy(statement, {
+                        get(inner, key) {
+                          if (key === "all") {
+                            return () => {
+                              throw new Error("legacy capture scan must not call all()");
+                            };
+                          }
+                          const value = Reflect.get(inner, key, inner);
+                          return typeof value === "function" ? value.bind(inner) : value;
+                        },
+                      });
+                    };
+                  }
+                  const value = Reflect.get(target, property, target);
+                  return typeof value === "function" ? value.bind(target) : value;
+                },
+              }) as typeof db;
+            });
+          let failed: ReturnType<typeof migrateLegacyDebugProxyCaptureSidecar>;
+          try {
+            failed = migrateLegacyDebugProxyCaptureSidecar({ stateDir: pair.root });
+          } finally {
+            guardedOpen.mockRestore();
+          }
+          expect(failed.warnings.join("\n")).toContain("blob hash mismatch");
+          expect(fs.existsSync(sourcePath)).toBe(true);
+          expect(
+            database.db
+              .prepare("SELECT count(*) AS count FROM capture_events WHERE session_id = ?")
+              .get(sessionId),
+          ).toEqual({ count: 0 });
+
+          const compressed = gzipSync(raw);
+          fs.writeFileSync(path.join(blobDir, `${blobId}.bin.gz`), compressed);
+          const nativeRename = fs.renameSync;
+          const archiveFailure = vi
+            .spyOn(fs, "renameSync")
+            .mockImplementation((oldPath, newPath) => {
+              if (String(oldPath) === sourcePath) {
+                throw new Error("simulated archive failure");
+              }
+              return nativeRename(oldPath, newPath);
+            });
+          let importedBeforeArchive: ReturnType<typeof migrateLegacyDebugProxyCaptureSidecar>;
+          try {
+            importedBeforeArchive = migrateLegacyDebugProxyCaptureSidecar({ stateDir: pair.root });
+          } finally {
+            archiveFailure.mockRestore();
+          }
+          expect(importedBeforeArchive.warnings.join("\n")).toContain("simulated archive failure");
+          expect(fs.existsSync(sourcePath)).toBe(true);
+          expect(
+            database.db
+              .prepare("SELECT count(*) AS count FROM capture_events WHERE session_id = ?")
+              .get(sessionId),
+          ).toEqual({ count: 2053 });
+
+          const retried = migrateLegacyDebugProxyCaptureSidecar({ stateDir: pair.root });
+          expect(retried.warnings).toEqual([]);
+          expect(fs.existsSync(sourcePath)).toBe(false);
+          expect(fs.existsSync(`${sourcePath}.migrated`)).toBe(true);
+          expect(
+            database.db
+              .prepare("SELECT count(*) AS count FROM capture_events WHERE session_id = ?")
+              .get(sessionId),
+          ).toEqual({ count: 2053 });
+          const migratedBlob = database.db
+            .prepare(
+              "SELECT size_bytes AS sizeBytes, sha256, data FROM capture_blobs WHERE blob_id = ?",
+            )
+            .get(blobId) as { sizeBytes: number; sha256: string; data: Uint8Array };
+          expect(migratedBlob).toMatchObject({ sizeBytes: raw.byteLength, sha256 });
+          expect(Buffer.from(migratedBlob.data).equals(compressed)).toBe(true);
+          expect(fs.existsSync(`${blobDir}.migrated`)).toBe(true);
         }));
     },
   );
