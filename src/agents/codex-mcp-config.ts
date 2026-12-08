@@ -33,7 +33,6 @@ import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 
-/** Select servers using the same agent restriction for normal turns and cold Apps. */
 export function isCodexMcpServerAllowedForAgent(
   server: BundleMcpServerConfig,
   requestedAgentId: string | undefined,
@@ -325,8 +324,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
   };
   let projectableConfig: BundleMcpConfig = bundleOnlyConfig;
   if (projection) {
-    // App preparation is the only consumer of this credential-bearing copy. Normal turns
-    // resolve credentials after native tool policy through the unified user projection.
     const oauthServers = Object.fromEntries(
       Object.entries(
         partitionMcpServersByConnectionScope(bundleOnlyConfig.mcpServers).staticServers,

@@ -212,8 +212,6 @@ export async function prepareCodexMcpAppSession(params: {
         });
         // Static projections use the configuration/credential owner; they do not
         // create a second MCP client to discover policy before native startup.
-        // Bearers are startup snapshots, as for configured MCP. Warm App access
-        // retains its native thread; rotation belongs to that thread's lifecycle.
         const oauthProjection = {
           agentDir: input.agentDir,
           allowLiteralOAuthProjection: appServer.connectionClass !== "remote",

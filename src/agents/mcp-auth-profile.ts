@@ -142,7 +142,6 @@ export async function resolveMcpBearerBundleConfig(
         signal: params.signal,
       });
     } catch (error) {
-      // Cancellation is the caller's outcome, never an unavailable credential.
       if (
         params.signal?.aborted ||
         !params.omitUnavailableOAuthServers ||
@@ -172,7 +171,6 @@ export async function resolveMcpBearerBundleConfig(
     const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
-    // Define, not assign: a literal __proto__ server name must stay a data property.
     Object.defineProperty(nextServers, serverName, {
       value: { ...externalServer, headers: { ...headers, Authorization: authorization } },
       enumerable: true,
