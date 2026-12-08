@@ -63,11 +63,18 @@ type SecretResolutionErrorOwner = DegradedSecretOwner & {
 
 export const SECRET_DEGRADATION_RETRY_HINT = "openclaw secrets reload" as const;
 
-export function formatSecretDegradationRetryHint(reason: string): string {
+export type SecretDegradationRetryContext = "runtime" | "startup-failure";
+
+export function formatSecretDegradationRetryHint(
+  reason: string,
+  context: SecretDegradationRetryContext = "runtime",
+): string {
   return formatCliCommand(
     reason === "auth profile migration required"
       ? "openclaw doctor --fix"
-      : SECRET_DEGRADATION_RETRY_HINT,
+      : context === "startup-failure"
+        ? "openclaw secrets audit"
+        : SECRET_DEGRADATION_RETRY_HINT,
   );
 }
 
