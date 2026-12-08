@@ -33,7 +33,7 @@ import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 
-export function isCodexMcpServerAllowedForAgent(
+export function codexMcpServerAllowsAgent(
   server: BundleMcpServerConfig,
   requestedAgentId: string | undefined,
 ): boolean {
@@ -318,7 +318,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
       Object.entries(effectiveConfig.mcpServers).filter(
         ([name, server]) =>
           !Object.hasOwn(enabledConfiguredMcp, name) &&
-          (!projection || isCodexMcpServerAllowedForAgent(server, params.agentId)),
+          (!projection || codexMcpServerAllowsAgent(server, params.agentId)),
       ),
     ),
   };

@@ -11,7 +11,7 @@ import { loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
 import {
   applyCodexSessionMcpToolDenials,
   buildCodexMcpServersConfig,
-  isCodexMcpServerAllowedForAgent,
+  codexMcpServerAllowsAgent,
   normalizeCodexMcpServerConfig,
 } from "../codex-mcp-config.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -61,7 +61,7 @@ export function resolveCodexMcpToolOverridesForAgent(
   options: Pick<CodexUserMcpServersProjectionOptions, "agentId" | "toolOverrides">,
 ): Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny"> | undefined {
   const deniedServerNames = Object.entries(cfg?.mcp?.servers ?? {})
-    .filter(([, server]) => !isCodexMcpServerAllowedForAgent(server, options?.agentId))
+    .filter(([, server]) => !codexMcpServerAllowsAgent(server, options?.agentId))
     .map(([name]) => name);
   if (deniedServerNames.length === 0) {
     return options.toolOverrides;
@@ -94,7 +94,7 @@ function selectCodexProjectableMcpServers(
       const allowed =
         serverOverride !== false &&
         (serverOverride === true || server.enabled !== false) &&
-        isCodexMcpServerAllowedForAgent(server, options?.agentId);
+        codexMcpServerAllowsAgent(server, options?.agentId);
       if (!allowed) {
         return false;
       }
