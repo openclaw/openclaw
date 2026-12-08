@@ -27,7 +27,6 @@ import { parseArgs } from "node:util";
 import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SqliteTranscriptSnapshotState } from "../../src/config/sessions/session-accessor.sqlite-read.js";
-import type { LockedTranscriptCommitted } from "../../src/config/sessions/session-message-rewrite.worker.js";
 import type { AgentWorkerOperationContext } from "../../src/state/openclaw-agent-operation-context.js";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
@@ -97,6 +96,19 @@ const { readSessionTranscriptMaintenance } =
 assert(!values.owner || replaced, "Baseline override did not load");
 const sourceSha256 = hash("sha256", await readFile(values.owner ?? ownerUrl), "hex");
 const digest = (value: unknown) => hash("sha256", JSON.stringify(value), "hex");
+type LegacySnapshotState = { kind: "current"; rows: unknown[] } | { kind: "stale" };
+const isLegacySnapshotState = (value: unknown): value is LegacySnapshotState =>
+  isRecord(value) &&
+  (value.kind === "stale" || (value.kind === "current" && Array.isArray(value.rows)));
+const isDigestSnapshotState = (value: unknown): value is SqliteTranscriptSnapshotState =>
+  isRecord(value) &&
+  (value.kind === "stale" ||
+    (value.kind === "current" &&
+      isRecord(value.digest) &&
+      typeof value.digest.count === "number" &&
+      Number.isInteger(value.digest.count) &&
+      (value.digest.lastSeq === null || typeof value.digest.lastSeq === "number") &&
+      typeof value.digest.sha256 === "string"));
 const { port1, port2 } = new MessageChannel();
 
 try {
@@ -166,49 +178,62 @@ try {
           { rebuildProjectionSynchronously: true, scheduleProjectionReconcile: false },
         );
       }, options);
-      let snapshot: SqliteTranscriptSnapshotState = {
-        kind: "current",
-        digest: readTranscriptEventRowsDigest(database, target.sessionId),
-      };
+      let snapshot: SqliteTranscriptSnapshotState | LegacySnapshotState = values.owner
+        ? { kind: "current", rows: readTranscriptEventRows(database, target.sessionId) }
+        : { kind: "current", digest: readTranscriptEventRowsDigest(database, target.sessionId) };
       let sequence = 0;
       const append = () => {
-        let committed: LockedTranscriptCommitted | undefined;
+        let committed: unknown;
         collector = createSqliteWorkerTransferCollector("patch", (value) => {
           assert(isRecord(value) && value.kind === "session-transcript-locked");
           // The paired worker owns this private typed publication; framing validated its bytes.
-          committed = value as LockedTranscriptCommitted;
+          committed = value;
         });
         const index = sequence++;
+        const input = {
+          kind: "message" as const,
+          scope: target,
+          fence: {},
+          sources: [],
+          freshSources: [],
+          freshAuthorityPrepared: true,
+          sequenced: false,
+          options: {
+            message: null,
+            eventId: `appended-${index}`,
+            now: 1_800_000_000_000 + index,
+          },
+          preparedMessageJson: JSON.stringify({
+            role: "assistant",
+            content: `Synthetic appended ${index}`,
+          }),
+        };
+        // --owner loads a revision-matched worker whose snapshot contract may be row-based.
+        Object.assign(input, { snapshot });
         withSqliteWorkerOperationAdmission({ port: port1 }, () =>
           backend.execute({
             type: "session.transcript.lock.commit",
-            input: {
-              kind: "message",
-              scope: target,
-              fence: {},
-              sources: [],
-              freshSources: [],
-              freshAuthorityPrepared: true,
-              sequenced: false,
-              snapshot,
-              options: {
-                message: null,
-                eventId: `appended-${index}`,
-                now: 1_800_000_000_000 + index,
-              },
-              preparedMessageJson: JSON.stringify({
-                role: "assistant",
-                content: `Synthetic appended ${index}`,
-              }),
-            },
+            input,
           }),
         );
         assert(
           collector.completed &&
-            committed?.result?.appended &&
-            committed.snapshot?.kind === "current",
+            isRecord(committed) &&
+            committed.kind === "session-transcript-locked" &&
+            isRecord(committed.result) &&
+            committed.result.appended === true,
         );
-        snapshot = committed.snapshot;
+        if (values.owner) {
+          assert(
+            isLegacySnapshotState(committed.snapshot) && committed.snapshot.kind === "current",
+          );
+          snapshot = committed.snapshot;
+        } else {
+          assert(
+            isDigestSnapshotState(committed.snapshot) && committed.snapshot.kind === "current",
+          );
+          snapshot = committed.snapshot;
+        }
         collector = undefined;
       };
       append();
@@ -306,9 +331,17 @@ try {
       await setImmediate();
       await setImmediate();
       observer.disconnect();
-      assert(snapshot.kind === "current");
       const stored = readTranscriptEventRows(database, target.sessionId);
-      assert.deepEqual(snapshot.digest, readTranscriptEventRowsDigest(database, target.sessionId));
+      if (values.owner) {
+        assert(isLegacySnapshotState(snapshot) && snapshot.kind === "current");
+        assert.equal(digest(snapshot.rows), digest(stored));
+      } else {
+        assert(isDigestSnapshotState(snapshot) && snapshot.kind === "current");
+        assert.deepEqual(
+          snapshot.digest,
+          readTranscriptEventRowsDigest(database, target.sessionId),
+        );
+      }
       assert.equal(stored.length, length + 1 + sequence);
       const ordered = durations.toSorted((a, b) => a - b);
       const sortedCallbacks = callbacks.toSorted((a, b) => a - b);
