@@ -26,6 +26,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var observedAuthorityGeneration: UInt64 = 0
     private var notificationStatus: UNAuthorizationStatus?
     private var locationServicesEnabled: Bool?
+    private var eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus?
     private var locationAvailabilityTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var observationID = UUID()
@@ -77,6 +78,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.locationAvailabilityTask?.cancel()
         self.locationAvailabilityTask = nil
         self.locationServicesEnabled = nil
+        self.eventKitStatus = nil
         for observer in self.observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -136,7 +138,8 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
 
         guard let body = preparedBody ?? (try? self.producer.snapshot(
             notificationStatus: self.notificationStatus,
-            locationServicesEnabled: self.locationServicesEnabled).javaScript())
+            locationServicesEnabled: self.locationServicesEnabled,
+            eventKitStatus: self.eventKitStatus).javaScript())
         else { return nil }
         return Self.originGatedScript(body, url: url)
     }
@@ -301,11 +304,14 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private func readSnapshot(sourceID: RequestIdentity) async -> DeviceSettingsSnapshot? {
         guard self.isCurrent(sourceID) else { return nil }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let eventKitStatus = await IOSDeviceSettingsPermissions.eventKitStatus()
         guard self.isCurrent(sourceID) else { return nil }
         self.notificationStatus = settings.authorizationStatus
+        self.eventKitStatus = eventKitStatus
         return self.producer.snapshot(
             notificationStatus: self.notificationStatus,
-            locationServicesEnabled: self.locationServicesEnabled)
+            locationServicesEnabled: self.locationServicesEnabled,
+            eventKitStatus: self.eventKitStatus)
     }
 
     private func publish(_ snapshot: DeviceSettingsSnapshot, sourceID: RequestIdentity) async {
