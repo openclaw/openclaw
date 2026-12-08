@@ -35,13 +35,20 @@ struct RootSidebarProjectionTests {
             personalPins: nil)
         let first = model.sections(inputs)
         try #require(!first.isEmpty)
+        #if DEBUG
+        #expect(model.sectionBuildCount == 1)
+        #endif
         inputs.currentSessionKey = "agent:main:second"
         let second = model.sections(inputs)
         #expect(first == second)
-        let reused = first.withUnsafeBufferPointer { left in
-            second.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+        for key in ["agent:main:first", "agent:main:second", "agent:main:first"] {
+            var selection = inputs
+            selection.currentSessionKey = key
+            #expect(model.sections(selection) == first)
         }
-        #expect(reused)
+        #if DEBUG
+        #expect(model.sectionBuildCount == 1)
+        #endif
 
         func project(_ value: RootSidebarModel.SectionInputs) -> [ChatSessionSidebarModel.Section] {
             let expected = RootSidebarModel.sections(
@@ -64,9 +71,15 @@ struct RootSidebarProjectionTests {
             _ change: (inout RootSidebarModel.SectionInputs) -> Void)
         {
             let before = project(initial)
+            #if DEBUG
+            let buildsBefore = model.sectionBuildCount
+            #endif
             var changed = initial
             change(&changed)
             #expect(project(changed) != before)
+            #if DEBUG
+            #expect(model.sectionBuildCount == buildsBefore + 1)
+            #endif
         }
 
         var missing = inputs

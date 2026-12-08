@@ -273,6 +273,7 @@ final class RootSidebarModel {
 
     #if DEBUG
     @ObservationIgnored var testRosterLoad: (@MainActor () async throws -> ChatSessionRosterSnapshot)?
+    @ObservationIgnored private(set) var sectionBuildCount = 0
     #endif
 
     isolated deinit { self.sessionRefreshCoordinator.cancel() }
@@ -321,6 +322,9 @@ final class RootSidebarModel {
         if let projection = self.sectionProjection, projection.inputs == projectionInputs {
             return projection.sections
         }
+        #if DEBUG
+        self.sectionBuildCount += 1
+        #endif
         let sections = Self.sections(
             sessions: inputs.sessions,
             query: inputs.query,
