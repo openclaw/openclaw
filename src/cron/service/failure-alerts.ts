@@ -32,6 +32,7 @@ import type {
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
+  CronJobPatch,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
@@ -112,6 +113,30 @@ function hasFailureRepairOwner(
     job.schedule.kind !== "on-exit" &&
     job.schedule.kind !== "stream",
   );
+}
+
+export function clearRetargetedFailureAlertAccount(
+  alert: CronJob["failureAlert"],
+  patch: CronJobPatch["failureAlert"],
+  before: ResolvedFailureAlert | null,
+  after: ResolvedFailureAlert | null,
+): boolean {
+  if (
+    alert &&
+    alert.accountId &&
+    patch &&
+    !("accountId" in patch) &&
+    ("channel" in patch || "to" in patch) &&
+    before?.mode === "announce" &&
+    after?.mode === "announce" &&
+    before.channel !== "last" &&
+    after.channel !== "last" &&
+    before.channel !== after.channel
+  ) {
+    delete alert.accountId;
+    return true;
+  }
+  return false;
 }
 
 /** Resolves effective failure-alert policy from job config, delivery defaults, and global cron config. */

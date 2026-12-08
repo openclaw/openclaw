@@ -2083,18 +2083,27 @@ describe("qa mock openai server", () => {
     );
     expect(await response.text()).toContain('"name":"read"');
 
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-          makeToolOutput(
-            "QA mission: Understand this OpenClaw repo from source + docs before acting.",
-          ),
-        ),
-        { model: "gpt-5.6-luna-alt" },
+    const followup =
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.";
+    const currentRead = makeToolOutput(
+      "Read code: aaaaaaaa-2222\nQA mission: read source and docs.",
+    );
+    const resumed = await reply(
+      server,
+      userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        makeToolOutput("Read code: aaaaaaaa-1111\nQA mission: read source and docs."),
+        followup,
+        currentRead,
       ),
-    ).toContain("model switch handoff confirmed");
+      { model: "gpt-5.6-luna-alt" },
+    );
+    expect(resumed).toContain("model switch handoff confirmed");
+    expect(resumed).toContain("aaaaaaaa-1111");
+    expect(resumed).toContain("aaaaaaaa-2222");
+    const withoutHistory = await reply(server, userInputs(followup, currentRead));
+    expect(withoutHistory).toContain("aaaaaaaa-2222");
+    expect(withoutHistory).not.toContain("aaaaaaaa-1111");
   });
 
   it("returns the Codex remote-compaction-v2 response shape", async () => {

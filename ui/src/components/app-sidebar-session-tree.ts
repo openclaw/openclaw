@@ -203,7 +203,7 @@ export function projectSessionTree(params: {
       ownAttention: projected.attention,
       ownWorkspaceConflictCount: projected.workspaceConflictCount,
       subagentSummary,
-      attention,
+      attention: attention === projected.attention ? { ...attention } : attention,
       childSessionKeys: navigationChildKeys,
       // Hidden runs still need reads to discover their persistent descendants.
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],

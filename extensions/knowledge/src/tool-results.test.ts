@@ -23,6 +23,7 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   expect(mode("knowledge_status")).toBeUndefined();
   for (const [scribe, checkpoint] of [
     ["memory", "knowledge_memory_import_progress"],
+    [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
     ["conversations", "knowledge_finish_conversation"],
   ] as const) {
     t.context.toolBindings = { knowledge_scribe: scribe };

@@ -19,6 +19,7 @@ import {
 import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendQueueMessageOptions,
@@ -144,6 +145,7 @@ export function captureReplyMessageInjectionTarget(
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
+      acceptUserReply: (expectation) => markReplyOperationUserReplyAccepted(operation, expectation),
       abort: () => operation.abortByUser(),
     },
     ...(backend.runId ? { runId: backend.runId } : {}),
@@ -592,6 +594,18 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
+    if (
+      accepted &&
+      resolved.backend.supportsUserReplyPromotion === true &&
+      queueOptions?.isInboundUserMessage === true &&
+      queueOptions.terminalReplyExpectation !== "optional"
+    ) {
+      owner.acceptUserReply(
+        queueOptions.terminalReplyExpectation === "result-required"
+          ? "result-required"
+          : "required",
+      );
+    }
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);
   };

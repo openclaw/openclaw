@@ -3,6 +3,7 @@ import {
   type SystemAgentPluginReference,
 } from "@openclaw/gateway-protocol/system-agent-context";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
@@ -96,7 +97,9 @@ export function createPluginHelpRequest(
       // replacement Gateway or a newer page selection.
       let formatPluginHelpValue: typeof import("./plugin-help-value.ts").formatPluginHelpValue;
       try {
-        ({ formatPluginHelpValue } = await import("./plugin-help-value.ts"));
+        ({ formatPluginHelpValue } = await retryControlUiImport(
+          () => import("./plugin-help-value.ts"),
+        ));
       } catch {
         if (pluginHelpState(context).scope === scope && state.selectionEpoch === selectionEpoch) {
           showToast({ severity: "error", message: t("custodian.pluginHelpFailed") });
