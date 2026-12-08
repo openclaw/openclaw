@@ -234,7 +234,9 @@ export async function dispatchSqliteWorkerJob(
           const physicalLocation = resolveSqliteDatabaseFilePath(location);
           const expected = job.request.databaseIdentity;
           const identity = expected?.databasePath === physicalLocation ? expected : undefined;
-          if (retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity)) {
+          if (
+            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity ?? "recorded")
+          ) {
             continue;
           }
           await prepareSqliteDatabaseAdmissionAsync({

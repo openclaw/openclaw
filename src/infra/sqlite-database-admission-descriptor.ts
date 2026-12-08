@@ -273,17 +273,20 @@ export function createSqliteDatabaseDescriptorOwner(
   /** Consume already prepared physical custody without beginning another filesystem operation. */
   function retainPreparedSqliteDatabaseAdmissionLocation(
     location: string,
-    expectedIdentity?: DatabaseFileIdentity,
+    expectedIdentity?: DatabaseFileIdentity | "recorded",
     observedLocation?: SqliteDatabaseAdmissionLocation,
   ): boolean {
-    const bound = !observedLocation && state.registry.forLocation(location);
+    const bound =
+      !observedLocation && expectedIdentity !== undefined
+        ? state.registry.forLocation(location)
+        : undefined;
+    const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
     const boundCustody = bound && state.registry.getDescriptorCustody(bound.identity);
     if (
       bound &&
-      (!expectedIdentity ||
-        (expectedIdentity.birthtime !== undefined &&
-          bound.physicalIdentity.key === expectedIdentity.key &&
-          bound.physicalIdentity.birthtime === expectedIdentity.birthtime)) &&
+      expected?.birthtime !== undefined &&
+      bound.physicalIdentity.key === expected.key &&
+      bound.physicalIdentity.birthtime === expected.birthtime &&
       boundCustody &&
       boundCustody.descriptor === bound.descriptor &&
       seals.isLoaded(boundCustody)
@@ -295,8 +298,8 @@ export function createSqliteDatabaseDescriptorOwner(
     const custody =
       observedLocation && state.registry.getDescriptorCustody(observedLocation.identity);
     if (observedLocation && custody && seals.isLoaded(custody)) {
-      if (expectedIdentity) {
-        assertDatabaseFileIdentity(custody.file, expectedIdentity);
+      if (expected) {
+        assertDatabaseFileIdentity(custody.file, expected);
       }
       const retained = state.registry.retainDescriptor(
         observedLocation.canonicalPath,
