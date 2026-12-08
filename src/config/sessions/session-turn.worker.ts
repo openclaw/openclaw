@@ -197,14 +197,7 @@ export function prepareSessionTurn(
             input.options.messages.map((append) => {
               const key = readMessageIdempotencyKey(append.message);
               return {
-                pending: Boolean(
-                  resolveSessionPendingInputAppend(
-                    database,
-                    scope,
-                    append.message,
-                    resident?.pendingInputs,
-                  ),
-                ),
+                pending: Boolean(resolveSessionPendingInputAppend(database, scope, append.message)),
                 existing:
                   key &&
                   append.idempotencyLookup !== "caller-checked" &&

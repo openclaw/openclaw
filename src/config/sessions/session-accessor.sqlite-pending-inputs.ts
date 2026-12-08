@@ -16,7 +16,11 @@ import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import {
+  hasPendingInputConsumptionColumn,
+  hasSessionPendingInputsSchema,
+} from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -41,6 +45,7 @@ import {
   parseSessionPendingInputMessage,
 } from "./session-pending-input-value.js";
 import type {
+  SessionPendingInputCustodyRow,
   SessionPendingInputRow,
   SessionPendingInputWorkerFacts,
   SessionPendingInputWorkerReceipt,
@@ -281,8 +286,8 @@ export function withSessionPendingInputRelocation<T>(
 export function hasRegisteredSessionPendingInputOwner(
   databasePath: string,
   // Display reconciliation may hold an older page from before this exact input was recovered.
-  row: Pick<SessionPendingInputRow, "input_id" | "session_key" | "session_id"> &
-    Partial<Pick<SessionPendingInputRow, "lifecycle_generation">>,
+  row: Pick<SessionPendingInputCustodyRow, "input_id" | "session_key" | "session_id"> &
+    Partial<Pick<SessionPendingInputCustodyRow, "lifecycle_generation">>,
 ): boolean {
   const owner = owners.live.get(row.input_id);
   return (
@@ -479,32 +484,83 @@ export function prepareCurrentSessionPendingInputDedupeRecovery(
   };
 }
 
-/** Query only the exact physical transcript; copied keys cannot adopt another generation. */
+/** Query only the exact physical transcript; custody reads omit the accepted payload. */
+function readSessionPendingInputKeyedRow(
+  database: PendingInputDatabase,
+  scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
+  idempotencyKey: string,
+  mode: "body",
+): SessionPendingInputRow | undefined;
+function readSessionPendingInputKeyedRow(
+  database: PendingInputDatabase,
+  scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
+  idempotencyKey: string,
+  mode: "custody",
+): SessionPendingInputCustodyRow | undefined;
+function readSessionPendingInputKeyedRow(
+  database: PendingInputDatabase,
+  scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
+  idempotencyKey: string,
+  mode: "body" | "custody",
+): SessionPendingInputRow | SessionPendingInputCustodyRow | undefined {
+  if (!hasSessionPendingInputsSchema(database.db)) {
+    return undefined;
+  }
+  const pending = getSessionKysely(database.db)
+    .selectFrom("session_pending_inputs")
+    .where("session_id", "=", scope.sessionId)
+    .where("session_key", "=", scope.sessionKey)
+    .where("idempotency_key", "=", idempotencyKey);
+  const query =
+    mode === "body"
+      ? pending.selectAll()
+      : pending
+          .select([
+            "accepted_at",
+            "idempotency_key",
+            "input_id",
+            "lifecycle_generation",
+            "request_hash",
+            "run_id",
+            "seq",
+            "session_id",
+            "session_key",
+            "state",
+          ])
+          .select((eb) => [
+            (hasPendingInputConsumptionColumn(database.db)
+              ? eb.ref("consumed_event_id")
+              : eb.val(null)
+            ).as("consumed_event_id"),
+            (tableHasColumn(database.db, "session_pending_inputs", "end_cause")
+              ? eb.ref("end_cause")
+              : eb.val(null)
+            ).as("end_cause"),
+          ]);
+  return executeSqliteQueryTakeFirstSync(database.db, query);
+}
+
+/** Body consumers resolve this exact key through the existing session/idempotency index. */
 export function readSessionPendingInputByKey(
   database: PendingInputDatabase,
   scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
   idempotencyKey: string,
 ): SessionPendingInputRow | undefined {
+  return readSessionPendingInputKeyedRow(database, scope, idempotencyKey, "body");
+}
+
+/** Read only custody columns when a caller does not need the accepted-message body. */
+export function readSessionPendingInputCustodyByKey(
+  database: PendingInputDatabase,
+  scope: Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey">,
+  idempotencyKey: string,
+): SessionPendingInputCustodyRow | undefined {
   const actor = readSessionActorTransactionState(database, scope);
-  if (actor) {
-    const row = actor.pendingInputs.get(idempotencyKey);
-    if (row) {
-      return { ...row };
-    }
-    // The resident map covers unconsumed custody, not retained source history.
+  const resident = actor?.pendingInputs.get(idempotencyKey);
+  if (resident) {
+    return { ...resident };
   }
-  if (!hasSessionPendingInputsSchema(database.db)) {
-    return undefined;
-  }
-  return executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("session_pending_inputs")
-      .selectAll()
-      .where("session_id", "=", scope.sessionId)
-      .where("session_key", "=", scope.sessionKey)
-      .where("idempotency_key", "=", idempotencyKey),
-  );
+  return readSessionPendingInputKeyedRow(database, scope, idempotencyKey, "custody");
 }
 
 /** The private call-path owner, not a copied id or durable row, permits promotion. */
@@ -512,16 +568,13 @@ export function resolveSessionPendingInputAppend(
   database: PendingInputDatabase,
   scope: ResolvedTranscriptScope,
   message: unknown,
-  preparedInputs?: ReadonlyMap<string, SessionPendingInputRow>,
 ): SessionPendingInputAppend | undefined {
   const record = asOptionalRecord(message);
   if (record?.role !== "user" || typeof record.idempotencyKey !== "string") {
     return undefined;
   }
   const idempotencyKey = record.idempotencyKey.trim();
-  const row =
-    preparedInputs?.get(idempotencyKey) ??
-    readSessionPendingInputByKey(database, scope, idempotencyKey);
+  const row = readSessionPendingInputByKey(database, scope, idempotencyKey);
   const owner = owners.current.getStore();
   // A bound-session mirror shares source correlation, never its pending custody.
   const ownsInput =
@@ -598,25 +651,20 @@ export function resolveSessionPendingInputAppend(
         }
       : undefined;
   if (owner.sources) {
-    const inputs =
-      preparedInputs ?? readSessionActorTransactionState(database, scope)?.pendingInputs;
-    const acceptedByKey = new Map(
-      (inputs && owner.sources.every((source) => inputs.has(source.idempotencyKey))
-        ? owner.sources.flatMap((source) => inputs.get(source.idempotencyKey) ?? [])
-        : executeSqliteQuerySync(
-            database.db,
-            getSessionKysely(database.db)
-              .selectFrom("session_pending_inputs")
-              .selectAll()
-              .where("session_id", "=", scope.sessionId)
-              .where("session_key", "=", scope.sessionKey)
-              .where(
-                "idempotency_key",
-                "in",
-                owner.sources.map((source) => source.idempotencyKey),
-              ),
-          ).rows
-      ).map((sourceRow) => [sourceRow.idempotency_key, sourceRow]),
+    const acceptedByKey = new Map<string, SessionPendingInputRow>(
+      executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .selectFrom("session_pending_inputs")
+          .selectAll()
+          .where("session_id", "=", scope.sessionId)
+          .where("session_key", "=", scope.sessionKey)
+          .where(
+            "idempotency_key",
+            "in",
+            owner.sources.map((source) => source.idempotencyKey),
+          ),
+      ).rows.map((sourceRow) => [sourceRow.idempotency_key, sourceRow] as const),
     );
     const sources = owner.sources.map((source) => {
       const accepted = acceptedByKey.get(source.idempotencyKey);
