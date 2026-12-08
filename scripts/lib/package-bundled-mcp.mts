@@ -15,8 +15,10 @@ function mcpFileHashes(hashes: {
   page: string;
   thirdParty: string;
   patchNotice: string;
+  input?: string;
+  handler?: string;
 }): ReadonlyMap<string, string> {
-  return new Map([
+  const files = new Map([
     [PATCHED_MCP_CLI, hashes.cli],
     ["build/src/bin/chrome-devtools-mcp-main.js", hashes.main],
     ["LICENSE", "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"],
@@ -26,6 +28,13 @@ function mcpFileHashes(hashes: {
     ["build/src/third_party/index.js", hashes.thirdParty],
     ["build/src/OPENCLAW_PATCH_NOTICE.md", hashes.patchNotice],
   ]);
+  if (hashes.input) {
+    files.set("build/src/tools/input.js", hashes.input);
+  }
+  if (hashes.handler) {
+    files.set("build/src/ToolHandler.js", hashes.handler);
+  }
+  return files;
 }
 
 const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
@@ -85,8 +94,10 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
       snapshot: "21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963",
       notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
       page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
-      thirdParty: "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
-      patchNotice: "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+      thirdParty: "7b6cdb5b71ecc2f41d1586c45fcb73ccfb04ec125052dc960d5b1c6c565fc58a",
+      patchNotice: "310b197351347aa621b6509b4291ead98f606b00b1d9beb11965584070dc4fa9",
+      input: "e71aca7a4b01b8267fbf3c2f7de6c15a2ce7efe5cc3df775d4d0c501237c1799",
+      handler: "7ac6c3f2e70afceedc24fbba9bd7e6989ab7773f5052f7909b0efe40e1aa7be1",
     }),
   ],
 ]);

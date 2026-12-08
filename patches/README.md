@@ -61,18 +61,43 @@ Remove this patch and its exact-version guard entry when the dependency probe
 passes with an upstream release. The idle case requires collection without
 subsequent reactive work. An explicit `flush()` is a no-op when no work is scheduled.
 
-`chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the patch changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
+`chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the snapshot repair changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
 
-The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92`.
+The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `516f8b56681639102794d6b88b23c3815b1bd15c53ccec7af6f1c066fb8fd66b`.
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
 | `build/src/McpPage.js` | `70f22c6f6d4e721e001de5167d4dab7b012b4c024d5e5d89b480c85c1c2a163a` | `313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8` |
-| `build/src/OPENCLAW_PATCH_NOTICE.md` | Added | `c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5` |
+| `build/src/OPENCLAW_PATCH_NOTICE.md` | Added | `310b197351347aa621b6509b4291ead98f606b00b1d9beb11965584070dc4fa9` |
 | `build/src/TextSnapshot.js` | `a8d830eebe70a4a0dda162d24e1ef5c83d334b09b72b6491e8ddd380da76e9c4` | `21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963` |
-| `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | Unchanged |
+| `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `7b6cdb5b71ecc2f41d1586c45fcb73ccfb04ec125052dc960d5b1c6c565fc58a` |
+| `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `e71aca7a4b01b8267fbf3c2f7de6c15a2ce7efe5cc3df775d4d0c501237c1799` |
+| `build/src/ToolHandler.js` | `7a7a883e5c2e4efc539780e18967220cd2d3af7ff1b2af2eeba96f98e7638c6d` | `7ac6c3f2e70afceedc24fbba9bd7e6989ab7773f5052f7909b0efe40e1aa7be1` |
 
-The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, and snapshot → wait → action.
+The same patch adds an optional byte payload to `upload_file` while preserving
+its existing browser-local `filePaths` branch. The mutually exclusive `files`
+array carries `name`, `mimeType`, integer `lastModified` milliseconds, and base64
+`data`. The upload owner validates the complete payload, creates all Files before
+assigning the input, and dispatches input/change events. Its chooser path uses
+Puppeteer's captured input, including in other frames; it never searches the DOM
+or falls back to paths. The request logger omits the byte payload. No payload-size
+ceiling is imposed on path uploads.
+
+Regenerate `tools/input.js` with the upstream tag's locked `npm ci --ignore-scripts`
+and `npm run build`, using its pinned DevTools frontend revision
+`f22c645573adc85e4553747c577eebb874c3fb43`. The bundled Puppeteer 25.16.0 extension
+adds `FileChooser.acceptWith(callback)`: apply its existing handled-state guard,
+mark handled, then await the callback with its private input handle. Compile that
+TypeScript source with its owning ES2022 target/module settings; the same compiler
+settings reproduce the published unmodified FileChooser bytes exactly. Supply the
+generated module to the upstream Rollup loader at the original module ID, without
+editing installed dependencies, then rebuild the production third-party index.
+The unmodified MCP build reproduces the published index hash above. Add the matching
+TypeScript interface augmentation for the build, copy only the three generated
+runtime files into `pnpm patch chrome-devtools-mcp@1.12.0`, retain the snapshot
+hunks and notice, then run `pnpm patch-commit` and refresh the lockfile with pnpm.
+
+The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, snapshot → wait → action, and exact file bytes/metadata through direct inputs and chooser triggers.
 
 `@novnc/novnc@1.7.0` has an approved temporary patch for ignored extended-clipboard payloads. The RFB owner consumes the remaining compressed bytes before returning for view-only clients or unsupported clipboard formats. It does not inflate or publish ignored clipboard data, and controlling text clipboard handling stays unchanged. This keeps clipboard bytes from becoming the next RFB message and disconnecting WebVNC.
 

@@ -122,16 +122,16 @@ index 326ce51019807f60a9c5a7c6c348c2b9d994a0f5..4ada9990f6135e48fa0abd541b279040
      }
      async getDevToolsData() {
          try {
-diff --git a/build/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
+diff --git abuild/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..de42ed3568fe1e8386948c0e3d38dd0369a9acb3
+index 0000000000000000000000000000000000000000..148fd559d7ce254d0a8537af0025db8db3b72ecf
 --- /dev/null
 +++ b/build/src/OPENCLAW_PATCH_NOTICE.md
-@@ -0,0 +1,27 @@
-+# Temporary OpenClaw snapshot identity patch
+@@ -0,0 +1,38 @@
++# Temporary OpenClaw snapshot identity and byte upload patches
 +
-+This package remains `chrome-devtools-mcp@1.12.0`. OpenClaw modifies two
-+published runtime files to backport the snapshot identity repair proposed in
++This package remains `chrome-devtools-mcp@1.12.0`. OpenClaw modifies the
++snapshot runtime files to backport the snapshot identity repair proposed in
 +https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788.
 +
 +The reviewed upstream source is commit
@@ -145,8 +145,18 @@ index 0000000000000000000000000000000000000000..de42ed3568fe1e8386948c0e3d38dd03
 +  lookup stays within the captured renderer and fails closed when the embedded
 +  DevTools target cannot represent a cross-renderer frame.
 +
-+Version 1.12.0 already exports its bundled `CdpFrame` implementation, so this
-+patch does not modify third-party bundle code.
++Version 1.12.0 already exports its bundled `CdpFrame` implementation; the
++snapshot repair does not change third-party bundle code.
++
++The upload repair adds an optional `files` payload to `upload_file`, containing
++names, MIME types, modification times and base64 file bytes instead of paths
++on the browser host. `tools/input.js` owns validation and assignment through
++the captured input or chooser. The existing `filePaths` branch is unchanged.
++The bundled Puppeteer 25.16.0 `FileChooser.acceptWith` supplies its captured
++input to that owner while retaining the chooser's handled-state checks.
++`ToolHandler.js` omits file contents from upload request diagnostics.
++The request handler, input tool and third-party bundle are regenerated from the same upstream
++MCP tag; the chooser source is compiled with Puppeteer's ES2022 settings.
 +
 +The original package is the published npm 1.12.0 tarball with integrity
 +`sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`.
@@ -154,7 +164,8 @@ index 0000000000000000000000000000000000000000..de42ed3568fe1e8386948c0e3d38dd03
 +unchanged.
 +
 +Remove this patch and notice after adopting a published upstream release that
-+contains the repair and passes the same snapshot/stdio regression proof.
++contains both repairs and passes the snapshot/stdio and byte-upload regression
++proof, including direct inputs and arbitrary chooser triggers.
 diff --git a/build/src/TextSnapshot.js b/build/src/TextSnapshot.js
 index 26e64388bf5eb44d6a6699ace98c9bbe7aa25c67..2d505bbff196141bf042679087d16a184be83052 100644
 --- a/build/src/TextSnapshot.js
@@ -569,3 +580,110 @@ index 26e64388bf5eb44d6a6699ace98c9bbe7aa25c67..2d505bbff196141bf042679087d16a18
              reorgInfo.push({ extraNode, attachTarget, descendantIds });
          }
          for (const { extraNode, attachTarget, descendantIds } of reorgInfo) {
+diff --git a/build/src/ToolHandler.js b/build/src/ToolHandler.js
+index 774917d1132a4522258a505b7d0880390a2adc92..319d2f9fdc3e74fa8e48653d1a1b4080725e74bb 100644
+--- a/build/src/ToolHandler.js
++++ b/build/src/ToolHandler.js
+@@ -417,7 +417,10 @@ export class ToolHandler {
+             let devToolsData;
+             let pageUrl;
+             try {
+-                logger?.(`${tool.name} request: ${JSON.stringify(params, null, '  ')}`);
++                const logParams = tool.name === 'upload_file' && params.files
++                    ? { ...params, files: '[file contents omitted]' }
++                    : params;
++                logger?.(`${tool.name} request: ${JSON.stringify(logParams, null, '  ')}`);
+                 const response = isSlimTool(tool)
+                     ? new SlimMcpResponse(this.#config)
+                     : new McpResponse(this.#config);
+diff --git a/build/src/third_party/index.js b/build/src/third_party/index.js
+index cdb6730f38d6d089230ef87d5500c05916c77333..56078f7761a8de3ebe468b38d3893f258e0d9dd3 100644
+--- a/build/src/third_party/index.js
++++ b/build/src/third_party/index.js
+@@ -54579,6 +54579,11 @@ class FileChooser {
+     isMultiple() {
+         return this.#multiple;
+     }
++    async acceptWith(accept) {
++        assert(!this.#handled, 'Cannot accept FileChooser which is already handled!');
++        this.#handled = true;
++        await accept(this.#element);
++    }
+     async accept(paths) {
+         assert(!this.#handled, 'Cannot accept FileChooser which is already handled!');
+         this.#handled = true;
+diff --git a/build/src/tools/input.js b/build/src/tools/input.js
+index fbc6ffefacca9ad99027b525b70a453d857b9ba4..4073ee7b4d8b0474a833fb57f3d136df564bf076 100644
+--- a/build/src/tools/input.js
++++ b/build/src/tools/input.js
+@@ -569,7 +569,18 @@ export const uploadFile = definePageTool(() => ({
+         filePaths: zod
+             .array(zod.string())
+             .min(1)
+-            .describe('One or more files paths to upload. File paths have to be local to the browser instance (not the MCP).'),
++            .describe('One or more files paths to upload. File paths have to be local to the browser instance (not the MCP).')
++            .optional(),
++        files: zod
++            .array(zod.object({
++            name: zod.string().min(1),
++            mimeType: zod.string(),
++            lastModified: zod.number().int(),
++            data: zod.base64(),
++        }))
++            .min(1)
++            .optional()
++            .describe('File contents encoded as base64, instead of browser-local filePaths.'),
+         includeSnapshot: includeSnapshotSchema,
+     },
+     blockedByDialog: true,
+@@ -585,8 +596,49 @@ export const uploadFile = definePageTool(() => ({
+     handler: async (request, response) => {
+         const env_8 = { stack: [], error: void 0, hasError: false };
+         try {
+-            const { uid, filePaths } = request.params;
++            const { uid, filePaths, files } = request.params;
++            if (filePaths && files) {
++                throw new Error('Specify either filePaths or files.');
++            }
+             const handle = __addDisposableResource(env_8, (await request.page.getElementByUid(uid)), false);
++            if (files) {
++                const upload = async (input) => {
++                    await input.evaluate((element, payloads) => {
++                        if (!element.multiple && payloads.length > 1) {
++                            throw new Error('Multiple file uploads only work with <input type=file multiple>');
++                        }
++                        const transfer = new DataTransfer();
++                        for (const file of payloads) {
++                            const bytes = Uint8Array.from(atob(file.data), char => char.charCodeAt(0));
++                            transfer.items.add(new File([bytes], file.name, {
++                                type: file.mimeType,
++                                lastModified: file.lastModified,
++                            }));
++                        }
++                        element.files = transfer.files;
++                        element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
++                        element.dispatchEvent(new Event('change', { bubbles: true }));
++                    }, files);
++                };
++                if (await handle.evaluate(element => element instanceof HTMLInputElement && element.type === 'file')) {
++                    await upload(handle);
++                }
++                else {
++                    const [chooser] = await Promise.all([
++                        request.page.pptrPage.waitForFileChooser({ timeout: 3000 }),
++                        handle.asLocator().click(),
++                    ]);
++                    await chooser.acceptWith(upload);
++                }
++                if (request.params.includeSnapshot) {
++                    response.includeSnapshot();
++                }
++                response.appendResponseLine(`File uploaded: ${files.map(file => file.name).join(', ')}.`);
++                return;
++            }
++            if (!filePaths) {
++                throw new Error('Specify either filePaths or files.');
++            }
+             try {
+                 await handle.uploadFile(...filePaths);
+             }
