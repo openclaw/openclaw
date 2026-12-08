@@ -447,9 +447,23 @@ function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams)
 
 function* resolveMessageToolSchemaActionsSteps(
   params: MessageToolDiscoveryParams,
-): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
+): MessageActionDiscoverySteps<{
+  actions: string[];
+  channelActions: Record<string, string[]>;
+  available: boolean;
+}> {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
   const actions = new Set<string>();
+  const channelActionSets = new Map<string, Set<string>>();
+  const recordChannelAction = (channelId: string, action: string) => {
+    actions.add(action);
+    let set = channelActionSets.get(channelId);
+    if (!set) {
+      set = new Set<string>();
+      channelActionSets.set(channelId, set);
+    }
+    set.add(action);
+  };
   let available =
     currentChannel === INTERNAL_MESSAGE_CHANNEL || params.supportsPromptReactions === true;
   if (currentChannel) {
@@ -457,7 +471,7 @@ function* resolveMessageToolSchemaActionsSteps(
       buildMessageActionDiscoveryInput(params, currentChannel),
     )) {
       available = true;
-      actions.add(action);
+      recordChannelAction(currentChannel, action);
     }
   }
   for (const plugin of resolveMessageToolDiscoveryChannels(params)) {
@@ -470,7 +484,7 @@ function* resolveMessageToolSchemaActionsSteps(
       : yield* listChannelSupportedActionsSteps(input);
     for (const action of discovered) {
       available = true;
-      actions.add(action);
+      recordChannelAction(plugin.id, action);
     }
   }
   if (
@@ -485,7 +499,7 @@ function* resolveMessageToolSchemaActionsSteps(
       accountId: undefined,
     });
     if (supported.includes("read")) {
-      actions.add("read");
+      recordChannelAction("discord", "read");
       available = true;
     }
   }
@@ -518,12 +532,22 @@ function* resolveMessageToolSchemaActionsSteps(
   if (!currentChannel) {
     actions.add("broadcast");
   }
-  return { actions: Array.from(actions), available };
+  const channelActions: Record<string, string[]> = {};
+  for (const channelId of Array.from(channelActionSets.keys()).toSorted((a, b) =>
+    a.localeCompare(b),
+  )) {
+    channelActions[channelId] = sortUniqueStrings(Array.from(channelActionSets.get(channelId)!));
+  }
+  return { actions: Array.from(actions), channelActions, available };
 }
 
 function* resolveMessageToolActionSchemaActionsSteps(
   params: MessageToolDiscoveryParams,
-): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
+): MessageActionDiscoverySteps<{
+  actions: string[];
+  channelActions: Record<string, string[]>;
+  available: boolean;
+}> {
   const discovered = yield* resolveMessageToolSchemaActionsSteps(params);
   const discoveredActions = discovered.actions;
   if (params.supportsPromptReactions && !discoveredActions.includes("react")) {
@@ -534,12 +558,24 @@ function* resolveMessageToolActionSchemaActionsSteps(
     agentId: params.agentId,
   });
   if (!allowedActions) {
-    return { actions: sortUniqueStrings(discoveredActions), available: discovered.available };
+    return {
+      actions: sortUniqueStrings(discoveredActions),
+      channelActions: discovered.channelActions,
+      available: discovered.available,
+    };
   }
   const allow = new Set(allowedActions);
   const filtered = discoveredActions.filter((action) => allow.has(action));
+  const filteredChannelActions: Record<string, string[]> = {};
+  for (const [channelId, chActions] of Object.entries(discovered.channelActions)) {
+    const kept = chActions.filter((action) => allow.has(action));
+    if (kept.length > 0) {
+      filteredChannelActions[channelId] = kept;
+    }
+  }
   return {
     actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
+    channelActions: filteredChannelActions,
     available: discovered.available,
   };
 }
@@ -651,12 +687,14 @@ function* resolveMessageToolDiscoverySteps(
   params: MessageToolDiscoveryParams,
 ): MessageActionDiscoverySteps<{
   actions: string[];
+  channelActions: Record<string, string[]>;
   available: boolean;
   schema: ReturnType<typeof buildMessageToolSchemaFromActions>;
 }> {
-  const { actions, available } = yield* resolveMessageToolActionSchemaActionsSteps(params);
+  const { actions, channelActions, available } =
+    yield* resolveMessageToolActionSchemaActionsSteps(params);
   const schema = yield* buildMessageToolSchemaSteps(params, actions);
-  return { actions, schema, available };
+  return { actions, channelActions, schema, available };
 }
 
 export function resolveAgentAccountId(value?: string): string | undefined {
@@ -664,11 +702,42 @@ export function resolveAgentAccountId(value?: string): string | undefined {
   return trimmed ? normalizeAccountId(trimmed) : undefined;
 }
 
-export function buildMessageToolDescription(actions: string[] | undefined): string {
+function formatChannelSpecificActionsSummary(
+  channelActions: Readonly<Record<string, readonly string[]>> | undefined,
+): string | undefined {
+  if (!channelActions) {
+    return undefined;
+  }
+  const channels = Object.entries(channelActions)
+    .map(([channelId, actions]) => [channelId, sortUniqueStrings(Array.from(actions))] as const)
+    .filter(([, actions]) => actions.length > 0)
+    .toSorted(([left], [right]) => left.localeCompare(right));
+  if (channels.length < 2) {
+    return undefined;
+  }
+  const shared = new Set(
+    channels[0]![1].filter((action) => channels.every(([, list]) => list.includes(action))),
+  );
+  const perChannel = channels
+    .map(([channelId, list]) => {
+      const specific = list.filter((action) => !shared.has(action));
+      return specific.length > 0 ? `${channelId} (${specific.join(", ")})` : undefined;
+    })
+    .filter((entry): entry is string => entry !== undefined);
+  return perChannel.length > 0 ? `Channel-specific actions: ${perChannel.join("; ")}.` : undefined;
+}
+
+export function buildMessageToolDescription(
+  actions: string[] | undefined,
+  channelActions?: Readonly<Record<string, readonly string[]>>,
+): string {
   const baseDescription = "Send/manage channel messages.";
   if (actions && actions.length > 0) {
     const sortedActions = sortUniqueStrings(actions);
-    const description = `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`;
+    const channelSpecific = formatChannelSpecificActionsSummary(channelActions);
+    const description = channelSpecific
+      ? `${baseDescription} Supports actions: ${sortedActions.join(", ")}. ${channelSpecific}`
+      : `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`;
     return sortedActions.includes("read")
       ? `${description} Missing thread context: action="read" + threadId.`
       : description;
