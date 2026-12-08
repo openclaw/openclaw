@@ -330,9 +330,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.paneResizeObserver = new ResizeObserver((entries) => {
       const width = entries.at(-1)?.contentRect.width;
       // Hidden panes (narrow split view) report 0; keep the last real width.
-      // The transcript's own observers follow its slot; measuring it here
-      // forced a second layout on every frame of a width drag.
       if (typeof width === "number" && width > 0 && width !== this.paneWidth) {
+        this.transcript.syncViewportGeometry();
         this.paneWidth = width;
       }
     });

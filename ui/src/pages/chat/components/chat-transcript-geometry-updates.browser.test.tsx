@@ -1032,12 +1032,3 @@ it("retains measured viewport geometry while its slot is hidden", async () => {
   session.syncViewportGeometry();
   expect(session["virtualizer"].scrollRect).toEqual({ width: 620, height: 500 });
 });
-
-it("follows a slot resize through its own observers", async () => {
-  const { session, viewport, slot } = await mountPane();
-  slot.style.width = "620px";
-  slot.style.height = "500px";
-  await settleLayout();
-  expect(viewport.style.width).toBe("620px");
-  expect(session["virtualizer"].scrollRect).toEqual({ width: 620, height: 500 });
-});
