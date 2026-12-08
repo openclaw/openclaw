@@ -69,7 +69,6 @@ FORBIDDEN_APPIMAGE_LIBRARY_PATTERNS = (
 ABI_LIMITS = {
     "GLIBC": "2.35",
     "GLIBCXX": "3.4.30",
-    # Keep the C++ and libgcc symbol ceilings paired to the GCC 12.1 runtime.
     "CXXABI": "1.3.13",
     "GCC": "12.0.0",
 }
@@ -221,7 +220,6 @@ def collect_bundled_runtime_report(root, readelf, architecture):
         if root.is_symlink() or manifest_path.is_symlink():
             raise ValueError("redirected runtime resource")
         manifest = json.loads(manifest_path.read_text())
-        # Current release tooling also verifies tags staged before runtime flavors.
         runtime = manifest["runtime"] if "runtime" in manifest else {
             "flavor": "jit", "executable": "bin/bun"
         }
@@ -235,8 +233,6 @@ def collect_bundled_runtime_report(root, readelf, architecture):
     entries = []
     non_target_resources = []
     executable_is_elf = False
-    # linuxdeploy must not rewrite embedded ELF bytes. Inspect each decoded
-    # manifest resource, including native addons hidden by the same envelope.
     with tempfile.TemporaryDirectory(prefix="openclaw-runtime-abi-") as temporary:
         decoded = Path(temporary) / "resource"
         for relative, expected in sorted(files.items()):
@@ -278,8 +274,6 @@ def collect_bundled_runtime_report(root, readelf, architecture):
             if resource_architecture != architecture:
                 if relative == runtime["executable"]:
                     raise RuntimeError(f"{source} architecture does not match the AppImage")
-                # Some npm packages carry prebuilds for both Linux architectures.
-                # They cannot load in this process; retain their identity in proof.
                 non_target_resources.append({"path": source, "architecture": resource_architecture})
                 continue
             executable_is_elf |= relative == runtime["executable"]
@@ -439,6 +433,18 @@ def isolated_environment(root):
         path.mkdir(mode=0o700, parents=True)
         env[variable] = str(path)
     return env
+
+
+def run_atspi_first_run(output, apprun, env):
+    with tempfile.TemporaryDirectory(prefix="openclaw-ui-") as socket_dir:
+        code, _ = write_command(
+            output,
+            "atspi-first-run.txt",
+            [sys.executable, str(Path(__file__).with_name("first_run.py")), "--remote-only", str(apprun)],
+            cwd=apprun.parent,
+            env={**env, "TMPDIR": socket_dir},
+        )
+    return code
 
 
 def resolve_gstreamer_tools(directory=None, search_path="/usr/bin:/bin"):
@@ -900,23 +906,7 @@ def main():
 
         ui_code = None
         if not args.skip_ui:
-            ui_env = dict(env)
-            # AT-SPI creates a Unix socket below TMPDIR. The isolated HOME path
-            # can exceed sockaddr_un's limit in deep CI workspaces.
-            with tempfile.TemporaryDirectory(prefix="openclaw-ui-") as ui_tmp:
-                ui_env["TMPDIR"] = ui_tmp
-                ui_code, _ = write_command(
-                    output,
-                    "atspi-first-run.txt",
-                    [
-                        sys.executable,
-                        str(Path(__file__).with_name("first_run.py")),
-                        "--remote-only",
-                        str(apprun),
-                    ],
-                    cwd=appdir,
-                    env=ui_env,
-                )
+            ui_code = run_atspi_first_run(output, apprun, env)
             if ui_code:
                 raise RuntimeError("Packaged first-run AT-SPI smoke failed")
 

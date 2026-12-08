@@ -1,6 +1,7 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
 import { serveOpenClawChannelMcp } from "./channel-server.js";
@@ -332,6 +333,95 @@ describe("openclaw channel mcp server", () => {
       expect(gatewayRequest.mock.calls).toEqual(expectedCalls);
     },
   );
+
+  test.each([
+    {
+      kind: "exec",
+      reason: "APPROVAL_NOT_FOUND",
+      message: "unknown or expired approval id",
+      remediation: "Re-request the action; pending approvals are cleared after expiry or restart.",
+    },
+    {
+      kind: "plugin",
+      reason: "APPROVAL_ALREADY_RESOLVED",
+      message: "approval already resolved",
+      remediation: undefined,
+    },
+  ] as const)(
+    "preserves safe $reason recovery for text and structured clients",
+    async ({ kind, reason, message, remediation }) => {
+      const mcp = await connectMcpWithoutGateway();
+      const secret = "synthetic-mcp-secret-123456789012345";
+      const gatewayRequest = vi.fn(async () => {
+        throw new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message,
+          details: { reason, remediation, privateDetail: secret },
+        });
+      });
+      attachReadyGateway(mcp.bridge, gatewayRequest);
+      const response = await mcp.call("permissions_respond", {
+        kind,
+        id: "not-actionable",
+        decision: "deny",
+      });
+      expect(response.isError).toBe(true);
+      expect(response.content).toEqual([
+        { type: "text", text: [message, remediation].filter(Boolean).join("\n\n") },
+      ]);
+      expect(response.structuredContent).toEqual({
+        error: {
+          code: "INVALID_REQUEST",
+          reason,
+          message,
+          ...(remediation ? { remediation } : {}),
+        },
+      });
+      expect(JSON.stringify(response)).not.toContain(secret);
+      expect(gatewayRequest).toHaveBeenCalledExactlyOnceWith(`${kind}.approval.resolve`, {
+        id: "not-actionable",
+        decision: "deny",
+      });
+      gatewayRequest.mockRejectedValueOnce(
+        new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message: `${message}; api_key=${secret}`,
+          details: { reason, remediation: `Re-request the action; api_key=${secret}` },
+        }),
+      );
+      const redacted = await mcp.call("permissions_respond", {
+        kind,
+        id: "not-actionable",
+        decision: "deny",
+      });
+      expect(redacted.isError).toBe(true);
+      expect(JSON.stringify(redacted)).toContain(message);
+      expect(JSON.stringify(redacted)).toContain("Re-request the action");
+      expect(JSON.stringify(redacted)).not.toContain(secret);
+    },
+  );
+
+  test("leaves unrelated approval refusals on the existing MCP error path", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    attachReadyGateway(
+      mcp.bridge,
+      vi.fn(async () => {
+        throw new GatewayClientRequestError({
+          code: "FORBIDDEN",
+          message: "missing scope: operator.approvals",
+          details: { reason: "APPROVAL_NOT_FOUND", remediation: "must not be projected" },
+        });
+      }),
+    );
+    const response = await mcp.call("permissions_respond", {
+      kind: "exec",
+      id: "not-actionable",
+      decision: "allow-once",
+    });
+    expect(response.isError).toBe(true);
+    expect(response.content).toEqual([{ type: "text", text: "missing scope: operator.approvals" }]);
+    expect(response.structuredContent).toBeUndefined();
+  });
 
   test("rejects oversized limits and timeouts at the MCP input boundary", async () => {
     const mcp = await connectMcpWithoutGateway();

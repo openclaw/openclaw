@@ -101,7 +101,9 @@ export async function restoreScheduledAutomationOperator(
   );
   if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
     admitted.release();
-    throw new OperatorRefusalError("sandbox-required");
+    throw new OperatorRefusalError("automation-host-sandbox-required", {
+      action: "run this automation",
+    });
   }
   return admitted;
 }

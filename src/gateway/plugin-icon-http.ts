@@ -156,6 +156,7 @@ async function normalizeIconPayload(params: {
 async function loadPackageIcon(params: {
   iconPath: string;
   rootPath: string;
+  rejectHardlinks: boolean;
   activity?: boolean;
 }): Promise<HttpImageRepresentation | null> {
   const maxBytes = params.activity ? PLUGIN_ACTIVITY_ICON_MAX_BYTES : PLUGIN_ICON_MAX_BYTES;
@@ -164,7 +165,7 @@ async function loadPackageIcon(params: {
     rootPath: params.rootPath,
     boundaryLabel: "plugin package directory",
     maxBytes,
-    rejectHardlinks: true,
+    rejectHardlinks: params.rejectHardlinks,
   });
   if (!opened.ok) {
     return null;
@@ -287,6 +288,7 @@ async function loadPluginIcon(
       const icon = await loadPackageIcon({
         iconPath: source.path,
         rootPath: source.rootPath,
+        rejectHardlinks: source.rejectHardlinks,
       });
       if (icon) {
         return icon;
@@ -438,6 +440,7 @@ export async function handlePluginIconHttpRequest(
         ? loadPackageIcon({
             iconPath: pluginIcon.path,
             rootPath: pluginIcon.rootPath,
+            rejectHardlinks: pluginIcon.rejectHardlinks,
             activity: activityRequest.matched,
           })
         : faviconHostname
