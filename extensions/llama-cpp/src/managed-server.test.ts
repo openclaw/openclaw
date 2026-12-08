@@ -229,7 +229,7 @@ it("preserves configured preset settings for env/configure", async () => {
       "[stale\nmultiline]\nmodel = /models/stale.gguf\n\n".replaceAll("\n", newline) +
       sibling +
       chat +
-      `[embeddinggemma-300m-qat-q8_0]${newline}; keep\u2028model = /models/comment.gguf${newline}model = /models/old.gguf ; embedding path${newline}pooling = mean${newline}ubatch-size = 256${newline}`,
+      `[embeddinggemma-300m-qat-q8_0]${newline}; keep\u2028model = /models/comment.gguf${newline}model = /models/unused.gguf${newline}model = /models/old.gguf ; embedding path${newline}m = /models/new.gguf${newline}pooling = mean${newline}ubatch-size = 256${newline}`,
   );
   const { embeddingModelId } = await prepareManagedLlamaServer({
     localService: {
@@ -477,10 +477,10 @@ it("keeps case-equivalent embedding downloads distinct and available offline", a
   }));
   const load = (source: string, download: boolean) =>
     ensureLlamaCppModel({ source, cacheDir, download, purpose: "embedding" });
-  await load(a, true);
   vi.spyOn(fs, "copyFile").mockRejectedValue(
     Object.assign(new Error("disk full"), { code: "ENOSPC" }),
   );
+  await load(a, true);
   expect(await fs.readFile(await load(b, true), "utf8")).toBe("GGUF-B");
   expect(await fs.readFile(await load(a, false), "utf8")).toBe("GGUF-A");
 });

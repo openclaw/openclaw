@@ -218,10 +218,15 @@ function isEmbeddingTuning(key: string) {
 }
 
 function presetModelPath(section: string | undefined, cwd?: string) {
-  const setting = [...(section ?? "").matchAll(PRESET_SETTING_PATTERN)].findLast(
-    ([, key]) => (PRESET_KEY_ALIASES[key!] ?? key) === "model",
-  );
-  const file = setting?.[3]?.trim();
+  // Native INI keeps the last value of each raw key, then applies the keys in byte order.
+  let selectedKey = "";
+  let file: string | undefined;
+  for (const [, key = "", , value] of (section ?? "").matchAll(PRESET_SETTING_PATTERN)) {
+    if ((PRESET_KEY_ALIASES[key] ?? key) === "model" && key >= selectedKey) {
+      selectedKey = key;
+      file = value?.trim();
+    }
+  }
   return file && (path.isAbsolute(file) ? file : path.resolve(cwd ?? ".", file));
 }
 
@@ -327,7 +332,9 @@ export function buildLlamaServerPreset(
       sections,
       DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
       {
-        model: assertIniValue(embeddingPath, "llama.cpp embedding model path"),
+        ...(bound
+          ? {}
+          : { model: assertIniValue(embeddingPath, "llama.cpp embedding model path") }),
         embedding: "true",
         ...defaults,
       },

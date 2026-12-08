@@ -778,6 +778,9 @@ Custom embedding downloads are cached by source. Adding a URL with the same
 filename keeps the first download available offline. On upgrade, keep the
 original HTTPS URL in `modelPath` to reuse the existing memory index. One
 connection to the publisher lets OpenClaw verify and reuse the old cached GGUF.
+Older HTTPS caches recorded only the filename. To prepare an offline upgrade,
+fetch the same URL once with the upgraded OpenClaw on a connected host and
+transfer its verified `embeddings/` cache entry before starting the upgraded Gateway.
 
 To recover fully offline, run `openclaw memory status --deep --agent <id>` and
 note the cache destination in the download error. Stop the Gateway and create

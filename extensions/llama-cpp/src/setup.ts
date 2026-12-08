@@ -515,9 +515,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       config: sourceConfig,
       managed,
       plan: plan.kind,
-      embeddingModel: multipleModels
-        ? resolveLlamaCppEmbeddingModel(ctx.config.memory?.search?.local).source
-        : embeddingModel.source,
+      embeddingModel: multipleModels ? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL : embeddingModel.source,
       ...(plan.kind === "chat"
         ? {
             defaultModel: `${LLAMA_CPP_PROVIDER_ID}/${plan.candidate.model.id}`,

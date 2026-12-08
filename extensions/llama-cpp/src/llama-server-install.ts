@@ -4,7 +4,7 @@ import fs, { createWriteStream, type BigIntStats, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { sha256File as hashFile } from "@openclaw/fs-safe/durability";
+import { publishFileExclusive, sha256File as hashFile } from "@openclaw/fs-safe/durability";
 import {
   ARCHIVE_LIMIT_ERROR_CODE,
   ArchiveLimitError,
@@ -270,7 +270,12 @@ export async function reuseVerifiedLlamaFile(
       return false;
     }
     await fsp.mkdir(path.dirname(destination), { recursive: true });
-    await fsp.copyFile(source, temporary, fsp.constants.COPYFILE_FICLONE);
+    // Downloads replace files by rename. A hard link keeps the verified inode when the old name is replaced.
+    await publishFileExclusive({
+      sourcePath: await fsp.realpath(source),
+      targetPath: temporary,
+      strategy: "link-or-copy",
+    });
     if ((await sha256File(temporary)) !== expected) {
       return false;
     }

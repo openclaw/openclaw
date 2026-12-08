@@ -424,20 +424,24 @@ describe("llama.cpp managed setup", () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(true);
     delete ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+    ctx.config.memory = localMemory(CUSTOM_EMBEDDING_MODEL);
     ctx.config.agents = {
       entries: {
-        alpha: { memory: localMemory(CUSTOM_EMBEDDING_MODEL) },
+        alpha: { memory: localMemory(" ") },
         beta: { memory: localMemory(OTHER_CUSTOM_EMBEDDING_MODEL) },
       },
     };
     const result = await runLlamaCppSetup(ctx);
     expectConfirmation(ctx, "other agents’ models download on first use");
     const agents = result.configPatch?.agents ?? ctx.config.agents;
+    expect(agents?.entries?.alpha?.memory?.search?.local?.modelPath).toBe(
+      DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+    );
     expect(agents?.entries?.beta?.memory?.search?.local?.modelPath).toBe(
       OTHER_CUSTOM_EMBEDDING_MODEL,
     );
     expect(mocks.ensureModel).toHaveBeenCalledWith(
-      expect.objectContaining({ source: CUSTOM_EMBEDDING_MODEL, download: true }),
+      expect.objectContaining({ source: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL, download: true }),
     );
     expect(mocks.ensureModel).not.toHaveBeenCalledWith(
       expect.objectContaining({ source: OTHER_CUSTOM_EMBEDDING_MODEL }),
