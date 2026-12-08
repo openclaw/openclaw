@@ -9,10 +9,7 @@ import {
 import type { CronPayloadPatch } from "../../cron/types.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "./common.js";
-import {
-  codexPresentedCronToolName,
-  resolveCodexPresentedCronToolName,
-} from "./cron-runtime-tool-names.js";
+import { resolveCodexPresentedCronToolName } from "./cron-runtime-tool-names.js";
 import {
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
@@ -340,19 +337,21 @@ describe("cron tool creator cap", () => {
     expect(job.payload.toolsAllow).toEqual(["mcp__farmio__orders_query"]);
   });
 
-  it("resolves a sanitized digit-leading Codex MCP name from the captured identity", () => {
+  it("fails closed on a sanitized digit-leading Codex MCP name", () => {
+    // A canonical MCP name is already sanitized and may carry a collision
+    // suffix (mcp-12306__tool-2024-query vs mcp-12306-2__orders_query). There is
+    // no unambiguous way to derive the Codex presentation from it, so a request
+    // in that form must be rejected rather than select the wrong server's grant.
     const canonical = "mcp-12306__tool-2024-query";
     const presented = "mcp__12306__2024_query";
-    expect(codexPresentedCronToolName(canonical)).toBe(presented);
-
     const creator: CronCreatorToolAllowlistEntry[] = [{ name: canonical }];
     const job = {
       trigger: { script: "return { fire: false }" },
       payload: { kind: "systemEvent" as const, text: "wake", toolsAllow: [presented] },
     };
-    expect(cronCreateRequiresCreatorAuthority(job, creator)).toBe(false);
-    capCronJobToolsAllowOnCreate(job, creator);
-    expect(job.payload.toolsAllow).toEqual([canonical]);
+    expect(() => capCronJobToolsAllowOnCreate(job, creator)).toThrow(
+      'Requested automation tool "mcp__12306__2024_query" cannot be carried',
+    );
   });
 
   it("does not grant a canonical tool the creator turn did not capture", () => {
