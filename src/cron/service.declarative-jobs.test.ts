@@ -310,13 +310,14 @@ it.each(["ordinary update", "declarative convergence"] as const)(
     const timestamps = { lastTriggerEvalAtMs: 444, lastTriggerFireAtMs: 555 };
     const cases: Array<[string, TriggerStateOwner, TriggerStateOwner, Transition]> = [
       ["condition to script", "condition", "script", {}],
+      ["condition replacement", "condition", "condition", { script }],
       ["script replacement", "script", "script", { script }],
       ["script removal", "script", "none", {}],
       ["same condition", "condition", "condition", { sameOwnerEdit: true }],
       ["same script", "script", "script", { sameOwnerEdit: true }],
       ["same absent owner", "none", "none", { sameOwnerEdit: true }],
-      ["once made explicit false", "condition", "condition", { once: false }],
-      ["once enabled", "condition", "condition", { once: true }],
+      ["once made explicit false", "condition", "condition", { once: false, sameOwnerEdit: true }],
+      ["once enabled", "condition", "condition", { once: true, sameOwnerEdit: true }],
       ["explicit null state", "condition", "condition", { script, state: nullState }],
       ["explicit timestamps", "condition", "script", { state: timestamps }],
     ];
