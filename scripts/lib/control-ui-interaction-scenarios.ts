@@ -117,6 +117,7 @@ type InteractionFixtureOptions = {
     | "live-lineage";
   workboardResources?: boolean;
   heavyContent?: boolean;
+  compactHistory?: boolean;
   runningSessions?: boolean;
   longSessionLabels?: boolean;
   longUserMessages?: boolean;
@@ -539,6 +540,9 @@ export function createInteractionFixture(
         .map((key) => [
           key,
           {
+            ...(options.compactHistory
+              ? { hasMore: true, olderCursor: `older-${key}-376`, totalMessages: 400 }
+              : {}),
             messages: Array.from({ length: options.heavyContent ? 0 : 400 }, (_, index) => ({
               role: index % 2 === 0 ? "user" : "assistant",
               content: `Transcript ${sessionKeys.indexOf(key)} message ${index}.\n${"Synthetic transcript detail.\n".repeat(
@@ -549,7 +553,7 @@ export function createInteractionFixture(
                 id: `interaction-${sessionKeys.indexOf(key)}-${index}`,
                 seq: index + 1,
               },
-            })),
+            })).slice(options.compactHistory ? -24 : 0),
           },
         ]),
     ),
@@ -3115,21 +3119,95 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       }
     },
   })),
-  {
-    id: "session-switch-live-lineage",
-    explicitOnly: true,
-    route: controlUiSessionPath(sessionKeys[0]),
-    expected:
-      "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
-    fixture: { expandedSidebarPins: true, expandedSidebarSubagents: "live-lineage" },
-    sessionOwners: liveLineageOwners,
-    rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
-    prepare: prepareLiveLineageSwitch,
-    run: async (page: Page) => {
-      await switchSession(page, 1);
-      await switchSession(page, 0);
-    },
-  },
+  ...(["session-switch-live-lineage", "session-switch-retained-history"] as const).map(
+    (id) =>
+      ({
+        id,
+        explicitOnly: true,
+        route: controlUiSessionPath(sessionKeys[0]),
+        expected:
+          "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
+        fixture: {
+          expandedSidebarPins: true,
+          expandedSidebarSubagents: "live-lineage",
+          compactHistory: true,
+        },
+        sessionOwners: liveLineageOwners,
+        fixtureOverrides:
+          id === "session-switch-retained-history"
+            ? () => ({ authMethod: "trusted-proxy", authMode: "trusted-proxy", deviceToken: null })
+            : undefined,
+        rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
+        prepare: async (page: Page, gateway: MockGatewayControls) => {
+          await prepareLiveLineageSwitch(page);
+          if (id === "session-switch-retained-history") {
+            await switchSession(page, 1);
+            await settleSidebarBackgroundWork(page);
+            await switchSession(page, 0);
+            await settleSidebarBackgroundWork(page);
+            await page.reload();
+            await waitForControlUiRoute(page, { routeId: "chat" });
+            // Hold the second pane's live receipt until its stored transcript is
+            // attached. Instant mock replies otherwise race the IndexedDB read.
+            const match = { key: sessionKeys[1] };
+            const after = await gateway.deferNext("sessions.messages.subscribe", match);
+            await page
+              .locator(
+                `.sidebar-recent-session[data-session-key="${sessionKeys[1]}"] .sidebar-recent-session__link`,
+              )
+              .click();
+            try {
+              await gateway.waitForRequest("sessions.messages.subscribe", { match, after });
+              await page
+                .locator(activePane)
+                .getByText("Transcript 1 message 399.", { exact: false })
+                .waitFor({ state: "attached" });
+            } finally {
+              await gateway.resolveDeferred("sessions.messages.subscribe", undefined, { match });
+            }
+            await switchSession(page, 0);
+            await prepareLiveLineageSwitch(page);
+            const subscriptions = await gateway.getRequests("sessions.messages.subscribe");
+            const restored = subscriptions.some(
+              ({ params }) =>
+                isRecord(params) &&
+                params.key === sessionKeys[0] &&
+                isRecord(params.initialHistory) &&
+                typeof params.initialHistory.limit === "number" &&
+                params.initialHistory.limit > 24,
+            );
+            if (!restored) {
+              throw new Error("Expected the reload to restore the first transcript snapshot");
+            }
+            for (const index of [1, 0] as const) {
+              await switchSession(page, index);
+              const selector = `${activePane} .chat-thread`;
+              await page.locator(selector).press("End");
+              await page.waitForFunction((query) => {
+                const viewport = document.querySelector(query);
+                return (
+                  viewport &&
+                  viewport.scrollTop >= 1 &&
+                  viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1
+                );
+              }, selector);
+              await settleSidebarBackgroundWork(page);
+            }
+          }
+        },
+        run: async (page: Page, gateway: MockGatewayControls) => {
+          const before = (await gateway.getRequests("chat.history")).length;
+          await switchSession(page, 1);
+          await switchSession(page, 0);
+          const reads = (await gateway.getRequests("chat.history")).slice(before);
+          if (
+            reads.some((read) => isRecord(read.params) && typeof read.params.cursor === "string")
+          ) {
+            throw new Error("Switching compact retained transcripts must not page older history");
+          }
+        },
+      }) satisfies InteractionScenario,
+  ),
   {
     id: "transcript-scroll-top",
     route: controlUiSessionPath(sessionKeys[0]),

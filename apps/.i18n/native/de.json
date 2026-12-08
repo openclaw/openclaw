@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Manuelles Gateway",
     "native.android.e79f32b0af7b8ab2": "Öffentliche Gateways erfordern wss:// oder Tailscale Serve. ws:// ist für localhost, .local-Hosts, den Android-Emulator und private LAN-IPs zulässig.",
     "native.android.e7e32633960b9a05": "Rohdaten",
+    "native.android.e7eaeee76840b1ea": "Wähle den ursprünglichen Chat aus und gib deine Antwort erneut ein.",
     "native.android.e811d66091630de4": "Audio pausieren",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Leseliste",
