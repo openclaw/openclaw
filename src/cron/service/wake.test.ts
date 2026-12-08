@@ -163,6 +163,35 @@ describe("wake (cron timer)", () => {
     },
   );
 
+  it.each(["at", "cron"] as const)(
+    "defers to the first runnable reminder when the cron and %s slots are both outside active hours",
+    async (kind) => {
+      const hour = 3_600_000;
+      const evening = receiverJob({
+        id: "evening",
+        schedule: { kind: "cron", expr: "0 8,17 * * *", tz: "UTC" },
+        activeHours: { start: "17:00", end: "18:00", timezone: "UTC" },
+        state: { nextRunAtMs: 8 * hour },
+      });
+      const morning = receiverJob({
+        id: "morning",
+        schedule:
+          kind === "at"
+            ? { kind, at: new Date(9 * hour).toISOString() }
+            : { kind, expr: "0 9,10 * * *", tz: "UTC" },
+        activeHours: { start: "10:00", end: "11:00", timezone: "UTC" },
+        state: { nextRunAtMs: 9 * hour },
+      });
+      const { state, deferSessionEvent } = createState([evening, morning]);
+      expect(await wake(state, { mode: "next-heartbeat", text: "Deploy finished" })).toEqual({
+        ok: true,
+      });
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [morning.id, morning.state.nextRunAtMs],
+      ]);
+    },
+  );
+
   it.each([
     [10, "other"],
     [13, "restricted"],
