@@ -36,6 +36,7 @@ import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEvent,
@@ -105,6 +106,7 @@ export function createGatewayCronTargetResolver(
   log: Pick<ReturnType<typeof import("../logging/logger.js").getChildLogger>, "warn">,
   resolveGatewayContext?: () => GatewayRequestContext | undefined,
   storeKey = () => resolveDefaultCronStorePath(env),
+  getLoadedJobs?: () => readonly CronStoredJob[] | undefined,
 ) {
   const resolveCronAgent = (requested?: string | null) => {
     const runtimeConfig = getRuntimeConfig();
@@ -282,7 +284,7 @@ export function createGatewayCronTargetResolver(
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
       coalescing: Parameters<Defer>[5];
-      firstSession?: Parameters<Defer>[6];
+      createIfMissing?: true;
       liveAuthority?: AdmittedRunOperatorAuthority;
     },
   ) => {
@@ -314,20 +316,20 @@ export function createGatewayCronTargetResolver(
       if (target.agentId !== agentId || target.sessionKey !== sessionKey) {
         throw new Error("Deferred automation target does not match its scheduled receiver");
       }
-      if (incoming && !target.sessionId && !incoming.firstSession) {
+      if (incoming && !target.sessionId && !incoming.createIfMissing) {
         throw new Error("Deferred session event origin no longer exists");
       }
       const accept = (generation?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">) =>
         enqueue(target, { agentId, sessionKey }, saved, generation);
       if (
         target.sessionId ||
-        !incoming?.firstSession ||
+        !incoming?.createIfMissing ||
         (incoming.expectedTarget && incoming.notice.custody?.kind !== "manual") ||
         resolveCronTarget({ agentId }).sessionKey !== sessionKey
       ) {
         return accept();
       }
-      for (const receiver of incoming.firstSession.receivers) {
+      for (const receiver of getLoadedJobs?.() ?? [job]) {
         if (
           !isJobEnabled(receiver) ||
           !preparesCronSessionEvents(receiver) ||
@@ -365,40 +367,61 @@ export function createGatewayCronTargetResolver(
       }
       const { createGatewaySession } = await import("./session-create-service.js");
       const cfg = getRuntimeConfig();
-      if (resolveSessionStorePathCore(cfg.session?.store, { agentId, env }) !== target.storePath) {
+      const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+      if (storePath !== target.storePath) {
         throw new Error("The conversation location changed. Submit the event again.");
       }
-      let noticeSaved = false;
-      const created = await createGatewaySession({
-        cfg,
-        getCurrentConfig: getRuntimeConfig,
-        key: sessionKey,
-        agentId,
-        commandSource: "cron",
-        creation: { via: "cron" },
-        ...(authority
-          ? { operatorAuthority: Promise.resolve({ authority }) }
-          : { operatorRoleActor: { kind: "system" as const } }),
-        commitGuard: () => {
-          incoming.assertCurrent();
-          assertSessionEventTargetCurrent(target);
-        },
-        beforeCreateCommit: async (entry) => {
-          await accept(entry);
-          noticeSaved = true;
-        },
-      });
-      if (!created.ok) {
-        if (noticeSaved && created.initializationNotCommitted) {
-          withdrawAutomationSystemEvents("durableKey", incoming.id);
-          releaseRequesters(key, [incoming.id]);
-          await store.delete(incoming.id);
+      let reserved: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision"> | undefined;
+      try {
+        const created = await createGatewaySession({
+          cfg,
+          getCurrentConfig: getRuntimeConfig,
+          key: sessionKey,
+          agentId,
+          commandSource: "cron",
+          creation: { via: "cron" },
+          ...(authority
+            ? { operatorAuthority: Promise.resolve({ authority }) }
+            : { operatorRoleActor: { kind: "system" as const } }),
+          commitGuard: () => {
+            incoming.assertCurrent();
+            assertSessionEventTargetCurrent(target);
+          },
+          beforeCreateCommit: async (entry) => {
+            await accept(entry);
+            reserved = entry;
+          },
+        });
+        if (!created.ok) {
+          throw new Error(created.error.message);
         }
-        throw new Error(created.error.message);
+        target.sessionId = created.entry.sessionId;
+        target.lifecycleRevision = created.entry.lifecycleRevision;
+      } catch (error) {
+        if (reserved && !hasSqliteWorkerOutcomeUnknown(error)) {
+          const { readSessionEntryReadOnlyInWorker } =
+            await import("../config/sessions/session-entry-read-runtime.js");
+          const current = await readSessionEntryReadOnlyInWorker({
+            agentId,
+            sessionKey,
+            storePath,
+            env,
+          });
+          if (
+            current &&
+            conversationFor(job, target, current) === conversationFor(job, target, reserved)
+          ) {
+            target.sessionId = current.sessionId;
+            target.lifecycleRevision = current.lifecycleRevision;
+          } else {
+            withdrawAutomationSystemEvents("durableKey", incoming.id);
+            releaseRequesters(key, [incoming.id]);
+            await store.delete(incoming.id);
+          }
+        }
+        throw error;
       }
-      target.sessionId = created.entry.sessionId;
-      target.lifecycleRevision = created.entry.lifecycleRevision;
-      return noticeSaved ? undefined : accept();
+      return reserved ? undefined : accept();
     };
     const enqueue = async (
       target: SessionEventTarget,
@@ -408,7 +431,7 @@ export function createGatewayCronTargetResolver(
     ) => {
       const { agentId, sessionKey } = address;
       const prepared = await prepareSessionEventTargetForHost(target, {
-        createIfMissing: incoming?.firstSession ? true : undefined,
+        createIfMissing: incoming?.createIfMissing,
         assertAcceptanceCurrent: incoming?.assertCurrent,
       });
       try {
@@ -726,7 +749,7 @@ export function createGatewayCronTargetResolver(
     assertCurrent,
     notBeforeRunAtMs,
     coalescing,
-    firstSession,
+    createIfMissing,
   ) => {
     const scheduledRequester =
       expectedTarget && readSessionEventTargetScheduledRequesterRef(expectedTarget);
@@ -748,7 +771,7 @@ export function createGatewayCronTargetResolver(
       expectedTarget,
       assertCurrent,
       coalescing,
-      firstSession,
+      createIfMissing,
     });
   };
 

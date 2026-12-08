@@ -344,7 +344,7 @@ export async function wake(
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,
-    createIfMissing ? { receivers: state.store?.jobs ?? [] } : undefined,
+    createIfMissing,
   );
   return pending ? pending.then(() => ({ ok: true }) as const) : ({ ok: true } as const);
 }

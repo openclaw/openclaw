@@ -232,7 +232,7 @@ export type CronServiceDeps = {
       assertCurrent: () => void;
       onOutcome: (outcome: "queued" | "coalesced") => void;
     },
-    firstSession?: { receivers: readonly CronJob[] },
+    createIfMissing?: true,
   ) => void | Promise<void>;
   /**
    * Requeues this job's saved notices that are due, retaining their records until a run starts
