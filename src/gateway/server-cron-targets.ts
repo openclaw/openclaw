@@ -270,6 +270,7 @@ export function createGatewayCronTargetResolver(
   const restoreAndEnqueueNotices = (
     job: CronStoredJob,
     incoming?: {
+      id: string;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -587,7 +588,7 @@ export function createGatewayCronTargetResolver(
         if (incoming) {
           prepared.assertCurrent();
           incoming.assertCurrent();
-          const id = uuidv7();
+          const { id } = incoming;
           const notice = { ...incoming.notice, conversation };
           const outcome = queue(id, notice);
           if (outcome === "queued") {
@@ -713,6 +714,11 @@ export function createGatewayCronTargetResolver(
         },
       });
       if (!created.ok) {
+        if (saved && created.initializationNotCommitted) {
+          withdrawAutomationSystemEvents("durableKey", incoming.id);
+          releaseRequesters(key, [incoming.id]);
+          await inbox(key).delete(incoming.id);
+        }
         throw new Error(created.error.message);
       }
       target.sessionId = created.entry.sessionId;
@@ -734,6 +740,7 @@ export function createGatewayCronTargetResolver(
     const authority = expectedTarget && readSessionEventTargetOperatorAuthority(expectedTarget);
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
+      id: uuidv7(),
       notice: {
         text,
         notBeforeRunAtMs,

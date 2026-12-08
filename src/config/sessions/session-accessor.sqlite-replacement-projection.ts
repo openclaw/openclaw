@@ -2,6 +2,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isMainThread } from "node:worker_threads";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import {
   readOpenClawAgentDatabaseIdentity,
   type OpenClawAgentDatabaseIdentity,
@@ -295,20 +296,13 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     admission ??
     (isMainThread ? await prepareSqliteScope(target) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
+  let certifyBeforeCommit = creation?.certifyNotCommitted;
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
     async (preparedScope) => {
       creation?.onWriterAdmitted?.();
       if (creation) {
-        // This owner has not dispatched a writer yet. A failed final guard is
-        // affirmative nonexecution evidence, even after diagnostic admission.
-        try {
-          params.assertCommitAllowed?.();
-        } catch (error) {
-          throw creation.certifyNotCommitted
-            ? new SessionEntryCreationNotCommittedError(error)
-            : error;
-        }
+        params.assertCommitAllowed?.();
       }
       const resolved = { ...preparedScope, env };
       const databaseOptions = {
@@ -573,6 +567,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
                 identityAgentId: resolved.agentId,
                 beforeCommit: (_publication, retained) => {
                   preparedPreservation?.capture(retained);
+                  certifyBeforeCommit = undefined;
                 },
                 onLifecycleCommitted: params.onLifecycleCommitted,
                 onCommittedEntries: params.onCommittedEntries,
@@ -594,7 +589,12 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     params.withCommit,
     admission ? () => prepareSqliteScope(target) : undefined,
     params.fieldPatch ? "worker" : "foreground",
-  );
+  ).catch((error: unknown) => {
+    if (certifyBeforeCommit && !hasSqliteWorkerOutcomeUnknown(error)) {
+      throw new SessionEntryCreationNotCommittedError(error);
+    }
+    throw error;
+  });
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
     preparedWrite.scope,

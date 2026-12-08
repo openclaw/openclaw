@@ -646,6 +646,11 @@ async function createGatewaySessionInScope(
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
     startStorage?.();
+    const certifyNotCommitted =
+      params.beforeCreateCommit ||
+      (params.initialCatalogContinuation && params.atomicInitialization)
+        ? true
+        : undefined;
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {
         agentId: target.agentId,
@@ -989,9 +994,7 @@ async function createGatewaySessionInScope(
       },
       {
         onPhase,
-        ...(params.initialCatalogContinuation && params.atomicInitialization
-          ? { certifyNotCommitted: true as const }
-          : {}),
+        certifyNotCommitted,
         creationOperation: params.creationOperation,
         label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
@@ -1048,6 +1051,16 @@ async function createGatewaySessionInScope(
         ...(runtimeCwd ? { cwd: runtimeCwd } : {}),
       },
     ).catch((error: unknown) => {
+      if (
+        params.beforeCreateCommit &&
+        error instanceof SessionEntryCreationNotCommittedError &&
+        !hasSqliteWorkerOutcomeUnknown(error)
+      ) {
+        return {
+          ...unavailableSessionRequest(formatErrorMessage(error.cause)),
+          phase: "entry" as const,
+        };
+      }
       if (error instanceof Error && error.name === "SessionLabelConflictError") {
         return { ...invalidSessionRequest(error.message), phase: "entry" as const };
       }
@@ -1055,9 +1068,7 @@ async function createGatewaySessionInScope(
     });
     if (!created.ok) {
       const failure = sessionCreationFailure(created);
-      return params.initialCatalogContinuation && params.atomicInitialization
-        ? { ...failure, initializationNotCommitted: true }
-        : failure;
+      return certifyNotCommitted ? { ...failure, initializationNotCommitted: true } : failure;
     }
     onPhase?.("effects");
     createdContext = {
