@@ -96,7 +96,7 @@ export function installSqliteDatabaseAdmissions(admissions: SqliteDatabaseAdmiss
 export function exchangeSqliteDatabaseAdmission(
   target: string | Admission,
   create?: boolean,
-  onlyChanged = false,
+  mode?: "changed" | "references",
   observedLocation?: SqliteDatabaseAdmissionLocation,
 ): void {
   const current = state.exchange.getStore();
@@ -106,8 +106,8 @@ export function exchangeSqliteDatabaseAdmission(
   state.exchanging = true;
   try {
     const scope = typeof target === "string" ? { location: target } : { admissions: [target] };
-    const admissions = state.registry.captureExchange(scope, target);
-    if (onlyChanged && admissions.length === 0) {
+    const admissions = state.registry.captureExchange(scope, target, mode === "references");
+    if (mode === "changed" && admissions.length === 0) {
       return;
     }
     installSqliteDatabaseAdmissions(

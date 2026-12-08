@@ -64,7 +64,7 @@ it("retires a held delete before rendering the destination route and ignores its
     let trigger: HTMLButtonElement | null = null;
     await waitForSolid(() => {
       trigger = container.querySelector(
-        'openclaw-sessions-page .session-actions button[aria-haspopup="menu"]',
+        'openclaw-sessions-page .session-row__actions button[aria-haspopup="menu"]',
       );
       expect(trigger).not.toBeNull();
       expect(container.textContent).toContain(row.label);

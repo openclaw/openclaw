@@ -8015,15 +8015,12 @@ extension NodeAppModel {
         guard shouldContinue() else { return }
         let usesRelayTransport = await pushRegistrationManager.usesRelayTransport
         guard shouldContinue() else { return }
-        guard await self.canPublishAPNsRegistration(usesRelayTransport: usesRelayTransport) else { return }
-        guard shouldContinue() else { return }
         guard self.gatewayConnected else {
             if usesRelayTransport {
                 GatewayDiagnostics.pushRelay.skipped("gateway_offline")
             }
             return
         }
-        guard let nodeRoute = await nodeGateway.currentRoute(), shouldContinue() else { return }
         guard let token = apnsDeviceTokenHex?.trimmingCharacters(in: .whitespacesAndNewlines),
               !token.isEmpty
         else {
@@ -8035,15 +8032,32 @@ extension NodeAppModel {
         let gatewayStableID = self.activeGatewayConnectConfig?.effectiveStableID
             ?? self.connectedGatewayID
             ?? ""
-        if !usesRelayTransport,
-           !Self.shouldPublishDirectAPNsRegistration(
-               token: token,
-               gatewayStableID: gatewayStableID,
-               lastToken: self.apnsLastRegisteredTokenHex,
-               lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
-        {
+        func needsSubmission() -> Bool {
+            usesRelayTransport || Self.shouldPublishDirectAPNsRegistration(
+                token: token,
+                gatewayStableID: gatewayStableID,
+                lastToken: self.apnsLastRegisteredTokenHex,
+                lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
+        }
+        guard needsSubmission() else { return }
+        guard !usesRelayTransport || self.operatorConnected else {
+            GatewayDiagnostics.pushRelay.skipped("operator_offline")
             return
         }
+        let generation = self.gatewayRouteGeneration
+        guard let nodeRoute = await nodeGateway.currentRoute(),
+              shouldContinue(), self.gatewayRouteGeneration == generation,
+              await self.canPublishAPNsRegistration(usesRelayTransport: usesRelayTransport)
+        else { return }
+        // The system settings read yields; stale or now-redundant attempts must not publish.
+        guard shouldContinue(),
+              await self.nodeGateway.currentRoute() == nodeRoute,
+              shouldContinue(),
+              self.gatewayRouteGeneration == generation,
+              self.gatewayConnected,
+              self.apnsDeviceTokenHex?.trimmingCharacters(in: .whitespacesAndNewlines) == token,
+              needsSubmission()
+        else { return }
         guard let topic = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !topic.isEmpty
         else {

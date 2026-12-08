@@ -1474,9 +1474,16 @@ async function prepareCliRunContextWithinReadFence(
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
+    const forkSource =
+      isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
     const cliHistoryAdmission = !isSideQuestion
-      ? await admitCliHistoryAccount(historyParams, historyIdentity)
+      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
+    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
+      throw new Error(
+        "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
+      );
+    }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is
     // the session transcript, and its raw-reseed opt-in still decides delivery.

@@ -254,7 +254,7 @@ export function buildSidebarSessionNavigationState(input: {
           isRunVisuallyActive,
           gatewayHasActiveRun: row.hasActiveRun,
           backgroundProcessCount: row.backgroundProcessCount,
-          waitingForBackgroundProcess: !row.archived && row.waitingForBackgroundProcess,
+          yieldWaitReasons: row.archived ? undefined : row.yieldWaitReasons,
           subagentRunState: row.subagentRunState,
           hasActiveSubagentRun: row.hasActiveSubagentRun,
           activeRunIds: row.archived === true ? undefined : row.activeRunIds,

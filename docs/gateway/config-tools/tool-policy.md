@@ -249,6 +249,8 @@ remain unchanged. A `tools.gatewayPolicy` that allowed `skill_workshop` gains
 permitted. Doctor then records `meta.migrations.skillLibraryToolSplit: true`, which config
 writes also record, and never changes tool policy for the split again.
 
+<a id="toolsgatewaypolicy" />
+
 ## `tools.gatewayPolicy`
 
 Deployment owners can require a concrete tool and action allowlist for model-directed work. OpenClaw applies this limit after ordinary tool and plugin grants, including owner-started conversations. Without this setting, existing tool policies behave as before.
