@@ -1,4 +1,5 @@
 // Resolves normalized exec approval policy without persistence side effects.
+import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import {
   DEFAULT_ASK,
   DEFAULT_AUTO_ALLOW_SKILLS,
@@ -30,7 +31,18 @@ export function resolveExecApprovalsFromFileInternal(params: {
   const agentKey = params.agentId ?? "default";
   const agent = file.agents?.[agentKey] ?? {};
   const wildcard = file.agents?.["*"] ?? {};
-  const rawAgent = rawFile.agents?.[agentKey] ?? {};
+  const rawDirectAgent = rawFile.agents?.[agentKey];
+  const rawLegacyDefault = agentKey === DEFAULT_AGENT_ID ? rawFile.agents?.default : undefined;
+  const rawAgent: ExecApprovalsDefaults =
+    agentKey === "default"
+      ? {}
+      : rawLegacyDefault
+        ? {
+            security: rawDirectAgent?.security ?? rawLegacyDefault.security,
+            ask: rawDirectAgent?.ask ?? rawLegacyDefault.ask,
+            askFallback: rawDirectAgent?.askFallback ?? rawLegacyDefault.askFallback,
+          }
+        : (rawDirectAgent ?? {});
   const rawWildcard = rawFile.agents?.["*"] ?? {};
   const fallbackSecurity = params.overrides?.security ?? DEFAULT_SECURITY;
   const fallbackAsk = params.overrides?.ask ?? DEFAULT_ASK;
