@@ -40,6 +40,7 @@ export async function restoreCronOperatorSource(params: {
   /** The caller is starting a process directly on the Gateway host. */
   executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  sourceGuard?: () => void;
 }) {
   if (!params.job.operatorSource) {
     if (params.job.requiresOperatorSource) {
@@ -60,17 +61,17 @@ export async function restoreCronOperatorSource(params: {
         : { agentId: source.agentId, sessionKey: source.sessionKey });
     const context =
       params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
-    if (!context || !params.deliveryAttemptFence) {
-      throw new Error("Scheduled operator continuation requires its live Gateway occurrence");
+    const guard = params.sourceGuard ?? params.deliveryAttemptFence?.assertCurrent;
+    if (!context || !guard) {
+      throw new Error("Scheduled operator continuation requires its live Gateway operation");
     }
-    const fence = params.deliveryAttemptFence;
     // The source's conversation is linked by key: edits and resets of that chat keep it.
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
       // Ordinary jobs can be forced while paused; later disable/remove edits
       // revoke this exact occurrence through its existing cancellation owner.
-      fence.assertCurrent();
+      guard();
       if (admitted) {
         return;
       }
