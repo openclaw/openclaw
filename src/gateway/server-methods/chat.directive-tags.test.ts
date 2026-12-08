@@ -4550,7 +4550,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         fileName: "attachment-1",
         path: "/tmp/1.png",
         contentType: "image/png",
-        url: "media://inbound/saved-media",
+        hydrationSuppressed: true,
       },
     ]);
     expect(mockState.savedMediaCalls).toEqual([
