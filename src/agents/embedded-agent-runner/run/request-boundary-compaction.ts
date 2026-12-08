@@ -3,6 +3,7 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -36,9 +37,9 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
-  runId: string;
+  runId?: string;
   contextTokenBudget: number;
-  isToolBoundarySafe: () => boolean;
+  isToolBoundarySafe?: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
@@ -58,7 +59,7 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
         ?.role === "toolResult" &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
-      params.isToolBoundarySafe()
+      params.isToolBoundarySafe?.()
     ) {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
@@ -79,29 +80,16 @@ export function createEngineRequestedCompactionBoundary(params: {
   };
 }
 
-/**
- * The boundary compacts with a warm text summary: the session's next request plus one
- * summarize instruction. Context engines and memory-flush runs keep their own owners.
- */
-export function requestBoundaryOwnsCompaction(params: {
-  compactionEnabled: boolean;
-  contextEngineOwnsCompaction?: boolean;
-  operation?: string;
-  trigger?: string;
-}): boolean {
-  return (
-    params.compactionEnabled &&
-    !params.contextEngineOwnsCompaction &&
-    params.operation !== "settled-tool-finalization" &&
-    params.trigger !== "memory"
-  );
-}
-
 /** One attempt-local boundary, called only after the normal prompt projections have settled. */
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  engineRequest?: {
+    owner: Pick<ContextEngine, "info">;
+    compactionRequested: () => boolean;
+    onRequested: () => void;
+  };
   maxOutputTokens?: number;
   runId?: string;
   /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
@@ -135,7 +123,14 @@ export function createRequestBoundaryCompaction(params: {
   fixedTokenPressure?: FixedRequestTokenPressure,
 ) => Promise<void> {
   let failed = false;
+  const engineBoundary =
+    params.engineRequest &&
+    createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
   return async (streamFn, model, context, options, requestAnchor, fixedTokenPressure) => {
+    // Assembly may have switched this logical turn to legacy since its previous request.
+    if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
+      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+    }
     if (params.session.isCompacting) {
       return undefined;
     }

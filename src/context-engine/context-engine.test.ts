@@ -378,6 +378,33 @@ it("does not replay a started operation and retries the configured engine next t
   await second.dispose();
 });
 
+it("uses legacy for the rest of a turn after its transcript fence is rejected", async () => {
+  fenced();
+  const assemble = vi
+    .spyOn(raw, "assemble")
+    .mockRejectedValueOnce(new SessionTranscriptReadFenceError("cursor crossed admission"));
+  const turn = await lease();
+  const concurrent = await lease();
+  try {
+    const retained = turn.begin().engine;
+    const send = retained.assemble;
+    const params = { ...session, messages: [message()] };
+    await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
+    await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
+    expect(assemble).toHaveBeenCalledOnce();
+    expect(turn.effectiveEngineId).toBe("legacy");
+    expect(retained.info.id).toBe("legacy");
+    expect(retained.commitTurn).toBeUndefined();
+    expect(ownerOf(retained)).toBeUndefined();
+    expect(concurrent.begin().registeredId).toBe(id);
+    await concurrent.engine.assemble(params);
+    expect(assemble).toHaveBeenCalledTimes(2);
+    expect(await quarantines()).toEqual([]);
+  } finally {
+    await Promise.all([turn.dispose(), concurrent.dispose()]);
+  }
+});
+
 it("rejects an incompatible host after the logical turn starts", async () => {
   fenced();
   raw.info.hostRequirements = {

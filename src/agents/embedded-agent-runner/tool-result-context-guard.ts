@@ -279,6 +279,9 @@ export function installContextEngineLoopHook(params: {
       : messages;
     signal?.throwIfAborted();
     const sourceMessages = Array.isArray(transformed) ? transformed : messages;
+    if (contextEngine.info.id === "legacy") {
+      return sourceMessages;
+    }
     const transcriptMessages = sourceMessages;
     const providerMessages = sourceMessages;
     const sourceHistoryChanged =
@@ -404,6 +407,11 @@ export function installContextEngineLoopHook(params: {
         contextEngine.assemble(assemblyInput),
       );
       signal?.throwIfAborted();
+      // The plugin may have rejected its cursor in this assembly. Use the host view immediately.
+      if (contextEngine.info.id === "legacy") {
+        params.onCompactionRequest?.(false);
+        return providerMessages;
+      }
       if (!assembled || !Array.isArray(assembled.messages)) {
         throw new Error("context engine assembly returned invalid messages");
       }

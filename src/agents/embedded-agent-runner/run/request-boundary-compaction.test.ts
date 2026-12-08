@@ -261,6 +261,7 @@ const isSummaryRequest = (payload: Payload) =>
 async function fixture(
   options: {
     boundary?: boolean;
+    engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
       session: AgentSession,
     ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
@@ -329,6 +330,7 @@ async function fixture(
       ? undefined
       : createRequestBoundaryCompaction({
           session,
+          engineRequest: options.engineRequest,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -516,16 +518,23 @@ describe("warm text compaction at the request boundary", () => {
     expect(retried.slice(1).join("\n")).not.toContain("remember copper");
   });
 
-  it("compacts a split turn with one request after a settled tool round", async () => {
+  it("compacts a split turn after the settled tool round switches to legacy", async () => {
     // The first request fits; its tool round pushes the next boundary over the trigger.
     const manager = SessionManager.inMemory();
     manager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
     manager.appendMessage(createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10));
-    const f = await fixture({ history: manager });
-    f.session.agent.state.tools[0]!.execute = async () => ({
-      content: [{ type: "text", text: "large tool output. ".repeat(1_800) }],
-      details: {},
+    const owner = { info: { id: "custom", name: "custom", ownsCompaction: true } };
+    const f = await fixture({
+      history: manager,
+      engineRequest: { owner, compactionRequested: () => false, onRequested: vi.fn() },
     });
+    f.session.agent.state.tools[0]!.execute = async () => {
+      owner.info = { id: "legacy", name: "legacy", ownsCompaction: false };
+      return {
+        content: [{ type: "text", text: "large tool output. ".repeat(1_800) }],
+        details: {},
+      };
+    };
     replies = ["tool", "summary"];
     await f.submit();
     expect(requests.map(isSummaryRequest)).toEqual([false, true]);
