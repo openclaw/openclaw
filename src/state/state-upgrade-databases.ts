@@ -11,7 +11,6 @@ import {
   inspectSharedAuthLegacyRowsReadOnlyAsync,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
-import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
@@ -32,7 +31,7 @@ import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
-import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
+import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing-detection.js";
 import { detectLegacyCommitments } from "../infra/state-migrations.commitments.js";
 import { detectLegacyDebugProxyCaptureSidecar } from "../infra/state-migrations.debug-proxy.js";
 import { detectLegacyDeviceAuth } from "../infra/state-migrations.device-auth.js";
@@ -56,7 +55,7 @@ import {
 } from "../infra/state-migrations.retired-files.js";
 import { listRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
 import { resolveLegacyConfigHealthPath } from "../infra/state-migrations.runtime-state.js";
-import { resolveSharedAuthMigrationSources } from "../infra/state-migrations.shared-auth-store.js";
+import { resolveSharedAuthMigrationSources } from "../infra/state-migrations.shared-auth-store-sources.js";
 import { detectLegacyTuiLastSessions } from "../infra/state-migrations.tui-last-session.js";
 import { detectLegacyWebPush } from "../infra/state-migrations.web-push.js";
 import { detectLegacyWorkspaceState } from "../infra/state-migrations.workspace-setup.js";
@@ -65,7 +64,6 @@ import {
   readPluginMetadataStateRowsInDatabase,
   type PluginMetadataStateRow,
 } from "../plugins/plugin-metadata-state.kernel.js";
-import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
@@ -209,7 +207,11 @@ export async function discoverDatabases(
     }
     const { anchor } = image;
     const physical =
-      anchor.engine === "postgres" ? await inspectPostgresUpgrade(anchor, config) : undefined;
+      anchor.engine === "postgres"
+        ? await (
+            await import("../snapshot/database-backup.js")
+          ).inspectPostgresUpgrade(anchor, config)
+        : undefined;
     if (physical && kind === "state") {
       stateAppVersion = physical.appVersion;
       retainedAgentIds = new Set(physical.retainedAgentIds);
@@ -340,8 +342,7 @@ export async function hasLegacyStateSources(
     ];
     hasLegacySource = sessionStores.some(
       (storePath) =>
-        listExistingRetiredStateFiles([storePath]).length > 0 ||
-        listUnreferencedJsonlFiles(storePath, []).length > 0,
+        listExistingRetiredStateFiles([storePath]).length > 0 || hasSessionJsonlFiles(storePath),
     );
   }
   if (!hasLegacySource) {
@@ -415,6 +416,14 @@ export async function hasLegacyStateSources(
   return hasLegacySource;
 }
 
+function hasSessionJsonlFiles(storePath: string): boolean {
+  try {
+    return fs.readdirSync(path.dirname(storePath)).some((entry) => entry.endsWith(".jsonl"));
+  } catch {
+    return false;
+  }
+}
+
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
   target.kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
 
@@ -476,6 +485,7 @@ export async function preflightStateUpgrade(
   const protectedTargets = floorRaisingDatabases(inventory.targets);
   const postgres = protectedTargets.filter((target) => target.engine === "postgres");
   if (postgres.length > 0) {
+    const { preflightPostgresUpgrade } = await import("../snapshot/database-backup.js");
     await preflightPostgresUpgrade(
       postgres.map((target) => target.path),
       config,

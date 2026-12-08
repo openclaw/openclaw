@@ -3,18 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
 import { mcpOAuthStoreKeyFromLegacyFileName } from "../agents/mcp-oauth-identity.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "../state/openclaw-state-worker-store.js";
 import { pathMayExistSync } from "./path-existence.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
-import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
-import { parseLegacyMcpOAuthStore } from "./state-migrations.mcp-oauth-format.js";
-import { withRootBoundedLegacyFileLock } from "./state-migrations.mcp-oauth-lock.js";
-import { importLegacyMcpOAuthStore } from "./state-migrations.mcp-oauth-store.js";
 import type { LegacyMcpOAuthDetection } from "./state-migrations.mcp-oauth.types.js";
 import type { LegacyMcpOAuthImportResult } from "./state-migrations.mcp-oauth.worker-contract.js";
 import { resolveLegacyMigrationSourceKey } from "./state-migrations.receipts.js";
@@ -108,7 +99,9 @@ async function readLegacySourceSnapshot(
   const parsed =
     options.parseStore === false
       ? {}
-      : parseLegacyMcpOAuthStore(parseLegacyMcpOAuthJson(snapshot.buffer));
+      : (await import("./state-migrations.mcp-oauth-format.js")).parseLegacyMcpOAuthStore(
+          parseLegacyMcpOAuthJson(snapshot.buffer),
+        );
   return { ...snapshot, store: parsed };
 }
 
@@ -121,6 +114,8 @@ function storeKeyForSource(sourcePath: string): string {
 }
 
 async function markLegacySourceRemoved(context: OpenClawStateWorkerContext, sourceKey: string) {
+  const { runOpenClawStateWorkerOperation } =
+    await import("../state/openclaw-state-worker-store.js");
   await runOpenClawStateWorkerOperation(
     context,
     (scope) => scope.execute({ type: "legacyMcpOAuth.markRemoved", input: { sourceKey } }),
@@ -155,6 +150,7 @@ async function migrateOneStore(params: {
   });
   await source.recoverLinkedMove();
   const sourceKey = resolveLegacyMigrationSourceKey("mcp-oauth-json", params.sourcePath);
+  const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
   const receipt = await executeOpenClawStateWorker(params.context, {
     type: "legacyMcpOAuth.readReceipt",
     input: { sourceKey },
@@ -217,6 +213,7 @@ async function migrateOneStore(params: {
     }
     // Only the worker's definite pre-commit outcome can release this claim back to legacy code.
     restoreSource = false;
+    const { importLegacyMcpOAuthStore } = await import("./state-migrations.mcp-oauth-store.js");
     const outcome = await importLegacyMcpOAuthStore(params.context, {
       sourceKey,
       sourcePath: params.sourcePath,
@@ -281,6 +278,15 @@ export async function migrateLegacyMcpOAuthStores(params: {
   if (!params.detected.hasLegacy) {
     return { changes: [], warnings: [] };
   }
+  const [
+    { withLegacyMigrationStateLock },
+    { captureOpenClawStateWorkerContext },
+    { withRootBoundedLegacyFileLock },
+  ] = await Promise.all([
+    import("./state-migrations.lock.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("./state-migrations.mcp-oauth-lock.js"),
+  ]);
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,
