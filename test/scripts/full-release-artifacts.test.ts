@@ -1343,7 +1343,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     ["malformed successful response", { fixtureOutput: "{" }, "JSON", 1],
   ] as const)(
     "handles a queued producer's jobs read with %s",
-    (_name, response, error, reads, delays = []) => {
+    (_name, response, error, reads, delays: readonly number[] = []) => {
       const test = fixture();
       const dispatchId = "full-release-validation-51-1-artifacts-docker";
       test.runApi("81", {
