@@ -59,6 +59,30 @@ it("reports the resolved scope before a store is provisioned", async () => {
   });
 });
 
+it("keeps scribe progress in the private store's database, not the vault", async () => {
+  const { context, tool } = await registered();
+  expect(
+    await tool("knowledge_scribe_checkpoint", {
+      operation: "record",
+      scribe: "slack",
+      entries: [{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }],
+    }),
+  ).toEqual({ recorded: 1 });
+  expect(
+    (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
+  ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
+  expect((await tool("knowledge_status")).records).toBe(0);
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  await expect(
+    tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
+  ).rejects.toThrow(/private store/);
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {

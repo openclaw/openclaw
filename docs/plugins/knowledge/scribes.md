@@ -105,10 +105,11 @@ which can be started again.
 
 Learn from Slack, Mail and Granola, and Knowledge Consolidation, save their
 progress with `knowledge_scribe_checkpoint`: one small entry per channel,
-thread, meeting or reviewed page. The entries live in the plugin's own state
-for the agent's private store, not in the vault, so they never count against
-a page's body budget and don't appear in Browse. Slack and Mail thread entries
-are dropped 90 days after the thread's newest message.
+thread, meeting or reviewed page. The entries live in the private store's
+`state.sqlite`, separately for each agent, not on vault pages, so they never
+count against a page's body budget and don't appear in Browse. They are backed
+up, restored and removed with the store. Slack and Mail thread entries are
+dropped 90 days after the thread's newest message.
 
 Earlier versions kept this progress on a vault note page,
 `Knowledge scribe checkpoint · <scribe>`. The first run after an update imports

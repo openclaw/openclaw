@@ -1,142 +1,133 @@
-/** Scribe checkpoints: per-source progress kept in plugin state, outside the vault and its page budget. */
-import { createHash } from "node:crypto";
+/** Scribe checkpoints: per-source progress in the Knowledge store's own database, outside the vault's pages. */
+import type { DatabaseSync } from "node:sqlite";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  runSqliteImmediateTransactionSync,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Static } from "typebox";
 import type {
   ScribeCheckpointInput,
   ScribeCheckpointOutput,
 } from "./scribe-checkpoint-contract.js";
+import type { StorageTables } from "./storage-tables.js";
 
 type Input = Static<typeof ScribeCheckpointInput>;
 type Output = Static<typeof ScribeCheckpointOutput>;
-type State = Record<string, string | number | boolean>;
-export type ScribeCheckpointValue = { state: State; updatedAt: number; expiresAt?: number };
+type Owner = { scope: string; agentId: string };
 
-/** The slice of a retained plugin-state keyed store these checkpoints use. */
-export type ScribeCheckpointStore = {
-  register(key: string, value: ScribeCheckpointValue): Promise<void>;
-  lookupMany(
-    keys: readonly string[],
-  ): Promise<
-    Array<{ ok: true; value: ScribeCheckpointValue | undefined } | { ok: false; error: Error }>
-  >;
-  entriesInKeyRange(range: {
-    keyStartInclusive: string;
-    keyEndExclusive: string;
-    limit: number;
-  }): Promise<{ key: string; value: ScribeCheckpointValue }[]>;
-  delete(key: string): Promise<boolean>;
-};
-
-export const SCRIBE_CHECKPOINT_NAMESPACE = "scribe-checkpoints";
-const DEFAULT_LIMIT = 200;
+const PAGE = 200;
+const DAY_MS = 86_400_000;
 // Above every character a checkpoint key may contain, so `prefix + END` bounds a prefix read.
 const END = "~";
 
-/** Store keys of one vault, agent and scope, then scribe; keys sort as the scribe wrote them. */
-export function checkpointKeys(owner: { vaultId: string; agentId: string; scope: string }) {
-  const base = createHash("sha256")
-    .update(JSON.stringify([owner.vaultId, owner.agentId, owner.scope]))
-    .digest("hex")
-    .slice(0, 32);
-  return (scribe: string, key = "") => `${base}|${scribe}|${key}`;
-}
-
 // Midnight UTC after the given date, so an entry lasts through the day it names.
-const endOfDay = (date: string) => Date.parse(`${date}T00:00:00Z`) + 86_400_000;
+const endOfDay = (date: string) => Date.parse(`${date}T00:00:00Z`) + DAY_MS;
 
-export async function scribeCheckpoint(
-  store: ScribeCheckpointStore,
-  keyOf: ReturnType<typeof checkpointKeys>,
+/** Read, record or remove one scribe's entries for one agent and scope. Expired entries are
+ * never returned; a record also deletes that scribe's expired entries. */
+export function scribeCheckpoint(
+  db: DatabaseSync,
+  owner: Owner,
   input: Input,
   now = Date.now(),
-): Promise<Output> {
-  const base = keyOf(input.scribe);
+  page = PAGE,
+): Output {
+  const kysely = getNodeSqliteKysely<StorageTables>(db);
+  const rows = () =>
+    kysely
+      .selectFrom("scribe_checkpoints_v1")
+      .where("scope", "=", owner.scope)
+      .where("agent_id", "=", owner.agentId)
+      .where("scribe", "=", input.scribe);
   if (input.operation === "record") {
-    let recorded = 0;
-    const expired: string[] = [];
-    for (const entry of input.entries) {
-      const expiresAt = entry.expiresAt ? endOfDay(entry.expiresAt) : undefined;
-      if (expiresAt !== undefined && expiresAt <= now) {
-        expired.push(keyOf(input.scribe, entry.key));
-        continue;
-      }
-      await store.register(keyOf(input.scribe, entry.key), {
-        state: entry.state,
-        updatedAt: now,
-        ...(expiresAt !== undefined ? { expiresAt } : {}),
-      });
-      recorded++;
+    if (!input.entries) {
+      throw new Error("record needs entries.");
     }
-    await Promise.all(expired.map((key) => store.delete(key)));
-    return { recorded, ...(expired.length ? { removed: expired.length } : {}) };
+    const entries = input.entries;
+    const removed = runSqliteImmediateTransactionSync(db, () => {
+      for (const entry of entries) {
+        const expires = entry.expiresAt ? endOfDay(entry.expiresAt) : null;
+        const state = JSON.stringify(entry.state);
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .insertInto("scribe_checkpoints_v1")
+            .values({
+              scope: owner.scope,
+              agent_id: owner.agentId,
+              scribe: input.scribe,
+              key: entry.key,
+              state,
+              updated_at: now,
+              expires_at: expires,
+            })
+            .onConflict((oc) =>
+              oc
+                .columns(["scope", "agent_id", "scribe", "key"])
+                .doUpdateSet({ state, updated_at: now, expires_at: expires }),
+            ),
+        );
+      }
+      const swept = executeSqliteQuerySync(
+        db,
+        kysely
+          .deleteFrom("scribe_checkpoints_v1")
+          .where("scope", "=", owner.scope)
+          .where("agent_id", "=", owner.agentId)
+          .where("scribe", "=", input.scribe)
+          .where("expires_at", "<=", now),
+      );
+      return Number(swept.numAffectedRows ?? 0n);
+    });
+    // An entry recorded already past its date is swept in the same write.
+    const recorded = entries.filter(
+      (entry) => !entry.expiresAt || endOfDay(entry.expiresAt) > now,
+    ).length;
+    return { recorded, ...(removed ? { removed } : {}) };
   }
   if (input.operation === "remove") {
-    const removed = await Promise.all(
-      input.keys.map((key) => store.delete(keyOf(input.scribe, key))),
+    if (!input.keys) {
+      throw new Error("remove needs keys.");
+    }
+    const keys = input.keys;
+    const result = executeSqliteQuerySync(
+      db,
+      kysely
+        .deleteFrom("scribe_checkpoints_v1")
+        .where("scope", "=", owner.scope)
+        .where("agent_id", "=", owner.agentId)
+        .where("scribe", "=", input.scribe)
+        .where("key", "in", keys),
     );
-    return { removed: removed.filter(Boolean).length };
+    return { removed: Number(result.numAffectedRows ?? 0n) };
   }
-  const show = (key: string, value: ScribeCheckpointValue) => ({
-    key: key.slice(base.length),
-    state: value.state,
-    updatedAt: new Date(value.updatedAt).toISOString(),
-    ...(value.expiresAt !== undefined
-      ? { expiresAt: new Date(value.expiresAt - 86_400_000).toISOString().slice(0, 10) }
+  const live = rows()
+    .select(["key", "state", "updated_at", "expires_at"])
+    .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)]));
+  const show = (row: {
+    key: string;
+    state: string;
+    updated_at: number;
+    expires_at: number | null;
+  }) => ({
+    key: row.key,
+    state: JSON.parse(row.state) as NonNullable<Output["entries"]>[number]["state"],
+    updatedAt: new Date(row.updated_at).toISOString(),
+    ...(row.expires_at !== null
+      ? { expiresAt: new Date(row.expires_at - DAY_MS).toISOString().slice(0, 10) }
       : {}),
   });
   if (input.keys) {
-    const keys = input.keys.map((key) => keyOf(input.scribe, key));
-    const found = await store.lookupMany(keys);
-    const entries: NonNullable<Output["entries"]> = [];
-    found.forEach((result, n) => {
-      if (!result.ok) {
-        throw result.error;
-      }
-      if (result.value && (result.value.expiresAt ?? Infinity) > now) {
-        entries.push(show(keys[n]!, result.value));
-      }
-    });
-    return { entries };
+    const found = executeSqliteQuerySync(db, live.where("key", "in", input.keys)).rows;
+    return { entries: found.map(show) };
   }
-  const prefix = base + (input.prefix ?? "");
-  const after = input.after === undefined ? undefined : base + input.after;
-  const limit = input.limit ?? DEFAULT_LIMIT;
-  const entries: Output["entries"] = [];
-  const expired: string[] = [];
-  let start = after && after > prefix ? after : prefix;
-  if (start >= prefix + END) {
-    return { entries: [] };
+  const prefix = input.prefix ?? "";
+  let range = live.where("key", ">=", prefix).where("key", "<", prefix + END);
+  if (input.after !== undefined) {
+    range = range.where("key", ">", input.after);
   }
-  let skip = after;
-  let next: string | undefined;
-  // Expired rows are dropped as they are met, so a page can take more than one range read. A
-  // full page reads on until one more live row proves a next page, or the range ends.
-  for (;;) {
-    const rows = await store.entriesInKeyRange({
-      keyStartInclusive: start,
-      keyEndExclusive: prefix + END,
-      // The skipped boundary row, a full page and one more that proves a next page.
-      limit: limit + 2,
-    });
-    for (const row of rows) {
-      if (row.key === skip) {
-        continue;
-      }
-      if (row.value.expiresAt !== undefined && row.value.expiresAt <= now) {
-        expired.push(row.key);
-        continue;
-      }
-      if (entries.length === limit) {
-        next = entries.at(-1)?.key;
-        break;
-      }
-      entries.push(show(row.key, row.value));
-    }
-    if (next !== undefined || rows.length < limit + 2) {
-      break;
-    }
-    start = skip = rows.at(-1)!.key;
-  }
-  await Promise.all(expired.map((key) => store.delete(key)));
-  return { entries, ...(next !== undefined ? { next } : {}) };
+  const found = executeSqliteQuerySync(db, range.orderBy("key").limit(page + 1)).rows;
+  const entries = found.slice(0, page).map(show);
+  return { entries, ...(found.length > page ? { next: entries.at(-1)!.key } : {}) };
 }

@@ -398,7 +398,7 @@ export const contract = defineFeatureContract({
     scribe_checkpoint: {
       kind: "action",
       description:
-        "Knowledge scribe runs only: per-source progress kept outside the vault, private to this agent. read returns the given keys, or lists a scribe's entries in key order (optional key prefix; follow next as after). record upserts up to 100 entries {key, state, expiresAt?}: state is a flat object of short strings, numbers and booleans; an entry is dropped after its expiresAt date (YYYY-MM-DD). remove deletes keys. Write an entry only after its source's ingestion is published and verified.",
+        "Knowledge scribe runs only: per-source progress for this agent, kept in the store's database rather than on pages. read returns the given keys, or entries in key order (optional prefix; pass next as after). record upserts up to 100 entries {key, state, expiresAt?}: state is a flat object of short values; an entry is dropped after its expiresAt date (YYYY-MM-DD). remove deletes keys. Record an entry only after its source's ingestion is verified.",
       input: ScribeCheckpointInput,
       output: ScribeCheckpointOutput,
       tool: { name: "knowledge_scribe_checkpoint", label: "Read or save scribe progress" },

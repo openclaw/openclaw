@@ -103,7 +103,8 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 
 // Additive operational tables and indexes outside the versioned schema, so
 // older plugin versions keep opening the store and ignore what they do not use.
-// Lifecycle guards and keyword withdrawals are durable safeguards; keyword
+// Lifecycle guards and keyword withdrawals are durable safeguards, and scribe
+// checkpoints are durable per-source progress that lives and is backed up with the store; keyword
 // state, the recent_* projection and session activity are derived caches their
 // readers repair. Per-binding FTS tables are created by keyword search, since
 // their names depend on the binding. The activity projection joins exact
@@ -133,7 +134,12 @@ function installAdditiveTables(db: DatabaseSync): void {
       record_id TEXT NOT NULL, revision INTEGER NOT NULL,
       UNIQUE(scope,agent_id,session_id,call_id,operation,action,record_id,revision)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);`);
+    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);
+    CREATE TABLE IF NOT EXISTS scribe_checkpoints_v1 (
+      scope TEXT NOT NULL, agent_id TEXT NOT NULL, scribe TEXT NOT NULL, key TEXT NOT NULL,
+      state TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
+      PRIMARY KEY(scope,agent_id,scribe,key)
+    ) STRICT;`);
 }
 
 /** Physical databases (device:inode) this thread has admitted. */
