@@ -16,6 +16,7 @@ import {
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
+import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import {
   isSubagentSessionKey,
   normalizeAgentId,
@@ -100,17 +101,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         if (!base || !page) {
           return base;
         }
-        const rows = new Map(base.sessions.map((row) => [row.key, row]));
-        for (const row of result?.sessions ?? []) {
-          if (!rows.has(row.key)) {
-            rows.set(row.key, row);
-          }
-        }
-        const sessions = [...rows.values()];
         return {
-          ...base,
-          sessions,
-          count: sessions.length,
+          ...appendSessionResults(base, {
+            ...base,
+            sessions: result?.sessions ?? [],
+          }),
           hasMore: page.hasMore,
           nextOffset: page.nextOffset,
         };

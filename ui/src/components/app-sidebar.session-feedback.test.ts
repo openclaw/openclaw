@@ -38,8 +38,8 @@ import {
   SIDEBAR_SESSION_PAGE_SIZE,
   storeSidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
-import "./app-sidebar.tsx";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
@@ -590,7 +590,6 @@ it.each([
     const pageSize = workers ? 20 : 200;
     const harness = createSessionsHarness("main", []);
     if (hiddenPresentation) {
-      // Accepted server pages can have no locally presentable rows.
       const observe = harness.sessions.observeList.bind(harness.sessions);
       vi.spyOn(harness.sessions, "observeList").mockImplementation((scope, onChange) =>
         observe(scope, (snapshot) =>
@@ -689,7 +688,8 @@ it.each([
     if (concurrent) {
       expect(harness.list.mock.calls.filter(([query]) => query?.excludeSubagents)).toHaveLength(1);
     }
-    const roots = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const roots = owner.selectedAgentSessionRows(owner.getSessionNavigationState());
     expect(roots.find((row) => row.key === parent)?.runningChildCount).toBe(1);
     if (hiddenPresentation) {
       expect(
@@ -723,8 +723,6 @@ it.each([
       sidebar.querySelector(`[data-session-section="${section}"] button[aria-label="Show more"]`),
     ).toBeNull();
     if (workers && category && !lateChild && !concurrent && !hiddenPresentation) {
-      // A fresh managed-query observation must not leave accepted off-page rows
-      // frozen when they acquire an ancestor outside the primary prefix.
       all.sessions = all.sessions.map((row) =>
         row.key === older ? { ...row, category: undefined, spawnedBy: lateWorker } : row,
       );
@@ -739,7 +737,7 @@ it.each([
       expect(query).toBeDefined();
       await harness.sessions.refreshList({ ...query, force: true });
       await vi.waitFor(() => {
-        const recovered = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+        const recovered = owner.selectedAgentSessionRows(owner.getSessionNavigationState());
         expect(recovered.some((row) => row.key === older)).toBe(false);
         expect(
           recovered.find((row) => row.key === parent)?.children.some((row) => row.key === older),
