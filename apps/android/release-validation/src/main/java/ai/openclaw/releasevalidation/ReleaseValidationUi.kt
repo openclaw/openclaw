@@ -471,7 +471,13 @@ internal class ReleaseValidationUi(
       return null
     }
 
-    val pager = checkNotNull(automation.rootInActiveWindow?.let(::outerPager)) { "Native Wear home pager was not exposed" }
+    fun currentPager(): AccessibilityNodeInfo? {
+      if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+      return automation.rootInActiveWindow?.let(::outerPager)
+    }
+
+    val pager = checkNotNull(currentPager()) { "Native Wear home pager was not exposed" }
+    val viewport = Rect().also(pager::getBoundsInScreen)
     val previousPage =
       checkNotNull(
         (0 until pager.childCount)
@@ -481,8 +487,24 @@ internal class ReleaseValidationUi(
       ) { "Native Wear home page was not exposed" }
     assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
     assertTrue(
-      "Native Wear home page did not change",
-      device.wait(Condition<UiDevice, Boolean> { !previousPage.refresh() || !previousPage.isVisibleToUser }, 30_000),
+      "Native Wear home page did not settle",
+      device.wait(
+        Condition<UiDevice, Boolean> {
+          val pages =
+            currentPager()
+              ?.let { node ->
+                (0 until node.childCount)
+                  .mapNotNull(node::getChild)
+                  .filter { it.packageName?.toString() == candidatePackage && it.isVisibleToUser }
+              }.orEmpty()
+          pages.none { it == previousPage } &&
+            pages.any { page ->
+              val bounds = Rect().also(page::getBoundsInScreen)
+              bounds.left == viewport.left && bounds.right == viewport.right && page.childCount > 0
+            }
+        },
+        30_000,
+      ),
     )
   }
 
