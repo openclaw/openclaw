@@ -1130,7 +1130,7 @@ jobs:
             --output-dir "${OUTPUT_DIR}"
 
       - name: Save npm downloads
-        if: github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && steps.npm_downloads.outputs.cache-hit != 'true'
+        if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && steps.npm_downloads.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
