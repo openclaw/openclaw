@@ -248,17 +248,19 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             targetIds: new Set([
               ...MODEL_COMMAND_SECRET_TARGET_IDS,
               "tools.media.image.request.headers.*",
-              "tools.media.image.request.auth.token",
             ]),
             agent,
           });
           const resolveModelRequest = async (entry: MediaUnderstandingModelConfig) => {
             const request = entry.request;
+            const isImageDefault = request === cfg.tools?.media?.image?.request;
             const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
-            if (!request || index < 0) {
+            if (!request || (!isImageDefault && index < 0)) {
               return request;
             }
-            const prefix = `tools.media.models[${index}].request`;
+            const prefix = isImageDefault
+              ? "tools.media.image.request"
+              : `tools.media.models[${index}].request`;
             const allowedPaths = new Set(
               Object.entries(request.headers ?? {})
                 .filter(([, value]) => typeof value !== "string")
@@ -279,12 +281,19 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               config: cfg,
               commandName: `infer ${capability}`,
               targetIds: new Set([
+                "tools.media.image.request.headers.*",
+                "tools.media.image.request.auth.token",
                 "tools.media.models[].request.headers.*",
                 "tools.media.models[].request.auth.token",
               ]),
               allowedPaths,
             });
-            return resolvedConfig.tools?.media?.models?.[index]?.request ?? request;
+            return (
+              (isImageDefault
+                ? resolvedConfig.tools?.media?.image
+                : resolvedConfig.tools?.media?.models?.[index]
+              )?.request ?? request
+            );
           };
           const activeModel = requireProviderModelOverride(requestedModel);
           const modelOverride = activeModel

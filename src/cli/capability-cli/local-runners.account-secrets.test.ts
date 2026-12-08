@@ -118,8 +118,8 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await capability.parseAsync(args, { from: "user" });
 }
 
-it.each(["model", "image"])("uses %s-scoped image auth without unused secrets", async (scope) =>
-  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+it.each(["model", "image", "header", "separate"])("uses %s credentials", async (scope) =>
+  withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
     vi.mocked(media.describeImageFile).mockRestore();
     const describe = vi
       .spyOn(imageRuntime, "describeImageWithModel")
@@ -139,17 +139,35 @@ it.each(["model", "image"])("uses %s-scoped image auth without unused secrets", 
     });
     const vision = model("vision", envKey);
     const { baseUrl, request, ...entry } = vision;
+    const selected =
+      scope === "image"
+        ? entry
+        : scope === "header"
+          ? {
+              ...vision,
+              request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+            }
+          : vision;
     const cfg: OpenClawConfig = {
       agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
       tools: {
         media: {
-          models: [scope === "image" ? entry : vision, model("unused", "UNSET_IMAGE_TEST_HEADER")],
+          models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
           image: {
-            baseUrl,
+            baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
             request:
               scope === "image"
                 ? request
-                : { auth: { mode: "authorization-bearer", token: "unused-default" } },
+                : {
+                    auth: {
+                      mode: "authorization-bearer",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "UNSET_VISION",
+                      },
+                    },
+                  },
           },
         },
       },
