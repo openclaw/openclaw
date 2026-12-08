@@ -15,8 +15,6 @@ python3 -c 'from gi.repository import Gio, GLib' 2>/dev/null || {
 }
 omarchy plugin validate "$source_dir"
 
-# Backups cover only this install's destination and the shell layout it enables.
-# Keep other user plugins and their placements under their existing ownership.
 backup_dir=""
 backup() {
   if [[ -z $backup_dir ]]; then
