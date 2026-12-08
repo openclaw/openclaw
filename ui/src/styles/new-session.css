@@ -417,6 +417,10 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   pointer-events: none;
 }
 
+.agent-arc__face:only-child {
+  pointer-events: auto;
+}
+
 .agent-arc__face > * {
   display: block;
   width: 100%;

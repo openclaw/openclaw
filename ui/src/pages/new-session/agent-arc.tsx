@@ -1,4 +1,4 @@
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, For, onSettled } from "solid-js";
 import type { AgentIdentityResult, GatewayAgentRow } from "../../api/types.ts";
 import type { PickerInteractionHandle } from "../../components/select-picker-types.ts";
 import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
@@ -11,7 +11,6 @@ import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.ts";
 import { createAgentArcMotion, type AgentArcMotion } from "./agent-arc-motion.ts";
-import * as catalog from "./catalog-target.ts";
 import type { NewSessionPageOwner } from "./new-session-page-owner.ts";
 
 registerNewSessionSetupEnglish();
@@ -163,30 +162,22 @@ function AgentArc(props: AgentArcProps) {
 export function DraftAgentArc(props: AgentArcControls & { page: () => NewSessionPageOwner }) {
   const place = () => props.page().place;
   const submission = () => props.page().submission;
-  const available = () =>
-    !catalog.isTarget(props.page().data) &&
-    place().agents().length > 1 &&
-    place()
-      .agents()
-      .some((agent) => normalizeAgentId(agent.id) === normalizeAgentId(place().agentId));
   return (
-    <Show when={available()}>
-      <AgentArc
-        picker={props.picker}
-        nameElement={props.nameElement}
-        agents={place().agents()}
-        agentId={place().agentId}
-        identityById={Object.fromEntries(
-          place()
-            .agents()
-            .flatMap((agent) => {
-              const identity = props.page().context?.agentIdentity.get(agent.id);
-              return identity ? [[agent.id, identity]] : [];
-            }),
-        )}
-        disabled={submission().submitting || Boolean(submission().pendingPlacement.sessionKey)}
-        onSelect={(agentId) => place().selectAgentId(agentId)}
-      />
-    </Show>
+    <AgentArc
+      picker={props.picker}
+      nameElement={props.nameElement}
+      agents={place().agents()}
+      agentId={place().agentId}
+      identityById={Object.fromEntries(
+        place()
+          .agents()
+          .flatMap((agent) => {
+            const identity = props.page().context?.agentIdentity.get(agent.id);
+            return identity ? [[agent.id, identity]] : [];
+          }),
+      )}
+      disabled={submission().submitting || Boolean(submission().pendingPlacement.sessionKey)}
+      onSelect={(agentId) => place().selectAgentId(agentId)}
+    />
   );
 }
