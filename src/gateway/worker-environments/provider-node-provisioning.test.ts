@@ -114,6 +114,7 @@ function fixture(checkpointUpload = false) {
     saveError: async () => record,
     commitReady,
     failBootstrap,
+    inspectLease: async () => ({ status: "active", sharedHost: false }),
   };
   const lease = {
     leaseId: "synthetic-lease",
@@ -149,6 +150,8 @@ it.each([false, true])(
     const replacement = { ...first, connId: "reconnected" };
     const reconnected = createDeferredCore();
     const seen = new Map<string, number>();
+    const inspectLease = vi.fn(f.options.inspectLease);
+    f.options.inspectLease = inspectLease;
     let current = first;
     const transport: NodeWorkerSupervisorTransport = {
       getCurrentNode: async (_nodeId, reconnect) => {
@@ -235,6 +238,7 @@ it.each([false, true])(
       await f.finish();
       expect(f.commitReady).toHaveBeenCalledOnce();
       expect(f.failBootstrap).not.toHaveBeenCalled();
+      expect(inspectLease).toHaveBeenCalledOnce();
       expect(seen.get(NODE_WORKER_BUNDLE_INSTALL_COMMAND)).toBe(2);
       if (checkpointUpload) {
         expect(uploadClaims).toEqual([true, true]);

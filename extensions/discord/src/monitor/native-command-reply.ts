@@ -4,7 +4,6 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
-  MediaFetchError,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
@@ -18,7 +17,8 @@ import {
   resolveTextChunksWithFallback,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
+import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
 import { registerDiscordComponentEntries } from "../components-registry.js";
@@ -271,9 +271,6 @@ export async function deliverDiscordInteractionReply(params: {
         };
       } catch (error) {
         // Nothing of this reply is sent yet; keep its text with a receipt for this file.
-        if (!(error instanceof MediaFetchError || error instanceof LocalMediaAccessError)) {
-          throw error;
-        }
         logVerbose(`discord: interaction media not attached: ${String(error)}`);
         mediaFailures[index] = {
           code: "delivery-failed",
@@ -303,8 +300,10 @@ export async function deliverDiscordInteractionReply(params: {
   if (chunks.length === 0) {
     chunks.push("");
   }
-  for (const [index, chunk] of chunks.entries()) {
-    const chunkFiles = index === 0 && files.length > 0 ? files : undefined;
+  const fileChunks = chunkItems(files, 10);
+  for (let index = 0; index < Math.max(chunks.length, fileChunks.length); index += 1) {
+    const chunk = chunks[index] ?? "";
+    const chunkFiles = fileChunks[index];
     if (!chunk.trim() && !chunkFiles && (payloadDelivered || !hasFirstMessageParts)) {
       continue;
     }

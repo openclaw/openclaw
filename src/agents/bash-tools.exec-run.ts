@@ -31,6 +31,7 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
@@ -313,7 +314,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
+        throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
         (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
@@ -495,6 +496,12 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              // Suppress only the source's extra review. The node still prepares
+              // the command and enforces its own policy; no approval is forged.
+              strictInlineEval:
+                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+                  ? false
+                  : defaults?.strictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -661,6 +668,16 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         ]),
       );
 
+      const onYieldNow = () => {
+        if (yielded || toolAborted || run.session.finalizing || settled) {
+          return;
+        }
+        yielded = true;
+        run.disableUpdates();
+        markBackgrounded(run.session);
+        backgrounded.resolve({ status: "backgrounded" });
+      };
+
       // Invocation disposal stops foreground work. The request owner separately
       // retains cancellation of ordinary commands after this invocation yields.
       const onAbortSignal = () => {
@@ -673,6 +690,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         // retrieve output via process poll/log instead of onUpdate callbacks).
         run.disableUpdates();
         if (yielded || run.session.backgrounded) {
+          return;
+        }
+        // A new message ends the wait, not the command: it keeps running and wakes on exit.
+        if (signal?.reason instanceof ToolInterruptedByUser) {
+          onYieldNow();
           return;
         }
         const reason: unknown = signal?.reason;
@@ -710,16 +732,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         registeredAbortSignal = signal;
       }
 
-      const onYieldNow = () => {
-        if (yielded || toolAborted || run.session.finalizing || settled) {
-          return;
-        }
-        yielded = true;
-        run.disableUpdates();
-        markBackgrounded(run.session);
-        backgrounded.resolve({ status: "backgrounded" });
-      };
-
       try {
         if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
@@ -732,7 +744,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           }
         }
         const completed = await result;
-        if (toolAborted && !(signal?.reason instanceof ToolInterruptedByUser)) {
+        if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
         return finish(

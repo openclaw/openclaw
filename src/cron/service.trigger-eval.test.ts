@@ -426,6 +426,24 @@ describe("cron trigger evaluation", () => {
     expect(h.cron.getJob(job.id)?.state.triggerEvalCount).toBe(1);
   });
 
+  it("keeps an unchanged watcher armed when once is enabled", async () => {
+    const script = "return { fire: trigger.state === undefined, state: 1 }";
+    const h = await createHarness({
+      evaluateCronTrigger: async ({ state }) => evaluated(state === undefined, { state: 1 }),
+    });
+    const job = await h.cron.add(watcher({ trigger: { script } }));
+    await runWhenDue(h.cron, job.id);
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+
+    await h.cron.update(job.id, { trigger: { script, once: true } });
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      enabled: true,
+      state: { triggerState: 1 },
+    });
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+  });
+
   it("appends the fired trigger message to the main payload and history", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () =>
@@ -811,6 +829,38 @@ describe("cron trigger save checks", () => {
       expect(edited.state.nextRunAtMs).toBe(Date.now());
       await s.tick();
       expect(s.cron.getJob(job.id)?.state.triggerState).toBe("repaired");
+    } finally {
+      await s.stop();
+    }
+  });
+
+  it("checks an edited interval watcher before its obsolete busy retry", async () => {
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    const s = await startWatchers({
+      isExecutionIdle: () => false,
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob,
+    });
+    try {
+      const job = await s.cron.add(
+        watcher({ schedule: { kind: "every", everyMs: 30_000 }, idleOnly: true }),
+      );
+      await s.tick();
+      const retryAt = s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs;
+      expect(retryAt).toBeGreaterThan(Date.now());
+
+      vi.setSystemTime(Date.now() + 5_000);
+      await s.cron.update(job.id, { name: "renamed watcher" });
+      await s.tick();
+      expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(retryAt);
+
+      await s.cron.update(job.id, {
+        trigger: { script: "return { fire: true }" },
+        idleOnly: false,
+      });
+      await s.tick();
+      expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
     } finally {
       await s.stop();
     }
