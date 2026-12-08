@@ -403,24 +403,64 @@ describe("openai image generation provider", () => {
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
 
-    it("retries on the selected agent's chat model after a Codex host rejection", async () => {
-      await rejectCodexHost(
-        "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
-      );
-      const result = await generateImage(
-        {
-          cfg: { agents: { entries: { art: { model: "openai/gpt-6-luna" } } } },
-          agentId: "art",
-          modelOverride: "openai/gpt-image-2",
-          prompt: "Draw a cube",
-          authStore: createCodexOAuthAuthStore(),
-        },
-        { getProvider: () => provider, listProviders: () => [provider] },
-      );
-      expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
-      expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
-      expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
-    });
+    it.each(["explicit", "filtered bare primary", "provider-derived"])(
+      "retries on the selected agent's %s chat model after a Codex host rejection",
+      async (source) => {
+        await rejectCodexHost(
+          "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+        );
+        const result = await generateImage(
+          {
+            cfg:
+              source !== "provider-derived"
+                ? {
+                    agents: {
+                      entries: {
+                        art: {
+                          model:
+                            source === "explicit"
+                              ? "openai/gpt-6-luna"
+                              : {
+                                  primary: "unknown-host",
+                                  fallbacks: ["openai/gpt-6-luna"],
+                                },
+                        },
+                      },
+                    },
+                  }
+                : {
+                    agents: { entries: { art: {} } },
+                    models: {
+                      providers: {
+                        openai: {
+                          baseUrl: "https://chatgpt.com/backend-api/codex",
+                          models: [
+                            {
+                              id: "gpt-6-luna",
+                              name: "GPT-6 Luna",
+                              reasoning: false,
+                              input: ["text"],
+                              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                              contextWindow: 128_000,
+                              maxTokens: 8_192,
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+            agentId: "art",
+            modelOverride: "openai/gpt-image-2",
+            prompt: "Draw a cube",
+            authStore: createCodexOAuthAuthStore(),
+          },
+          { getProvider: () => provider, listProviders: () => [provider] },
+        );
+        expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+        expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
+        expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+      },
+    );
 
     it.each([
       ["", "fast-image-host"],

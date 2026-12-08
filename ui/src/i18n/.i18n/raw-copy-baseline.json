@@ -221,20 +221,6 @@
     {
       "count": 1,
       "kind": "object-property",
-      "name": "label",
-      "path": "ui/src/components/solid/sidebar-community-invite.tsx",
-      "text": "follow"
-    },
-    {
-      "count": 2,
-      "kind": "object-property",
-      "name": "label",
-      "path": "ui/src/components/solid/sidebar-community-invite.tsx",
-      "text": "join"
-    },
-    {
-      "count": 1,
-      "kind": "object-property",
       "name": "description",
       "path": "ui/src/lib/chat/commands.ts",
       "text": "Abort and restart with a new message"
