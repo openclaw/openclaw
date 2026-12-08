@@ -64,7 +64,7 @@ type SessionActionContext = {
   initialSessionInput: string;
   initialSessionAgentId: string | null;
   resolveSessionSelection: (raw?: string, agentId?: string) => { key: string; agentId: string };
-  updateHeader: () => void;
+  updateHeader: (resolvedAlias?: boolean) => void;
   updateFooter: () => void;
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
@@ -196,7 +196,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const adoptSessionKey = (key: string | undefined) => {
+  const adoptSessionKey = (key: string | undefined, resolvedAlias = false) => {
     if (!key || key === state.currentSessionKey) {
       return false;
     }
@@ -208,7 +208,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
     }
     state.currentSessionKey = key;
-    updateHeader();
+    updateHeader(resolvedAlias);
     return true;
   };
 
@@ -477,7 +477,7 @@ export function createSessionActions(context: SessionActionContext) {
       };
       const sessionInfo = record.sessionInfo;
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
-      if (adoptSessionKey(historyKey)) {
+      if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
         selection.agentId = state.currentAgentId;
       }
