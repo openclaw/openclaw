@@ -1,7 +1,6 @@
 // Sweeper reconciliation for accepted spawn rollbacks.
 import type { callGateway } from "../../../gateway/call.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
-import { terminateAcceptedCollectorRun } from "../spawn/subagent-spawn-cleanup.js";
 import { hasPendingSubagentRetirementPublication } from "./subagent-registry-memory.js";
 import {
   isSubagentSpawnAcceptanceHeld,
@@ -96,16 +95,22 @@ export async function reconcileAcceptedSpawnRollback(params: {
     rollback = recorded.acceptedSpawnRollback;
   }
   // One attempt per sweep pass: an unconfirmed stop keeps the row armed for the next pass.
-  const terminated = await terminateAcceptedCollectorRun({
-    childSessionKey: params.entry.childSessionKey,
-    gatewayRunId: rollback.gatewayRunId,
-    expectedSessionId: rollback.expectedSessionId,
-    expectedLifecycleRevision: rollback.expectedLifecycleRevision,
-    callGateway: params.callGateway,
-  }).then(
-    () => true,
-    () => false,
-  );
+  // Loaded lazily so the registry graph never reaches the gateway plugin orchestration;
+  // a failed load counts as an unconfirmed stop, exactly like a failed termination.
+  const terminated = await import("../spawn/subagent-spawn-cleanup.js")
+    .then(({ terminateAcceptedCollectorRun }) =>
+      terminateAcceptedCollectorRun({
+        childSessionKey: params.entry.childSessionKey,
+        gatewayRunId: rollback.gatewayRunId,
+        expectedSessionId: rollback.expectedSessionId,
+        expectedLifecycleRevision: rollback.expectedLifecycleRevision,
+        callGateway: params.callGateway,
+      }),
+    )
+    .then(
+      () => true,
+      () => false,
+    );
   const current = params.runs.get(params.runId);
   if (
     !terminated ||

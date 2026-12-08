@@ -74,3 +74,56 @@ it("archives consecutive groups of 108 large retained tasks without killing its 
     }
   });
 });
+
+it("keeps accepted-spawn custody armed when the lazy termination module fails to load", async () => {
+  vi.resetModules();
+  vi.doMock("../spawn/subagent-spawn-cleanup.js", () => {
+    throw new Error("spawn cleanup module failed to load");
+  });
+  try {
+    const { reconcileAcceptedSpawnRollback } =
+      await import("./subagent-registry-sweep-accepted.js");
+    const rollback = { gatewayRunId: "gw-run", requestedAt: 1, reason: "accepted spawn failed" };
+    const entry = {
+      runId: "run-accepted",
+      childSessionKey: "agent:main:subagent:child",
+      collect: true,
+      acceptedSpawnRollback: rollback,
+    } as unknown as Parameters<typeof reconcileAcceptedSpawnRollback>[0]["entry"];
+    const runs = new Map([["run-accepted", entry]]);
+    const recordAcceptedSubagentSpawnRollback = vi.fn(async () => ({
+      status: "persisted" as const,
+    }));
+    const releaseAcceptedSubagentSpawnRollback = vi.fn(async () => true);
+    const rollbackSubagentRunRegistration = vi.fn(async () => true);
+    const settleFailedQueuedSubagentLaunch = vi.fn(async () => true);
+    const sweep = () =>
+      reconcileAcceptedSpawnRollback({
+        runId: "run-accepted",
+        entry,
+        runs,
+        callGateway: vi.fn() as never,
+        recordAcceptedSubagentSpawnRollback,
+        releaseAcceptedSubagentSpawnRollback,
+        rollbackSubagentRunRegistration,
+        settleFailedQueuedSubagentLaunch,
+        warn: vi.fn(),
+      });
+
+    // A failed load is an unconfirmed stop: the sweep neither throws nor settles.
+    await expect(sweep()).resolves.toBe(true);
+    expect(recordAcceptedSubagentSpawnRollback).toHaveBeenCalledTimes(1);
+    expect(settleFailedQueuedSubagentLaunch).not.toHaveBeenCalled();
+    expect(releaseAcceptedSubagentSpawnRollback).not.toHaveBeenCalled();
+    expect(rollbackSubagentRunRegistration).not.toHaveBeenCalled();
+    expect(runs.get("run-accepted")?.acceptedSpawnRollback).toBe(rollback);
+
+    // The custody stays armed, so the next sweep pass retries the same stop.
+    await expect(sweep()).resolves.toBe(true);
+    expect(recordAcceptedSubagentSpawnRollback).toHaveBeenCalledTimes(2);
+    expect(releaseAcceptedSubagentSpawnRollback).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("../spawn/subagent-spawn-cleanup.js");
+    vi.resetModules();
+  }
+});
