@@ -506,6 +506,11 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
+        migrator.registerMigration("client-state-watch-message-conflict-note") { db in
+            try db.execute(sql: """
+            ALTER TABLE watch_message_journal ADD COLUMN skipped_conflicting_copy BOOLEAN NOT NULL DEFAULT 0
+            """)
+        }
         try migrator.migrate(queue)
         return queue
     }
@@ -891,12 +896,14 @@ extension OpenClawClientDatabases {
         }
     }
 
+    static let committedGatewayErasurePredicate = "cleanup_phase IN (0, 2, 3) OR restore_finalized = 1"
+
     private static func forgottenGatewayHashesForLegacyImport(_ db: Database) throws -> Set<String> {
         try Set(String.fetchAll(
             db,
             sql: """
             SELECT gateway_hash FROM forgotten_gateways
-            WHERE cleanup_phase IN (0, 2, 3) OR restore_finalized = 1
+            WHERE \(self.committedGatewayErasurePredicate)
             """))
     }
 

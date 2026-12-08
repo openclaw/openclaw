@@ -206,6 +206,7 @@ extension OpenClawWatchMessageJournal {
             owner: owner,
             command: command,
             displayText: command?.text ?? row["legacy_text"],
+            skippedConflictingCopy: row["skipped_conflicting_copy"],
             phase: phase,
             destination: destination,
             admittedAtMs: row["admitted_at_ms"],

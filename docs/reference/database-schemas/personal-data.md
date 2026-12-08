@@ -70,9 +70,10 @@ Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
 whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. Conflicting IDs
-or unseen messages associated with a previously forgotten Gateway preserve the
-source and surface a recovery error instead of discarding or retargeting text.
+queued text becomes **Needs review**, never an automatic send. When an old copy conflicts with a saved message, the journal keeps the saved
+content and delivery state. Its `skipped_conflicting_copy` column records the
+conflict for display on that message. Unseen IDs from a forgotten Gateway leave
+only a hash receipt. Other messages in the batch import normally.
 
 Imported text remains until explicit discard or Gateway Forget. Its hash-only
 receipt has no timed expiry and survives both actions, so an identical old

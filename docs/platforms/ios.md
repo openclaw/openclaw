@@ -556,11 +556,12 @@ discard them or forget their Gateway.
 
 The phone retains hash-only import markers after Discard or Forget so an older
 app's saved queue cannot restore identical deleted text on a later upgrade.
-If older messages conflict with saved delivery data or a forgotten Gateway,
-the app preserves their source and shows a recovery error. Contact support to
-recover those messages. **Reset Onboarding** deliberately erases all local
-client state, including the old queue and its import markers; it is not a
-targeted message deletion.
+If an older copy conflicts with a saved message, iPhone keeps the saved message
+and shows a note on it in **Message Delivery**. A saved message previously marked
+**Needs review** is labeled **Not sent** once the conflict is resolved. The older
+copy is dropped without sending it. Messages from a forgotten Gateway stay deleted.
+New Watch messages can still send. **Reset Onboarding** erases all local client state, including
+the old queue and its import markers.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

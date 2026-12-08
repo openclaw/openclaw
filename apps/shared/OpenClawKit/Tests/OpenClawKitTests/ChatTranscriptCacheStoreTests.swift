@@ -1118,6 +1118,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-outbox-queue-mode-v10",
             "client-state-composer-drafts-v11",
             "client-state-outbox-reply-v12",
+            "client-state-watch-message-conflict-note",
         ])
     }
 }
@@ -2631,65 +2632,51 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await reopened.watchMessages.entries() == [recovered])
     }
 
-    @Test(arguments: ["text", "gateway", "timestamp", "unicode"])
-    func `legacy recent metadata cannot erase an imported content fingerprint`(changedField: String) async throws {
+    @Test func `conflicting old copies cannot restore a discarded message`() async throws {
         let original = OpenClawWatchMessageLegacyImport.Message(
-            id: "fingerprinted", gatewayStableID: "gw-a", text: "\u{E9}", submittedAtMs: nil)
+            id: "discarded", gatewayStableID: "gw-a", text: "original", submittedAtMs: nil)
         try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
-        let imported = try #require(try await self.journal.entries().first)
-        #expect(try await self.journal.discard(id: imported.commandId, exactOwner: imported.owner) == .applied)
-        try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [original.id]), nowMs: self.now)
-
+        let saved = try #require(try await self.journal.entries().first)
+        let fingerprint = try #require(try await self.databases.stateQueue.read { db in
+            try String.fetchOne(db, sql: "SELECT content_hash FROM watch_message_legacy_imports")
+        })
+        _ = try await self.journal.discard(id: saved.commandId, exactOwner: saved.owner)
         let changed = OpenClawWatchMessageLegacyImport.Message(
-            id: original.id,
-            gatewayStableID: changedField == "gateway" ? "gw-b" : original.gatewayStableID,
-            text: changedField == "text" ? "different" : changedField == "unicode" ? "e\u{301}" : original.text,
-            submittedAtMs: changedField == "timestamp" ? 0 : original.submittedAtMs)
-        let fresh = OpenClawWatchMessageLegacyImport.Message(
-            id: "batch-new", gatewayStableID: "gw-a", text: "keep after retry", submittedAtMs: nil)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, changed], recentMessageIDs: []), nowMs: self.now)
-        }
-        #expect(try await self.journal.entries().allSatisfy { $0.displayText == nil })
+            id: original.id, gatewayStableID: "gw-b", text: "different", submittedAtMs: nil)
         try await self.journal.importLegacy(
-            .init(messages: [fresh, original], recentMessageIDs: []), nowMs: self.now)
-        let recovered = try await self.journal.entries().filter { $0.displayText != nil }
-        #expect(recovered.map(\.commandId) == [fresh.id])
-        #expect(recovered.first?.displayText == fresh.text)
+            .init(messages: [changed], recentMessageIDs: [original.id]),
+            nowMs: self.now)
+        #expect(try await self.journal.entries().allSatisfy { $0.displayText == nil })
+        #expect(try await self.databases.stateQueue.read { db in
+            try String.fetchOne(db, sql: "SELECT content_hash FROM watch_message_legacy_imports")
+        } == fingerprint)
     }
 
     @Test(arguments: [false, true])
-    func `conflicting legacy batches preserve owned rows and roll back new receipts`(
-        hasModernCommand: Bool) async throws
-    {
+    func `conflicting old copies leave the saved message and allow new deliveries`(modern: Bool) async throws {
         let original = OpenClawWatchMessageLegacyImport.Message(
             id: "conflicting", gatewayStableID: "gw-a", text: "original", submittedAtMs: 1)
-        if hasModernCommand {
+        if modern {
             let command = try await self.command(id: original.id, text: "modern command")
             _ = try await self.journal.admit(command, nowMs: self.now)
-        }
-        let before = try await self.journal.entries()
-        let fresh = OpenClawWatchMessageLegacyImport.Message(
-            id: "batch-new", gatewayStableID: "gw-a", text: "new text", submittedAtMs: nil)
-        let changed = OpenClawWatchMessageLegacyImport.Message(
-            id: original.id, gatewayStableID: original.gatewayStableID, text: "changed", submittedAtMs: 1)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, original, changed], recentMessageIDs: []), nowMs: self.now)
-        }
-        #expect(try await self.journal.entries() == before)
-        if hasModernCommand {
-            #expect(try await self.journal.route(gatewayStableID: "gw-a") != nil)
         } else {
-            await #expect(throws: OpenClawWatchChatDeliveryError.self) {
-                _ = try await self.journal.route(gatewayStableID: "gw-a")
-            }
+            try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
         }
-        try await self.journal.importLegacy(.init(messages: [fresh], recentMessageIDs: []), nowMs: self.now)
-        let after = try await self.journal.entries()
-        #expect(after.first { $0.commandId == fresh.id }?.displayText == fresh.text)
-        #expect(after.filter { $0.commandId != fresh.id } == before)
+        let changed = OpenClawWatchMessageLegacyImport.Message(
+            id: original.id, gatewayStableID: "gw-a", text: "different", submittedAtMs: 1)
+        let fresh = OpenClawWatchMessageLegacyImport.Message(
+            id: "independent", gatewayStableID: "gw-a", text: "another note", submittedAtMs: nil)
+        try await self.journal.importLegacy(
+            .init(messages: [changed, fresh], recentMessageIDs: [original.id]),
+            nowMs: self.now)
+        let entries = try await self.journal.entries()
+        let saved = try #require(entries.first { $0.commandId == original.id })
+        #expect(saved.displayText == (modern ? "modern command" : original.text))
+        #expect(saved.phase == (modern ? .queued : .needsReview))
+        #expect(saved.skippedConflictingCopy)
+        #expect(entries.first { $0.commandId == fresh.id }?.skippedConflictingCopy == false)
+        let command = try await self.command(id: "new-watch-message")
+        #expect(try await self.journal.admit(command, nowMs: self.now).phase == .queued)
     }
 
     @Test(arguments: [false, true])
@@ -2701,18 +2688,24 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         }
         let fresh = OpenClawWatchMessageLegacyImport.Message(
             id: "other-gateway", gatewayStableID: "gw-a", text: "independent text", submittedAtMs: nil)
-        let ambiguous = OpenClawWatchMessageLegacyImport.Message(
-            id: "unseen-before-forget", gatewayStableID: "gw-forgotten", text: "preserve source", submittedAtMs: nil)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, ambiguous], recentMessageIDs: []), nowMs: self.now)
-        }
-        #expect(try await self.journal.entries().isEmpty)
-        try await self.journal.importLegacy(.init(messages: [fresh], recentMessageIDs: []), nowMs: self.now)
-        let recovered = try #require(try await self.journal.entries().first)
-        #expect(recovered.commandId == fresh.id)
-        #expect(recovered.displayText == fresh.text)
-        #expect(recovered.phase == .needsReview)
+        let forgotten = OpenClawWatchMessageLegacyImport.Message(
+            id: "unseen-before-forget", gatewayStableID: "gw-forgotten", text: "removed text", submittedAtMs: nil)
+        try await self.journal.importLegacy(.init(messages: [forgotten, fresh], recentMessageIDs: []), nowMs: self.now)
+        #expect(try await self.journal.entries().map(\.displayText) == [fresh.text])
+    }
+
+    @Test(arguments: [false, true])
+    func `a cancelable Forget only suppresses Watch text if the gateway was already forgotten`(
+        previouslyForgotten: Bool) async throws
+    {
+        let message = OpenClawWatchMessageLegacyImport.Message(
+            id: "legacy", gatewayStableID: "gw-a", text: "unsent", submittedAtMs: nil)
+        if previouslyForgotten { try self.databases.removeGatewayData(gatewayID: "gw-a") }
+        _ = try await self.context(gatewayID: "gw-a")
+        try self.databases.stageGatewayRemoval(gatewayID: "gw-a")
+        try await self.journal.importLegacy(.init(messages: [message], recentMessageIDs: []), nowMs: self.now)
+        try self.databases.cancelGatewayRemoval(gatewayID: "gw-a")
+        #expect(try await self.journal.entries().map(\.displayText) == (previouslyForgotten ? [] : [message.text]))
     }
 
     @Test func `legacy import identities preserve exact UTF8 bytes`() async throws {

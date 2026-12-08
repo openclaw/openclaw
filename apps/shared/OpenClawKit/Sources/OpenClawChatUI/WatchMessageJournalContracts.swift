@@ -50,6 +50,7 @@ public struct OpenClawWatchMessageEntry: Identifiable, Equatable, Sendable {
     public let owner: OpenClawWatchMessageOwner?
     public let command: OpenClawWatchChatDeliveryCommand?
     public let displayText: String?
+    public let skippedConflictingCopy: Bool
     public let phase: OpenClawWatchMessagePhase
     public let destination: OpenClawWatchMessageReceiptDestination
     public let admittedAtMs: Int64
@@ -63,6 +64,7 @@ public struct OpenClawWatchMessageEntry: Identifiable, Equatable, Sendable {
             lhs.owner == rhs.owner &&
             lhs.command == rhs.command &&
             lhs.displayText == rhs.displayText &&
+            lhs.skippedConflictingCopy == rhs.skippedConflictingCopy &&
             lhs.phase == rhs.phase &&
             lhs.destination == rhs.destination &&
             lhs.admittedAtMs == rhs.admittedAtMs &&

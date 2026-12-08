@@ -71,7 +71,7 @@ struct WatchMessageJournalView: View {
                     .font(OpenClawType.body)
             }
         } message: { _ in
-            Text("This deletes the saved Needs review message from iPhone.")
+            Text("This deletes the saved message from this iPhone.")
                 .font(OpenClawType.body)
         }
     }
@@ -99,6 +99,11 @@ struct WatchMessageJournalView: View {
             }
             if let explanation = Self.explanation(entry) {
                 Text(explanation)
+                    .font(OpenClawType.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if entry.skippedConflictingCopy {
+                Text("An older copy conflicted with this message and wasn’t sent from this iPhone.")
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
             }
@@ -162,13 +167,14 @@ struct WatchMessageJournalView: View {
         case .sending: return String(localized: "Sending")
         case .accepted: return String(localized: "Accepted")
         case .receiptReady, .received: return String(localized: "Result saved")
-        case .needsReview: return String(localized: "Needs review")
+        case .needsReview: return entry
+            .skippedConflictingCopy ? String(localized: "Not sent") : String(localized: "Needs review")
         case .tombstone: return String(localized: "Discarded")
         }
     }
 
     private static func explanation(_ entry: OpenClawWatchMessageEntry) -> String? {
-        if entry.phase == .needsReview {
+        if entry.phase == .needsReview, !entry.skippedConflictingCopy {
             return String(
                 localized: "Saved by an older app; not sent again. Copy it to Chat to send it.")
         }
@@ -193,9 +199,6 @@ struct WatchMessageJournalView: View {
                 self.didLoad = true
                 self.appModel.clearWatchChatStorageWarning(for: journal)
             }
-        } catch let error as OpenClawWatchChatDeliveryError {
-            guard !Task.isCancelled else { return }
-            self.notice = error.message
         } catch {
             guard !Task.isCancelled else { return }
         }
@@ -203,9 +206,7 @@ struct WatchMessageJournalView: View {
         self.journal = nil
         self.entries = []
         self.didLoad = true
-        if self.notice == nil {
-            self.notice = String(localized: "Couldn’t load saved Watch messages. Unlock your iPhone and try again.")
-        }
+        self.notice = String(localized: "Couldn’t load saved Watch messages. Unlock your iPhone and try again.")
     }
 
     private func remove(_ entry: OpenClawWatchMessageEntry) async {
