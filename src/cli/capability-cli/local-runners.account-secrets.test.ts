@@ -174,11 +174,12 @@ it("uses the pinned Deepgram model's proxy bearer for transcription and readines
           },
         },
       });
+      const nova = audioModel("nova-3", envKey);
       const cfg: OpenClawConfig = {
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
         tools: {
           media: {
-            models: [audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"), audioModel("nova-3", envKey)],
+            models: [audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"), nova],
           },
         },
       };
@@ -221,6 +222,17 @@ it("uses the pinned Deepgram model's proxy bearer for transcription and readines
       expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
         { id: "deepgram", available: true },
       ]);
+      for (const enabled of [true, false]) {
+        const inherited: OpenClawConfig = {
+          models: {
+            providers: { deepgram: { baseUrl: nova.baseUrl, request: nova.request, models: [] } },
+          },
+          tools: { media: { audio: { enabled }, models: [{ provider: "deepgram" }] } },
+        };
+        expect(await listUnderstandingProviders("audio", inherited, "ops")).toMatchObject([
+          { id: "deepgram", available: enabled, selected: enabled },
+        ]);
+      }
     },
   ));
 

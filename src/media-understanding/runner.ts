@@ -388,10 +388,14 @@ async function resolveAutoEntries(
 export async function listMediaUnderstandingAttempts(
   params: AutoModelSelectionParams,
 ): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
+  const config = params.cfg.tools?.media?.[params.capability];
+  if (config?.enabled === false) {
+    return [];
+  }
   const entries = resolveModelEntries({
     cfg: params.cfg,
     capability: params.capability,
-    config: params.cfg.tools?.media?.[params.capability],
+    config,
     providerRegistry: params.providerRegistry,
   });
   if (entries.length === 0) {

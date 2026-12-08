@@ -1,4 +1,7 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderKey,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import {
   type CapabilityModelProviderCandidate,
   findCapabilityProviderById,
@@ -108,22 +111,36 @@ export async function listUnderstandingProviders(
   ]);
   const providerRegistry = buildMediaUnderstandingRegistry(undefined, cfg);
   let readinessConfig = cfg;
-  const bearerPaths = cfg.tools?.media?.models?.flatMap((entry, index) =>
-    kind === "audio" &&
-    entry.request?.auth?.mode === "authorization-bearer" &&
-    normalizeProviderId(entry.provider ?? "") === "deepgram" &&
-    resolveEffectiveMediaEntryCapabilities({ entry, providerRegistry })?.includes(kind)
-      ? [`tools.media.models[${index}].request.auth.token`]
-      : [],
-  );
-  if (bearerPaths?.length) {
+  const bearerPaths = new Set<string>();
+  if (kind === "audio" && cfg.tools?.media?.audio?.enabled !== false) {
+    const providers = cfg.models?.providers;
+    const providerKey = findNormalizedProviderKey(providers, "deepgram");
+    for (const [index, entry] of (cfg.tools?.media?.models ?? []).entries()) {
+      if (
+        normalizeProviderId(entry.provider ?? "") !== "deepgram" ||
+        !resolveEffectiveMediaEntryCapabilities({ entry, providerRegistry })?.includes(kind)
+      ) {
+        continue;
+      }
+      if (entry.request?.auth?.mode === "authorization-bearer") {
+        bearerPaths.add(`tools.media.models[${index}].request.auth.token`);
+      }
+      if (providerKey && providers?.[providerKey]?.request?.auth?.mode === "authorization-bearer") {
+        bearerPaths.add(`models.providers.${providerKey}.request.auth.token`);
+      }
+    }
+  }
+  if (bearerPaths.size > 0) {
     const { resolveCommandConfigWithSecrets } = await import("../command-config-resolution.js");
     const { resolvedConfig } = await resolveCommandConfigWithSecrets({
       config: cfg,
       commandName: "infer audio providers",
       agentId,
-      targetIds: new Set(["tools.media.models[].request.auth.token"]),
-      allowedPaths: new Set(bearerPaths),
+      targetIds: new Set([
+        "tools.media.models[].request.auth.token",
+        "models.providers.*.request.auth.token",
+      ]),
+      allowedPaths: bearerPaths,
       mode: "read_only_status",
       allowLocalExecSecretRefs: false,
       scrubUnresolvedSecretRefs: false,
