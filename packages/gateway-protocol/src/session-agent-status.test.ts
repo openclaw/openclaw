@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeSessionColorValue, normalizeSessionIconValue } from "./session-agent-status.js";
 
 const NORMALIZE_SESSION_ICON_CASES: ReadonlyArray<
@@ -20,6 +20,33 @@ const SVG_ICON =
 const SVG_ICON_URL = `data:image/svg+xml,${encodeURIComponent(SVG_ICON)}`;
 
 describe("session icon grammar", () => {
+  it("normalizes blank, glyph and SVG icons before paying for emoji compilation", async () => {
+    vi.resetModules();
+    let emojiRequested = false;
+    vi.stubGlobal(
+      "RegExp",
+      new Proxy(RegExp, {
+        construct(target, args, newTarget) {
+          if (String(args[0]).includes("\\p{RGI_Emoji}") && !emojiRequested) {
+            throw new Error("Emoji compilation before emoji validation was requested");
+          }
+          return Reflect.construct(target, args, newTarget);
+        },
+      }),
+    );
+    try {
+      const { normalizeSessionIconValue: normalize } = await import("./session-agent-status.js");
+      expect(normalize(" ")).toBeNull();
+      expect(normalize("braces")).toBe("braces");
+      expect(normalize(SVG_ICON)).toBe(SVG_ICON_URL);
+      emojiRequested = true;
+      expect(normalize(" 🦞 ")).toBe("🦞");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
   it.each([
     [
       "base64 SVG data URL",
