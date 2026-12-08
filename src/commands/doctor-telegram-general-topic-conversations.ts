@@ -1,4 +1,4 @@
-/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID and delivery target. */
+/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -27,10 +27,10 @@ import {
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 
 const GENERAL_TOPIC_ID = "1";
-const LEGACY_GENERAL_TARGET = /^telegram:(-?\d+):topic:1$/u;
+const GENERAL_TARGET = /^telegram:(-?\d+)(?::topic:1)?$/u;
 
 function canonicalIdentity(row: Conversations) {
-  const targetMatch = LEGACY_GENERAL_TARGET.exec(row.delivery_target);
+  const targetMatch = GENERAL_TARGET.exec(row.delivery_target);
   if (
     row.channel !== "telegram" ||
     row.kind !== "group" ||
@@ -230,7 +230,7 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
     }
     const normalized = canonicalizeLegacySessionEntry(
       current.entry,
-      legacy.delivery_target,
+      `telegram:${legacy.peer_id}`,
       canonical.deliveryTarget,
     );
     if (normalized) {

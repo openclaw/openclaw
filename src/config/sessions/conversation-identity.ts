@@ -3,6 +3,8 @@ import {
   normalizeOptionalString as normalizeText,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
+import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import type { ChannelMessagingAdapter } from "../../channels/plugins/types.core.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import {
   buildConversationRef,
@@ -93,7 +95,7 @@ export function buildConversationIdentity(params: {
   if (!channel || !rawPeerId) {
     return null;
   }
-  const peerId = normalizeConversationPeerId(channel, rawPeerId);
+  let peerId = normalizeConversationPeerId(channel, rawPeerId);
   if (!peerId) {
     return null;
   }
@@ -116,6 +118,26 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  if (
+    channel === "telegram" &&
+    params.kind === "group" &&
+    threadId === "1" &&
+    !parentConversationRef &&
+    /^telegram:-\d+$/u.test(deliveryTarget) &&
+    deliveryTarget !== `telegram:${peerId}`
+  ) {
+    // General is delivered to the chat. Keep the observed topic peer for routing,
+    // but hash the same address as Doctor once the channel codec confirms the pair.
+    const codec: Pick<ChannelMessagingAdapter, "resolveSessionConversation"> | undefined =
+      loadOptionalBundledChannelPublicArtifact({
+        channelId: channel,
+        artifactBasename: "session-key-api.js",
+      });
+    const topic = codec?.resolveSessionConversation?.({ kind: params.kind, rawId: peerId });
+    if (topic?.threadId === threadId && deliveryTarget === `telegram:${topic.id}`) {
+      peerId = topic.id;
+    }
+  }
   const nativeChannelId = normalizeText(params.nativeChannelId);
   const nativeDirectUserId = normalizeText(params.nativeDirectUserId);
   const label = normalizeText(params.label);

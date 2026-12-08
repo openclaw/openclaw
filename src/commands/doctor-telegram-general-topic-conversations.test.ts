@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listConversations } from "../config/sessions/conversation-registry.js";
 import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
@@ -73,6 +75,7 @@ describe("doctor Telegram General-topic conversation repair", () => {
       expectCanonical: async (extra: { conversationRef?: string } = {}) =>
         expect(await listConversations(scope, { channel: "telegram" })).toEqual([
           expect.objectContaining({
+            peerId: group,
             target: `telegram:${group}`,
             threadId: "1",
             role: "primary",
@@ -114,6 +117,10 @@ describe("doctor Telegram General-topic conversation repair", () => {
     expect(canonical).toBeDefined();
 
     const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteReadScope(scope)));
+    // An observed General-topic route can have a qualified peer and a bare delivery target.
+    database.db
+      .prepare("UPDATE conversations SET delivery_target = ? WHERE conversation_id = ?")
+      .run(canonical!.target, legacy!.conversationRef);
     database.db
       .prepare(`INSERT INTO conversation_deliveries
       (operation_id, operation_kind, conversation_id, source_session_key, message_hash,
@@ -172,6 +179,18 @@ describe("doctor Telegram General-topic conversation repair", () => {
     await expect(decideDoctorContributionPending(contribution, ctx(true))).resolves.toBe("none");
 
     await patchSessionEntryCore(scope, () => ({ displayName: "harmless later write" }));
+    await expectCanonical();
+
+    const snapshot = await loadReplySessionInitializationSnapshot(scope);
+    const result = await commitReplySessionInitialization({
+      ...scope,
+      activeSessionKey: scope.sessionKey,
+      expectedRevision: snapshot.revision,
+      snapshotEntry: snapshot.currentEntry,
+      sessionEntry: snapshot.currentEntry!,
+      routeContext: { peerId: "-1002223334444:topic:1" },
+    });
+    expect(result.ok).toBe(true);
     await expectCanonical();
   });
 });
