@@ -30,8 +30,7 @@ export function createMSTeamsHandlerConfigReader(deps: MSTeamsMessageHandlerDeps
   };
   let lastSource: MSTeamsMessageHandlerDeps["cfg"] | undefined;
   let lastProjection = deps.cfg;
-  return () => {
-    const current = read();
+  return (current = read()) => {
     if (current === lastSource) {
       return lastProjection;
     }
