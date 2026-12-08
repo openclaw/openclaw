@@ -9,6 +9,7 @@ import {
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
+import { providerAliasKey } from "../../../agents/model-selection-alias-scope.js";
 import { resolveDiscoveredChannelSetupPromotionSurface } from "../../../channels/plugins/setup-promotion-discovery.js";
 import { resolveSingleAccountPromotion } from "../../../channels/plugins/setup-promotion-helpers.js";
 import { resolveNormalizedProviderModelMaxTokens } from "../../../config/defaults.js";
@@ -304,8 +305,14 @@ function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
   return refs;
 }
 
-function collectModelAliases(...modelMaps: unknown[]): Map<string, string> {
-  const aliases = new Map<string, string>();
+type ScopedModelAliases = {
+  byAlias: Map<string, string>;
+  byProviderAlias: Map<string, string>;
+};
+
+function collectModelAliases(...modelMaps: unknown[]): ScopedModelAliases {
+  const byAlias = new Map<string, string>();
+  const byProviderAlias = new Map<string, string>();
   for (const map of modelMaps) {
     if (!isRecord(map)) {
       continue;
@@ -313,18 +320,35 @@ function collectModelAliases(...modelMaps: unknown[]): Map<string, string> {
     for (const [modelRef, entry] of Object.entries(map)) {
       const alias = isRecord(entry) ? normalizeOptionalLowercaseString(entry.alias) : undefined;
       if (alias) {
-        aliases.set(alias, modelRef);
+        byAlias.set(alias, modelRef);
+        const parsed = parseModelCatalogRef(modelRef);
+        if (parsed) {
+          byProviderAlias.set(providerAliasKey(parsed.provider, alias), modelRef);
+        }
       }
     }
   }
-  return aliases;
+  return { byAlias, byProviderAlias };
 }
 
-function resolveAliasedModelRefs(refs: string[], aliases: ReadonlyMap<string, string>): string[] {
+function resolveAliasedModelRefs(refs: string[], aliases: ScopedModelAliases): string[] {
   return refs.map((ref) => {
     const { model } = splitTrailingAuthProfile(ref.trim());
     const key = normalizeOptionalLowercaseString(model);
-    return (key && aliases.get(key)) ?? ref;
+    const bareMatch = key ? aliases.byAlias.get(key) : undefined;
+    if (bareMatch) {
+      return bareMatch;
+    }
+    const slash = model.indexOf("/");
+    if (slash > 0) {
+      const qualified = aliases.byProviderAlias.get(
+        providerAliasKey(model.slice(0, slash), model.slice(slash + 1)),
+      );
+      if (qualified) {
+        return qualified;
+      }
+    }
+    return ref;
   });
 }
 
