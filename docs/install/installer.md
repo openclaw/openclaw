@@ -219,9 +219,12 @@ so the service never retains the installer's disposable scratch directory.
 
 On macOS, the installer uses `OPENCLAW_SQLITE_LIBRARY` when set; otherwise it
 ensures Homebrew SQLite is installed and exports `HOMEBREW_PREFIX`. It validates
-SQLite before installing OpenClaw. Fresh interactive onboarding receives
-`--install-daemon --daemon-runtime bun`, followed by a Gateway install with the
-exact Bun runtime path. `--no-onboard` skips service setup on a fresh install and
+SQLite before installing OpenClaw. When a fresh interactive install sets up the
+Gateway service, onboarding uses `--install-daemon --daemon-runtime bun` and the
+installer pins the service to the exact Bun runtime path. If `OPENCLAW_CONFIG_PATH`
+points to a missing file at a custom location, the macOS installer prints
+`openclaw onboard --skip-daemon` so you can finish setup for that config.
+`--no-onboard` skips service setup on a fresh install and
 still allows the installer to re-pin the selected service on an upgrade.
 
 `--bun-path` accepts an absolute, executable OpenClaw fork path whose filename is
