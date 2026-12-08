@@ -436,13 +436,10 @@ async function runPreparedCliAgentOwned(
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
-      diagnosticLifecycle ||
-        promptImages ||
-        options?.freshForkImageContext ||
-        !turnSideEffectsDisabled
+      diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            forkImages: params.controlOperation === "fork" ? context.forkImages : forkImages,
+            forkImages,
             freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle

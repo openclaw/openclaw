@@ -10,6 +10,7 @@ import {
 } from "../../infra/installation-target-context.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
+import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -154,7 +155,11 @@ export async function executePreparedCliRun(
       : !params.cliSessionBinding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
   const handoff =
-    preparedResume || preparedFresh ? context.resumeContext : options?.freshForkImageContext;
+    preparedResume || preparedFresh
+      ? context.resumeContext
+      : params.controlOperation === "fork"
+        ? context.freshForkImageContext
+        : options?.freshForkImageContext;
   const turnContext = [context.contextEngineSystemPromptAddition, handoff]
     .filter(Boolean)
     .join("\n\n");
@@ -223,19 +228,21 @@ export async function executePreparedCliRun(
     preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
       ? []
       : undefined;
-  const forkImages = options?.forkImages;
+  const forkImages = params.controlOperation === "fork" ? context.forkImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
     const current = options?.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
-    if (inherited.length < (context.forkImages?.length ?? 0)) {
-      const positions = inherited.map((image) => forkImages.indexOf(image) + 1);
-      const notice =
-        params.controlOperation !== "fork"
-          ? "[Some requester images exceeded the fork image budget.]"
-          : positions.length
-            ? `[Only positions ${positions.join(", ")} in the loaded screenshot list fit the request. They are attached in that order.]`
-            : "[None of the loaded screenshots fit the request.]";
+    let notice: string | undefined;
+    if (params.controlOperation === "fork") {
+      const numbers = readRuntimePromptImageFactIndexes(forkImages)?.flatMap((index, i) =>
+        index !== null && inherited.includes(forkImages[i]!) ? [index + 1] : [],
+      );
+      notice = `Attached screenshots in order: ${numbers?.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
+    } else if (inherited.length < (context.forkImages?.length ?? 0)) {
+      notice = "[Some requester images exceeded the fork image budget.]";
+    }
+    if (notice) {
       promptContext.appendContext = [promptContext.appendContext, notice]
         .filter(Boolean)
         .join("\n\n");

@@ -1,19 +1,21 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   isCliSessionInvalidatingFailoverReason,
   resolveCliSessionAuthMismatch,
 } from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
-import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { runCliCleanup } from "./cleanup.js";
 import { isCliReusedProcessAuthFailure } from "./exit-error.js";
 import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import {
+  buildCliSessionHistoryInput,
   loadCliSessionPromptContext,
   resolveAutoCliSessionReseedHistoryChars,
+  loadCliForkImages,
 } from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
@@ -128,58 +130,46 @@ export async function runCliRecovery<TAttempt>(params: {
       return deliveredFailure;
     }
     runParams.assertCurrent?.();
-    if (
+    const restoreFork =
       runParams.controlOperation === "fork" &&
       runParams.sessionManager &&
       isFailoverError(err) &&
-      isCliSessionInvalidatingFailoverReason(err.reason)
-    ) {
-      if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
-        return await failTerminal(new Error(CLI_FORK_HISTORY_REFUSAL));
+      isCliSessionInvalidatingFailoverReason(err.reason);
+    const prepareForkHistory = async (signal?: AbortSignal) => {
+      const { reseedMessages } = await loadCliSessionPromptContext({
+        sessionManager: runParams.sessionManager,
+        abortSignal: signal,
+        recoverForkImages: context.executionTarget.kind === "plugin",
+        rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
+          binding: runParams.cliSessionBinding,
+          authProfileId: context.effectiveAuthProfileId,
+          authEpoch: context.authEpoch,
+          authEpochVersion: context.authEpochVersion,
+        }),
+      });
+      const { prompt, images } = buildCliSessionHistoryInput({
+        messages: reseedMessages,
+        prompt: runParams.prompt,
+        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+          context.contextWindowInfo?.tokens ?? 0,
+        ),
+      });
+      if (!prompt) {
+        throw err;
       }
-      const remaining = remainingCliRecoveryBudgetMs(
-        runParams.timeoutMs,
-        context.startedMonotonicMs,
-      );
-      if (remaining <= 0) {
-        return await failTerminal(err);
+      context.openClawHistoryPrompt = prompt;
+      if (images.some((image) => !image.hydrationSuppressed)) {
+        context.forkImages = (
+          await loadCliForkImages(
+            { workspaceDir: context.workspaceDir, config: runParams.config },
+            images,
+            signal,
+          )
+        ).images;
+        context.freshForkImageContext =
+          "Screenshots refer to the numbered attachments in the recovered history.";
       }
-      const deadline = AbortSignal.timeout(remaining);
-      const signal = runParams.abortSignal
-        ? AbortSignal.any([runParams.abortSignal, deadline])
-        : deadline;
-      const history = await racePromiseWithAbortSignal(
-        () =>
-          loadCliSessionPromptContext({
-            forkRecovery: {
-              prompt: runParams.prompt,
-              maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
-                context.contextWindowInfo?.tokens ?? 0,
-              ),
-            },
-            forkImageInput:
-              context.executionTarget.kind === "plugin"
-                ? {
-                    workspaceDir: context.workspaceDir,
-                    ...resolveImageSanitizationLimits(runParams.config),
-                  }
-                : undefined,
-            sessionManager: runParams.sessionManager,
-            abortSignal: signal,
-            rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
-              binding: runParams.cliSessionBinding,
-              authProfileId: context.effectiveAuthProfileId,
-              authEpoch: context.authEpoch,
-              authEpochVersion: context.authEpochVersion,
-            }),
-          }),
-        signal,
-        () => (runParams.abortSignal?.aborted ? runParams.abortSignal.reason : err),
-      ).catch(failTerminal);
-      context.forkImages = history.forkImages;
-      context.freshForkImageContext = history.freshForkImageContext;
-      context.openClawHistoryPrompt = history.openClawHistoryPrompt;
-    }
+    };
     let recoveryError = err;
     let forkAttempted = false;
     for (const forkResume of [true, false]) {
@@ -208,7 +198,7 @@ export async function runCliRecovery<TAttempt>(params: {
         : resumeRefused ||
           shouldRetryFreshCliSessionAfterFailover({
             error: recoveryError,
-            hasHistoryPrompt: Boolean(context.openClawHistoryPrompt),
+            hasHistoryPrompt: Boolean(context.openClawHistoryPrompt || restoreFork),
             recoveryPolicy: context.preparedBackend.backend.freshSessionRecovery,
           });
       if (!eligible) {
@@ -227,6 +217,22 @@ export async function runCliRecovery<TAttempt>(params: {
           return remaining;
         };
         let retryTimeoutMs = remainingBudget();
+        if (restoreFork && !forkResume) {
+          if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
+            throw new Error(CLI_FORK_HISTORY_REFUSAL, { cause: err });
+          }
+          const deadline = buildTimeoutAbortSignal({
+            timeoutMs: retryTimeoutMs,
+            signal: runParams.abortSignal,
+            logTimeout: false,
+          });
+          await racePromiseWithAbortSignal(
+            () => prepareForkHistory(deadline.signal),
+            deadline.signal,
+            () => runParams.abortSignal?.reason ?? recoveryError,
+          ).finally(deadline.cleanup);
+          retryTimeoutMs = remainingBudget();
+        }
         if (
           prepareRetry &&
           !(await prepareRetry.call(runParams, {

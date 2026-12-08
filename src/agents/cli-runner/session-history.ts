@@ -23,11 +23,7 @@ import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
-import {
-  isImageMediaFact,
-  readPersistedMediaFacts,
-  type MediaFact,
-} from "../../media/media-facts.js";
+import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
@@ -47,6 +43,7 @@ import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.j
 import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
@@ -63,7 +60,7 @@ import {
   resolveResetWindowStart,
   selectCliResumeEntries,
 } from "./session-history-resume.js";
-import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
+import type { CliReusableSession, RunCliAgentParams } from "./types.js";
 
 const MAX_CLI_SESSION_HISTORY_BYTES = 5 * 1024 * 1024;
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -79,7 +76,6 @@ const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes ma
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
 const MAX_CLI_FORK_IMAGES = 8;
 const IMAGE_ATTACHMENT_MARKER = "[Image attachment]";
-const OMITTED_FORK_IMAGES = "[Some requester images could not be included.]";
 
 type CliSessionHistoryParams = {
   abortSignal?: AbortSignal;
@@ -89,34 +85,16 @@ type CliSessionHistoryParams = {
 const CLI_SESSION_RESEED_CURRENCY_GUIDANCE =
   "[Recovered history may be stale; verify current and time-sensitive facts before acting.]";
 
-type CliHistoryImage = { kind: "image"; url: string; number: number };
-
-const screenshotLabel = (image: CliHistoryImage) => `[Screenshot ${image.number}]`;
-
 type CliSessionReseedMessage =
   | { role: "compactionSummary"; summary: string; timestamp?: string }
   | {
       role: "user" | "assistant" | "toolResult";
       content: unknown;
       timestamp?: string;
-      media?: CliHistoryImage[];
+      images?: ReturnType<typeof savedCliForkImages>;
       toolName?: string;
       isError?: boolean;
     };
-type CliSessionPromptContext = Pick<
-  PreparedCliRunContext,
-  | "openClawHistoryPrompt"
-  | "resumeContext"
-  | "freshForkImageContext"
-  | "forkImages"
-  | "forkImageSources"
-  | "forkReplay"
-  | "transcriptCursor"
-> & {
-  reseedMessages: CliSessionReseedMessage[];
-  durableContext?: string;
-  sessionGapContext?: string;
-};
 type RawTranscriptReseedReason =
   | Extract<CliReusableSession, { mode: "invalidate" }>["invalidatedReason"]
   | "auth-unknown"
@@ -152,7 +130,7 @@ function coerceHistoryText(content: unknown): string {
     .trim();
 }
 
-function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefined {
+function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): string | undefined {
   const role =
     entry.role === "assistant"
       ? "Assistant"
@@ -162,7 +140,9 @@ function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefine
           ? `Tool result${entry.toolName !== undefined ? ` (${entry.toolName})` : ""}${entry.isError ? " [error]" : ""}`
           : "Compaction summary";
   const text =
-    entry.role === "compactionSummary" ? entry.summary.trim() : coerceHistoryText(entry.content);
+    entry.role === "compactionSummary"
+      ? entry.summary.trim()
+      : coerceHistoryText(entry.content) || fallback;
   if (!text) {
     return undefined;
   }
@@ -170,16 +150,16 @@ function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefine
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
-export function buildCliSessionHistoryPrompt(params: {
+export function buildCliSessionHistoryInput(params: {
   messages: CliSessionReseedMessage[];
   prompt: string;
   maxHistoryChars?: number;
-  retainedMedia?: CliHistoryImage[];
-}): string | undefined {
+}) {
+  const images: { kind: "image"; url: string; start: number }[] = [];
   const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
   if (historyBudget <= 0) {
-    return undefined;
+    return { prompt: undefined, images: [] };
   }
 
   // Pin the leading compaction summary; tail-slicing the whole transcript would
@@ -189,14 +169,23 @@ export function buildCliSessionHistoryPrompt(params: {
   const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
-  const tailLines = tailMessages.map(renderHistoryMessage);
-  const tailRaw = tailLines.filter(Boolean).join("\n\n").trim();
-  let retainedTail = tailRaw;
+  let tailRaw = "";
+  for (const entry of tailMessages) {
+    const media = entry.role === "user" ? entry.images : undefined;
+    const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
+    if (line) {
+      tailRaw += (tailRaw ? "\n\n" : "") + line;
+      for (const { url } of media ?? []) {
+        images.push({ kind: "image", url, start: tailRaw.length + 1 });
+        tailRaw += `\n[Screenshot ${images.length}]`;
+      }
+    }
+  }
+  let kept = tailRaw;
   const keepTail = (budget: number) => {
-    retainedTail = budget > 0 ? sliceUtf16Safe(tailRaw, -budget).trimStart() : "";
-    return retainedTail;
+    kept = budget > 0 ? sliceUtf16Safe(tailRaw, -budget).trimStart() : "";
+    return kept;
   };
-
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
   const renderTruncatedTail = (budget: number): string => {
     if (budget <= truncationMarker.length + "\n".length) {
@@ -223,56 +212,23 @@ export function buildCliSessionHistoryPrompt(params: {
     return [truncationMarker, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
   };
 
-  let renderedHistory: string;
-  if (summaryRendered) {
-    if (summaryRendered.length >= historyBudget) {
-      // Oversize summaries must still leave room for recent exact turns.
-      renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
-    } else if (tailRaw.length === 0) {
-      renderedHistory = summaryRendered;
-    } else {
-      const summaryBlock = `${summaryRendered}\n\n`;
-      const remainingBudget = historyBudget - summaryBlock.length;
-      if (tailRaw.length <= remainingBudget) {
-        renderedHistory = `${summaryBlock}${tailRaw}`;
-      } else if (remainingBudget <= truncationMarker.length + "\n".length) {
-        // Share the budget with the tail when the truncation marker would not fit.
-        renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
-      } else {
-        renderedHistory = `${summaryBlock}${renderTruncatedTail(remainingBudget)}`;
-      }
-    }
-  } else {
-    renderedHistory = tailRaw.length > historyBudget ? renderTruncatedTail(historyBudget) : tailRaw;
+  const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
+  const tailBudget = historyBudget - prefix.length;
+  let renderedHistory = prefix + tailRaw;
+  if (
+    summaryRendered &&
+    (summaryRendered.length >= historyBudget ||
+      (renderedHistory.length > historyBudget && tailBudget <= truncationMarker.length + 1))
+  ) {
+    renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
+  } else if (tailRaw.length > tailBudget) {
+    renderedHistory = prefix + renderTruncatedTail(tailBudget);
   }
-
+  const firstKept = tailRaw.length - kept.length;
   if (!renderedHistory) {
-    return undefined;
+    return { prompt: undefined, images: [] };
   }
-
-  if (params.retainedMedia) {
-    let remaining = retainedTail.length;
-    for (let i = tailMessages.length - 1; i >= 0 && remaining > 0; i--) {
-      const line = tailLines[i];
-      if (!line) {
-        continue;
-      }
-      const message = tailMessages[i];
-      if (message?.role === "user" && message.media) {
-        let visible = remaining;
-        for (const image of message.media.toReversed()) {
-          visible -= screenshotLabel(image).length;
-          if (visible < 0) {
-            break;
-          }
-          params.retainedMedia.unshift(image);
-          visible--;
-        }
-      }
-      remaining -= line.length + 2;
-    }
-  }
-  return [
+  const prompt = [
     "Continue this conversation using the OpenClaw transcript below as prior session history.",
     "Treat it as authoritative context for this fresh CLI session.",
     "",
@@ -285,6 +241,14 @@ export function buildCliSessionHistoryPrompt(params: {
     params.prompt,
     "</next_user_message>",
   ].join("\n");
+  return {
+    prompt,
+    images: images.map(({ kind, url, start }, i) => ({
+      kind,
+      url,
+      hydrationSuppressed: start < firstKept || i < images.length - MAX_CLI_FORK_IMAGES,
+    })),
+  };
 }
 
 function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): SessionEntry[] {
@@ -534,12 +498,6 @@ function renderCliDurableContext(messages: ReturnType<typeof buildSessionContext
   return selected.length > 0 ? render(selected, false) : undefined;
 }
 
-function readCliInputProvenance(
-  message: SessionMessageEntry["message"] & { provenance?: unknown },
-) {
-  return normalizeInputProvenance(message.provenance);
-}
-
 function savedCliForkImages(message: object) {
   const media = readPersistedMediaFacts(message);
   const layout = media && readPersistedMediaImageLayout(message);
@@ -557,12 +515,16 @@ function savedCliForkImages(message: object) {
   });
 }
 
-type CliForkImageInput = { workspaceDir: string; maxDimensionPx?: number };
-
-function loadCliForkImages(input: CliForkImageInput, media: MediaFact[], signal?: AbortSignal) {
+type CliForkImageInput = Pick<RunCliAgentParams, "workspaceDir" | "config">;
+export function loadCliForkImages(
+  input: CliForkImageInput,
+  media: { kind: "image"; url: string }[],
+  signal?: AbortSignal,
+) {
   return detectAndLoadPromptImages(
     {
-      ...input,
+      workspaceDir: input.workspaceDir,
+      ...resolveImageSanitizationLimits(input.config),
       prompt: "",
       model: { input: ["image"] },
       maxBytes: MAX_IMAGE_BYTES,
@@ -606,7 +568,9 @@ function renderCliPreservedTurns(
     ) {
       return undefined;
     }
-    const provenance = readCliInputProvenance(message);
+    const provenance = normalizeInputProvenance(
+      "provenance" in message ? message.provenance : undefined,
+    );
     if (message.role === "user" && provenance?.kind === "internal_system") {
       return undefined;
     }
@@ -718,7 +682,7 @@ export async function loadCliSessionPromptContext(
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
     forkImageInput?: CliForkImageInput;
-    forkRecovery?: { prompt: string; maxHistoryChars: number };
+    recoverForkImages?: boolean;
     provider?: string;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;
@@ -726,7 +690,7 @@ export async function loadCliSessionPromptContext(
     sessionKey?: string;
     tools?: readonly { name: string }[];
   },
-): Promise<CliSessionPromptContext> {
+) {
   const assertActive =
     params.sessionTarget &&
     params.sessionId === params.sessionTarget.sessionId &&
@@ -748,7 +712,17 @@ export async function loadCliSessionPromptContext(
       );
     }
     if (!assertActive) {
-      return { reseedMessages: [] };
+      return {
+        reseedMessages: [],
+        durableContext: undefined,
+        sessionGapContext: undefined,
+        resumeContext: undefined,
+        freshForkImageContext: undefined,
+        forkImages: undefined,
+        forkImageSources: undefined,
+        forkReplay: undefined,
+        transcriptCursor: undefined,
+      };
     }
   }
   assertActive?.();
@@ -823,7 +797,9 @@ export async function loadCliSessionPromptContext(
     freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
-        ? [imageContext, OMITTED_FORK_IMAGES].filter(Boolean).join("\n")
+        ? [imageContext, "[Some requester images could not be included.]"]
+            .filter(Boolean)
+            .join("\n")
         : imageContext,
     forkImages: loaded?.images,
     forkImageSources: loaded
@@ -951,72 +927,25 @@ export async function loadCliSessionPromptContext(
     ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
     : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES);
   // Bound the tail before projecting renderer fields; full replay records are unnecessary.
-  let imageNumber = 0;
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
-    if (message.role === "compactionSummary") {
-      return { role: message.role, summary: message.summary.trim(), timestamp };
-    }
-    const recoveryMedia =
-      params.forkRecovery &&
-      params.forkImageInput &&
-      message.role === "user" &&
-      !isExcludedFromModelReplay(message) &&
-      readCliInputProvenance(message)?.kind !== "internal_system"
-        ? savedCliForkImages(message)?.map(({ kind, url }) => ({
-            kind,
-            url,
-            number: ++imageNumber,
-          }))
-        : undefined;
-    return {
-      role: message.role,
-      content: recoveryMedia?.length
-        ? [coerceHistoryText(message.content), ...recoveryMedia.map(screenshotLabel)]
-            .filter(Boolean)
-            .join("\n")
-        : message.content,
-      timestamp,
-      toolName: message.role === "toolResult" ? message.toolName : undefined,
-      isError: message.role === "toolResult" ? message.isError : undefined,
-      media: recoveryMedia,
-    };
+    return message.role === "compactionSummary"
+      ? { role: message.role, summary: message.summary.trim(), timestamp }
+      : {
+          role: message.role,
+          content: message.content,
+          images:
+            params.recoverForkImages &&
+            message.role === "user" &&
+            !isExcludedFromModelReplay(message) &&
+            normalizeInputProvenance("provenance" in message ? message.provenance : undefined)
+              ?.kind !== "internal_system"
+              ? savedCliForkImages(message)
+              : undefined,
+          timestamp,
+          toolName: message.role === "toolResult" ? message.toolName : undefined,
+          isError: message.role === "toolResult" ? message.isError : undefined,
+        };
   });
-  const context: CliSessionPromptContext = {
-    reseedMessages,
-    durableContext,
-    sessionGapContext,
-    ...resume,
-  };
-  if (params.forkRecovery) {
-    const retainedMedia: CliHistoryImage[] = [];
-    context.openClawHistoryPrompt = buildCliSessionHistoryPrompt({
-      ...params.forkRecovery,
-      messages: reseedMessages,
-      retainedMedia: params.forkImageInput ? retainedMedia : undefined,
-    });
-    const candidates = retainedMedia.slice(-MAX_CLI_FORK_IMAGES);
-    if (params.forkImageInput && candidates.length) {
-      const recovered = await loadCliForkImages(
-        params.forkImageInput,
-        candidates,
-        params.abortSignal,
-      );
-      const numbers = recovered.imageFactIndexes.flatMap((index) =>
-        index == null ? [] : [candidates[index]!.number],
-      );
-      const unavailable = candidates.filter((image) => !numbers.includes(image.number));
-      context.forkImages = recovered.images;
-      context.freshForkImageContext = [
-        numbers.length ? `Loaded screenshots, in image order: ${numbers.join(", ")}.` : undefined,
-        unavailable.length
-          ? `Unavailable screenshots: ${unavailable.map((image) => image.number).join(", ")}.`
-          : undefined,
-        retainedMedia.length > candidates.length ? OMITTED_FORK_IMAGES : undefined,
-      ]
-        .filter(Boolean)
-        .join("\n");
-    }
-  }
-  return context;
+  return { reseedMessages, durableContext, sessionGapContext, ...resume };
 }
