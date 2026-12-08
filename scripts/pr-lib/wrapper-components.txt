@@ -2862,6 +2862,7 @@ src/config/sessions/conversation-route-context.ts
 src/config/sessions/conversation-route-fingerprint.ts
 src/config/sessions/goals-operation-policy.ts
 src/config/sessions/goals-transitions.ts
+src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
