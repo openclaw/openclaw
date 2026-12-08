@@ -289,11 +289,11 @@ of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
 | [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
 | [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
 
-A Code Mode cell marks its result when it reads external tool metadata or
-returns a handle containing it. A local stdio tool that declares
-`openWorldHint: false` can be discovered without marking the turn. Reading or
-listing a declaration still marks the result if it covers other MCP tools or
-shared server instructions. An unused search handle adds no marker.
+Tool Search and Code Mode can discover a local stdio tool that declares
+`openWorldHint: false` without marking the turn. A lookup that also returns
+an external entry or shared server instructions still marks the result. In
+Code Mode this applies when a cell reads or returns metadata, or reads or
+lists a declaration covering those sources. An unused search handle adds no marker.
 
 Network-marked execution errors count too. OpenClaw's own preflight refusals
 and the caller's cancellation reason add no marker. A local file read adds none
