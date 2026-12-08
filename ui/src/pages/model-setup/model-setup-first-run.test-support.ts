@@ -111,7 +111,7 @@ export function createFirstRunContext(refreshError?: string, beforeRefresh?: () 
   // Replace the base capability only after installing the publishing Gateway.
   base.runtimeConfig.dispose();
   const { request, setupOptions, secretReferences } = base;
-  const client = createTestGatewayClient(base.client.request);
+  const client = createTestGatewayClient((...args) => base.client.request(...args));
   const snapshot = {
     ...base.snapshot,
     client,
