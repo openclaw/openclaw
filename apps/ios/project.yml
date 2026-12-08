@@ -476,6 +476,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatViewModelReactionsTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatThemeTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ToolResultIngestionTransport.swift
