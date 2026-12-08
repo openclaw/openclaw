@@ -291,6 +291,30 @@ describe("token efficiency report", () => {
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
+  it("reports functionally failed live pairs instead of grading their usage", () => {
+    const regression = makeRuntimeParity("web-search", makeCell(usage(100)), makeCell(usage(130)));
+    regression.cells.codex.status = "fail";
+    const savings = makeRuntimeParity("cron-authority", makeCell(usage(100)), makeCell(usage(50)));
+    savings.cells.openclaw.status = "fail";
+    const control = makeRuntimeParity("control", makeCell(usage(100)), makeCell(usage(100)));
+
+    const report = buildTokenEfficiencyReport({
+      summary: makeSummary([regression, savings, control]),
+    });
+
+    expect(report.rows.map((row) => row.scenarioId)).toEqual(["control"]);
+    expect(report.aggregate).toMatchObject({
+      codex: { processedTokens: 100 },
+      flaggedScenarios: [],
+      savingsScenarios: [],
+    });
+    expect(report.pass).toBe(false);
+    expect(report.failures).toEqual([
+      "web-search codex: functional status=fail; pair excluded.",
+      "cron-authority openclaw: functional status=fail; pair excluded.",
+    ]);
+  });
+
   it("fails live reports with only usage-not-applicable captures", () => {
     const report = liveReport("local-fixture", makeCell(usage(0)), makeCell(usage(0)), {
       expectation: "not-applicable",
