@@ -501,6 +501,34 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it("keeps the whole angle-link label after its first pipe", () => {
+    const [message] = markdownToSlackMessages("- <https://example.com|CI | release>", 4000);
+    expect(message?.blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [{ type: "link", url: "https://example.com", text: "CI | release" }],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a link with a scheme native lists cannot carry in mrkdwn", () => {
+    const [message] = markdownToSlackMessages("- [artifact](ftp://example.com/build.zip)", 4000);
+    expect(message?.blocks).toBeUndefined();
+    expect(message?.text).toContain("ftp://example.com/build.zip");
+  });
+
   it("links a bare URL that follows a colon", () => {
     expect(markdownToSlackMessages("- Docs:https://a.com", 4000)[0]?.blocks).toEqual([
       {

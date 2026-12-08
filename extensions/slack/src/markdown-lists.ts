@@ -49,7 +49,9 @@ function slackInlineToken(
   body: string,
   style: RichTextElement["style"],
 ): RichTextElement | undefined {
-  const [target = "", label] = body.split("|", 2);
+  const pipe = body.indexOf("|");
+  const target = pipe < 0 ? body : body.slice(0, pipe);
+  const label = pipe < 0 ? undefined : body.slice(pipe + 1);
   if (/^@[UW][A-Z0-9]+$/u.test(target)) {
     return { type: "user", user_id: target.slice(1), style };
   }
@@ -148,9 +150,12 @@ function renderListItem(
     const elementStyle = Object.keys(style).length ? style : undefined;
     const link = links.find((span) => span.start <= start && span.end >= end);
     start = end;
-    if (link && isSlackRichTextUrl(link.href)) {
+    if (link && !isSlackRichTextUrl(link.href)) {
+      return undefined;
+    }
+    if (link) {
       elements.push({ type: "link", url: link.href, text, style: elementStyle });
-    } else if (link || style.code) {
+    } else if (style.code) {
       elements.push({ type: "text", text, style: elementStyle });
     } else if (!pushInlineText(elements, text, elementStyle)) {
       return undefined;
