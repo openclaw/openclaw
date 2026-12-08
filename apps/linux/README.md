@@ -21,13 +21,19 @@ Quick Chat places the latest reply above a single bottom composer. Its disclosur
 button collapses the reply while retaining streamed text, widget contents, and
 the next draft. Return sends; Shift-Return adds a newline. The next draft remains
 editable while a reply streams, and sending becomes available when that turn
-finishes. **Open dashboard** opens the Primary Gateway's full interface.
+finishes. `/btw` and `/side` answers appear in this same temporary reply area without
+entering conversation history. **Open dashboard** opens the Primary Gateway's full interface.
 
 During remote setup or in Connection Settings, choose token or password under
 **Authentication**. **Show credential** reveals only what you entered; changing
 authentication types clears that draft and masks the new field. Press Enter or
 **Connect to Gateway** to connect. Leave credentials blank in Connection Settings
 to reuse saved credentials for the same endpoint.
+
+SSH targets accept a hostname or IPv4 address with an optional port, such as
+`operator@host:2222`. For IPv6, use `operator@2001:db8::beef` without a port,
+or brackets when including one: `operator@[2001:db8::beef]:2222`. Bracketed
+IPv6 without a port uses the SSH configuration's default, just like a hostname.
 
 The tray's **Stop Gateway** and **Restart Gateway** actions request graceful shutdown. Running work can delay completion; **Start Gateway** brings a stopped local Gateway back online.
 

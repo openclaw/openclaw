@@ -129,55 +129,59 @@ function* legacySubagentRetainedResultRewrites(db: DatabaseSync) {
     "subagent_runs",
     "pending_final_delivery_payload_json",
   );
-  const rows = db
-    .prepare(
-      hasLegacyPendingPayload
-        ? "SELECT run_id, payload_json, pending_final_delivery_payload_json FROM subagent_runs"
-        : "SELECT run_id, payload_json FROM subagent_runs",
-    )
-    .all() as LegacyRetainedResultRow[];
-  for (const row of rows) {
+  const columns = hasLegacyPendingPayload
+    ? "run_id, payload_json, pending_final_delivery_payload_json"
+    : "run_id, payload_json";
+  const first = db.prepare(`SELECT ${columns} FROM subagent_runs ORDER BY run_id LIMIT 1`);
+  const after = db.prepare(
+    `SELECT ${columns} FROM subagent_runs WHERE run_id > ? ORDER BY run_id LIMIT 1`,
+  );
+  // SAFETY: The selected columns match the retained-result row, with the pending column optional.
+  let row = first.get() as LegacyRetainedResultRow | undefined;
+  while (row) {
+    const runId = row.run_id;
     const stored = safeParseJsonRecord(row.payload_json) ?? null;
     const parent = stored ? asNullableRecord(stored.parentCompletion) : null;
     const payload = parent?.completionTarget === "parent" ? parent : stored;
     const completion = payload ? asNullableRecord(payload.completion) : null;
-    if (!payload || !completion) {
-      continue;
+    if (payload && completion) {
+      const delivery = asNullableRecord(payload.delivery);
+      const deliveryPayload = delivery ? asNullableRecord(delivery.payload) : null;
+      const pendingPayload = row.pending_final_delivery_payload_json
+        ? (safeParseJsonRecord(row.pending_final_delivery_payload_json) ?? null)
+        : null;
+      const hasLegacyResult = Boolean(
+        (deliveryPayload &&
+          (Object.hasOwn(deliveryPayload, "frozenResultText") ||
+            Object.hasOwn(deliveryPayload, "fallbackFrozenResultText"))) ||
+        (pendingPayload &&
+          (Object.hasOwn(pendingPayload, "frozenResultText") ||
+            Object.hasOwn(pendingPayload, "fallbackFrozenResultText"))),
+      );
+      if (hasLegacyResult) {
+        const legacyPrimary =
+          nullableTextValue(deliveryPayload, "frozenResultText") ??
+          nullableTextValue(pendingPayload, "frozenResultText");
+        const legacyFallback =
+          nullableTextValue(deliveryPayload, "fallbackFrozenResultText") ??
+          nullableTextValue(pendingPayload, "fallbackFrozenResultText");
+        if (nullableTextValue(completion, "resultText") == null && legacyPrimary !== undefined) {
+          completion.resultText = legacyPrimary;
+        }
+        if (
+          nullableTextValue(completion, "fallbackResultText") == null &&
+          legacyFallback !== undefined
+        ) {
+          completion.fallbackResultText = legacyFallback;
+        }
+        delete deliveryPayload?.frozenResultText;
+        delete deliveryPayload?.fallbackFrozenResultText;
+        yield { runId, payloadJson: JSON.stringify(stored), current: row.payload_json };
+      }
     }
-    const delivery = asNullableRecord(payload.delivery);
-    const deliveryPayload = delivery ? asNullableRecord(delivery.payload) : null;
-    const pendingPayload = row.pending_final_delivery_payload_json
-      ? (safeParseJsonRecord(row.pending_final_delivery_payload_json) ?? null)
-      : null;
-    const hasLegacyResult = Boolean(
-      (deliveryPayload &&
-        (Object.hasOwn(deliveryPayload, "frozenResultText") ||
-          Object.hasOwn(deliveryPayload, "fallbackFrozenResultText"))) ||
-      (pendingPayload &&
-        (Object.hasOwn(pendingPayload, "frozenResultText") ||
-          Object.hasOwn(pendingPayload, "fallbackFrozenResultText"))),
-    );
-    if (!hasLegacyResult) {
-      continue;
-    }
-    const legacyPrimary =
-      nullableTextValue(deliveryPayload, "frozenResultText") ??
-      nullableTextValue(pendingPayload, "frozenResultText");
-    const legacyFallback =
-      nullableTextValue(deliveryPayload, "fallbackFrozenResultText") ??
-      nullableTextValue(pendingPayload, "fallbackFrozenResultText");
-    if (nullableTextValue(completion, "resultText") == null && legacyPrimary !== undefined) {
-      completion.resultText = legacyPrimary;
-    }
-    if (
-      nullableTextValue(completion, "fallbackResultText") == null &&
-      legacyFallback !== undefined
-    ) {
-      completion.fallbackResultText = legacyFallback;
-    }
-    delete deliveryPayload?.frozenResultText;
-    delete deliveryPayload?.fallbackFrozenResultText;
-    yield { runId: row.run_id, payloadJson: JSON.stringify(stored), current: row.payload_json };
+    // Finish any caller write before opening the next row read on this connection.
+    // SAFETY: The keyset query uses the same projection as the first-row query.
+    row = after.get(runId) as LegacyRetainedResultRow | undefined;
   }
 }
 

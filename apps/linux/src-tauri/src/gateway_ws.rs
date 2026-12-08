@@ -155,9 +155,18 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    summary: Option<String>,
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
     #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+impl ChatSendAck {
+    fn completed_run(&self) -> bool {
+        self.status == "ok"
+            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -199,7 +208,7 @@ impl ChatSendResult {
     }
 
     pub(crate) fn completed_run(&self) -> bool {
-        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+        matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
     }
 }
 
@@ -898,7 +907,9 @@ impl GatewayClient {
         let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
-                classify_chat_ack(run)?;
+                if !run.completed_run() {
+                    classify_chat_ack(run)?;
+                }
                 if run.run_id != idempotency_key {
                     return Err("Gateway acknowledged a different Quick Chat run."
                         .to_string()
@@ -2185,11 +2196,34 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
     if event.event == "config.changed" {
         config_changed.store(true, Ordering::SeqCst);
     }
-    if event.event != "chat" {
+    let side_result = event.event == "chat.side_result";
+    if event.event != "chat" && !side_result {
         return;
     }
     if let Some(payload) = event.payload.as_object() {
         let mut payload = payload.clone();
+        if side_result {
+            if payload.get("kind").and_then(Value::as_str) != Some("btw") {
+                return;
+            }
+            let Some(text) = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return;
+            };
+            if payload.get("isError").and_then(Value::as_bool) == Some(true) {
+                payload.insert("state".to_string(), json!("error"));
+                payload.insert("errorMessage".to_string(), json!(text));
+            } else {
+                payload.insert("state".to_string(), json!("final"));
+                payload.insert(
+                    "message".to_string(),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": text}]}),
+                );
+            }
+        }
         // Stamp the socket that delivered this event, not whichever route is active now.
         payload.insert("gatewayGeneration".to_string(), json!(generation));
         let _ = app.emit_to(QUICKCHAT_LABEL, CHAT_EVENT, payload);
@@ -3926,6 +3960,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: None,
                 message: None,
             })
@@ -3935,6 +3970,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
             })
@@ -4372,6 +4408,7 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                summary: None,
                 error: None,
                 message: None,
             }),

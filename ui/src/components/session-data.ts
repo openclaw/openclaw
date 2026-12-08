@@ -11,7 +11,10 @@ import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -682,7 +685,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
-    const scope = { ...childSessionListQuery(parentKey), source: "sidebar" as const };
+    const scope = {
+      ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
@@ -707,8 +713,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation.dispose();
       return;
     }
-    query.refresh = query.observation
-      .refresh()
+    query.refresh = sessions
+      .refreshList(scope)
       .catch(() => undefined)
       .finally(() => {
         query.refresh = undefined;

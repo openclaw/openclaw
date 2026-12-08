@@ -185,28 +185,26 @@ describe("pruneSupersededSilentPairedDevices", () => {
     expect(remaining.toSorted()).toEqual(["anchor", "cidr-kept", "other-cluster", "owner-kept"]);
   });
 
-  // Browser UI clients keep a durable per-profile device identity, so distinct
-  // profiles sharing client metadata must survive each other's silent pairings.
-  test.each(["openclaw-control-ui", "webchat-ui", "openclaw-browser-copilot"])(
-    "keeps distinct %s profiles that share client metadata",
-    async (clientId) => {
+  const persistentUiClients = [
+    ["openclaw-control-ui", "OpenClaw Web UI"],
+    ["webchat-ui", "OpenClaw Web UI"],
+    ["openclaw-browser-copilot", "OpenClaw Web UI"],
+    ["openclaw-macos", "Shared workstation"],
+    ["openclaw-linux", undefined],
+  ] as const;
+  test.each(persistentUiClients)(
+    "keeps distinct %s identities that share client metadata",
+    async (clientId, displayName) => {
       const baseDir = await makeBaseDir();
-      await pairDevice({
+      const metadata = {
         baseDir,
-        deviceId: "profile-a",
         approvedVia: "silent",
         clientId,
         clientMode: "ui",
-        displayName: "OpenClaw Web UI",
-      });
-      const anchor = await pairDevice({
-        baseDir,
-        deviceId: "profile-b",
-        approvedVia: "silent",
-        clientId,
-        clientMode: "ui",
-        displayName: "OpenClaw Web UI",
-      });
+        displayName,
+      } as const;
+      await pairDevice({ ...metadata, deviceId: "profile-a" });
+      const anchor = await pairDevice({ ...metadata, deviceId: "profile-b" });
 
       const removed = await pruneSupersededSilentPairedDevices({
         deviceId: anchor.deviceId,
@@ -214,9 +212,9 @@ describe("pruneSupersededSilentPairedDevices", () => {
         nowMs: agedNowMs(),
       });
 
-      expect(removed).toEqual([]);
       const remaining = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
       expect(remaining.toSorted()).toEqual(["profile-a", "profile-b"]);
+      expect(removed).toEqual([]);
     },
   );
 

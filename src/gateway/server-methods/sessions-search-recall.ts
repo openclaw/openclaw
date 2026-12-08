@@ -61,7 +61,7 @@ export async function searchRecallSessionTranscripts(params: {
             .physicalPaths(target.storePath, target.agentId)
             .some((path) => scope.paths.has(path)),
         );
-        return { targets, revision: projection.sharingRevision };
+        return { targets, revision: projection.disclosureRevision };
       },
     );
   const requestedPolicy = recall.visibility
@@ -250,7 +250,7 @@ export async function searchRecallSessionTranscripts(params: {
         ),
       (read) => {
         // Worker pages and their counts belong to the same disclosure facts as the response.
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const authorizedPages = projection.withExactEntrySelection((select) => {
@@ -264,7 +264,7 @@ export async function searchRecallSessionTranscripts(params: {
             return allowed;
           });
         });
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const results = authorizedPages

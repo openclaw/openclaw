@@ -351,3 +351,8 @@ object WearProtocolCodec {
       }
     }
 }
+
+fun isWearNotificationReplyTerminal(
+  runId: String?,
+  state: String?,
+): Boolean = runId?.startsWith("wear-notification-") == true && (state == "final" || state == "error" || state == "aborted")

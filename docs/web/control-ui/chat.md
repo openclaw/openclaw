@@ -410,7 +410,8 @@ expressions like `$x^2$` and prices like `$5 or $10` follow ordinary Markdown.
 Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
 display equation to scroll it with the keyboard. To copy an equation as LaTeX,
-select it with any surrounding text, then right-click and choose **Copy**.
+select it with any surrounding text, then press **Ctrl+C** (**Cmd+C** on macOS)
+or right-click and choose **Copy**.
 
 Chat Find scrolls a matching label into view. You can still search for TeX
 commands that aren’t shown literally.
@@ -900,7 +901,8 @@ Completed JSON objects and arrays in assistant messages and code fences share a
 source. **Copy** copies the source in either view, preserving duplicate keys,
 large numbers, and escape sequences. Raw keeps the usual long-code preview,
 reveal control, and word wrapping. Chat find matches both the original source
-and key/value pairs as shown in Tree, such as `"status": "ready"`.
+and key/value pairs as shown in Tree, such as `"status": "ready"`. If only the other
+view contains the match, Find switches to that view to show it.
 
 Unfinished streaming fences, invalid JSON, and JSON beyond the tree rendering
 budget stay readable as source. User-message fences remain plain code that wraps

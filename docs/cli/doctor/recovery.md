@@ -14,6 +14,10 @@ identities without creating a device identity, including during `--fix`.
 
 ## Gateway service recovery
 
+On Linux, Doctor looks for legacy user services in `$XDG_CONFIG_HOME/systemd/user`
+when `XDG_CONFIG_HOME` is absolute, otherwise in `~/.config/systemd/user`. Run
+Doctor with the same `XDG_CONFIG_HOME` as your systemd user manager.
+
 Run `openclaw gateway status --deep` to inspect the installed service and its
 runtime before choosing a recovery action. Use `openclaw gateway install` for a
 missing service, `openclaw gateway start` for an installed service that is not
