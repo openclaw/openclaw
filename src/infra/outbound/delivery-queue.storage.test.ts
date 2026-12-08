@@ -279,6 +279,32 @@ describe("delivery-queue storage", () => {
     expect(await loadPendingDelivery(deleted, stateDir)).toBeNull();
   });
 
+  it("lists matching session IDs without hydrating delivery bodies", async () => {
+    const generation = (sessionKey: string) =>
+      chatRef({ agentId: "main", storePath: "/store", sessionKey });
+    for (let index = 0; index < 8; index += 1) {
+      await enqueueTextDelivery({
+        payloads: [{ text: "unrelated-" + index + "-" + "x".repeat(128 * 1024) }],
+        sessionGeneration: generation("agent:main:kept"),
+      });
+    }
+    const target = await enqueueTextDelivery({
+      payloads: [{ text: "deleted-session reply" }],
+      sessionGeneration: generation("agent:main:deleted"),
+    });
+
+    const input = {
+      mode: "pending" as const,
+      sessionGeneration: generation("agent:main:deleted"),
+      idsOnly: true as const,
+    };
+    const ids = readOutboundDeliveriesInDatabase(openDb(), input);
+
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toMatchObject({ id: target });
+    expect(ids[0]).not.toHaveProperty("entry");
+  });
+
   it("atomically reserves delivery attempts up to the producer budget", async () => {
     const id = await enqueueTextDelivery({
       payloads: [{ text: "attempt-budget" }],
