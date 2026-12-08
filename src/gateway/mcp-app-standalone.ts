@@ -16,6 +16,7 @@ import { readJsonBodyOrError, sendJson, watchClientDisconnect } from "./http-com
 import {
   executeMcpAppOperation,
   type McpAppActiveView,
+  type McpAppPolicyContext,
   parseMcpAppOperation,
   supportsMcpAppInteraction,
   withMcpAppActiveView,
@@ -253,6 +254,8 @@ export async function handleMcpAppStandaloneHttpRequest(
     gatewayPort?: number;
     sandboxPort?: number;
     sandboxOrigin?: string;
+    /** Current session and server policy for ticket-only tool calls; absent fails them closed. */
+    policyContext?: McpAppPolicyContext;
   } = {},
 ): Promise<boolean> {
   const url = URL.parse(req.url ?? "/", "http://localhost");
@@ -346,7 +349,10 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 403, { ok: false, error: "MCP App tool bridge is unavailable" });
           return;
         }
-        const result = await executeMcpAppOperation(current, operation);
+        // A ticket bounds which view may call tools; current policy still decides each call.
+        const result = await executeMcpAppOperation(current, operation, {
+          context: options.policyContext,
+        });
         controller.signal.throwIfAborted();
         sendJson(res, 200, { ok: true, result });
       });

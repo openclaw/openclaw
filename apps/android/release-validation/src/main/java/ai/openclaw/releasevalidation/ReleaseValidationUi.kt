@@ -240,7 +240,7 @@ internal class ReleaseValidationUi(
     forward: Boolean,
   ) {
     repeat(6) {
-      // Headers scroll with their pages; Voice also has its own nested horizontal pager.
+      // Reveal the page header without sending touch gestures through Voice controls.
       for (scroll in 0..12) {
         val header =
           listOf("CHAT", "CONTROLS", "PULSE").firstOrNull { label ->
@@ -250,10 +250,10 @@ internal class ReleaseValidationUi(
           if (header == expected) return
           break
         }
-        if (!device.hasObject(By.pkg(candidatePackage).scrollable(true))) break
-        swipe(forward = false)
+        if (!scrollWear(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)) break
       }
-      horizontalSwipe(forward)
+      val direction = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
+      assertTrue("Native Wear pager action was not available", scrollWear(direction))
     }
     error("Native Wear $expected page was not reachable")
   }
@@ -471,12 +471,18 @@ internal class ReleaseValidationUi(
     return true
   }
 
-  private fun horizontalSwipe(forward: Boolean) {
-    val left = device.displayWidth * 18 / 100
-    val right = device.displayWidth * 82 / 100
-    val y = device.displayHeight / 2
-    assertTrue(device.swipe(if (forward) right else left, y, if (forward) left else right, y, 20))
+  private fun scrollWear(action: AccessibilityNodeInfo.AccessibilityAction): Boolean {
+    val target =
+      device
+        .findObjects(By.pkg(candidatePackage).scrollable(true))
+        .asSequence()
+        .map { it.accessibilityNodeInfo }
+        .firstOrNull { it.isVisibleToUser && it.actionList.contains(action) } ?: return false
+    // The outer pager owns page navigation; Voice also exposes a nested pager.
+    val owner = generateSequence(target) { it.parent }.last { it.packageName?.toString() == candidatePackage && it.actionList.contains(action) }
+    assertTrue("Native Wear scroll was rejected", owner.performAction(action.id))
     device.waitForIdle(500)
+    return true
   }
 
   private fun imeBounds(): Rect? =

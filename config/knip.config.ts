@@ -40,6 +40,7 @@ const repositoryScriptEntries = [
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
+  "scripts/perf/worker-boot-measure.mts!",
   "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
@@ -206,7 +207,8 @@ const repositoryScriptEntries = [
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
   ".github/actions/setup-node-env/transform-fingerprint.mjs!",
-  // setup-pnpm-store-cache invokes this helper from composite-action YAML.
+  // setup-pnpm-store-cache invokes these helpers from composite-action YAML.
+  ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs!",
   ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.
@@ -1316,6 +1318,8 @@ const config = {
     "src/gateway/plugin-command-scheduled-run.ts": ["exports"],
     // Cron regression fixtures reset the process-wide provider backoff between cases.
     "src/cron/service/provider-backoff.ts": ["exports"],
+    // Session-state tests seed explicit watch cursors directly; spawns seed them in production.
+    "src/sessions/session-state-events.ts": ["exports"],
     // Cookie and plugin-route tests exercise the authorization step directly.
     "src/gateway/http-auth-plugin-cookie.ts": ["exports"],
     // Post-ready release tests drive the lean deferral clock with these bounds.

@@ -428,7 +428,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         message: "ping",
         timeoutSeconds,
-        watch: true,
       });
 
       expect(requireDetails(result)).toMatchObject({
@@ -436,7 +435,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(
@@ -537,7 +535,10 @@ describe("sessions_send gating", () => {
     });
 
     expect(
-      await sendDetails({ sessionKey: "current", message: "use this as my reply" }, tool),
+      await sendDetails(
+        { sessionKey: "current", message: "use this as my reply", timeoutSeconds: 30 },
+        tool,
+      ),
     ).toMatchObject({
       status: "error",
       error: "sessions_send cannot target the calling session; use your own reply instead",

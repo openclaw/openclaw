@@ -22,6 +22,7 @@ import {
   copyAgentToolMetadata,
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
+import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
@@ -152,6 +153,12 @@ export function createWorkerGatewayToolRuntime(params: {
       return [...(issuedTools?.values() ?? [])].some(
         (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
       );
+    },
+    recordPlacementToolPolicyDenial(toolId, toolCallId) {
+      const tool = issuedTools?.get(toolId);
+      if (tool && getAgentToolExecutionLocation(tool).kind === "placement") {
+        recordGenericToolActionDecision(tool, toolCallId, "denied");
+      }
     },
     async getSurface(identity) {
       assertCurrent();

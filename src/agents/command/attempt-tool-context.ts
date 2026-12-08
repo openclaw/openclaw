@@ -26,6 +26,7 @@ export function buildCommandAttemptToolContext(
     messageChannel: params.messageChannel,
     messageProvider: params.opts.messageProvider ?? params.messageChannel,
     agentAccountId: params.runContext.accountId,
+    messageActionTurnCapability: params.opts.messageActionTurnCapability,
     groupId: params.runContext.groupId,
     groupChannel: params.runContext.groupChannel,
     groupSpace: params.runContext.groupSpace,

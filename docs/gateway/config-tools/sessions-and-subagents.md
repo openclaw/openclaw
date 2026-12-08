@@ -94,8 +94,6 @@ list the ops agent's sessions first. Call `sessions_send` with:
 - **Replies, not history:** the reply belongs to the authorized sent turn and comes
   back only inline, within `timeoutSeconds`; a later reply is not delivered.
   `send` does not grant list, history, search, status, or session-control access.
-  `watch: true` additionally requires normal status visibility; send-only access
-  cannot subscribe to otherwise hidden session state.
 
 <Warning>
 Send-only access is permission to ask the target agent to act. It does not prevent

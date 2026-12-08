@@ -62,6 +62,7 @@ import type {
 export type LoadedLaunchAgentState = GatewayServiceState & {
   launchAgent?: {
     readonly target: string;
+    readonly runs?: number;
     readonly sourcePath: string;
     readonly program: string;
     readonly programArguments: readonly string[];
@@ -142,7 +143,7 @@ const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 // Job lookup and plist conversion each had one command timeout before sharing a deadline.
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-/** kickstart retains the registered executable, arguments, working directory and inline environment. */
+/** kickstart reuses the registered job, including its command and startup policy. */
 export function launchAgentNeedsReloadSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
@@ -203,6 +204,16 @@ export function launchAgentNeedsReloadSync(
       (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
     ) {
       return true;
+    }
+    // launchctl exposes only unconditional KeepAlive in the job properties.
+    for (const [property, staged] of [
+      ["keepalive", definition.KeepAlive ?? definition.OnDemand === false],
+      ["runatload", definition.RunAtLoad ?? false],
+    ] as const) {
+      const registered = job.propertyTokens?.includes(property);
+      if (registered !== undefined && typeof staged === "boolean" && staged !== registered) {
+        return true;
+      }
     }
     return (
       job.environment !== undefined &&
@@ -275,6 +286,7 @@ export async function readLoadedLaunchAgentState(
     runtime: { ...parsed, status: running ? "running" : "stopped" },
     launchAgent: {
       target,
+      runs: job.runs,
       sourcePath,
       program,
       programArguments: job.arguments,
@@ -408,26 +420,35 @@ export function formatLaunchAgentGuiSessionError(params: {
 
 type LaunchAgentReplacement = {
   previousArguments: readonly string[];
+  previousRuns?: number;
   install: Pick<GatewayServiceInstallArgs, "env" | "programArguments" | "workingDirectory">;
 };
 
 /** A concurrent launchd handoff can register the newly published command first. */
-async function isRunningLaunchAgentReplacement(
-  { install, previousArguments }: LaunchAgentReplacement,
+async function isRegisteredLaunchAgentReplacement(
+  { install, previousArguments, previousRuns }: LaunchAgentReplacement,
   serviceTarget: string,
   timeoutMs: number,
 ): Promise<boolean> {
   const until = performance.now() + timeoutMs;
   const { launchAgent, runtime } = await readLoadedLaunchAgentState(install.env, { timeoutMs });
   const remaining = Math.ceil(until - performance.now());
-  if (
-    remaining <= 0 ||
-    !launchAgent ||
-    launchAgent.target !== serviceTarget ||
-    runtime?.state !== "running" ||
-    (runtime.pid ?? 0) <= 1 ||
-    isDeepStrictEqual(launchAgent.programArguments, previousArguments)
-  ) {
+  if (remaining <= 0 || launchAgent?.target !== serviceTarget) {
+    return false;
+  }
+  const running = runtime?.state === "running" && (runtime.pid ?? 0) > 1;
+  const idle =
+    (runtime?.state === "not running" || runtime?.state === "waiting") &&
+    !runtime.pid &&
+    launchAgent.runs === 0;
+  if (!running && !idle) {
+    return false;
+  }
+  // A registration's launch count cannot decrease. A reset identifies a new
+  // registration even when it uses the same command or is waiting for a kickstart.
+  const reset =
+    previousRuns !== undefined && launchAgent.runs !== undefined && launchAgent.runs < previousRuns;
+  if (!reset && isDeepStrictEqual(launchAgent.programArguments, previousArguments)) {
     return false;
   }
   const current = await readCorrespondingLaunchAgentCommand(install.env, launchAgent, remaining);
@@ -546,18 +567,15 @@ export async function bootstrapLaunchAgentOrThrow(params: {
       }
     }
     const remainingMs = teardownDeadline - performance.now();
-    if (
-      !params.retryPendingTeardown ||
-      !isLaunchctlBootstrapPendingTeardown(boot) ||
-      remainingMs <= 0
-    ) {
-      throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
-    }
+    const retryTeardown =
+      remainingMs > 0 && params.retryPendingTeardown && isLaunchctlBootstrapPendingTeardown(boot);
     // Duplicate registration also returns EIO. The retiring job can still be visible
-    // during bootout, so accept only the running replacement.
+    // during bootout, so verify that this registration is the replacement.
     if (
       params.replacement &&
-      (await isRunningLaunchAgentReplacement(
+      remainingMs > 0 &&
+      (retryTeardown || isLaunchctlAlreadyLoaded(boot)) &&
+      (await isRegisteredLaunchAgentReplacement(
         params.replacement,
         params.serviceTarget,
         Math.min(
@@ -569,6 +587,9 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     ) {
       params.deadline?.signal.throwIfAborted();
       return "already-loaded";
+    }
+    if (!retryTeardown) {
+      throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
     }
     await sleep(
       Math.min(
@@ -635,6 +656,23 @@ export async function launchAgentPlistExists(env: GatewayServiceEnv): Promise<bo
   } catch {
     return false;
   }
+}
+
+/** A removed plist can leave its job registered, and a system LaunchDaemon can own the label. */
+export async function hasInstalledLaunchAgentDefinition(
+  args: GatewayServiceEnvArgs,
+): Promise<boolean> {
+  const env = args.env ?? process.env;
+  if ((await launchAgentPlistExists(env)) || (await isLaunchAgentLoaded(args))) {
+    return true;
+  }
+  const system = await inspectSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env), {
+    timeoutMs: args.timeoutMs,
+  });
+  if (system.status === "unverifiable") {
+    throw new ServiceInspectionError(system.reason);
+  }
+  return system.status !== "absent";
 }
 
 export async function readLaunchAgentRuntime(
@@ -723,8 +761,18 @@ function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
   return normalized.includes("bootstrap failed: 5") || normalized.includes("input/output error");
 }
 type LaunchAgentProbeResult =
-  | { state: "running"; runtime: LaunchctlPrintInfo; programArguments?: readonly string[] }
-  | { state: "stopped"; runtime: LaunchctlPrintInfo; programArguments?: readonly string[] }
+  | {
+      state: "running";
+      runtime: LaunchctlPrintInfo;
+      runs?: number;
+      programArguments?: readonly string[];
+    }
+  | {
+      state: "stopped";
+      runtime: LaunchctlPrintInfo;
+      runs?: number;
+      programArguments?: readonly string[];
+    }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
 
@@ -746,16 +794,18 @@ export async function probeLaunchAgentState(
     };
   }
   try {
-    const { runtime, arguments: programArguments } = parseLaunchctlJob(
-      probe.stdout || probe.stderr || "",
-      serviceTarget,
-    );
+    const {
+      runtime,
+      runs,
+      arguments: programArguments,
+    } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
     return {
       state: running ? "running" : "stopped",
       runtime,
+      runs,
       ...(programArguments?.length ? { programArguments } : {}),
     };
   } catch (error) {

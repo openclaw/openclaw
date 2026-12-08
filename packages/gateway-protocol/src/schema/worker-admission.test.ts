@@ -38,6 +38,13 @@ import {
   validateWorkerInferenceTerminalFrame as validateInferenceTerminal,
 } from "./worker-inference.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WorkerToolAdmissionResponseFrameSchema as ToolAdmissionResponse,
+  validateWorkerToolAdmissionParams as validateToolAdmission,
+} from "./worker-tool-admission.js";
 
 const bundleHash = "a".repeat(64);
 const handshake: WorkerAdmissionHandshake = {
@@ -292,6 +299,7 @@ describe("worker protocol schemas", () => {
           event: "worker.gatewayTool.update",
           payload: { generation: "surface", toolCallId: id, seq: 1, result: { content: [] } },
         }),
+        validateToolAdmission({ runId: "r", toolName: "exec", toolCallId: id }),
         validateLive(params(tool("start", { toolCallId: id, args: {} }))),
         validateLive(
           params(
@@ -324,10 +332,10 @@ describe("worker protocol schemas", () => {
       ];
     };
     for (const length of [256, 257, 458]) {
-      expect(accepts(`call_${"x".repeat(length - 5)}`)).toEqual(Array(11).fill(true));
+      expect(accepts(`call_${"x".repeat(length - 5)}`)).toEqual(Array(12).fill(true));
     }
     for (const id of ["", " call", "call ", "x".repeat(MAX_PAYLOAD_BYTES + 1)]) {
-      expect(accepts(id)).toEqual(Array(11).fill(false));
+      expect(accepts(id)).toEqual(Array(12).fill(false));
     }
   });
 
@@ -533,6 +541,55 @@ describe("worker protocol schemas", () => {
     const validate = (value: string) => Value.Check(CloseReason, value);
     checkAll(validate, ["admission-rejected", "credential-replaced", "placement-mismatch"]);
     check(validate, "not-a-worker-reason", false);
+  });
+
+  it("validates the additive worker tool admission contract", () => {
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE);
+    expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
+    const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
+    const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);
+    const h = { ...workerHello, protocolFeatures: [WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE] };
+    let deep: unknown = "x";
+    for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+      deep = { deep };
+    }
+    const valid = [
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["exec"] })],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { a: 1 } },
+      ],
+      [validateToolAdmission, { runId: "r", toolName: "read", toolCallId: "c2" }],
+      [chkR, response({ outcome: "allow", params: { a: 1 } })],
+      [chkR, response({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" })],
+      [chkR, response({ outcome: "failure", reason: "t", disposition: "timed_out" })],
+    ] as const;
+    const invalid = [
+      [chkH, response({ ...h, admitToolCalls: false })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: [] })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["e", "e"] })],
+      [validateToolAdmission, { toolName: "exec", toolCallId: "c1" }],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "x".repeat(257) },
+      ],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", extra: true }],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", params: { deep } }],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } },
+      ],
+      [chkR, response({ outcome: "allow", extra: true })],
+      [chkR, response({ outcome: "veto", reason: "" })],
+      [chkR, response({ outcome: "failure", reason: "b", disposition: "x" })],
+    ] as const;
+    for (const [fn, v] of valid) {
+      check(fn, v);
+    }
+    for (const [fn, v] of invalid) {
+      check(fn, v, false);
+    }
   });
 });
 

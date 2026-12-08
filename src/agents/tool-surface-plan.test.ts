@@ -1,20 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
+import { createCodeModeHarness } from "./code-mode.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import * as modelProfiles from "./model-profiles/built-in.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { clearToolSearchCatalog } from "./tool-search-catalog.js";
 import {
   createToolSearchCatalogRef,
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "./tool-search.js";
 import {
-  applyAgentToolSurfaceCatalog,
   prepareAgentToolSurfacePresentation,
   resolveAgentToolSurfacePlan,
-} from "./tool-surface-plan.js";
+} from "./tool-surface-model-plan.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
 // Params type stays module-local in production; derive it so the test cannot
@@ -514,6 +516,24 @@ describe("applyAgentToolSurfaceCatalog", () => {
     ]);
     expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
       expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
+    );
+  });
+
+  it("keeps progress_card inside Code Mode so work cells can update the card", () => {
+    const harness = createCodeModeHarness();
+    const progressCard = createProgressCardTool();
+    const result = applyAgentToolSurfaceCatalog({
+      ...harness.ctx,
+      tools: [...harness.tools, progressCard, createStubTool("message")],
+      toolSearchRuntimeConfig: harness.ctx.config,
+      codeModeControlsEnabled: true,
+      toolSearchConfig: resolveAgentToolSurfacePlan(basePlanParams).toolSearchConfig,
+    });
+    onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+
+    expect(result.tools.map((tool) => tool.name)).toEqual(["exec", "wait", "message"]);
+    expect(harness.catalogRef.current?.entries.map((entry) => entry.name)).toContain(
+      "progress_card",
     );
   });
 

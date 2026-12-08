@@ -42,7 +42,11 @@ const denied = () =>
 /** A store resolved for use, or the reason it cannot be used yet. */
 export type Opened =
   | { kind: "ready"; runtime: StoreRuntime; access: VaultAccess; binding: string }
-  | { kind: Exclude<StoreState, "ready">; agentId: string; binding?: string; message: string };
+  | (Principal & {
+      kind: Exclude<StoreState, "ready">;
+      binding?: string;
+      message: string;
+    });
 type Host = Pick<OpenClawPluginApi, "runtime">;
 const NO_GRANTS: ConversationGrants = Object.freeze({});
 
@@ -327,7 +331,7 @@ export class Stores {
     if (!binding) {
       return {
         kind: "unavailable",
-        agentId,
+        ...pinned.principal,
         message:
           "This agent's store assignment is invalid; review the Knowledge stores configuration.",
       };
@@ -344,7 +348,7 @@ export class Stores {
       state = bindingState(snapshot, binding, false);
     }
     if (state !== "ready") {
-      return { kind: state, agentId, binding, message: stateMessage(state) };
+      return { kind: state, ...pinned.principal, binding, message: stateMessage(state) };
     }
     const vaultId = snapshot.bindings[binding]!,
       runtime = this.runtime(vaultId);

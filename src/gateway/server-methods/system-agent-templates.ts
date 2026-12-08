@@ -1,3 +1,4 @@
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   withSystemAgentTemplateGateway,
   type SystemAgentTemplateGateway,
@@ -31,7 +32,13 @@ export function withSystemAgentTemplateRequests(
         );
       }
     };
+    const caller = getGatewayToolCallerIdentity();
     const gateway: SystemAgentTemplateGateway = {
+      ...(caller?.sessionFullAccessConsent &&
+      caller.fullPermission !== false &&
+      caller.assertAutoApproveChangesCurrent
+        ? { sessionFullAccessConsent: true as const }
+        : {}),
       review: async (params) => {
         assertCurrent();
         const result = await planTemplateAddForRequest({ ...options, params }).catch(

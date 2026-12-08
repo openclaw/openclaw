@@ -519,7 +519,7 @@ src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
 src/agents/tools/sessions-send-communication.ts	23
 src/agents/tools/sessions-send-executor.ts	8
-src/agents/tools/sessions-send-followup.ts	4
+src/agents/tools/sessions-send-followup.ts	3
 src/agents/tools/sessions-send-reply-flow.ts	2
 src/agents/tools/sessions-send-resume.ts	2
 src/agents/tools/sessions-send-tool.delivery.ts	6
@@ -638,7 +638,6 @@ src/cli/update-cli/update-command-executor-delegated.ts	2
 src/cli/update-cli/update-command-executor-grant.ts	6
 src/cli/update-cli/update-command-executor-legacy.ts	2
 src/cli/update-cli/update-command-executor.ts	2
-src/cli/update-cli/update-command-git.ts	1
 src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
@@ -1175,7 +1174,7 @@ src/gateway/worker-environments/worker-turn-failure.ts	4
 src/gateway/worker-environments/worker-turn-launcher.ts	10
 src/gateway/worker-environments/worker-turn-payload.ts	1
 src/gateway/worker-environments/worker-turn-retained.ts	1
-src/gateway/worker-environments/worker-turn-rpc.ts	11
+src/gateway/worker-environments/worker-turn-rpc.ts	9
 src/gateway/worker-environments/worker-turn-run-owner.ts	6
 src/gateway/worker-environments/worker-turn-transcript-target.ts	23
 src/gateway/worker-environments/worker-turn-user-message.ts	2
@@ -1542,6 +1541,6 @@ src/worker/node-supervisor-protocol.ts	4
 src/worker/worker-command.runtime.ts	3
 src/worker/worker-connection-admission.ts	2
 src/worker/worker-connection-frames.ts	2
-src/worker/worker-connection.ts	10
+src/worker/worker-connection.ts	8
 src/worker/worker-rpc-inference-client.ts	4
 src/worker/worker-rpc-live-event-client.ts	2

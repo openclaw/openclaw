@@ -450,7 +450,12 @@ These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
-unchanged staging. A claim that still names staging requires an operator to stop
+unchanged staging. The disposable transport index may change its Git cache bytes,
+but its paths, modes, and staged blobs must still match the sealed source and
+transport bundle. Older capsules also allow the one final root tree that native
+sync derives from those same entries; other changed or added Git files remain
+protected. New capsules write that tree before sealing. A claim that still names
+staging requires an operator to stop
 the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
@@ -536,7 +541,9 @@ automatic authorization. It does not replace metadata completeness, settlement,
 native-claim, independent-source, or diagnostic-preservation checks.
 
 Recovery checks local users with bounded `lsof` scans and refuses live users,
-incomplete output, or unavailable inspection. Only the recovery process's exact
+incomplete output, or unavailable inspection. Mount-stat warnings outside the
+staging paths do not block recovery; warnings for a containing filesystem or a
+mount inside staging still do. Other diagnostics remain refusals. Only the recovery process's exact
 held mirror-lock file is exempt. Recovery reacquires its exclusive locks and
 revalidates receipt, identities, and producer-absence evidence after awaited work.
 Per-ID `staging inspect <id>` also previews ordinary recovery; idle mirrors and

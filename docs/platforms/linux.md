@@ -503,6 +503,8 @@ and its reply.
 If the connection drops before Quick Chat confirms your send, it keeps your
 draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+If the message had already started and was then stopped, pressing Send recovers
+the stopped reply and clears the draft without starting another turn.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
@@ -518,6 +520,9 @@ partial text. When Quick Chat reconnects to the same Gateway, it checks the save
 conversation for the complete reply. A saved or newly delivered answer replaces
 the partial text without resending your message or changing your next draft. If
 Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
+If the reply is still streaming, a complete snapshot clears the interruption and
+resumes the live reply. Your next draft stays editable and can be sent when that
+reply finishes.
 If the Gateway confirms that the turn finished silently, Quick Chat clears the
 warning without adding a reply.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**

@@ -20,6 +20,12 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
+On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
+`XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
+Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
+Uninstall uses the unit file reported by that manager, even when the current shell
+does not export the same configuration directory.
+
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
 
@@ -95,8 +101,12 @@ corrections do not shorten or extend their deadlines.
 
 On Windows, Scheduled Task stop and restart first ask the verified Gateway to drain
 and exit. Older or unresponsive Gateways fall back to termination of the captured
-process tree; a replacement instance is preserved. Transient SQLite sharing errors
-after confirmed process exit are retried; if inspection remains unavailable, the
+supervisor before its child, so an intentional stop cannot trigger crash recovery.
+A replacement instance is preserved. If first-start database maintenance
+briefly blocks owner inspection, stop and restart wait within the existing 15-second
+lease-read budget, then verify ownership before stopping the process. Maintenance
+that outlasts that budget still fails without bypassing database custody.
+Transient SQLite sharing errors after confirmed process exit are retried; if inspection remains unavailable, the
 command warns and checks that the Gateway port is free before continuing with restart.
 The 15-second SQLite retry budget measures elapsed time, so system-clock corrections
 do not shorten or extend it.
@@ -336,7 +346,7 @@ openclaw gateway restart
     - If no managed service is installed, `gateway start` prints install hints and exits nonzero. `gateway restart` can first recover an installed-but-unloaded LaunchAgent or a verified unmanaged Gateway; if neither a managed service nor recovery handles the action, it prints the same hints and exits nonzero. Stopping an absent service remains a successful no-op.
     - If `gateway start` or `gateway restart` needs to repair a stale service definition, the command refuses when the invoking shell resolves a different state directory, config path, or port than the installed service. Match or unset the conflicting environment overrides, or use `openclaw gateway install --force` to retarget the service intentionally.
     - On Linux, `gateway start` and `gateway restart` also refuse ineffective repairs when an operator-owned systemd drop-in overrides the command or working directory. Inspect the effective unit with `systemctl --user cat <unit>.service`, then update or remove that drop-in. `gateway install --force` rewrites only the managed base unit and warns if the override remains; `Environment=` drop-ins remain supported.
-    - `gateway restart --preserve-definition` restarts only an inspectable native service, skips automatic definition repair, and checks health at the installed launcher's port. It does not recover an unmanaged listener and cannot be combined with `--safe` or external supervision. On macOS, restart reloads the LaunchAgent when it detects a change to the plist arguments or inline environment variables. If the definitions match or the comparison is inconclusive, restart kickstarts the registered job. It starts the job even if the plist does not start it automatically. It can also load an unregistered readable plist without rewriting the plist, environment, wrapper, or permissions. Denied native activation fails without file repair. On Windows it also retains existing Startup entries. The `daemon restart` alias accepts the same option.
+    - `gateway restart --preserve-definition` restarts only an inspectable native service, skips automatic definition repair, and checks health at the installed launcher's port. It does not recover an unmanaged listener and cannot be combined with `--safe` or external supervision. On macOS, restart reloads the LaunchAgent when the executable, arguments, working directory, inline environment, or boolean `KeepAlive` or `RunAtLoad` setting differs from the registered job. If the definitions match or the comparison is inconclusive, restart kickstarts the registered job. It starts the job even if the plist does not start it automatically. It can also load an unregistered readable plist without rewriting the plist, environment, wrapper, or permissions. Denied native activation fails without file repair. On Windows it also retains existing Startup entries. The `daemon restart` alias accepts the same option.
     - During writable Linux service installs or refreshes, keep the unit and state directories stationary and avoid concurrent manual edits. OpenClaw serializes its own writers and aborts on detected changes, but cannot coordinate arbitrary filesystem edits. Moving or replacing a parent directory mid-publication can leave a temporary file inside the moved directory; inspect it before retrying.
     - On macOS, rollback of a failed LaunchAgent replacement restores the previous plist bytes and permission bits, including binary plists. If restoration cannot finish, the command reports the failure.
     - Use `gateway restart` to restart a managed service. Do not chain `gateway stop` and `gateway start` as a restart substitute.

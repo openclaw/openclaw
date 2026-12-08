@@ -37,6 +37,7 @@ import {
 } from "./model-auth-provider-config.js";
 import {
   appendFailedCandidateAttempt,
+  hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
   type ModelFallbackAuthRuntime,
@@ -615,11 +616,15 @@ async function runWithModelFallbackInternal<T>(
     // Jump to later live selections; stale targets remain classified failures.
     if (err instanceof LiveSessionModelSwitchError) {
       selectionChanged = true;
-      // The outer owner must apply runtime changes before selecting another model.
+      // The outer owner must apply runtime or auth-pin changes before selecting another model.
       if (
         hasDifferentLiveSessionRuntimeSelection({
           error: err,
           currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,
+        }) ||
+        hasDifferentLiveSessionAuthProfileSelection({
+          error: err,
+          currentUserLockedAuthProfileId: userLockedAuthProfileId,
         })
       ) {
         throw err;
