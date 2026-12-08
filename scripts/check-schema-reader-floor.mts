@@ -64,14 +64,35 @@ function gitShow(ref: string, file: string): string | undefined {
   return result.status === 0 ? result.stdout : undefined;
 }
 
-function readConstant(source: string, name: string): number | undefined {
+function readConstant(source: string, name: string, seen = new Set<string>()): number | undefined {
   // Module-private constants (the fresh-store floor) are read the same way as exported ones.
-  const pattern = new RegExp(`^(?:export )?const ${name} = (\\d+);\\s*$`, "gmu");
+  if (seen.has(name)) {
+    throw new Error(`Circular alias for ${name} in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
+  }
+  const pattern = new RegExp(`^(?:export )?const ${name} = ([^;\\n]+);\\s*$`, "gmu");
   const matches = [...source.matchAll(pattern)];
   if (matches.length > 1) {
     throw new Error(`Expected one ${name} declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
   }
-  return matches[0] ? Number(matches[0][1]) : undefined;
+  const value = matches[0]?.[1]?.trim();
+  if (value === undefined) {
+    return undefined;
+  }
+  if (/^\d+$/u.test(value)) {
+    return Number(value);
+  }
+  if (!/^[A-Za-z_$][\w$]*$/u.test(value)) {
+    throw new Error(
+      `Cannot resolve ${name}: ${value} is not a constant alias in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`,
+    );
+  }
+  const resolved = readConstant(source, value, new Set([...seen, name]));
+  if (resolved === undefined) {
+    throw new Error(
+      `Cannot resolve ${name}: ${value} has no declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`,
+    );
+  }
+  return resolved;
 }
 
 function readVersion(source: string, family: SchemaFamily): number {
@@ -113,19 +134,22 @@ function floorSide(
   sql: string,
   modules: Modules,
 ): FloorSide {
+  const version = readVersion(versions, family);
   const engine = modules.get(SCHEMA_READER_FLOOR_ENGINE_FILES[family])?.[ENGINE_EXPORTS[family]] as
     | Pick<StoreSchema, "minReader" | "postgresMigrations">
     | undefined;
   return {
-    version: readVersion(versions, family),
+    version,
     sql,
     ...(family === "agent"
       ? {
+          agentReaderFloor: modules.get(SCHEMA_READER_FLOOR_VERSION_FILE)?.agentReaderFloor as
+            | FloorSide["agentReaderFloor"]
+            | undefined,
           agentReaderFloors: {
             // Releases before these named constants used schema43 and the current writer.
             strict: readConstant(versions, "AGENT_STRICT_READER_FLOOR") ?? 43,
-            fresh:
-              readConstant(versions, "AGENT_SCHEMA_READER_FLOOR") ?? readVersion(versions, family),
+            fresh: readConstant(versions, "AGENT_SCHEMA_READER_FLOOR") ?? version,
           },
           freshPostgresFloor: engine?.minReader,
           migrationSchema: modules.get("src/state/openclaw-agent-schema-history.ts")
@@ -311,10 +335,20 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
             )
             .get() as { schema_version: number; min_reader: number | null };
           const floor = row.min_reader ?? row.schema_version;
-          const expected = Math.min(
-            headVersion,
-            Math.max(seed.version >= 43 ? (seed.minReader ?? seed.version) : fresh, strict),
-          );
+          const expected = base.agentReaderFloor
+            ? base.agentReaderFloor(
+                seed.version > 0
+                  ? {
+                      version: seed.version,
+                      ...(seed.minReader === undefined ? {} : { minReader: seed.minReader }),
+                    }
+                  : undefined,
+                headVersion,
+              )
+            : Math.min(
+                headVersion,
+                Math.max(seed.version >= 43 ? (seed.minReader ?? seed.version) : fresh, strict),
+              );
           if (row.schema_version !== headVersion || floor !== expected) {
             messages.push(
               `schema-reader-floor: agent SQLite simulation (${seed.name}) publishes schema ${row.schema_version}, floor ${floor}; expected schema ${headVersion}, floor ${expected} under the base reader-floor policy.`,

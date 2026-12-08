@@ -58,9 +58,8 @@ const EXCLUDE = [
 ].map((glob) => `:(exclude,glob)**/${glob}`);
 
 // Stage B's continuation cutover adds durable run and session custody to the fork.
-// Each entry is bounded to its audited current count; RESOLUTION.md records the
-// per-file owner and reason. Remove this integration allowance when the comparison
-// base contains the continuation feature.
+// Each entry is bounded to its audited current count. Remove this integration
+// allowance when the comparison base contains the continuation feature.
 const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
   ["src/agents/command/attempt-execution.continue-work.ts", 2],
   ["src/agents/embedded-agent-runner/run/recovery-context-pressure.ts", 1],
