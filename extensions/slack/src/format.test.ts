@@ -529,6 +529,14 @@ describe("Slack Markdown message lists", () => {
     expect(message?.text).toContain("ftp://example.com/build.zip");
   });
 
+  it.each(["https://example.com/download?token=abc_", "https://example.com/a~"])(
+    "keeps the trailing URL character in %s",
+    (url) => {
+      const [message] = markdownToSlackMessages(`- Download ${url}`, 4000);
+      expect(JSON.stringify(message?.blocks)).toContain(JSON.stringify({ type: "link", url }));
+    },
+  );
+
   it("links a bare URL that follows a colon", () => {
     expect(markdownToSlackMessages("- Docs:https://a.com", 4000)[0]?.blocks).toEqual([
       {

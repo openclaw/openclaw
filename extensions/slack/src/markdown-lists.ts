@@ -20,7 +20,7 @@ function trimBareLink(raw: string): string {
   let link = raw;
   for (;;) {
     const last = link.at(-1);
-    if (last && ".,;:!?'\"*_~".includes(last)) {
+    if (last && ".,;:!?'\"".includes(last)) {
       link = link.slice(0, -1);
     } else if (last === ")" && link.split(")").length > link.split("(").length) {
       link = link.slice(0, -1);
