@@ -108,9 +108,8 @@ export async function withSubagentStandingInstructions(
       recordedRun?.spawnMode ?? (run.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
   });
   const head = instructions.trimEnd();
-  const rest = persistent?.startsWith(head)
-    ? persistent.slice(head.length).trimStart()
-    : persistent;
+  const own = persistent?.trimEnd() === head || persistent?.startsWith(`${head}\n\n`);
+  const rest = own ? persistent?.slice(head.length).trimStart() : persistent;
   return joinPresentTextSegments([instructions, rest]);
 }
 
