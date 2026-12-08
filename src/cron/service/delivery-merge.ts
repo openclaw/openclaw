@@ -15,8 +15,8 @@ import type {
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
-  before: Pick<CronDelivery, "mode" | "channel"> | null,
-  after: Pick<CronDelivery, "mode" | "channel"> | null,
+  before: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
+  after: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
 ): boolean {
   if (
     delivery &&
