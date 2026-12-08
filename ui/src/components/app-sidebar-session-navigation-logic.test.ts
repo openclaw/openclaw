@@ -371,7 +371,7 @@ describe("sidebar navigation lineage ownership", () => {
         sessions: { describe: request },
         client: createTestGatewayClient(request),
         sessionKey: cached.key,
-        knownRows: known,
+        knownRows: () => known,
         isCurrent: () => true,
       });
       expect(lineage?.topmostRow).toBe(canonical);
@@ -657,7 +657,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows,
+      knownRows: () => knownRows,
       isCurrent: () => true,
     });
 
@@ -694,7 +694,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows: new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
+      knownRows: () => new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
       isCurrent: () => true,
     });
 

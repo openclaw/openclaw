@@ -163,6 +163,20 @@ describe("sidebar projection memo", () => {
     );
   });
 
+  it("reuses the forest when switching explicitly pinned system rows", async () => {
+    const pins = ["first-pin", "second-pin"].map((name) =>
+      session(name, { createdActor: { type: "system", id: "test-system" } }),
+    );
+    const { sidebar, row } = await mount([...pins, session("ordinary")]);
+    await update(sidebar, { sidebarEntries: pins.map((pin) => `session:${pin.key}`) });
+    await update(sidebar, { activeRouteId: "chat", sessionKey: pins[0]!.key });
+    projectRows.mockClear();
+    await update(sidebar, { sessionKey: pins[1]!.key });
+    expect(projectRows).not.toHaveBeenCalled();
+    expect(row(pins[0]!.key)?.querySelector("a")?.getAttribute("aria-current")).toBeNull();
+    expect(row(pins[1]!.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+  });
+
   it("keeps a saved group collapsed when opening its top-level session", async () => {
     const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
     const saved = JSON.stringify(["category:Alpha"]);
@@ -468,6 +482,7 @@ describe("sidebar projection memo", () => {
     expect(row(first.key)).toBe(firstRow);
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     await update(sidebar, { sessionKey: second.key });
+    expect(projectRows).not.toHaveBeenCalled();
     expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(false);
     expect(sidebar.findSidebarSessionByKey(second.key)?.visuallyActive).toBe(true);
     expect(row(first.key)).toBe(firstRow);
@@ -493,6 +508,13 @@ describe("sidebar projection memo", () => {
     });
     expect(row(outside.key)?.textContent).toContain("Updated detail");
     expect(row(outside.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    await update(sidebar, () => {
+      owner.sessionData.activeSessionLineageSelectedRow = second;
+      sidebar.sessionKey = second.key;
+      owner.invalidate();
+    });
+    expect(row(outside.key)).toBeNull();
+    expect(row(second.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
   });
 
   it.each([

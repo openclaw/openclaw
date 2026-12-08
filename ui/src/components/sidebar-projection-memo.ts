@@ -91,6 +91,7 @@ export function sidebarNavigationInputs(
   host: SidebarProjectionHost,
   result: SessionsListResult | null,
   navigation?: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   const context = host.sessionDataContext;
@@ -101,11 +102,15 @@ export function sidebarNavigationInputs(
     Boolean(host.sidebarAgentsMode === "roster" && host.rosterSessionSource),
     data.sessionsAgentId,
     data.sessionResultsByAgent,
-    data.activeSessionLineageRoot,
-    navigation ? navigation.activeRowKey : data.activeSessionLineageSelectedRow,
+    stableSelection ? null : data.activeSessionLineageRoot,
+    stableSelection
+      ? null
+      : navigation
+        ? navigation.activeRowKey
+        : data.activeSessionLineageSelectedRow,
     data.childSessionRowsByParent,
     data.loadingChildSessionKeys,
-    navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
+    stableSelection ? null : navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
     pending?.creation,
     pending?.creation.admitted,
     navigation ? navigation.selectedAgentId : context?.gateway.snapshot.sessionKey,
@@ -151,6 +156,7 @@ export function memoizedSidebarSections(
   return memo.read(
     () => [
       rows,
+      isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
       catalogs,
       catalogRows,
       roster,
@@ -316,12 +322,13 @@ export function memoizedSidebarCatalogs(
 export function sidebarRowsInputs(
   host: SidebarProjectionHost,
   navigationState: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   // Resolved selection and source facts matter here; a fresh navigation closure
   // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState),
+    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState, stableSelection),
     host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),
@@ -335,8 +342,8 @@ export function sidebarRowsInputs(
     host.sessionDataContext?.gateway.snapshot.selfUser,
     // Off-window selection is prepended, or appended in roster mode.
     // Held rows are already covered by the source identities above.
-    navigationState.visibleSessionRows[0],
-    navigationState.visibleSessionRows.at(-1),
+    stableSelection ? null : navigationState.visibleSessionRows[0],
+    stableSelection ? null : navigationState.visibleSessionRows.at(-1),
   ];
 }
 

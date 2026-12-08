@@ -80,7 +80,7 @@ type PersonalNavigationHost = {
 };
 
 /** One reference per key; a sidebar pin wins over a rail-only shortcut. */
-function savedSessionReferences(entries: readonly string[]): Map<string, boolean> {
+export function savedSessionReferences(entries: readonly string[]): Map<string, boolean> {
   const pins = new Map<string, boolean>();
   for (const value of entries) {
     const entry = parseSidebarEntry(value);
@@ -543,9 +543,12 @@ function resolvePinnedSession(
   const data = host.sessionData;
   return host.pinnedSessions.get(key, project, {
     inputs: (row) => [
-      // The admitted row projection owns selection, visibility and attention changes.
+      // Share roster visibility and attention, while tracking selection by its keys.
       // A fresh navigation closure alone does not change this pin's tree.
       referenceMemo,
+      navigationState.activeRowKey,
+      navigationState.routeSessionKey,
+      navigationState.highlightCurrentSession,
       resultFor(row),
       host.sidebarEntries,
       host.sessionOwnerFilterId,
