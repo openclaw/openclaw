@@ -1089,8 +1089,6 @@ async function runWorker() {
               Reflect.set(window, "__wireJsonParses", samples);
               JSON.parse = (text, reviver) => {
                 const startedAtMs = performance.now();
-                const driverMonotonicMinusPerformanceMs =
-                  Number(process.hrtime.bigint()) / 1e6 - performance.now();
                 const result = parse(text, reviver);
                 const finishedAtMs = performance.now();
                 if (typeof text === "string" && text.includes('"initialHistory"')) {
