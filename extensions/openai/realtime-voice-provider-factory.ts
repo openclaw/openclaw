@@ -67,6 +67,7 @@ const AGENT_CALLS_CAPABILITIES = {
   supportsGatewayControl: true,
   supportsVideoFrames: false,
   supportsToolCalls: false,
+  supportsBargeIn: false,
   handlesInputAudioBargeIn: true,
 } satisfies RealtimeVoiceProviderCapabilities & {
   voices: readonly string[];

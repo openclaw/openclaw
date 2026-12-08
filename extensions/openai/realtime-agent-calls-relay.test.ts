@@ -38,6 +38,7 @@ function makeCall() {
     onAudio: vi.fn(),
     onClearAudio: vi.fn(),
     onReady: vi.fn(),
+    onResponseDone: vi.fn(),
     onClose: vi.fn(),
     runAgentConsult: vi.fn(),
   } satisfies RealtimeVoiceBridgeCreateRequest;
@@ -50,6 +51,75 @@ function makeCall() {
 }
 
 describe("agent WebRTC calls over the Talk gateway relay", () => {
+  it("keeps the microphone open during digital silence and finishes each audible answer", async () => {
+    const { bridge, request, answer, applyingAnswer } = makeCall();
+    const pending = bridge.connect();
+    try {
+      await applyingAnswer.promise;
+      vi.mocked(attachAgentCallControl).mock.lastCall?.[0].onReady();
+      answer.resolve();
+      await pending;
+
+      const { callbacks } = createPeer.mock.lastCall![0];
+      const frame = Buffer.alloc(960);
+      const quietSpeech = Buffer.from(frame);
+      quietSpeech.writeInt16LE(-1, 16);
+      const playback: Array<Buffer | "done"> = [];
+      request.onAudio.mockImplementation((audio: Buffer) => playback.push(audio));
+      request.onResponseDone.mockImplementation(() => playback.push("done"));
+      callbacks.onAudio(Buffer.alloc(500 * frame.length));
+      expect(playback).toHaveLength(0);
+
+      const pause = Buffer.alloc(6 * frame.length);
+      callbacks.onAudio(Buffer.concat([quietSpeech, pause, quietSpeech]));
+      expect(Buffer.concat(playback.filter(Buffer.isBuffer))).toEqual(
+        Buffer.concat([quietSpeech, pause, quietSpeech]),
+      );
+      expect(request.onResponseDone).not.toHaveBeenCalled();
+
+      callbacks.onAudio(Buffer.alloc(50 * frame.length));
+      expect(playback.at(-1)).toBe("done");
+      expect(request.onResponseDone).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+      playback.length = 0;
+      callbacks.onAudio(Buffer.concat([frame, quietSpeech, Buffer.alloc(50 * frame.length)]));
+      expect(playback[0]).toEqual(quietSpeech);
+      expect(playback.at(-1)).toBe("done");
+      expect(request.onResponseDone).toHaveBeenCalledTimes(2);
+      callbacks.onAudio(frame);
+      expect(playback.at(-1)).toBe("done");
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("finishes speech once when the peer stops sending PCM, and cancels that deadline on hangup", async () => {
+    const { bridge, request, answer, applyingAnswer } = makeCall();
+    const pending = bridge.connect();
+    try {
+      await applyingAnswer.promise;
+      vi.mocked(attachAgentCallControl).mock.lastCall?.[0].onReady();
+      answer.resolve();
+      await pending;
+      vi.useFakeTimers();
+      const { callbacks } = createPeer.mock.lastCall![0];
+      callbacks.onAudio(Buffer.from([1, 0]));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(request.onResponseDone).not.toHaveBeenCalled();
+      callbacks.onAudio(Buffer.from([1, 0]));
+      await vi.advanceTimersByTimeAsync(750);
+      expect(request.onResponseDone).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(request.onResponseDone).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+      callbacks.onAudio(Buffer.from([1, 0]));
+      await bridge.close();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request.onResponseDone).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await bridge.close();
+    }
+  });
+
   it.each(["answer-first", "controller-first"])(
     "forwards microphone audio only when both signaling and the agent are ready (%s)",
     async (order) => {

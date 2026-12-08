@@ -148,6 +148,17 @@ async function authFixture(profiles: AuthProfileStore["profiles"], order: string
   };
 }
 describe("OpenAI realtime voice provider routing", () => {
+  it("keeps router media interruption separate from explicit relay cancellation", () => {
+    const { internalApi } = browserFixture();
+    const capabilities = internalApi.resolveGatewayRelayCapabilities({
+      providerConfig: {
+        agentCallsUrl: "https://voice.example.test/v1/realtime/calls",
+        model: "voice/example",
+      },
+    });
+    expect(capabilities).toMatchObject({ supportsBargeIn: false, handlesInputAudioBargeIn: true });
+  });
+
   it.each([
     ["gpt-live-1", true, "oauth", "api-key"],
     ["gpt-live-1", false, "oauth", undefined],

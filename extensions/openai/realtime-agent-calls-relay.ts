@@ -1,13 +1,12 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
-  RealtimeVoiceAudioOutputPort,
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { attachAgentCallControl, createAgentCall } from "./realtime-agent-calls.js";
 import {
   assertOpenAIQuicksilverPcmOutput,
-  closeOpenAIQuicksilverAudioOutput,
+  OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
 } from "./realtime-quicksilver-audio-buffer.js";
 import type { OpenAIQuicksilverAudioPeer } from "./realtime-quicksilver-peer.runtime.js";
 import {
@@ -15,6 +14,10 @@ import {
   reserveOpenAIQuicksilverSession,
 } from "./realtime-quicksilver-session-limit.js";
 import { waitForOpenAIQuicksilverConnectStep } from "./realtime-quicksilver-sideband.js";
+
+const silentFrame = Buffer.alloc(OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);
+// Twenty 20 ms frames preserve short pauses even when the worker delivers several packets together.
+const endOfOutputBytes = 20 * silentFrame.length;
 
 /** Terminates WebRTC on the Gateway for clients streaming PCM through Talk's existing relay. */
 export function createAgentCallsRelay(
@@ -29,7 +32,8 @@ export function createAgentCallsRelay(
 
   const lifetime = new AbortController();
   let peer: OpenAIQuicksilverAudioPeer | undefined;
-  let output: RealtimeVoiceAudioOutputPort | undefined;
+  let silentBytes: number | undefined;
+  let outputIdleTimer: NodeJS.Timeout | undefined;
   let control: ReturnType<typeof attachAgentCallControl> | undefined;
   let starting: Promise<void> | undefined;
   let answerApplied = false;
@@ -52,7 +56,7 @@ export function createAgentCallsRelay(
       control?.close();
     } finally {
       peer?.close();
-      output = closeOpenAIQuicksilverAudioOutput(output);
+      clearTimeout(outputIdleTimer);
       releaseOpenAIQuicksilverSession(lifetime);
       try {
         if (error) {
@@ -60,6 +64,45 @@ export function createAgentCallsRelay(
         }
       } finally {
         request.onClose?.(reason);
+      }
+    }
+  }
+
+  function finishOutput() {
+    clearTimeout(outputIdleTimer);
+    outputIdleTimer = undefined;
+    if (silentBytes !== undefined && !lifetime.signal.aborted) {
+      silentBytes = undefined;
+      request.onResponseDone?.({ status: "completed" });
+    }
+  }
+
+  function publishAudio(pcm: Buffer) {
+    if (lifetime.signal.aborted) {
+      return;
+    }
+    for (let offset = 0; offset < pcm.length; offset += silentFrame.length) {
+      const frame = pcm.subarray(offset, offset + silentFrame.length);
+      if (frame.equals(silentFrame.subarray(0, frame.length))) {
+        if (silentBytes === undefined) {
+          continue;
+        }
+        silentBytes += frame.length;
+        if (silentBytes >= endOfOutputBytes) {
+          finishOutput();
+          continue;
+        }
+      } else {
+        silentBytes = 0;
+      }
+      request.onAudio(frame);
+    }
+    // A peer using discontinuous transmission can stop sending RTP at the end of speech.
+    if (silentBytes !== undefined) {
+      if (outputIdleTimer) {
+        outputIdleTimer.refresh();
+      } else {
+        outputIdleTimer = setTimeout(finishOutput, 1_000).unref();
       }
     }
   }
@@ -72,9 +115,8 @@ export function createAgentCallsRelay(
     const { OpenAIQuicksilverAudioPeer } = await import("./realtime-quicksilver-peer.runtime.js");
     peer = await OpenAIQuicksilverAudioPeer.create({
       signal,
-      output,
       callbacks: {
-        onAudio: (pcm) => request.onAudio(pcm),
+        onAudio: publishAudio,
         onError: (error) => stop("error", error),
         onRtpPacket: () => request.onEvent?.({ direction: "server", type: "output_audio.rtp" }),
       },
@@ -114,18 +156,12 @@ export function createAgentCallsRelay(
   };
 
   return {
-    outputAudioMode: "continuous",
+    outputAudioMode: "response",
+    announcesResponseStart: false,
     pacesInputAudio: true,
     handlesInputAudioBargeIn: true,
     supportsToolResultContinuation: false,
     supportsToolResultSuppression: false,
-    setAudioOutputPort(port) {
-      if (starting || lifetime.signal.aborted) {
-        throw new Error("Configure the realtime audio output before starting the call");
-      }
-      output = closeOpenAIQuicksilverAudioOutput(output);
-      output = port;
-    },
     connect() {
       if (lifetime.signal.aborted) {
         return Promise.reject(lifetime.signal.reason);
