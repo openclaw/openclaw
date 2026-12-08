@@ -719,7 +719,6 @@ it("keeps earlier history that fits beside the projected read on a compaction re
       activeTurnProjection: "tool-results",
     },
     assemble: async ({ messages: rows, tokenBudget = Infinity }) => {
-      // Work only from supplied rows: a discarded earlier turn cannot be reloaded.
       const view = rows.map((row) =>
         row.role === "toolResult" ? { ...row, content: digest.content } : row,
       );

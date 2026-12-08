@@ -433,7 +433,6 @@ function isUserMessage(message: unknown): message is { role: "user"; idempotency
   );
 }
 
-/** The admitted user starts the host-owned turn; an absent key leaves all rows as history. */
 export function historyLengthBeforeUser(messages: readonly unknown[], key: string | undefined) {
   const index = key
     ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)

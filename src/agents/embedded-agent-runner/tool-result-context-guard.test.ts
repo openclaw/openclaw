@@ -343,7 +343,6 @@ describe("installContextEngineLoopHook", () => {
     const restored = [history, user, call, output];
     const retry = () =>
       hook(
-        // A plugin may use the legacy display ID while owning its own compaction.
         { ...engine, info: { ...engine.info, id: "legacy", activeTurnProjection: "tool-results" } },
         {
           deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },

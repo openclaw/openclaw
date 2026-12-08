@@ -245,7 +245,6 @@ export async function prepareEmbeddedAttemptHistory(
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
-      // Accepted steering and tool results remain part of the admitted turn across this retry.
       const start = historyLengthBeforeUser(
         heartbeatFiltered,
         activeContextEngine && attempt.resumeAfterEngineCompaction
@@ -297,7 +296,6 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
-      // A projecting tool loop budgets history and its folded exchange together.
       inputTokens:
         activeTurn &&
         !(

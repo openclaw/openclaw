@@ -90,7 +90,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
-  // Consume once the model is admitted, before preparing its physical attempt.
   const { resumeAfterEngineCompaction } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
 

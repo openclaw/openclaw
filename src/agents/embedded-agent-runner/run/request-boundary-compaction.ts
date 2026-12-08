@@ -133,7 +133,6 @@ export function createRequestBoundaryCompaction(params: {
     params.engineRequest &&
     createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
   return async (streamFn, model, context, options, requestAnchor, fixedTokenPressure) => {
-    // Assembly may have switched this logical turn to legacy since its previous request.
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
     }

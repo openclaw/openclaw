@@ -407,7 +407,6 @@ export function installContextEngineLoopHook(params: {
         contextEngine.assemble(assemblyInput),
       );
       signal?.throwIfAborted();
-      // The plugin may have rejected its cursor in this assembly. Use the host view immediately.
       if (!contextEngine.info.ownsCompaction) {
         params.onCompactionRequest?.(false);
         return providerMessages;
