@@ -617,25 +617,15 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         // Idle Stop has no run record. Remove only this chat's still-pending recovery timer.
         if (retryOwner && gateway) {
           const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
-          const { resolveCronJobConfigRevision } = await import("../cron/config-revision.js");
-          const { isChatRetryJob } = await import("../cron/service/one-shot-schedule.js");
-          const agentId = resolveSessionAgentId({
-            config: gateway.getRuntimeConfig(),
+          const { removePendingChatRetries } = await import("../cron/job-session-bindings.js");
+          await removePendingChatRetries({
+            cron: retryOwner,
+            agentId: resolveSessionAgentId({
+              config: gateway.getRuntimeConfig(),
+              sessionKey: hookContext.sessionKey,
+            }),
             sessionKey: hookContext.sessionKey,
           });
-          for (const job of await retryOwner.list({ includeDisabled: true })) {
-            if (
-              isChatRetryJob(job) &&
-              job.agentId === agentId &&
-              job.sessionTarget === `session:${hookContext.sessionKey}` &&
-              job.state.runningAtMs === undefined &&
-              !job.state.oneShotEnded
-            ) {
-              await retryOwner.remove(job.id, {
-                expectedConfigRevision: resolveCronJobConfigRevision(job),
-              });
-            }
-          }
         }
         request.assertCurrent?.();
         await triggerInternalHook(

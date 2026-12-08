@@ -1,5 +1,7 @@
+import type { JSX } from "@solidjs/web";
 import {
   action,
+  type Accessor,
   createMemo,
   createOptimistic,
   Errored,
@@ -15,6 +17,7 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { GatewayEventFrame } from "../../../api/gateway.ts";
 import type { CronStatus } from "../../../api/types.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../../../lib/cron/inventory.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -22,14 +25,22 @@ import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../../lib/reactive/gateway-page.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { showToast } from "../../../lib/toast.ts";
 
-/** Cron owns persistence, cancellation and dispatch; this control only presents its job. */
+export type ScheduledRetryLine = {
+  waiting: boolean;
+  resetAt: number;
+  time: string;
+  control: JSX.Element;
+};
+
 export function ChatScheduledRetry(props: {
   sessionKey: string;
   agentId: string;
   runId: string;
   resetAt: number;
+  children: (schedule: Accessor<ScheduledRetryLine | undefined>) => JSX.Element;
 }) {
   const app = useApplication();
   const gateway = useGatewayPage({
@@ -59,7 +70,10 @@ export function ChatScheduledRetry(props: {
     const job = match ? await client.request<CronJob>("cron.get", { id: match.id }) : undefined;
     return { job, enabled: status.enabled };
   });
-  const job = () => inventory()?.job;
+  const job = () => {
+    const current = inventory()?.job;
+    return current?.enabled && !current.state.oneShotEnded ? current : undefined;
+  };
   const [saving, setSaving] = createOptimistic(false);
   const change = action(function* () {
     const client = gateway.client;
@@ -100,7 +114,6 @@ export function ChatScheduledRetry(props: {
     } catch (error) {
       showToast({ message: formatUiError(error), severity: "error" });
     } finally {
-      // A lost acknowledgement may still have saved the job. Re-read the same cron inventory.
       yield refresh(inventory);
     }
   });
@@ -111,37 +124,63 @@ export function ChatScheduledRetry(props: {
   }
   onSettled(() => app.gateway.subscribeEvents(onCronEvent));
   const time = () =>
-    new Date(props.resetAt).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
+    new Date(props.resetAt).toLocaleTimeString(undefined, {
       hour: "numeric",
       minute: "2-digit",
     });
+  const available = createMemo(() =>
+    Boolean(
+      canManage() && (job() || (inventory()?.enabled && props.resetAt > readVisibleTime(1_000))),
+    ),
+  );
+  const control = () => (
+    <button
+      type="button"
+      class="btn btn--sm btn--ghost chat-run-failure__retry"
+      title={new Date(props.resetAt).toLocaleString()}
+      disabled={saving()}
+      onClick={() =>
+        void change().catch((error: unknown) =>
+          showToast({ message: formatUiError(error), severity: "error" }),
+        )
+      }
+    >
+      <Show when={!job()}>
+        <Icon name="clock" />
+      </Show>
+      {job() ? t("common.cancel") : t("chat.recovery.tryAt", { time: time() })}
+    </button>
+  );
+  const schedule = createMemo(() =>
+    available()
+      ? {
+          waiting: Boolean(job()),
+          resetAt: props.resetAt,
+          time: time(),
+          control: control(),
+        }
+      : undefined,
+  );
   return (
     <Errored
-      fallback={() => (
-        <button type="button" class="btn btn--sm" onClick={() => void refresh(inventory)}>
-          {t("chat.recovery.retryScheduleUnavailable")}
-        </button>
-      )}
+      fallback={() =>
+        props.children(() => ({
+          waiting: false,
+          resetAt: props.resetAt,
+          time: time(),
+          control: (
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost"
+              onClick={() => void refresh(inventory)}
+            >
+              {t("chat.recovery.retryScheduleUnavailable")}
+            </button>
+          ),
+        }))
+      }
     >
-      <Loading>
-        <Show when={canManage() && (job() || (inventory()?.enabled && props.resetAt > Date.now()))}>
-          <button
-            type="button"
-            class="btn btn--sm chat-run-failure__retry"
-            title={time()}
-            disabled={saving()}
-            onClick={() =>
-              void change().catch((error: unknown) =>
-                showToast({ message: formatUiError(error), severity: "error" }),
-              )
-            }
-          >
-            {t(job() ? "chat.recovery.cancelScheduledRetry" : "chat.recovery.tryAgainAtReset")}
-          </button>
-        </Show>
-      </Loading>
+      <Loading fallback={props.children(() => undefined)}>{props.children(schedule)}</Loading>
     </Errored>
   );
 }

@@ -326,6 +326,9 @@ export const SessionRowSchema = Type.Object(
     modelProvider: Type.Optional(Type.String()),
     /** Prepared catalog name for the selected model, not the model serving a run. */
     modelDisplayName: Type.Optional(Type.String()),
+    lastSubmittedModel: Type.Optional(
+      Type.Object({ provider: Type.String(), model: Type.String() }),
+    ),
     /** Runtime model serving this session while it differs from the selected model. */
     activeModel: Type.Optional(Type.String()),
     activeModelProvider: Type.Optional(Type.String()),

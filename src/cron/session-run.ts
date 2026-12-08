@@ -134,6 +134,7 @@ export async function runCronSessionTurn(
     assertCurrent();
     if (isChatRetryJob(job)) {
       const current = await isSessionRunFailureCurrent({
+        cfg: params.cfg,
         target: {
           agentId: params.agentId,
           sessionKey: params.sessionKey,

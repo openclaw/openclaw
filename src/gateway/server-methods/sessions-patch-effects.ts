@@ -2,7 +2,10 @@ import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
+import {
+  disableCronJobsBoundToSessions,
+  removePendingChatRetries,
+} from "../../cron/job-session-bindings.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
 import { emitSessionsChanged } from "./session-change-event.js";
@@ -33,7 +36,21 @@ export async function publishSessionPatchEffects(params: {
   }>;
 }): Promise<boolean> {
   const archivedSessionKeys = new Set<string>();
+  const retryCancellations: Promise<void>[] = [];
   for (const { target, entry, accessChanged } of params.targets) {
+    if (
+      target.fullPatch.model !== undefined &&
+      (target.initialEntry?.status === "failed" || target.initialEntry?.status === "timeout") &&
+      !params.context.localEmbedded
+    ) {
+      retryCancellations.push(
+        removePendingChatRetries({
+          cron: params.context.cron,
+          agentId: target.targetAgentId,
+          sessionKey: target.canonicalKey,
+        }),
+      );
+    }
     triggerSessionPatchHook({
       cfg: params.cfg,
       sessionEntry: entry,
@@ -71,6 +88,8 @@ export async function publishSessionPatchEffects(params: {
       archivedSessionKeys.add(target.canonicalKey);
     }
   }
+
+  await Promise.all(retryCancellations);
 
   if (params.callerCanManageCron && archivedSessionKeys.size > 0) {
     const timing = params.diagnostics?.scope("cronEffects");

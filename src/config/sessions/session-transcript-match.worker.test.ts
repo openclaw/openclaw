@@ -34,7 +34,7 @@ import type { SessionTranscriptEventMatch } from "./session-history-read.types.j
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
-import { findTranscriptEvent } from "./session-transcript-match.js";
+import { findTranscriptEvent, isSessionRunFailureCurrent } from "./session-transcript-match.js";
 import { hasSessionTranscriptMessage } from "./session-transcript-message-presence.js";
 
 afterEach(() => memorySessionActorOwners.reset());
@@ -513,4 +513,46 @@ it("stops cold matches after verifying the matching archive chunk", () =>
     await expect(hasSessionTranscriptMessage(scope)).resolves.toBe(true);
     await expect(readLatestTranscriptAssistantTextAsync(scope)).resolves.toEqual(expectedLatest);
     expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
+  }));
+
+it("does not continue a failed turn on a newly selected model", () =>
+  withOpenClawTestState({ label: "failed-run-model-selection" }, async (state) => {
+    const target = transcriptScope(state, "failed-run-model-selection");
+    const entry = {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      modelProvider: "fixture",
+      model: "original",
+      lastSubmittedModel: { provider: "fixture", model: "original" },
+    };
+    await createSessionEntryWithTranscript(target, () => ({
+      ok: true,
+      entry,
+      transcriptEvents: [
+        {
+          type: "custom_message",
+          id: "failure",
+          customType: "run-failed-before-reply",
+          details: { runId: "failed-run" },
+        },
+      ],
+    }));
+    const read = () =>
+      isSessionRunFailureCurrent({
+        target,
+        cfg: { agents: { defaults: { model: "fixture/original" } } },
+        runId: "failed-run",
+        assertCurrent: () => {},
+      });
+    expect(await read()).toBe(true);
+    await replaceSessionEntry(target, {
+      ...entry,
+      providerOverride: "fixture",
+      modelOverride: "replacement",
+      modelOverrideSource: "user",
+    });
+    expect(await read()).toBe(false);
+    expect((await loadSessionTranscriptEvents(target)).map((event) => event.id)).toEqual([
+      "failure",
+    ]);
   }));

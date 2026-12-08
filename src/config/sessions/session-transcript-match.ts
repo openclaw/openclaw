@@ -1,8 +1,14 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  resolveSessionModelRef,
+  resolveSessionSubmittedModelRef,
+} from "../../agents/session-model-ref.js";
 import type { SessionTranscriptEventMatch } from "../../sessions/transcript-visible-record.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import type { OpenClawConfig } from "../types.openclaw.js";
+import { hasSessionActiveAutoModelFallback } from "./model-override-provenance.js";
 import type {
   SessionTranscriptReadScope,
   TranscriptEvent,
@@ -82,6 +88,7 @@ export async function findTranscriptEvent(
 
 export async function isSessionRunFailureCurrent(params: {
   target: SessionTranscriptRuntimeScope;
+  cfg: OpenClawConfig;
   lifecycleRevision?: string;
   source?: { sessionId: string; lifecycleRevision?: string };
   runId: string;
@@ -90,12 +97,16 @@ export async function isSessionRunFailureCurrent(params: {
 }): Promise<boolean> {
   const { target, source } = params;
   const entry = await readSessionEntryReadOnlyInWorker(target, params.assertCurrent);
+  const submitted = resolveSessionSubmittedModelRef(entry);
+  const selected = resolveSessionModelRef(params.cfg, entry, target.agentId);
   const latest = asOptionalRecord(
     (await findTranscriptEvent(target, { kind: "latest" }, params.signal))?.event,
   );
   params.assertCurrent();
   return (
     !entry?.abortedLastRun &&
+    (hasSessionActiveAutoModelFallback(entry) ||
+      (submitted?.provider === selected?.provider && submitted?.model === selected?.model)) &&
     (!source ||
       (source.sessionId === target.sessionId &&
         source.lifecycleRevision === params.lifecycleRevision)) &&

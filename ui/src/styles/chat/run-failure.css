@@ -56,6 +56,10 @@
   color: var(--danger);
 }
 
+.chat-run-failure__icon--waiting {
+  color: var(--muted);
+}
+
 .chat-run-failure__icon svg,
 .chat-run-failure__chevron svg {
   width: 13px;

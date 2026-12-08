@@ -2,8 +2,10 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
+import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { CronServiceContract } from "./service-contract.js";
+import { isChatRetryJob } from "./service/one-shot-schedule.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
@@ -183,4 +185,24 @@ export async function disableCronJobsBoundToSessions(params: {
     );
   }
   return disabledBySession;
+}
+
+export async function removePendingChatRetries(params: {
+  cron: Pick<CronServiceContract, "list" | "remove">;
+  agentId: string;
+  sessionKey: string;
+}): Promise<void> {
+  for (const job of await params.cron.list({ includeDisabled: true })) {
+    if (
+      isChatRetryJob(job) &&
+      job.agentId === params.agentId &&
+      job.sessionTarget === `session:${params.sessionKey}` &&
+      job.state.runningAtMs === undefined &&
+      !job.state.oneShotEnded
+    ) {
+      await params.cron.remove(job.id, {
+        expectedConfigRevision: resolveCronJobConfigRevision(job),
+      });
+    }
+  }
 }

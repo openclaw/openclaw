@@ -16,9 +16,11 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
-import { ChatScheduledRetry } from "./chat-scheduled-retry.tsx";
+import { ChatRetryStatus } from "./chat-retry-status.tsx";
+import { ChatScheduledRetry, type ScheduledRetryLine } from "./chat-scheduled-retry.tsx";
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -39,7 +41,7 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
 }
 
 /** One terminal notice, separate from assistant prose and preserved partial output. */
-export function ChatRunFailureNotice(props: {
+type FailureNoticeProps = {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   summary: string;
   summaryAsTitle?: true;
@@ -50,7 +52,36 @@ export function ChatRunFailureNotice(props: {
   onRetry?: () => void;
   retryTarget?: { sessionKey: string; agentId: string; runId: string };
   onStartNewSession?: () => void;
-}) {
+  scheduleEligible?: boolean;
+};
+
+export function ChatRunFailureNotice(props: FailureNoticeProps) {
+  return (
+    <Show
+      when={
+        props.onRetry &&
+        props.scheduleEligible &&
+        props.cause?.failoverReason === "rate_limit" &&
+        props.cause.rateLimitResetAt !== undefined &&
+        props.retryTarget
+      }
+      fallback={<FailureLine {...props} />}
+    >
+      {(target) => (
+        <ChatScheduledRetry
+          sessionKey={target().sessionKey}
+          agentId={target().agentId}
+          runId={target().runId}
+          resetAt={props.cause!.rateLimitResetAt!}
+        >
+          {(schedule) => <FailureLine {...props} schedule={schedule()} />}
+        </ChatScheduledRetry>
+      )}
+    </Show>
+  );
+}
+
+function FailureLine(props: FailureNoticeProps & { schedule?: ScheduledRetryLine }) {
   const panelId = `chat-run-failure-${++nextPanelId}`;
   const [line, setLine] = createSignal<HTMLElement>();
   const [open, setOpen] = createSignal(false);
@@ -101,11 +132,31 @@ export function ChatRunFailureNotice(props: {
           triggerAriaLabel={null}
           trigger={
             <>
-              <span class="chat-run-failure__icon" aria-hidden="true">
-                <Icon name="circleX" />
+              <span
+                class={[
+                  "chat-run-failure__icon",
+                  { "chat-run-failure__icon--waiting": props.schedule?.waiting },
+                ]}
+                aria-hidden="true"
+              >
+                <Icon name={props.schedule?.waiting ? "clock" : "circleX"} />
               </span>
-              <span class="chat-run-failure__title">{title()}</span>
-              <Show when={(props.repeatCount ?? 1) > 1}>
+              <span class="chat-run-failure__title">
+                <Show when={props.schedule?.waiting} fallback={title()}>
+                  <Show
+                    when={props.schedule!.resetAt - readVisibleTime(1_000) <= 60_000}
+                    fallback={t("chat.recovery.tryingAt", { time: props.schedule!.time })}
+                  >
+                    <ChatRetryStatus retryAt={props.schedule!.resetAt} />
+                  </Show>
+                </Show>
+              </span>
+              <Show when={props.schedule && !props.schedule.waiting}>
+                <span class="chat-run-failure__repeat">
+                  · {t("chat.recovery.limitResetsAt", { time: props.schedule!.time })}
+                </span>
+              </Show>
+              <Show when={!props.schedule && (props.repeatCount ?? 1) > 1}>
                 <span class="chat-run-failure__repeat">
                   · {t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}
                 </span>
@@ -187,7 +238,7 @@ export function ChatRunFailureNotice(props: {
               {t("chat.recovery.startNewSession")}
             </button>
           </Match>
-          <Match when={props.onRetry}>
+          <Match when={props.onRetry && !props.schedule?.waiting}>
             <button
               type="button"
               class="btn primary btn--sm chat-run-failure__retry"
@@ -198,18 +249,7 @@ export function ChatRunFailureNotice(props: {
             </button>
           </Match>
         </Switch>
-        <Show
-          when={props.onRetry && props.cause?.rateLimitResetAt !== undefined && props.retryTarget}
-        >
-          {(target) => (
-            <ChatScheduledRetry
-              sessionKey={target().sessionKey}
-              agentId={target().agentId}
-              runId={target().runId}
-              resetAt={props.cause!.rateLimitResetAt!}
-            />
-          )}
-        </Show>
+        {props.schedule?.control}
         <Show when={props.feedback}>
           {(feedback) => (
             <PluginSurface
