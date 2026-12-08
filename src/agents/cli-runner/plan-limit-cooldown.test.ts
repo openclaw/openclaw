@@ -24,9 +24,9 @@ vi.mock("../../plugins/provider-external-auth-core.js", async () =>
   (await import("../../plugins/provider-external-auth.test-support.js")).createExternalAuthMock(),
 );
 
-// The account store reduces failures in a worker, on the real clock.
 const RESET_SECONDS = Math.floor(Date.now() / 1000) + 3 * 60 * 60;
 const NOTICE = "You've hit your 5-hour limit · resets 4pm (UTC)";
+const OPUS_NOTICE = "You've hit your Opus limit · resets 4pm (UTC)";
 const ACCOUNT_A = "anthropic:a";
 const ACCOUNT_B = "anthropic:b";
 const config = { auth: { order: { anthropic: [ACCOUNT_A, ACCOUNT_B] } } };
@@ -43,7 +43,6 @@ afterAll(async () => {
   tempDirs.cleanup();
 });
 
-// Record shapes captured from Claude Code 2.1.332 refused by a simulated API.
 const limitEvent = (info: Record<string, unknown> = {}) => ({
   type: "rate_limit_event",
   rate_limit_info: {
@@ -137,7 +136,6 @@ it.each([{ exitCode: 0 }, { exitCode: 1 }])(
       ACCOUNT_B,
       ACCOUNT_A,
     ]);
-    // Account B can run a scheduled job now, so account A's reset must not delay it.
     expect(resolveCronRateLimitResetAt(error)).toBeUndefined();
   },
 );
@@ -162,7 +160,7 @@ it.each([
     records: [
       limitEvent({ rateLimitType: "seven_day_opus" }),
       { ...served, openclaw_interim_result: true },
-      failed(),
+      failed(OPUS_NOTICE),
     ],
   },
   { name: "a missing reset", records: [limitEvent({ resetsAt: undefined }), failed()] },
@@ -176,7 +174,18 @@ it.each([
     records: [
       limitEvent({ rateLimitType: "seven_day_opus" }),
       limitEvent({ status: "allowed" }),
-      failed(),
+      failed(OPUS_NOTICE),
+    ],
+  },
+  {
+    name: "a subagent's weekly refusal before a 5-hour notice",
+    records: [limitEvent({ rateLimitType: "seven_day_opus" }), failed()],
+  },
+  {
+    name: "a subagent's weekly refusal before a session notice",
+    records: [
+      limitEvent({ rateLimitType: "seven_day" }),
+      failed("You've hit your session limit · resets 4pm (UTC)"),
     ],
   },
   {
@@ -220,14 +229,13 @@ it.each([
   async ({ truncated, exitCode }) => {
     const { readStore, runNodeTurn } = createAccounts();
 
-    // A truncated stream keeps its prefix and the final result; newer events in between are lost.
     const error = await runNodeTurn(
-      [limitEvent({ rateLimitType: "seven_day_opus" }), failed()],
+      [limitEvent({ rateLimitType: "seven_day_opus" }), failed(OPUS_NOTICE)],
       exitCode,
       truncated,
     );
 
-    expect(error).toMatchObject({ reason: "rate_limit", message: NOTICE });
+    expect(error).toMatchObject({ reason: "rate_limit", message: OPUS_NOTICE });
     const stats = readStore().usageStats?.[ACCOUNT_A];
     expect(stats?.lastRateLimitAt).toEqual(expect.any(Number));
     expect(stats?.cooldownUntil).toEqual(truncated ? undefined : expect.any(Number));

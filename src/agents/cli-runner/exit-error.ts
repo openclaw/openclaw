@@ -85,11 +85,8 @@ export function recordCliStreamRefusalToolEffects(
   }
 }
 
-// Cools down only the account that ran. `rateLimitResetAt` would also hold back scheduled
-// retries, which can run on the next account before this one resets.
 const planLimitResets = new WeakMap<FailoverError, number>();
 
-/** Keeps the plan reset when the failed result is itself a usage-limit notice, not another 429. */
 export function recordCliPlanLimitReset(
   error: FailoverError,
   output: Pick<CliOutput, "errorText" | "planLimitResetAt"> | null | undefined,
@@ -97,7 +94,6 @@ export function recordCliPlanLimitReset(
   if (
     output?.planLimitResetAt !== undefined &&
     error.reason === "rate_limit" &&
-    // On a failed exit the error message can come from stderr instead of this result.
     isPeriodicUsageLimitErrorMessage(output.errorText ?? "")
   ) {
     planLimitResets.set(error, output.planLimitResetAt);

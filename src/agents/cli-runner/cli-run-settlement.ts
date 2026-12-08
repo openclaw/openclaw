@@ -168,7 +168,6 @@ async function settleCliAuthProfile(params: {
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
         message,
-        // Like any bucket reset, the plan reset yields to an explicit retry instruction.
         retryAfterMs: retryAfterMs ?? readCliPlanLimitRetryAfterMs(error),
       });
     }

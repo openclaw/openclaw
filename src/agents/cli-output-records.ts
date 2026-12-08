@@ -366,7 +366,6 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
 }
 
 const HOUR_MS = 60 * 60 * 1000;
-// A reset further away than its own window is not that window's reset.
 const CLAUDE_PLAN_WINDOW_MS = new Map<unknown, number>([
   ["five_hour", 5 * HOUR_MS],
   ["seven_day", 7 * 24 * HOUR_MS],
@@ -375,10 +374,11 @@ const CLAUDE_PLAN_WINDOW_MS = new Map<unknown, number>([
   ["seven_day_overage_included", 7 * 24 * HOUR_MS],
 ]);
 const CLAUDE_PLAN_CLOCK_SKEW_MS = HOUR_MS;
+const CLAUDE_FIVE_HOUR_NOTICE_RE = /\b(?:5-hour|session) limit\b/i;
 
-/** Reset time (epoch ms) of a plan limit that Claude Code reports as refusing requests. */
 export function readClaudePlanLimitResetAt(
   event: Record<string, unknown>,
+  notice: string,
   nowMs = Date.now(),
 ): number | undefined {
   const info = event.rate_limit_info;
@@ -388,10 +388,9 @@ export function readClaudePlanLimitResetAt(
   const windowMs = CLAUDE_PLAN_WINDOW_MS.get(info.rateLimitType);
   if (
     windowMs === undefined ||
-    // Missing credits and spend caps are billing state; no plan reset clears them.
+    (info.rateLimitType !== "five_hour" && CLAUDE_FIVE_HOUR_NOTICE_RE.test(notice)) ||
     info.errorCode != null ||
     info.limitScope != null ||
-    // Extra usage keeps serving requests past the plan window.
     info.isUsingOverage === true ||
     info.overageInUse === true ||
     info.overageStatus === "allowed" ||

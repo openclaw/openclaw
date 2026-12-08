@@ -84,7 +84,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let diagnosticUsage: CliUsage | undefined;
   const observeUsage = createCliUsageObserver(params);
   let output: CliOutput | null = null;
-  let planLimitResetAt: number | undefined;
+  let planLimitEvent: Record<string, unknown> | undefined;
   let parseErrorText = "";
   let rawChars = 0;
   let rawLines = 0;
@@ -375,14 +375,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     observeSessionId(parsed);
     if (claudeStreamJson && parsed.type === "rate_limit_event") {
-      // Subagent requests report here too, unmarked; the next served request replaces theirs.
-      planLimitResetAt = readClaudePlanLimitResetAt(parsed);
+      planLimitEvent = parsed;
     }
-    const resultPlanLimitResetAt =
-      parsed.openclaw_interim_result === true ? undefined : planLimitResetAt;
+    const resultPlanLimitEvent =
+      parsed.openclaw_interim_result === true ? undefined : planLimitEvent;
     if (parsed.type === "result") {
-      // A refusal before this result says nothing about the requests after it.
-      planLimitResetAt = undefined;
+      planLimitEvent = undefined;
     }
     ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
@@ -472,10 +470,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         delete result.errorText;
         delete result.terminalFailure;
       } else if (result.errorText) {
-        output = {
-          ...result,
-          ...(resultPlanLimitResetAt ? { planLimitResetAt: resultPlanLimitResetAt } : {}),
-        };
+        const planLimitResetAt =
+          resultPlanLimitEvent &&
+          readClaudePlanLimitResetAt(resultPlanLimitEvent, result.errorText);
+        output = { ...result, ...(planLimitResetAt ? { planLimitResetAt } : {}) };
         return;
       }
       if (claudeStreamJson && result.text) {
