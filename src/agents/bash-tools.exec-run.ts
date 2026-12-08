@@ -31,6 +31,7 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
@@ -313,7 +314,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
+        throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
         (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
