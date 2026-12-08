@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import {
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
@@ -52,6 +52,7 @@ import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
 const PAGE_ROWS = 128;
 const PAGE_BYTES = 8 * 1024 * 1024;
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
+const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
 const canonicalFields = {
   sessionId: true,
   updatedAt: true,
@@ -79,7 +80,6 @@ function cleanupCandidate(
   database: OpenClawAgentReadOnlyDatabase,
   cleanup: NonNullable<ListScope["cleanup"]>,
 ) {
-  const json = sql.ref("entry_json");
   const paths = [
     ...cleanup.slotKeys.map((key) => [key]),
     ...(cleanup.mode === "promoted-slots"
@@ -87,9 +87,9 @@ function cleanupCandidate(
       : ["pluginExtensions", "pluginExtensionSlotKeys", "pluginNextTurnInjections"]
     ).map((field) => (cleanup.pluginId === undefined ? [field] : [field, cleanup.pluginId])),
   ];
-  return /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, json)} THEN
+  return /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
     (${sql.join(
-      paths.map((path) => sql`${jsonType(database.db, json, path)} IS NOT NULL`),
+      paths.map((path) => sql`${jsonType(database.db, sessionEntryJson, path)} IS NOT NULL`),
       sql` OR `,
     )}) ELSE true END`;
 }
@@ -217,7 +217,7 @@ function readSessionEntryPage(
     database,
     rowProjection,
     fullKeys,
-    fields ? jsonObjectFieldsForScan(database.db, sql.ref("entry_json"), fields) : undefined,
+    fields ? jsonObjectFieldsForScan(database.db, sessionEntryJson, fields) : undefined,
   )
     .select(["current_session_id", "updated_at"])
     .where("session_key", "in", sqliteStringSet(payloadKeys.map((row) => row.session_key)));
@@ -226,23 +226,16 @@ function readSessionEntryPage(
     "session_key",
     "current_session_id",
     ...(hasSqliteSessionOwnerColumns(database.db)
-      ? ["owner_actor_id", "owner_assigned_by_id"]
+      ? (["owner_actor_id", "owner_assigned_by_id"] as const)
       : []),
     ...(rowProjection === "full" || fullKeys.length > 0
       ? sessionEntrySnapshotColumnsDefinition.map(([, column]) => column)
       : []),
-  ];
+  ] as const;
   const includeParticipants =
     !fields &&
     scope.includeParticipants !== false &&
     tableExists(database.db, "session_participants");
-  const bytes = byteColumns.map((name) => sql`coalesce(octet_length(${sql.ref(name)}), 0)`);
-  if (includeParticipants) {
-    bytes.push(/* kysely-allow-raw: Charge participant identity bytes and row overhead before projection. */ sql`(
-      select coalesce(sum(128 + octet_length(actor_id) + octet_length(identity_namespace) + octet_length(session_key)), 0)
-      from session_participants where session_participants.session_key = page_rows.session_key
-    )`);
-  }
   const sizes =
     payloadKeys.length === 0
       ? []
@@ -251,12 +244,21 @@ function readSessionEntryPage(
           db
             .selectFrom(payload.as("page_rows"))
             .select("session_key")
-            .select(
-              /* kysely-allow-raw: Check the combined UTF-8 size before fetching a row's payload. */ sql<number>`${sql.join(
+            .select((eb) => {
+              const bytes = byteColumns.map(
+                (name) => sql`coalesce(octet_length(${eb.ref(name)}), 0)`,
+              );
+              if (includeParticipants) {
+                bytes.push(/* kysely-allow-raw: Charge participant identity bytes and row overhead before projection. */ sql`(
+                  select coalesce(sum(128 + octet_length(actor_id) + octet_length(identity_namespace) + octet_length(session_key)), 0)
+                  from session_participants where session_participants.session_key = page_rows.session_key
+                )`);
+              }
+              return /* kysely-allow-raw: Check the combined UTF-8 size before fetching a row's payload. */ sql<number>`${sql.join(
                 bytes,
                 sql` + `,
-              )}`.as("bytes"),
-            )
+              )}`.as("bytes");
+            })
             .orderBy("session_key"),
         ).rows;
   const accepted: string[] = [];
