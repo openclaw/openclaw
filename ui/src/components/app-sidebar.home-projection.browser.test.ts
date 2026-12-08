@@ -414,6 +414,23 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
+  // A navigation acknowledgement can replace the closure without changing the held roster.
+  // All cold pins still share the roster's already prepared expiry deadline.
+  const navigation = owner.getSessionNavigationState();
+  const readNavigation = vi.spyOn(owner, "getSessionNavigationState").mockImplementation(() => ({
+    ...navigation,
+  }));
+  const status = vi.fn(() => undefined);
+  Object.defineProperty(roster.at(-1)!, "agentStatus", { configurable: true, get: status });
+  try {
+    read();
+    expect(status).not.toHaveBeenCalled();
+    expect(
+      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
+    ).toHaveLength(0);
+  } finally {
+    readNavigation.mockRestore();
+  }
   sessions.publishList({
     result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
   });
@@ -433,6 +450,37 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
     expect(childKeys()).not.toContain(later.key);
     clock.mockReturnValue(now + 101);
     expect(childKeys()).toContain(later.key);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("expires pin visibility when a snooze ends during roster preparation", async () => {
+  const { sidebar, result } = await mountRoster();
+  const host = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = host.getSessionNavigationState();
+  const now = Date.now();
+  const child = pinRow("agent:main:snoozed-child", { snoozedUntil: now + 1 });
+  const parent = pinRow("agent:main:parent", { childSessions: [child.key] });
+  const roster = { ...result, sessions: [parent, child] };
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  const project = () =>
+    projectSidebarSessionReference({
+      host,
+      row: parent,
+      agentId: "main",
+      result: roster,
+      navigationState,
+      resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
+    }).session;
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 2);
+  try {
+    project();
+    expect(project().childSessionKeys).toContain(child.key);
   } finally {
     clock.mockRestore();
   }

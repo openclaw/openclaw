@@ -29,7 +29,7 @@ function executable(path: string, source: string) {
   chmodSync(path, 0o755);
 }
 
-function fixture(homeName = "home") {
+function fixture(homeName = "home", interactive = false) {
   const root = tempDirs.make("install-bun-");
   const bin = join(root, "bin");
   const home = join(root, homeName);
@@ -45,7 +45,9 @@ set -eu
 case "$1" in
   --revision) echo '${revision}' ;;
   pm) echo "$HOME/.bun/bin" ;;
-  -e) exec "$REAL_NODE" "$@" ;;
+  -e)
+    if [[ "$2" == *'require("bun:sqlite")'* && "\${OPENCLAW_SQLITE_LIBRARY:-}" == "$FIXTURE_ROOT/bun.zip" ]]; then exit 0; fi
+    exec "$REAL_NODE" "$@" ;;
   add)
     printf 'add:%s launcher:%s\\n' "$*" "$OPENCLAW_PACKAGE_BUN_LAUNCHER" >> "$FIXTURE_ROOT/effects"
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
@@ -61,12 +63,32 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
-      daemon) printf '{"service":{"loaded":%s,"targetRole":"%s","runtime":{"state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      config) echo "$HOME/.openclaw/openclaw.json" ;;
+      daemon) printf '{"service":{"command":%s,"loaded":%s,"targetRole":"%s","runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      onboard) mkdir -p "$HOME/.openclaw"; echo '{}' > "$HOME/.openclaw/openclaw.json" ;;
       gateway)
-        if [[ "$*" == *"--update-executor check" ]]; then exit 0; fi
-        if [[ "$2" == install && -n "\${SERVICE_ERROR:-}" ]]; then
-          printf '%s\\n' "$SERVICE_ERROR" >&2; exit 1
-        fi
+        case "$*" in
+          'gateway install --stage-only --update-executor check')
+            case "\${STAGE_SUPPORTED:-yes}" in
+              no) exit 1 ;;
+              linux) echo '{"originalRuntimePinBinding":true}' ;;
+              yes) echo '{"launchAgentBunRuntimeRefresh":true}' ;;
+            esac
+            exit 0 ;;
+          'gateway install '*)
+            if [[ -n "\${SERVICE_ERROR:-}" ]]; then
+              if [[ "$*" == *' --json' ]]; then
+                "$REAL_NODE" -e 'console.log(JSON.stringify({ok: false, error: process.env.SERVICE_ERROR}))'
+              else
+                printf '%s\\n' "$SERVICE_ERROR" >&2
+              fi
+              exit 1
+            fi
+            if [[ "$*" == *' --stage-only --json' ]]; then
+              echo "{\\"ok\\":true,\\"result\\":\\"\${STAGE_RESULT:-installed}\\"}"
+            fi ;;
+          'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
+        esac
         printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
     esac
     ;;
@@ -139,11 +161,13 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
     '#!/bin/sh\necho forbidden-node >> "$FIXTURE_ROOT/effects"\nexit 99\n',
   );
   const script = join(root, "install.sh");
-  // Use the real entry point; replace only its existing deadline wrapper so these
-  // deterministic external-command fixtures never create watchdog sleeps.
+  // External commands are deterministic. Run the actual installer without watchdog sleeps.
+  const tty = interactive
+    ? "is_promptable() { return 0; }; controlling_tty_path() { echo /dev/null; }"
+    : "";
   writeFileSync(
     script,
-    `${installer}\nbounded_probe_output() { shift; "$@"; }\nparse_args "$@"\nmain\n`,
+    `${installer}\nbounded_probe_output() { shift; "$@"; }\n${tty}\nparse_args "$@"\nmain\n`,
   );
   function run(args: string[], env: NodeJS.ProcessEnv = {}) {
     return spawnSync("/bin/bash", [script, ...args], {
@@ -307,6 +331,9 @@ describe("install.sh Bun runtime", () => {
     (role) => {
       const f = fixture("home with spaces");
       const result = f.run(["--runtime", "bun", "--verify"], {
+        OSTYPE: role === "diagnostic-only" ? "darwin" : "linux-gnu",
+        OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+        SERVICE_COMMAND: '{"programArguments":["node"]}',
         SERVICE_LOADED: String(role === "diagnostic-only"),
         SERVICE_ROLE: role,
         SERVICE_STATE: "activating",
@@ -362,6 +389,65 @@ describe("install.sh Bun runtime", () => {
     },
   );
 
+  it.each([
+    ["running", "running", "yes", "installed", "restart --preserve-definition"],
+    ["running", "unloaded", "yes", "installed", "start"],
+    ["running", "running", "yes", "already-installed", ""],
+    ["running", "unloaded", "linux", "", "start"],
+    ["stopped", "stopped", "yes", "installed", ""],
+    ["stopped", "unloaded", "no", "", ""],
+    ["stopped", "stopped", "linux", "", ""],
+    ["missing", "unloaded", "yes", "installed", ""],
+  ])(
+    "refreshes the Gateway observed %s, then %s, with %s support (%s)",
+    (before, after, support, result, resume) => {
+      const f = fixture();
+      if (before !== "missing") {
+        executable(
+          join(f.root, "bin/openclaw"),
+          `#!/bin/sh\necho '{"service":{"loaded":${before === "running"},"runtime":{"status":"${before}"}}}'\n`,
+        );
+      }
+      const run = f.run(["--runtime", "bun", "--no-onboard"], {
+        OSTYPE: "darwin",
+        OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+        SERVICE_COMMAND: '{"programArguments":["node"]}',
+        SERVICE_STATUS: after === "unloaded" ? "stopped" : after,
+        SERVICE_LOADED: String(after !== "unloaded"),
+        STAGE_SUPPORTED: support,
+        STAGE_RESULT: result,
+      });
+      expect(run.status, output(run)).toBe(0);
+      const calls = readFileSync(join(f.root, "effects"), "utf8")
+        .split("\n")
+        .filter(
+          (line) => line.startsWith("cli:gateway ") && !line.endsWith(" --update-executor check"),
+        );
+      expect(calls).toEqual([
+        ...(support === "yes"
+          ? [
+              `cli:gateway install --runtime bun --runtime-path ${join(f.home, ".openclaw/tools", `bun-${tag}`, "bun")} --force --stage-only --json`,
+            ]
+          : []),
+        ...(resume ? [`cli:gateway ${resume}`] : []),
+        ...(before === "running" ? ["cli:gateway status --deep --require-rpc"] : []),
+      ]);
+    },
+  );
+
+  it("fails verification when the newly onboarded Gateway is unhealthy", () => {
+    const f = fixture("home", true);
+    const result = f.run(["--runtime", "bun", "--verify"], {
+      OSTYPE: "darwin",
+      OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+      UNHEALTHY_GATEWAY: "1",
+    });
+    expect(result.status, output(result)).toBe(1);
+    expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
+      "cli:gateway status --deep --require-rpc",
+    );
+  });
+
   it.each(["./local.tgz", "local.tgz", "local.tar.gz"])(
     "accepts an explicit fork for custom package %s",
     (spec) => {
@@ -396,6 +482,25 @@ describe("install.sh Bun runtime", () => {
       expect(existsSync(join(f.root, "service-tmpdir"))).toBe(false);
     },
   );
+
+  it("leaves a running macOS Gateway alone when its config is outside the service scope", () => {
+    const f = fixture();
+    executable(
+      join(f.root, "bin/openclaw"),
+      `#!/bin/sh\necho '{"service":{"loaded":true,"runtime":{"status":"running"}}}'\n`,
+    );
+    const run = f.run(["--runtime", "bun", "--no-onboard"], {
+      OSTYPE: "darwin",
+      OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+      SERVICE_ERROR:
+        "Gateway install blocked: service management skipped: non-default state dir or config path.",
+    });
+    expect(run.status, output(run)).toBe(0);
+    expect(output(run)).toContain("nothing needs fixing");
+    expect(readFileSync(join(f.root, "effects"), "utf8")).not.toMatch(
+      /cli:gateway (start|restart|status)/,
+    );
+  });
 
   it("keeps TMPDIR unset for service installation when the caller omits it", () => {
     const f = fixture();
