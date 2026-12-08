@@ -2,6 +2,7 @@ import type {
   WorkboardBoardSummary,
   WorkboardCard,
   WorkboardCardCursor,
+  WorkboardEmptyColumnMode,
   WorkboardPriority,
   WorkboardStatus,
   WorkboardTemplateId,
@@ -92,7 +93,7 @@ export type WorkboardUiState = {
   showArchived: boolean;
   layout: "comfortable" | "compact";
   viewMode: "board" | "list";
-  emptyColumnMode: "show" | "collapse" | "hide";
+  emptyColumnMode: WorkboardEmptyColumnMode | null;
   collapsedStatuses: Set<WorkboardStatus>;
   expandedEmptyStatuses: Set<WorkboardStatus>;
   lastRefreshAt: number | null;

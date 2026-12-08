@@ -25,6 +25,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/listener.ts";
 import type { WorkboardBoardMetadata, WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { boardAutomationLabel } from "./view-automation.tsx";
+import {
+  CardsColumnsEditor,
+  columnsInput,
+  columnsSummary,
+  createColumnsDraft,
+  type CardsColumnsDraft,
+} from "./view-board-cards-columns.tsx";
 import { ColumnEditor } from "./view-board-column-editor.tsx";
 import type { BoardAutomationState } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
@@ -50,10 +57,11 @@ export type BoardDraft = {
   scope?: SessionsBoardScope;
   /** Opens the board's filters, which otherwise start collapsed under Advanced. */
   openScope?: boolean;
+  columns: CardsColumnsDraft;
 };
 const originals = new WeakMap<
   BoardDraft,
-  Pick<BoardDraft, "name" | "icon" | "color" | "sessions">
+  Pick<BoardDraft, "name" | "icon" | "color" | "sessions"> & { columns: string }
 >();
 
 const SCOPE_OPTIONS = [
@@ -91,10 +99,12 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
           ...(openScope ? { openScope } : {}),
         }
       : {}),
+    columns: createColumnsDraft(board.columns),
   };
   originals.set(draft, {
     ...fields,
     sessions: structuredClone(draft.sessions),
+    columns: JSON.stringify(columnsInput(draft.columns)),
   });
   return draft;
 }
@@ -108,8 +118,9 @@ export function createNewBoardDraft(): BoardDraft {
     kind: "cards",
     create: true,
     scope: {},
+    columns: createColumnsDraft(),
   };
-  originals.set(draft, { name: "", icon: "", color: "" });
+  originals.set(draft, { name: "", icon: "", color: "", columns: JSON.stringify(null) });
   return draft;
 }
 
@@ -154,7 +165,7 @@ export function BoardModal(props: {
     disposed = true;
   });
   const [detail, setDetail] = createSignal<
-    "appearance" | { columnId: string; invalid?: boolean }
+    "appearance" | "cardsColumns" | { columnId: string; invalid?: boolean }
   >();
   let origin: HTMLButtonElement | undefined;
   let backButton: HTMLButtonElement | undefined;
@@ -188,14 +199,20 @@ export function BoardModal(props: {
     t(
       detail() === "appearance"
         ? "workboard.boardAppearance"
-        : detail()
-          ? "workboard.sessionsBoard.editColumn"
-          : draft().create
-            ? "workboard.newBoard"
-            : "workboard.editBoard",
+        : detail() === "cardsColumns"
+          ? "workboard.boardColumns.title"
+          : detail()
+            ? "workboard.sessionsBoard.editColumn"
+            : draft().create
+              ? "workboard.newBoard"
+              : "workboard.editBoard",
     );
   const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
+  const isCardsBoard = () => draft().kind === "cards";
+  const canSubmit = () =>
+    Boolean(draft().name.trim()) &&
+    (!isCardsBoard() || draft().columns.rows.some((row) => row.visible));
   const persist = async (initialDraft: BoardDraft, client: GatewayBrowserClient) => {
     busy = true;
     const isCurrent = () => !disposed && props.client === client;
@@ -254,6 +271,10 @@ export function BoardModal(props: {
       if (clearAppearance.length > 0) {
         input.clearAppearance = clearAppearance;
       }
+      const cardsColumns = columnsInput(initialDraft.columns);
+      if (initialDraft.kind === "cards" && JSON.stringify(cardsColumns) !== original?.columns) {
+        input.columns = cardsColumns;
+      }
       const { board } = await client.request<{ board: WorkboardBoardMetadata }>(
         "workboard.boards.upsert",
         input,
@@ -285,7 +306,7 @@ export function BoardModal(props: {
     }
   };
   const save = async () => {
-    if (!props.client || !props.canWrite || busy || !draft().name.trim()) {
+    if (!props.client || !props.canWrite || busy || !canSubmit()) {
       return;
     }
     const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
@@ -309,7 +330,7 @@ export function BoardModal(props: {
         label: heading(),
         className: phone() ? "workboard-board-modal oc-mobile-panel" : "workboard-board-modal",
         returnFocusTarget: initialReturnFocusTarget,
-        style: `--openclaw-modal-width: ${draft().sessions ? "640px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
+        style: `--openclaw-modal-width: ${draft().sessions ? "640px" : detail() === "cardsColumns" ? "520px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
         onCancel: () => {
           if (busy) {
             return false;
@@ -428,6 +449,23 @@ export function BoardModal(props: {
                 <span class="settings-row__title">{t("workboard.boardAppearance")}</span>
                 <span class="settings-row__chevron">{icons.chevronRight}</span>
               </button>
+              {isCardsBoard() && (
+                <button
+                  type="button"
+                  class={phone() ? "oc-mobile-panel__row" : "settings-row settings-row--nav"}
+                  data-board-columns
+                  onClick={(e) => openDetail("cardsColumns", e.currentTarget)}
+                >
+                  <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                    {icons.list}
+                  </span>
+                  <span class="settings-row__text">
+                    <span class="settings-row__title">{t("workboard.boardColumns.title")}</span>
+                    <span class="settings-row__desc">{columnsSummary(draft().columns)}</span>
+                  </span>
+                  <span class="settings-row__chevron">{icons.chevronRight}</span>
+                </button>
+              )}
               <Show when={props.automation}>
                 {(automation) => (
                   <div class={phone() ? "oc-mobile-panel__row" : "settings-row"}>
@@ -605,6 +643,19 @@ export function BoardModal(props: {
                 disabled={saving() || !props.canWrite}
               />
             </section>
+            {isCardsBoard() && (
+              <CardsColumnsEditor
+                columns={draft().columns}
+                hidden={detail() !== "cardsColumns"}
+                disabled={saving() || !props.canWrite}
+                revision={props.revision}
+                onChange={props.onChange}
+                onReset={() => {
+                  draft().columns = createColumnsDraft();
+                  props.onChange();
+                }}
+              />
+            )}
             <Show when={selected()} keyed>
               {(column) => (
                 <ColumnEditor
@@ -671,7 +722,7 @@ export function BoardModal(props: {
                     : "btn primary"
                 }
                 type="submit"
-                disabled={saving() || !props.client || !props.canWrite || !draft().name.trim()}
+                disabled={saving() || !props.client || !props.canWrite || !canSubmit()}
               >
                 {t(draft().create ? "common.create" : "common.save")}
               </button>

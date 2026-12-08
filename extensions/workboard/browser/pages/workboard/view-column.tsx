@@ -6,6 +6,10 @@ import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
+  workboardColumnAutoCollapses,
+  workboardColumnPresentation,
+} from "../../lib/workboard/board-presentation.ts";
+import {
   isActiveWorkboardCard,
   matchesWorkboardArchiveFilter,
 } from "../../lib/workboard/card-state.ts";
@@ -18,7 +22,6 @@ import { WorkboardCardView, type WorkboardCardSurface } from "./view-card.tsx";
 import { createWorkboardColumnWindow } from "./view-column-window.ts";
 import {
   canMutate,
-  formatStatusLabel,
   workboardMutationContext,
   workboardViewState,
   type WorkboardProps,
@@ -101,7 +104,10 @@ export function WorkboardColumn(input: {
   });
   const collapsible = createMemo(() => surface() !== "widget");
   const canCreate = createMemo(() => surface() !== "widget" && writable());
-  const label = createMemo(() => formatStatusLabel(input.status));
+  const presentation = createMemo(() =>
+    workboardColumnPresentation(state(), input.options?.boardFilter),
+  );
+  const label = createMemo(() => presentation().label(input.status));
   const hasHiddenCards = createMemo(
     () =>
       input.cards.length === 0 &&
@@ -154,12 +160,11 @@ export function WorkboardColumn(input: {
   );
   const autoCollapsed = createMemo(
     () =>
-      state().emptyColumnMode === "collapse" &&
-      input.cards.length === 0 &&
-      !state().expandedEmptyStatuses.has(input.status),
+      workboardColumnAutoCollapses(presentation(), input.cards.length) &&
+      (surface() === "widget" || !state().expandedEmptyStatuses.has(input.status)),
   );
   const collapsed = createMemo(
-    () => collapsible() && (state().collapsedStatuses.has(input.status) || autoCollapsed()),
+    () => autoCollapsed() || (collapsible() && state().collapsedStatuses.has(input.status)),
   );
   const dropTarget = createMemo(() =>
     Boolean(state().draggedCardId && state().dragOverStatus === input.status),
@@ -292,7 +297,12 @@ export function WorkboardColumn(input: {
         });
       }}
     >
-      {collapsed() && surface() !== "list" ? (
+      {collapsed() && surface() === "widget" ? (
+        <div class="workboard-column__rail workboard-column__rail--static">
+          <span class="workboard-column__rail-title">{label()}</span>
+          <span class="workboard-column__count">{input.cards.length}</span>
+        </div>
+      ) : collapsed() && surface() !== "list" ? (
         <ColumnToggle
           class="workboard-column__rail"
           type="button"
@@ -460,6 +470,7 @@ export function WorkboardColumn(input: {
                               card={state().inlinePreviews.get(card()) ?? card()}
                               cardRefs={input.cardRefs}
                               surface={surface()}
+                              boardFilter={input.options?.boardFilter}
                             />
                           </div>
                         </Show>
@@ -493,6 +504,103 @@ export function WorkboardColumn(input: {
           )}
         </>
       )}
+    </section>
+  );
+}
+
+export function WorkboardOtherStatusesColumn(input: {
+  workboard: WorkboardProps;
+  cards: WorkboardCard[];
+  cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
+  menuCardId?: string;
+  surface: WorkboardCardSurface;
+  boardFilter?: string;
+}) {
+  const rows = createElementRefs<HTMLElement>();
+  const state = workboardViewState(() => input.workboard);
+  const columnWindow = createWorkboardColumnWindow({
+    cards: () => input.cards,
+    enabled: () => input.surface === "page",
+    layout: () => `${state().layout}:${workboardLocale()}`,
+    retained: () => [
+      state().detailCardId,
+      input.menuCardId,
+      input.cards.find((card) => state().selectedCardIds.has(card.id))?.id,
+    ],
+    rows,
+  });
+  const statusLabel = createMemo(
+    () => workboardColumnPresentation(state(), input.boardFilter).label,
+  );
+  const label = () => t("workboard.otherStatuses");
+  return (
+    <section
+      class="workboard-column workboard-column--other"
+      aria-label={`${label()}, ${input.cards.length}`}
+    >
+      <div class="workboard-column__header">
+        <div class="workboard-column__heading">
+          <h2 title={t("workboard.otherStatusesHint")}>{label()}</h2>
+          <span class="workboard-column__count">{input.cards.length}</span>
+        </div>
+      </div>
+      <div
+        class="workboard-column__cards"
+        role={input.surface === "list" ? "list" : undefined}
+        ref={[workboardScrollFadeRef(), columnWindow.viewportRef()]}
+        onScroll={columnWindow.scroll}
+        onFocusIn={columnWindow.focus}
+      >
+        <div
+          ref={columnWindow.contentRef}
+          class={[
+            "workboard-column__window",
+            { "workboard-column__window--active": columnWindow.active() },
+          ]}
+          style={{ height: columnWindow.height() }}
+          data-window-layout={columnWindow.layoutKey()}
+        >
+          <For each={input.cards} keyed={(card) => card.id}>
+            {(card) => (
+              <div class="workboard-column__slot">
+                <Show when={columnWindow.includes(card().id)}>
+                  <div
+                    class="workboard-column__item"
+                    role={input.surface === "list" ? "listitem" : undefined}
+                    data-card-id={card().id}
+                    ref={[rows.ref(() => card().id), columnWindow.rowRef()]}
+                    style={
+                      columnWindow.active()
+                        ? {
+                            position: "absolute",
+                            top: `${columnWindow.top(card().id)}px`,
+                            left: "0",
+                            right: "0",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span class="workboard-column__other-status">
+                      <span
+                        class={["workboard-status-dot", `workboard-status-dot--${card().status}`]}
+                        aria-hidden="true"
+                      />
+                      {statusLabel()(card().status)}
+                    </span>
+                    <WorkboardCardView
+                      workboard={input.workboard}
+                      card={state().inlinePreviews.get(card()) ?? card()}
+                      cardRefs={input.cardRefs}
+                      surface={input.surface}
+                      boardFilter={input.boardFilter}
+                    />
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </div>
     </section>
   );
 }

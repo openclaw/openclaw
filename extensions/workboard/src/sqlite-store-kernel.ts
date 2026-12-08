@@ -1,5 +1,6 @@
 import {
   normalizeWorkboardSessionsBoardSpec,
+  parseWorkboardCardsBoardColumns,
   type WorkboardCard,
   type WorkboardMetadata,
   type WorkboardExecution,
@@ -457,6 +458,17 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 }
 
+function readCardsColumns(value: unknown): PersistedWorkboardBoard["board"]["columns"] {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  try {
+    return parseWorkboardCardsBoardColumns(parseJson(value));
+  } catch {
+    return undefined;
+  }
+}
+
 function readBoard(row: Row): PersistedWorkboardBoard {
   const kind = stringValue(row, "kind");
   if (kind !== undefined && kind !== "cards" && kind !== "sessions") {
@@ -470,6 +482,7 @@ function readBoard(row: Row): PersistedWorkboardBoard {
   const orchestration = parseJson(row.orchestration_json) as
     | PersistedWorkboardBoard["board"]["orchestration"]
     | undefined;
+  const columns = kind === "sessions" ? undefined : readCardsColumns(row.sessions_spec);
   return {
     version: 1,
     board: definedFields({
@@ -478,6 +491,7 @@ function readBoard(row: Row): PersistedWorkboardBoard {
       ...(kind === "sessions"
         ? { sessions: normalizeWorkboardSessionsBoardSpec(parseJson(row.sessions_spec)) }
         : {}),
+      ...(columns ? { columns } : {}),
       name: stringValue(row, "name"),
       description: stringValue(row, "description"),
       icon: stringValue(row, "icon"),
@@ -516,7 +530,7 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
         sessions_spec: () =>
           board.kind === "sessions"
             ? jsonValue(normalizeWorkboardSessionsBoardSpec(board.sessions))
-            : null,
+            : jsonValue(board.columns),
         automation_job_id: () => bindNull(board.automationJobId),
         default_workspace_json: () => jsonValue(board.defaultWorkspace),
         orchestration_json: () => jsonValue(board.orchestration),
@@ -524,7 +538,7 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
         updated_at: () => board.updatedAt,
         archived_at: () => bindNull(board.archivedAt),
       },
-      ["kind", "sessions_spec"],
+      board.kind === "sessions" ? ["kind", "sessions_spec"] : ["kind"],
     );
     runSqliteImmediateTransactionSync(this.db, () => {
       const existing = this.lookup(key)?.board;

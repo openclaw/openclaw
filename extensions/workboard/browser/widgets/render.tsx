@@ -6,13 +6,17 @@ import {
   matchesBoardFilter,
   WORKBOARD_ALL_BOARDS_FILTER,
 } from "../lib/workboard/board-filter.ts";
-import { workboardBoardName } from "../lib/workboard/board-presentation.ts";
+import {
+  workboardBoardName,
+  workboardColumnAutoCollapses,
+  workboardColumnPresentation,
+} from "../lib/workboard/board-presentation.ts";
 import { groupWorkboardCardsByStatus } from "../lib/workboard/derived.ts";
 import { WORKBOARD_STATUSES } from "../lib/workboard/types.ts";
 import { agentDisplayName, workboardAgentsList } from "../pages/workboard/agent-filter.ts";
 import { workboardPageTarget } from "../pages/workboard/page-target.ts";
-import { WorkboardColumn } from "../pages/workboard/view-column.tsx";
-import type { WorkboardProps } from "../pages/workboard/view-helpers.tsx";
+import { WorkboardColumn, WorkboardOtherStatusesColumn } from "../pages/workboard/view-column.tsx";
+import { workboardViewState, type WorkboardProps } from "../pages/workboard/view-helpers.tsx";
 import type { WorkboardWidgetModel } from "./runtime.ts";
 
 type WidgetProps = { model: WorkboardWidgetModel; revision: number };
@@ -312,6 +316,27 @@ export function WorkboardBoardWidget(props: WidgetProps) {
     onOpenSession: (target) => props.model.host.sessions.open(target),
     onRequestUpdate: () => props.model.runtime.notify(),
   };
+  const state = workboardViewState(() => workboard);
+  const presentation = createMemo(() => workboardColumnPresentation(state(), filter()));
+  const statuses = createMemo(() =>
+    presentation().statuses.filter(
+      (status) =>
+        presentation().emptyColumnMode !== "hide" || (byStatus().get(status)?.length ?? 0) > 0,
+    ),
+  );
+  const otherCards = createMemo(() =>
+    presentation().otherStatuses.flatMap((status) => byStatus().get(status) ?? []),
+  );
+  const columnTracks = createMemo(() =>
+    [
+      ...statuses().map((status) =>
+        workboardColumnAutoCollapses(presentation(), byStatus().get(status)?.length ?? 0)
+          ? "var(--workboard-widget-rail-track)"
+          : "var(--workboard-widget-column-track)",
+      ),
+      ...(otherCards().length ? ["var(--workboard-widget-column-track)"] : []),
+    ].join(" "),
+  );
   return (
     <Show when={isAvailable(props.model)} fallback={<WidgetAvailability {...props} />}>
       <section class="workboard-widget-board" data-test-id="workboard-board-widget">
@@ -321,8 +346,11 @@ export function WorkboardBoardWidget(props: WidgetProps) {
           <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
-        <div class="workboard-board workboard-board--compact workboard-widget-board__columns">
-          <For each={props.model.statuses} keyed={(status) => status}>
+        <div
+          class="workboard-board workboard-board--compact workboard-widget-board__columns"
+          style={{ "grid-template-columns": columnTracks() }}
+        >
+          <For each={statuses()} keyed={(status) => status}>
             {(status) => (
               <WorkboardColumn
                 workboard={workboard}
@@ -333,6 +361,14 @@ export function WorkboardBoardWidget(props: WidgetProps) {
               />
             )}
           </For>
+          {otherCards().length ? (
+            <WorkboardOtherStatusesColumn
+              workboard={workboard}
+              cards={otherCards()}
+              surface="widget"
+              boardFilter={filter()}
+            />
+          ) : null}
         </div>
       </section>
     </Show>

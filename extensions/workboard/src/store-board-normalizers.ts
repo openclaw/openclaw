@@ -1,5 +1,6 @@
 import {
   createDefaultWorkboardSessionsBoardSpec,
+  parseWorkboardCardsBoardColumns,
   type WorkboardBoardMetadata,
   type WorkboardOrchestrationSettings,
 } from "@openclaw/workboard-contract";
@@ -57,6 +58,13 @@ export function normalizeBoardMetadata(
   const color = clearAppearance.includes("color")
     ? undefined
     : normalizeBoundedString(input.color, fallback?.color, 40, "board color");
+  let columns = fallback?.columns;
+  if (Object.hasOwn(input, "columns")) {
+    if (kind === "sessions") {
+      throw new Error("columns apply only to Cards boards; edit Sessions columns instead.");
+    }
+    columns = input.columns === null ? undefined : parseWorkboardCardsBoardColumns(input.columns);
+  }
   let automationJobId = fallback?.automationJobId;
   if (input.automationJobId === null) {
     automationJobId = undefined;
@@ -86,6 +94,7 @@ export function normalizeBoardMetadata(
     ...(kind === "sessions"
       ? { sessions: fallback?.sessions ?? createDefaultWorkboardSessionsBoardSpec(input.scope) }
       : {}),
+    ...(columns ? { columns } : {}),
     ...(name ? { name } : {}),
     ...(description ? { description } : {}),
     ...(icon ? { icon } : {}),
