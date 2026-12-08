@@ -153,8 +153,9 @@ checks also default to five minutes.
 On macOS, rerunning the installer for the same npm installation or Git checkout
 keeps a manually stopped Gateway idle. If the Gateway was running when the
 rerun began, the installer resumes it using its saved service port and checks
-that it answers before reporting success. An older version’s Doctor can still
-start a stopped Gateway.
+that it answers before reporting success. If you run `openclaw gateway stop --disable`
+while the replacement package is being staged, the installer leaves the Gateway
+disabled. An older version’s Doctor can still start a stopped Gateway.
 
 <Steps>
   <Step title="Detect OS">
