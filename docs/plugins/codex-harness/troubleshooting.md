@@ -32,14 +32,17 @@ execution proof; inspect the actual harness in the completed result. See
 **OpenAI Codex runtime falls back to the API-key path:** collect a redacted
 gateway excerpt that shows the model, runtime, selected provider, and
 failure. Ask affected collaborators to run this read-only command on their
-OpenClaw host:
+OpenClaw host. A named profile keeps its logs in its own state directory; see
+[Where logs live](/logging#where-logs-live).
 
 ```bash
 (
   pattern='openai/gpt-5\.[45]|openai[-]codex|agentRuntime(\.id)?|harnessRuntime|Runtime: OpenAI Codex|legacy OpenAI Codex prefix|candidateProvider[": ]+openai|status[": ]+401|Incorrect API key|No API key|api-key path|API-key path|OAuth'
 
-  if ls /tmp/openclaw/openclaw-*.log >/dev/null 2>&1; then
-    grep -E -i -n "$pattern" /tmp/openclaw/openclaw-*.log 2>/dev/null || true
+  logdir="${OPENCLAW_STATE_DIR:-$HOME/.openclaw}/logs"
+
+  if ls "$logdir"/openclaw-*.log >/dev/null 2>&1; then
+    grep -E -i -n "$pattern" "$logdir"/openclaw-*.log 2>/dev/null || true
   else
     journalctl --user -u openclaw-gateway --since today --no-pager 2>/dev/null \
       | grep -E -i "$pattern" || true
