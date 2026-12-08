@@ -169,6 +169,14 @@ export function SessionGlyph(props: {
   );
 }
 
+export function SessionMessageWaitIcon() {
+  return (
+    <span role="img" aria-label={t("chat.waitingForMessage")}>
+      {sessionIcon("pause", 15, 1.75)}
+    </span>
+  );
+}
+
 export function renderSessionUnreadBadge(): JSX.Element {
   return (
     <span
@@ -505,9 +513,7 @@ export function renderSessionLeadingState(props: {
         <SessionAttentionIcon attention={session().attention} size={15} />
       </Match>
       <Match when={pausedForMessage()}>
-        <span role="img" aria-label={t("chat.waitingForMessage")}>
-          <Icon name="pause" />
-        </span>
+        <SessionMessageWaitIcon />
       </Match>
       <Match when={props.icon != null}>{props.icon}</Match>
       <Match when={Boolean(icon())}>

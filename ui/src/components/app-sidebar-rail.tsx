@@ -41,6 +41,7 @@ import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
 import {
   SessionGlyph,
   SessionIcon,
+  SessionMessageWaitIcon,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
 
@@ -660,9 +661,7 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
     <SessionGlyph
       content={
         awaitingMessage() ? (
-          <span role="img" aria-label={t("chat.waitingForMessage")}>
-            <Icon name="pause" />
-          </span>
+          <SessionMessageWaitIcon />
         ) : props.session.icon ? (
           <SessionIcon icon={props.session.icon} inlineGlyph />
         ) : (

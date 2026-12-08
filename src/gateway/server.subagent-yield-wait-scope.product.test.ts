@@ -556,7 +556,7 @@ it("closes a claimed child's message wait when its requester task finishes throu
       ) {
         return;
       }
-      if (change.yieldWaitReasons?.join() === "children") {
+      if (change.yieldWaitReasons?.length === 1 && change.yieldWaitReasons[0] === "children") {
         sawRequesterWait = true;
         requesterWaitPublished.resolve();
       } else if (sawRequesterWait && change.yieldWaitReasons === null) {
