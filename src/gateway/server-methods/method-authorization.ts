@@ -184,8 +184,14 @@ export function authorizeGatewayMethod(
     ) {
       return { error: null, participationRequired: true };
     }
-    // Handlers recheck the stored human owner at the mutation commit boundary.
-    if (isHumanCronMutation(method) && isDirectCronOwnerClient(client)) {
+    // Handlers filter owned reads and retain mutation commit-time ownership checks.
+    if (
+      isDirectCronOwnerClient(client) &&
+      (isHumanCronMutation(method) ||
+        method === "cron.list" ||
+        method === "cron.get" ||
+        method === "cron.runs")
+    ) {
       return { error: null };
     }
     // A configured channel owner's automation management runs without operator.admin; its

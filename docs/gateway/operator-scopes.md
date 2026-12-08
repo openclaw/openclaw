@@ -57,9 +57,12 @@ includes both capabilities. Read-only and session-only scopes do not imply
 `operator.cron`.
 
 The agent runtime supplies the authenticated conversation boundary. An authenticated
-human with `operator.cron` can also edit, pause, run, or delete their own automations
-in the Control UI. The Gateway checks the stored human owner again when the change
-is committed. Other people's automations remain read-only; global creation and
+human with `operator.cron` can list and open their own automations, read their run
+history, and edit, pause, run, or delete them in the Control UI. The Gateway checks
+the stored human owner again when a change is committed. Without `operator.read`,
+other people's automations and history for deleted jobs remain hidden. General
+readers retain read-only access subject to session visibility. Run records remain
+subject to the existing conversation-visibility filters. Global creation and
 administration still require `operator.admin`. Global scheduler status requires
 `operator.read`.
 

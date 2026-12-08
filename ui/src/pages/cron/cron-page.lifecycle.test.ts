@@ -650,6 +650,7 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
       expect(agentSelection.state.scopeId).toBeNull();
       gateway.emitSnapshot({
         phase: "connected",
+        hello: operatorHello(["operator.admin"]),
         assistantAgentId: unavailableCatalog ? "previous" : publication === "hello" ? "main" : null,
       });
       await page.settle();

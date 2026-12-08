@@ -83,7 +83,7 @@ export function canPresentGatewayMethod(
   if (!auth || !Array.isArray(auth.scopes)) {
     return false;
   }
-  return roleScopesAllow({
+  const allowed = roleScopesAllow({
     role: auth.role,
     requestedScopes: [
       requiredScope === "operator.admin"
@@ -97,4 +97,14 @@ export function canPresentGatewayMethod(
     ],
     allowedScopes: auth.scopes,
   });
+  return (
+    allowed ||
+    (requiredScope === "operator.read" &&
+      (method === "cron.list" || method === "cron.get" || method === "cron.runs") &&
+      roleScopesAllow({
+        role: auth.role,
+        requestedScopes: ["operator.cron"],
+        allowedScopes: auth.scopes,
+      }))
+  );
 }

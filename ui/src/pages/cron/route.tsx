@@ -1,10 +1,10 @@
 import { definePage } from "@openclaw/uirouter";
 import { routePageSpec } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { readCronInventory } from "../../lib/cron/inventory.ts";
 import { buildCronJobsListParams, DEFAULT_CRON_JOBS_FILTERS } from "../../lib/cron/list-params.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
+import { canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 
 type CronRouteContext = Pick<ApplicationContext, "gateway"> & {
   agentSelection: Pick<ApplicationContext["agentSelection"], "state">;
@@ -23,7 +23,9 @@ export const page = definePage({
         !signal.aborted &&
         snapshot.client === client &&
         isGatewayAvailable(snapshot) &&
-        hasOperatorReadAccess(snapshot.hello?.auth ?? null) &&
+        canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
+          requireAdvertisement: false,
+        }) &&
         context.agentSelection.state.scopeId === scopeId &&
         globalThis.document?.visibilityState !== "hidden"
       );

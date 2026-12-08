@@ -100,6 +100,7 @@ async function withCronHistory(
     agentId?: string;
     scheduled?: boolean;
     humanOwned?: boolean;
+    ownerConversation?: boolean;
     hostExecutionDisabled?: boolean;
   } = {},
 ) {
@@ -146,8 +147,9 @@ async function withCronHistory(
           {
             ...createHistoryJob(agentId, sessionKey, sessionKey),
             ...(options.scheduled ? { owner: { agentId, sessionKey, accountId: "default" } } : {}),
+            ...(options.ownerConversation === false ? { owner: undefined } : {}),
           },
-          options.scheduled
+          options.scheduled || options.humanOwned
             ? {
                 ...(options.humanOwned
                   ? {
@@ -161,12 +163,16 @@ async function withCronHistory(
                       } as const,
                     }
                   : {}),
-                scheduledToolPolicy: {
-                  version: 1,
-                  mode: "account",
-                  ownerSessionKey: sessionKey,
-                  ownerAccountId: "default",
-                },
+                ...(options.scheduled
+                  ? {
+                      scheduledToolPolicy: {
+                        version: 1 as const,
+                        mode: "account" as const,
+                        ownerSessionKey: sessionKey,
+                        ownerAccountId: "default",
+                      },
+                    }
+                  : {}),
               }
             : undefined,
         );
@@ -233,6 +239,26 @@ async function withCronHistory(
 }
 
 describe("cron.runs session visibility", () => {
+  it.each(["operator.cron", "operator.read"])(
+    "reads owned isolated history without an owner conversation with %s",
+    (scope) =>
+      withCronHistory(
+        async ({ jobId, foreignJobId, query, owner }) => {
+          owner.connect.scopes =
+            scope === "operator.cron" ? [scope, "operator.sessions.write"] : [scope];
+          for (const params of [{ id: jobId }, { scope: "all" }]) {
+            expectVisibleRuns(await query(params, owner), [
+              "history-run-4",
+              "history-run-3",
+              "history-run-1",
+            ]);
+          }
+          expectNotFound(await query({ id: foreignJobId }, owner), foreignJobId);
+        },
+        { humanOwned: true, ownerConversation: false },
+      ),
+  );
+
   it("lets an admitted job read its receipts across delivery accounts, but no other job", async () => {
     await withCronHistory(
       async ({ jobId, foreignJobId, query, owner }) => {
