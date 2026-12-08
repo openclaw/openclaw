@@ -31,12 +31,21 @@ export async function resolveTalkRealtimeProviderInstructions(params: {
   config: OpenClawConfig;
   agentId: string;
   configuredInstructions?: string;
+  maxInstructionsUtf8Bytes?: number;
   sessionKey: string;
   warn: (message: string) => void;
 }): Promise<string> {
-  return [params.configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions(params)]
-    .filter((entry): entry is string => Boolean(entry?.trim()))
-    .join("\n\n");
+  const operator = params.configuredInstructions;
+  const limit = params.maxInstructionsUtf8Bytes;
+  const operatorBytes = operator?.trim() ? Buffer.byteLength(operator) : 0;
+  if (limit !== undefined && operatorBytes > limit) {
+    throw new Error(`The configured Talk instructions exceed the provider's ${limit}-byte limit`);
+  }
+  const context = await resolveRealtimeVoiceAgentContextInstructions({
+    ...params,
+    maxUtf8Bytes: limit === undefined ? undefined : limit - operatorBytes - (operatorBytes ? 2 : 0),
+  });
+  return [operator, context].filter((entry) => entry?.trim()).join("\n\n");
 }
 
 function getVoiceCallStreamingConfig(config: OpenClawConfig): {

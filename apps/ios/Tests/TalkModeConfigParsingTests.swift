@@ -717,6 +717,19 @@ struct TalkModeManagerTests {
         #expect(!manager._test_audioSessionIsActive())
     }
 
+    @Test func `gateway control selects native WebRTC only for the advertised transport`() {
+        let config: [String: Any] = [
+            "clientHints": ["realtime": ["control": "gateway-control-v1"]],
+            "talk": ["realtime": ["mode": "realtime", "provider": "router", "transport": "webrtc"]],
+        ]
+        let advertised = Self.parse(config)
+        let ordinary = Self.parseRealtime(provider: "router", mode: "realtime", transport: "webrtc")
+        #expect(advertised.route.usesRealtime)
+        #expect(advertised.route != .realtimeRelay)
+        #expect(ordinary.route == .realtimeRelay)
+        #expect(advertised.realtimeSessionIdentity != ordinary.realtimeSessionIdentity)
+    }
+
     @Test func `maps web RTC realtime transport to native web RTC on IOS`() {
         let parsed = Self.parseRealtime(
             provider: "openai",

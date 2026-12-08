@@ -238,6 +238,8 @@ export type RealtimeVoiceGatewayControl = Omit<
   RealtimeVoiceBridgeCallbacks,
   "onAudio" | "onClearAudio" | "onMark" | "getPlaybackState"
 > & {
+  /** A previously ready control channel is temporarily unavailable; media may remain connected. */
+  onUnavailable?: () => void;
   /** Bind only supported sideband commands; client-owned media needs no audio bridge. */
   bindControl?: (
     control: Partial<Pick<RealtimeVoiceBridge, "submitToolResult" | "sendUserMessage">>,

@@ -37,7 +37,7 @@ import { cleanupTalkConnection } from "../session-registry.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
 import {
-  markTalkVoiceSessionReady,
+  setTalkVoiceSessionReady,
   prepareTalkVoiceReplacement,
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
@@ -326,7 +326,7 @@ describe("Talk voice RPC ownership", () => {
     const changing = await beginChange(runtime.client);
     const { changeId } = changing;
     const replacementId = await replace(changeId);
-    markTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId);
+    setTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId, true);
     expect(changing.respond).not.toHaveBeenCalled();
     const completion = readyParams(changeId, replacementId);
     for (const caller of [client("other-browser"), runtime.client]) {
@@ -351,7 +351,7 @@ describe("Talk voice RPC ownership", () => {
     const changing = await beginChange();
     const { changeId } = changing;
     const replacementId = await replace(changeId, false);
-    markTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId);
+    setTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId, true);
     const ready = start("talk.voice.complete", readyParams(changeId, replacementId));
     await Promise.resolve();
     expect(changing.respond).not.toHaveBeenCalled();
@@ -406,7 +406,7 @@ describe("Talk voice RPC ownership", () => {
       }
       await changing.completed;
       expectFailure(changing.respond);
-      markTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId);
+      setTalkVoiceSessionReady(replacementId, browser.connId, sessionTarget.agentId, true);
       const late = await invoke("talk.voice.complete", readyParams(changeId, replacementId));
       expectFailure(late);
       expect(changing.respond).toHaveBeenCalledOnce();

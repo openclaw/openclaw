@@ -278,3 +278,31 @@ If the microphone disconnects or its permission is revoked, browser Talk ends
 the call and shows an error. Choose an available **Microphone input**, restore
 permission if needed, and start Talk again. An unexpected GPT-Live connection
 loss also ends the call with an error; automatic reconnection is not supported.
+
+## Connect an agent-aware WebRTC router
+
+To use a router that implements the agent calls protocol below, configure its HTTPS calls endpoint, its model selector, and a dedicated router credential under the OpenAI realtime provider. Set `transport` to `webrtc` for direct iPhone audio or to `gateway-relay` to carry audio through the Gateway. The Gateway owns the control connection and credentials in both modes.
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "openai",
+      mode: "realtime",
+      transport: "webrtc",
+      brain: "agent-consult",
+      providers: {
+        openai: {
+          agentCallsUrl: "https://voice.example.com/v1/realtime/calls",
+          model: "example/live-voice",
+          apiKey: { source: "env", provider: "default", id: "VOICE_ROUTER_KEY" },
+        },
+      },
+    },
+  },
+}
+```
+
+The Gateway sends `POST <agentCallsUrl>?model=<selector>` with bearer authentication and two multipart text fields. `sdp` contains the audio-only offer. `session` contains JSON with `mode: "agent"` and up to 8192 UTF-8 bytes of `instructions`. The router returns HTTP 200, an `application/sdp` answer, and a root-relative `Location` under the calls path with a single opaque handle. The Gateway opens the same origin's authenticated WebSocket at `<Location>/control` while the media peer applies the SDP answer. The microphone opens after both media transport and `agent.ready` are established.
+
+The control connection uses JSON messages with a `type` property. The router sends `controller.registered`, `provider.ready`, `agent.ready` and `provider.unavailable`. For an agent task it sends `delegation.created` with `request_id` and `task`. The Gateway runs the selected session's agent and sends `delegation.result` with `request_id` and `text`. The router acknowledges with `delegation.ack`. Reconnecting to the same call reuses a prior result for the same request. The Gateway can append bounded background text with `session.context.append` and ends the remote session with `session.close`. This protocol carries agent tasks and results. Spoken-turn transcripts and exact-utterance controls require additional router capabilities.

@@ -28,6 +28,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parseAgentCallsEndpoint } from "./realtime-agent-endpoint.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -192,13 +193,21 @@ function normalizeRealtimeBaseUrl(value: unknown): string | undefined {
 export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
   const raw = resolveOpenAIProviderConfigRecord(config);
   const baseUrl = normalizeRealtimeBaseUrl(raw.baseUrl);
+  const agentCallsUrl = parseAgentCallsEndpoint(raw.agentCallsUrl);
   const azureEndpoint = normalizeOptionalString(raw.azureEndpoint);
   const azureDeployment = normalizeOptionalString(raw.azureDeployment);
+  if (agentCallsUrl && (baseUrl || azureEndpoint || azureDeployment)) {
+    throw new Error("agentCallsUrl cannot be combined with a realtime baseUrl or Azure routing");
+  }
+  if (agentCallsUrl && !normalizeOptionalString(raw.model)) {
+    throw new Error("agentCallsUrl requires an explicit model");
+  }
   if (baseUrl && (azureEndpoint || azureDeployment)) {
     throw new Error("OpenAI realtime baseUrl cannot be combined with Azure endpoint or deployment");
   }
   return {
     baseUrl,
+    agentCallsUrl,
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
       path: "plugins.entries.voice-call.config.realtime.providers.openai.apiKey",

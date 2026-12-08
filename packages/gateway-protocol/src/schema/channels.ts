@@ -517,6 +517,7 @@ export const TalkConfigResultSchema = closedObject({
         realtime: Type.Optional(
           closedObject({
             modelSource: Type.Optional(Type.Literal("gateway")),
+            control: Type.Optional(Type.Literal("gateway-control-v1")),
             gatewayRelaySupported: Type.Optional(Type.Boolean()),
           }),
         ),

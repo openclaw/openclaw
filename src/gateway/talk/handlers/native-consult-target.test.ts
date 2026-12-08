@@ -259,12 +259,17 @@ function pauseControl(
   return { preparing, prepared, pending };
 }
 
-function configureProvider(provider: RealtimeVoiceProviderPlugin, supportsGatewayControl = true) {
+function configureProvider(
+  provider: RealtimeVoiceProviderPlugin,
+  supportsGatewayControl = true,
+  maxInstructionsUtf8Bytes?: number,
+) {
   mocks.resolveProvider.mockReturnValue({
     provider,
     providerConfig: {},
     capabilities: {
       ...mocks.capabilities,
+      maxInstructionsUtf8Bytes,
       handlesAgentConsult: true,
       ...(supportsGatewayControl ? { supportsGatewayControl } : {}),
     },
@@ -733,7 +738,7 @@ it.each(["main", "agent:voice:dashboard:history-test"])(
 );
 
 it("restores bounded relay history after the original voice provider finishes closing", async () => {
-  const configuredInstructions = "Keep native answers brief.";
+  const configuredInstructions = "Keep native answers brief. Deutsch: Grüße!";
   config.talk = { ...config.talk, realtime: { instructions: configuredInstructions } };
   const closeStarted = createDeferredCore();
   const finishClose = createDeferredCore();
@@ -761,7 +766,8 @@ it("restores bounded relay history after the original voice provider finishes cl
       });
     },
   };
-  configureProvider(provider, false);
+  const maxInstructionsUtf8Bytes = 2_500;
+  configureProvider(provider, false, maxInstructionsUtf8Bytes);
   const original = await createRelayCall({ voice: "cove", capabilities: ["voice-selection"] });
   const originalRequest = expectDefined(requests[0], "original relay provider");
   originalRequest.onReady?.();
@@ -832,6 +838,7 @@ it("restores bounded relay history after the original voice provider finishes cl
     await expect(changing).resolves.toMatchObject({ status: "applied", voice: "ember" });
 
     const instructions = replacementRequest.instructions ?? "";
+    expect(Buffer.byteLength(instructions, "utf8")).toBeLessThanOrEqual(maxInstructionsUtf8Bytes);
     expect(instructions).toContain(configuredInstructions);
     expect(instructions).toContain(tailUser);
     expect(instructions).toContain(tailAssistant);

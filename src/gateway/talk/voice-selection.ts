@@ -229,16 +229,17 @@ export function cancelTalkVoiceSessionChange(
   }
 }
 
-export function markTalkVoiceSessionReady(
+export function setTalkVoiceSessionReady(
   voiceSessionId: string,
   connId: string | undefined,
   agentId: string,
+  ready: boolean,
 ) {
   const session = sessions.get(`${connId}\0${agentId}\0${voiceSessionId}`);
   if (!session) {
     return;
   }
-  session.providerReady = true;
+  session.providerReady = ready;
   for (const change of changes.values()) {
     if (change.replacement === session) {
       finishIfReady(change);

@@ -94,6 +94,28 @@ export function defineRealtimeConfigProjectionTests(
     },
   );
 
+  it("advertises Gateway control for configured agent calls", async () => {
+    const response = await requestConfig(
+      {
+        talk: {
+          realtime: {
+            provider: "openai",
+            providers: {
+              openai: {
+                model: "example/voice",
+                agentCallsUrl: "https://voice.example.com/v1/realtime/calls",
+              },
+            },
+          },
+        },
+      },
+      false,
+    );
+    expect(response.config?.clientHints?.realtime).toMatchObject({
+      control: "gateway-control-v1",
+    });
+  });
+
   const fixturePath = new URL(
     "../../../../test/fixtures/talk-realtime-relay-contract.json",
     import.meta.url,

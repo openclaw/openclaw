@@ -2388,9 +2388,10 @@ final class TalkModeManager {
                 model: self.realtimeModelId,
                 voice: voiceChange?.voice ?? self.realtimeVoiceSelection?.selectedVoice ?? self.realtimeVoiceId,
                 supportsVoiceSelection: supportsVoiceSelection,
+                gatewayControlled: self.runtimeRoute == .realtimeGatewayWebRTC,
                 voiceChangeID: voiceChange?.changeid,
                 prefetchedSession: prefetchedSession)
-            if voiceChange != nil || gateChimeInput {
+            if voiceChange != nil || gateChimeInput || self.runtimeRoute == .realtimeGatewayWebRTC {
                 try await session.waitUntilReady()
             }
             guard self.realtimeSession === session, self.isCurrentStartAttempt(attemptID) else {
@@ -4238,7 +4239,7 @@ extension TalkModeManager {
         self.gatewayTalkProviderLabel = Self.displayName(forProvider: parsed.snapshot.activeProvider)
         self.gatewayTalkTransportLabel = switch parsed.route {
         case .realtimeRelay: String(localized: "Gateway Relay")
-        case .realtimeWebRTC: String(localized: "Native WebRTC")
+        case .realtimeWebRTC, .realtimeGatewayWebRTC: String(localized: "Native WebRTC")
         case .localElevenLabs, .gatewayTalkSpeak: String(localized: "Native")
         }
         self.applyTalkPermissionState(

@@ -126,10 +126,26 @@ export function projectRealtimeVoicePublicProjection(ctx: {
   config: Record<string, unknown>;
 }): {
   config: Record<string, unknown>;
-  clientHints?: { modelSource?: "gateway"; gatewayRelaySupported: boolean };
+  clientHints?: {
+    modelSource?: "gateway";
+    gatewayRelaySupported: boolean;
+    control?: "gateway-control-v1";
+  };
 } {
   const model = normalizeOptionalString(ctx.config.model) ?? ctx.providerConfig.model;
   const modelId = typeof model === "string" ? model : undefined;
+  if (normalizeOptionalString(ctx.providerConfig.agentCallsUrl)) {
+    // Router selectors belong on the Gateway; the phone only needs to know who controls the call.
+    const { model: _model, ...publicConfig } = ctx.config;
+    return {
+      config: publicConfig,
+      clientHints: {
+        control: "gateway-control-v1",
+        gatewayRelaySupported: true,
+        modelSource: "gateway",
+      },
+    };
+  }
   if (!isOpenAIGptLiveModel(modelId)) {
     return { config: ctx.config };
   }

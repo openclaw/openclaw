@@ -190,6 +190,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private var localAudioTrack: RTCAudioTrack?
     private var isMicrophoneMuted = false
     private var isChimeInputGated = false
+    private var gatewayEvents: GatewayServerEventSubscription?
+    private var gatewayEventTask: Task<Void, Never>?
+    private var gatewayReady = false
+    private var usesGatewayControl = false
     private var dataChannel: RTCDataChannel?
     private var liveCaptionBuffer = TalkRealtimeLiveCaptionBuffer()
     private var transcriptOrder = TalkRealtimeTranscriptOrder()
@@ -263,6 +267,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         model: String?,
         voice: String?,
         supportsVoiceSelection: Bool,
+        gatewayControlled: Bool = false,
         voiceChangeID: String? = nil,
         prefetchedSession: TalkRealtimeClientSession? = nil) async throws
     {
@@ -271,6 +276,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.assistantAudioFinishTask = nil
         self.stopped = false
         self.peerReady = false
+        self.gatewayReady = false
+        self.usesGatewayControl = gatewayControlled
         self.liveCaptionBuffer.reset()
         self.resetTranscriptOrder()
         self.delegate?.realtimeSession(self, didChangeStatus: "Connecting")
@@ -303,6 +310,30 @@ final class TalkRealtimeWebRTCSession: NSObject {
             throw Self.failure(1, "Realtime provider returned unsupported transport \(session.transport)")
         }
         self.session = session
+        if self.usesGatewayControl {
+            guard session.clientControl?.owner == "gateway", let route = self.gatewayRoute else {
+                throw Self.failure(22, "Gateway did not negotiate control of the realtime call")
+            }
+            // No provider can signal readiness until we have sent the SDP offer. Subscribe first.
+            let subscription = await self.gateway.makeServerEventSubscription(bufferingNewest: 64) { event in
+                event.event == "talk.event" &&
+                    event.payload?.dictionaryValue?["voiceSessionId"]?.stringValue == returnedVoiceSessionId
+            }
+            guard !self.stopped else {
+                subscription.cancel()
+                throw CancellationError()
+            }
+            self.gatewayEvents = subscription
+            self.gatewayEventTask = Task { [weak self] in
+                for await frame in subscription.events {
+                    guard let self, !self.stopped, !Task.isCancelled,
+                          await self.gateway.currentRoute() == route else { break }
+                    self.receiveGatewayEvent(frame)
+                }
+                guard let self, !Task.isCancelled, !self.stopped else { return }
+                self.stop()
+            }
+        }
 
         try Self.configureAudioSession(activate: true)
         self.ownsAudioSessionActivation = true
@@ -314,7 +345,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
-        config.continualGatheringPolicy = .gatherContinually
+        config.continualGatheringPolicy = self.usesGatewayControl ? .gatherOnce : .gatherContinually
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let peer = factory.peerConnection(with: config, constraints: constraints, delegate: self) else {
             throw Self.failure(2, "Failed to create WebRTC peer connection")
@@ -323,25 +354,47 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
         let audioSource = factory.audioSource(with: constraints)
         let audioTrack = factory.audioTrack(with: audioSource, trackId: Self.audioTrackID)
-        audioTrack.isEnabled = !self.isMicrophoneMuted && !self.isChimeInputGated
+        audioTrack.isEnabled = !self.usesGatewayControl && !self.isMicrophoneMuted && !self.isChimeInputGated
         self.localAudioTrack = audioTrack
         peer.add(audioTrack, streamIds: [Self.mediaStreamID])
 
-        let channelConfig = RTCDataChannelConfiguration()
-        let channel = peer.dataChannel(forLabel: Self.dataChannelLabel, configuration: channelConfig)
-        channel?.delegate = self
-        self.dataChannel = channel
+        if !self.usesGatewayControl {
+            let channelConfig = RTCDataChannelConfiguration()
+            let channel = peer.dataChannel(forLabel: Self.dataChannelLabel, configuration: channelConfig)
+            channel?.delegate = self
+            self.dataChannel = channel
+        }
 
         let offer = try await createOffer(peer: peer)
         try self.checkNotStopped()
         try await peer.setLocalDescription(offer)
         try self.checkNotStopped()
-        let answerSDP = try await exchangeOffer(offer.sdp, session: session)
+        let sdp: String
+        if self.usesGatewayControl {
+            // The one-shot HTTP exchange cannot deliver trickled ICE candidates.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while peer.iceGatheringState != .complete {
+                try self.checkNotStopped()
+                guard ContinuousClock.now < deadline else {
+                    throw Self.failure(23, "Realtime ICE candidate gathering timed out")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard let description = peer.localDescription else {
+                throw Self.failure(3, "Realtime audio offer unavailable")
+            }
+            sdp = description.sdp
+        } else {
+            sdp = offer.sdp
+        }
+        let answerSDP = try await exchangeOffer(sdp, session: session)
         try self.checkNotStopped()
         let answer = RTCSessionDescription(type: .answer, sdp: answerSDP)
         try await peer.setRemoteDescription(answer)
         try self.checkNotStopped()
-        self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
+        if !self.usesGatewayControl {
+            self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
+        }
         self.startAudioLevelPolling()
         self.observeReadiness()
     }
@@ -351,6 +404,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let shouldNotify = !self.stopped
         self.stopped = true
         self.peerReady = false
+        self.localAudioTrack?.isEnabled = false
+        self.gatewayEventTask?.cancel()
+        self.gatewayEventTask = nil
+        self.gatewayEvents?.cancel()
+        self.gatewayEvents = nil
         self.finishReadiness(error: CancellationError())
         self.liveCaptionBuffer.reset()
         // Finished turns still persist; only stalled predecessors give up their place.
@@ -383,7 +441,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     func setMicrophoneMuted(_ muted: Bool) {
         self.isMicrophoneMuted = muted
         // Disable only the outgoing track. The peer, received audio, and tool calls remain live.
-        self.localAudioTrack?.isEnabled = !muted && !self.isChimeInputGated
+        self.localAudioTrack?.isEnabled = !muted && !self.isChimeInputGated &&
+            (!self.usesGatewayControl || self.peerReady)
     }
 
     func setChimeInputGated(_ gated: Bool) {
@@ -1031,9 +1090,16 @@ extension TalkRealtimeWebRTCSession {
     private func observeReadiness() {
         guard !self.stopped, let peer = peerConnection,
               peer.iceConnectionState == .connected || peer.iceConnectionState == .completed,
-              dataChannel?.readyState == .open
+              self.usesGatewayControl
+              ? (self.gatewayReady && peer.connectionState == .connected)
+              : self.dataChannel?.readyState == .open
         else { return }
+        guard !self.peerReady else { return }
         self.peerReady = true
+        if self.usesGatewayControl {
+            self.setMicrophoneMuted(self.isMicrophoneMuted)
+            self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
+        }
         self.finishReadiness()
     }
 
@@ -1094,6 +1160,31 @@ extension TalkRealtimeWebRTCSession {
 }
 
 extension TalkRealtimeWebRTCSession {
+    private func receiveGatewayEvent(_ frame: EventFrame) {
+        guard let event = frame.payload?.dictionaryValue?["talkEvent"]?.dictionaryValue else { return }
+        let text = event["payload"]?.dictionaryValue?["text"]?.stringValue
+        switch event["type"]?.stringValue {
+        case "session.ready":
+            self.gatewayReady = true
+            self.observeReadiness()
+        case "health.changed" where event["payload"]?.dictionaryValue?["controlStatus"]?.stringValue == "unavailable":
+            self.gatewayReady = false
+            self.peerReady = false
+            self.localAudioTrack?.isEnabled = false
+            self.delegate?.realtimeSession(self, didChangeStatus: "Reconnecting")
+        case "session.error":
+            self.delegate?.realtimeSession(self, didChangeStatus: "Realtime error")
+        case "session.closed":
+            self.stop()
+        case "transcript.done":
+            self.deliverTranscript(text, role: .user)
+        case "output.text.done":
+            self.deliverTranscript(text, role: .assistant)
+        default:
+            break
+        }
+    }
+
     private func createClientSession(
         provider: String?,
         model: String?,
@@ -1108,7 +1199,9 @@ extension TalkRealtimeWebRTCSession {
             model: model,
             voice: voice,
             voiceChangeId: voiceChangeID,
-            capabilities: supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"])
+            capabilities: self.usesGatewayControl
+                ? (supportsVoiceSelection ? ["gateway-control-v1", "voice-selection"] : ["gateway-control-v1"])
+                : (supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"]))
         let data = try JSONEncoder().encode(params)
         let json = String(data: data, encoding: .utf8)
         let res = try await gateway.request(
@@ -1140,10 +1233,17 @@ extension TalkRealtimeWebRTCSession {
     }
 
     private func exchangeOffer(_ sdp: String, session: TalkRealtimeClientSession) async throws -> String {
-        let rawURL = session.offerUrl ?? Self.defaultOfferURL
-        guard let url = await gateway.resolveGatewayHTTPURL(rawURL) else {
-            throw Self.failure(4, "Invalid OpenAI realtime offer URL")
+        let url: URL?
+        if self.usesGatewayControl {
+            // The one-time token belongs to the Gateway that admitted this call.
+            guard let route = self.gatewayRoute, let path = session.offerUrl,
+                  path.hasPrefix("/"), !path.hasPrefix("//")
+            else { throw Self.failure(4, "Gateway did not return a local realtime offer URL") }
+            url = await self.gateway.resolveGatewayHTTPURL(path, relativeToGatewayContextOf: route)
+        } else {
+            url = await self.gateway.resolveGatewayHTTPURL(session.offerUrl ?? Self.defaultOfferURL)
         }
+        guard let url else { throw Self.failure(4, "Invalid realtime offer URL") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer \(session.clientSecret)", forHTTPHeaderField: "Authorization")
@@ -1278,6 +1378,18 @@ extension TalkRealtimeWebRTCSession: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_: RTCPeerConnection, didAdd _: RTCMediaStream) {}
 
     nonisolated func peerConnection(_: RTCPeerConnection, didRemove _: RTCMediaStream) {}
+    nonisolated func peerConnection(_: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+        Task { @MainActor in
+            guard !self.stopped, self.usesGatewayControl else { return }
+            if newState == .connected {
+                self.observeReadiness()
+            } else if newState == .disconnected || newState == .failed || newState == .closed {
+                self.peerReady = false
+                self.localAudioTrack?.isEnabled = false
+            }
+        }
+    }
+
     nonisolated func peerConnectionShouldNegotiate(_: RTCPeerConnection) {}
     nonisolated func peerConnection(_: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         Task { @MainActor in
@@ -1285,7 +1397,7 @@ extension TalkRealtimeWebRTCSession: RTCPeerConnectionDelegate {
             switch newState {
             case .connected, .completed:
                 self.observeReadiness()
-                if !self.assistantAudioActive {
+                if !self.usesGatewayControl, !self.assistantAudioActive {
                     self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
                 }
             case .disconnected:
@@ -1304,6 +1416,10 @@ extension TalkRealtimeWebRTCSession: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_: RTCPeerConnection, didRemove _: [RTCIceCandidate]) {}
     nonisolated func peerConnection(_: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         Task { @MainActor in
+            guard !self.usesGatewayControl else {
+                dataChannel.close()
+                return
+            }
             self.dataChannel = dataChannel
             dataChannel.delegate = self
         }
