@@ -7,7 +7,6 @@ import {
 } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
-import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferred-followup.js";
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
@@ -36,7 +35,6 @@ import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-poli
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
-import { isTrustedToolExecutionPreflightError } from "../agents/tool-execution-error.js";
 import type { ToolOutcomeObserver } from "../agents/tool-outcome-observation.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
 import {
@@ -85,54 +83,9 @@ import {
   resolveGatewayRequesterToolPolicies,
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
+import { wrapLoopbackNetworkTools } from "./tool-resolution.loopback-network.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
-
-const LOOPBACK_NETWORK_TOOL_NAMES = new Set([
-  "web_search",
-  "web_fetch",
-  "browser",
-  "decision_evaluate",
-]);
-
-function wrapLoopbackNetworkTool(
-  tool: AnyAgentTool,
-  onToolOutcome: ToolOutcomeObserver,
-  assertExecutionCurrent: () => void,
-): AnyAgentTool {
-  const execute = tool.execute;
-  if (!execute) {
-    return tool;
-  }
-  const observeNetworkOutcome = () => {
-    try {
-      assertExecutionCurrent();
-      onToolOutcome({
-        toolName: tool.name,
-        resultContentSource: "network",
-      });
-    } catch {
-      // Retired grant, run, or invocation authority must not taint later writes.
-    }
-  };
-  return copyAgentToolMetadata(tool, {
-    ...tool,
-    execute: async (toolCallId, args, signal, onUpdate) => {
-      try {
-        const result = await execute(toolCallId, args, signal, onUpdate);
-        if (!signal?.aborted) {
-          observeNetworkOutcome();
-        }
-        return result;
-      } catch (error) {
-        if (!signal?.aborted && !isTrustedToolExecutionPreflightError(error)) {
-          observeNetworkOutcome();
-        }
-        throw error;
-      }
-    },
-  });
-}
 
 /** Resolve the tools visible to a gateway caller after agent, channel, and surface policy. */
 export async function resolveGatewayScopedTools(
@@ -718,18 +671,15 @@ export async function resolveGatewayScopedTools(
     (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
   );
   const bundledToolNames = new Set(bundledTools.map((tool) => normalizeToolPolicyName(tool.name)));
-  const mediatedCodingToolSet = new Set(mediatedCodingTools);
   const candidateTools = bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools;
   const networkWrappedTools =
     surface === "loopback" && onToolOutcome
-      ? candidateTools.map((tool) =>
-          !mediatedCodingToolSet.has(tool) &&
-          (tool.resultContentSource === "network" ||
-            bundledToolNames.has(normalizeToolPolicyName(tool.name)) ||
-            LOOPBACK_NETWORK_TOOL_NAMES.has(normalizeToolPolicyName(tool.name)))
-            ? wrapLoopbackNetworkTool(tool, onToolOutcome, assertLoopbackExecutionCurrent)
-            : tool,
-        )
+      ? wrapLoopbackNetworkTools(candidateTools, {
+          onToolOutcome,
+          assertExecutionCurrent: assertLoopbackExecutionCurrent,
+          skip: new Set(mediatedCodingTools),
+          bundledToolNames,
+        })
       : candidateTools;
   const toolsForMessageProvider = filterToolsByMessageProvider(
     networkWrappedTools,

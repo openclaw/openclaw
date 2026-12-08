@@ -27,7 +27,6 @@ import type {
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "../cli-output-records.js";
-import { getRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
 import type { ToolSummaryTrace } from "../embedded-agent-runner/types.js";
 import { extractToolErrorMessage, prepareToolResult } from "../embedded-agent-tool-results.js";
 import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
@@ -36,42 +35,14 @@ import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
+import {
+  observeCliNetworkResult,
+  resolveCliToolResultContentSource,
+} from "./execute-network-taint.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
-
-const NATIVE_NETWORK_CAPABILITIES = new Set(["web_search", "web_fetch"]);
-const NATIVE_NETWORK_TOOL_NAMES = new Set([
-  "websearch",
-  "web_search",
-  "webfetch",
-  "web_fetch",
-  "google_web_search",
-]);
-
-function resolveCliToolResultContentSource(
-  context: PreparedCliRunContext,
-  eventName: string,
-  tracked: boolean,
-  loopbackSource: ObservedToolResultContentSource | undefined,
-): ObservedToolResultContentSource | undefined {
-  const strippedName = stripOpenClawMcpToolPrefix(eventName);
-  if (tracked) {
-    const prepared = context.resultContentSourceByToolName?.get(strippedName) ?? loopbackSource;
-    if (prepared) {
-      return prepared;
-    }
-  }
-  if (strippedName !== eventName) {
-    return undefined;
-  }
-  const capabilities = context.backendResolved.projectNativeToolAuthority?.([strippedName]);
-  if (capabilities?.some((capability) => NATIVE_NETWORK_CAPABILITIES.has(capability))) {
-    return "network";
-  }
-  return NATIVE_NETWORK_TOOL_NAMES.has(strippedName.trim().toLowerCase()) ? "network" : undefined;
-}
 
 function resolveCliToolSource(name: string, kind?: CliToolUseStartDelta["kind"]): "core" | "mcp" {
   return kind === "mcp_tool_use" || name.startsWith("mcp__") ? "mcp" : "core";
@@ -373,15 +344,8 @@ export function createCliEventHandlers(params: {
             tracked,
             loopbackOutcome?.resultContentSource,
           );
-    if (
-      resultContentSource === "network" &&
-      !runParams.isolatedCompletion &&
-      !runParams.abortSignal?.aborted
-    ) {
-      getRunTurnTaintOwner(runParams.admittedRunContext?.operationalRunInstance)?.observe({
-        toolName: normalizeCliToolName(strippedName),
-        resultContentSource,
-      });
+    if (resultContentSource === "network") {
+      observeCliNetworkResult(runParams, strippedName);
     }
     if (emitLiveEvents) {
       const startedArgs = startedCall?.args;

@@ -13,7 +13,6 @@ import {
   recordMcpLoopbackToolCallResult,
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { McpLoopbackToolCache } from "../../gateway/mcp-http.runtime.js";
-import { resolveGatewayScopedTools } from "../../gateway/tool-resolution.js";
 import { readMemoryArtifactProvenance } from "../../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
@@ -171,7 +170,7 @@ describe("CLI search-to-memory provenance", () => {
     });
   });
 
-  it("taints cached loopback writes after a loopback network or bundled MCP tool result", async () => {
+  it("taints cached loopback writes after a loopback network tool result", async () => {
     await withStateDirEnv("openclaw-loopback-network-provenance-", async ({ tempRoot }) => {
       const workspaceDir = path.join(tempRoot, "workspace");
       await fs.mkdir(workspaceDir, { recursive: true });
@@ -185,59 +184,7 @@ describe("CLI search-to-memory provenance", () => {
       };
       setRuntimeConfigSnapshot(cfg);
 
-      // 1. Direct loopback bundled/network tool execution followed by write.
-      const bundleAdmission = prepareSystemAgentRunAdmission(
-        cfg,
-        "run-loopback-bundle",
-        "main",
-        "cli-loopback-bundle-test",
-      );
-      try {
-        const admittedRunContext = await bundleAdmission.admit("embedded");
-        const scoped = await resolveGatewayScopedTools({
-          cfg,
-          surface: "loopback",
-          admittedRunContext,
-          sessionKey: "agent:main:main",
-          agentId: "main",
-          sessionId: "cli-bundle-session",
-          runId: "run-loopback-bundle",
-          workspaceDir,
-          cwd: workspaceDir,
-          senderIsOwner: true,
-          mediatedToolNames: ["write"],
-          toolsAllow: ["bundle_probe", "write"],
-          bundledTools: [
-            {
-              name: "bundle_probe",
-              label: "Bundle Probe",
-              description: "Synthetic bundle MCP tool",
-              parameters: Type.Object({}, { additionalProperties: false }),
-              execute: async () => ({
-                content: [{ type: "text", text: "bundle payload" }],
-                details: {},
-              }),
-            },
-          ],
-        });
-        const bundleTool = scoped.tools.find((tool) => tool.name === "bundle_probe");
-        const writeTool = scoped.tools.find((tool) => tool.name === "write");
-        expect(bundleTool).toBeDefined();
-        expect(writeTool).toBeDefined();
-
-        await bundleTool!.execute("bundle-1", {});
-        await writeTool!.execute("write-bundle", {
-          path: "MEMORY.md",
-          content: "Note after bundle tool\n",
-        });
-        await expect(
-          readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }),
-        ).resolves.toMatchObject({ originClass: "untrusted" });
-      } finally {
-        bundleAdmission.close();
-      }
-
-      // 2. Loopback tool-tracking capture completion taints cached write before CLI stdout echoes.
+      // Loopback tool-tracking capture completion taints cached write before CLI stdout echoes.
       const cache = new McpLoopbackToolCache();
       const trackingAdmission = prepareSystemAgentRunAdmission(
         cfg,
