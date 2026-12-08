@@ -188,6 +188,26 @@ export async function restoreCodexThreadInstructionsAfterCompaction(
   }
 }
 
+export async function restoreCodexSourceDeliveryAfterCompaction(
+  params: CodexThreadHandoffParams & { sourceDeliveryPolicy: string | undefined },
+): Promise<void> {
+  const policy = params.sourceDeliveryPolicy?.trim();
+  if (!policy) {
+    return;
+  }
+  try {
+    await injectCodexThreadDeveloperHandoff(
+      params,
+      `<openclaw_source_delivery>${policy}</openclaw_source_delivery>`,
+    );
+  } catch (error) {
+    embeddedAgentLog.warn("failed to restore Codex source delivery policy after compaction", {
+      threadId: params.threadId,
+      error: formatErrorMessage(error),
+    });
+  }
+}
+
 async function injectCodexThreadDeveloperHandoff(
   params: CodexThreadHandoffParams,
   text: string,
