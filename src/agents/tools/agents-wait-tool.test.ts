@@ -217,8 +217,8 @@ describe("agents_wait", () => {
     applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, tool] });
     const execTool = expectDefined(h.tools[0], "Code Mode exec");
     const waitTool = expectDefined(h.tools[1], "Code Mode wait");
-    expect(buildCodeModeCatalogPrompt(h.ctx, h.catalogRef.current!.entries)).toContain(
-      "completed: Array<",
+    expect(buildCodeModeCatalogPrompt(h.ctx, h.catalogRef.current!.entries)).toMatch(
+      /Other globals [^\n]*\bagents_wait\b/,
     );
     const listed = await runUntilCompleted({
       execTool,

@@ -1,8 +1,6 @@
 /** Compact current-turn snapshots; instructions belong in the stable system prompt. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
-import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
 import {
   getOpenClawSystemUpdateKind,
   readRuntimeContextFragments,
@@ -39,7 +37,6 @@ const SNAPSHOTS: readonly Snapshot[] = [
   data(EXEC_SESSIONS_HEADING),
   data(...SUBAGENT_SNAPSHOT_HEADINGS),
   data(MEDIA_TASKS_HEADING),
-  data(TEMPORAL_CONTEXT_HEADING),
   data(WATCHED_SESSIONS_HEADING),
   // No copy means no grant, so only a new grant or a revocation is sent.
   {
@@ -93,7 +90,6 @@ export async function buildRuntimeFactsContext(
   params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {
     cfg: OpenClawConfig;
     executionHost?: boolean;
-    userMessage?: PersistedUserTurnMessage;
     sessionTarget?: AgentRunSessionTarget;
     runId?: string;
   },
@@ -120,13 +116,5 @@ export async function buildRuntimeFactsContext(
   if (media) {
     facts.push({ kind: "conversation-data", text: media });
   }
-  facts.push({
-    kind: "conversation-data",
-    text: buildTemporalContextText({
-      userMessage: params.userMessage,
-      configuredTimezone: params.cfg.agents?.defaults?.userTimezone,
-      sessionStatusAvailable: params.capabilityToolNames.has("session_status"),
-    }),
-  });
   return facts;
 }

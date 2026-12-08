@@ -52,11 +52,6 @@ import type {
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
-import {
-  hasToolUsageRanking,
-  selectUsageRankedToolRows,
-  type ToolUsageRankingSnapshot,
-} from "./tool-usage-ranking.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -71,8 +66,6 @@ export {
 export type { CodeModeFailureCode, CodeModeHeadlessResult } from "./code-mode-runtime.js";
 
 type CodeModeToolContext = ToolSearchToolContext & { modelContextWindowTokens?: number };
-
-const MAX_CODE_MODE_CATALOG_INDEX_CHARS = 8_000;
 
 const CODE_MODE_EXEC_PARAMETERS = Type.Object({
   title: Type.Optional(executionTitleSchema({ required: true })),
@@ -97,101 +90,40 @@ const CODE_MODE_WAIT_PARAMETERS = Type.Object({
   }),
 });
 
-const CODE_MODE_CATALOG_INDEX_HEADING = [
-  "Enabled async tool globals (descriptions are intentionally deferred):",
-  "Each line is `callableName input -> output`; `-> ?` means unknown output.",
-  "If an input hint leaves needed arguments unclear (`...` or `unknown`), read `await callableName.describe()` for the full description and schema before calling.",
-].join("\n");
-
-function codeModeCatalogIndexFooter(included: number, total: number): string {
-  const omitted = total - included;
-  return omitted > 0
-    ? `${omitted} additional tools omitted from this prompt index. Use catalog.search(query); results are callable.`
-    : "Call globals directly when their input contract is clear; use catalog.search(query) when lookup is ambiguous.";
-}
-
-function renderCodeModeCatalogIndex(lines: readonly string[], total: number): string {
-  return [
-    CODE_MODE_CATALOG_INDEX_HEADING,
-    ...lines,
-    "",
-    codeModeCatalogIndexFooter(lines.length, total),
-  ].join("\n");
-}
-
-function formatCodeModeCatalogIndex(
-  bindings: readonly CodeModeCatalogBinding[],
-  usageRanking?: ToolUsageRankingSnapshot,
-): string {
-  const priority = (entry: CodeModeCatalogBinding) =>
+function formatCodeModeCatalogIndex(bindings: readonly CodeModeCatalogBinding[]): string {
+  const pinned = (entry: CodeModeCatalogBinding) =>
     entry.id === `openclaw:core:${entry.name}` &&
     (isCoreCodingSurfaceToolName(entry.name) ||
       entry.name === AUTOMATIONS_TOOL_NAME ||
-      entry.name === "progress_card")
-      ? 0
-      : entry.output
-        ? 1
-        : 2;
-  const rows = bindings
-    // Keep native file, shell, and scheduling signatures visible when the index fills.
-    // A hidden scheduler can send the agent through a separate CLI process.
-    .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
-    .map((entry) => ({
-      id: entry.id,
-      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`,
-      pinned: priority(entry) === 0,
-    }));
-  const lines = rows.map((row) => row.line);
-  if (lines.length === 0) {
+      entry.name === "progress_card");
+  const sorted = bindings.toSorted((a, b) => a.callableName.localeCompare(b.callableName));
+  const signatures = sorted
+    .filter(pinned)
+    .map((entry) => `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`);
+  const others = sorted.filter((entry) => !pinned(entry)).map((entry) => entry.callableName);
+  if (signatures.length === 0 && others.length === 0) {
     return "";
   }
-  const fullIndex = renderCodeModeCatalogIndex(lines, lines.length);
-  if (fullIndex.length <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-    return fullIndex;
-  }
-  if (hasToolUsageRanking(usageRanking)) {
-    const selected = selectUsageRankedToolRows(
-      rows,
-      usageRanking,
-      MAX_CODE_MODE_CATALOG_INDEX_CHARS,
-      (included) =>
-        CODE_MODE_CATALOG_INDEX_HEADING.length +
-        2 +
-        codeModeCatalogIndexFooter(included, lines.length).length,
-    );
-    return renderCodeModeCatalogIndex(
-      selected.map((row) => row.line),
-      lines.length,
-    );
-  }
-
-  // Skip oversized entries instead of letting one blank the remaining index.
-  const included: string[] = [];
-  let includedLineLength = 0;
-  for (const line of lines) {
-    const candidateLineLength = includedLineLength + 1 + line.length;
-    const candidateLength =
-      CODE_MODE_CATALOG_INDEX_HEADING.length +
-      candidateLineLength +
-      2 +
-      codeModeCatalogIndexFooter(included.length + 1, lines.length).length;
-    if (candidateLength <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-      included.push(line);
-      includedLineLength = candidateLineLength;
-    }
-  }
-  return renderCodeModeCatalogIndex(included, lines.length);
+  return [
+    "Enabled async tool globals. Each line is `callableName input -> output`; `-> ?` means unknown output.",
+    ...signatures,
+    others.length > 0
+      ? `Other globals (read \`await name.describe()\` before the first call): ${others.join(", ")}.`
+      : "",
+    "Use catalog.search(query) when lookup is ambiguous.",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** Current catalog facts belong after the stable prompt, never in the control schemas. */
 export function buildCodeModeCatalogPrompt(
   ctx: CodeModeToolContext,
   catalog: readonly ToolSearchCatalogEntry[],
-  usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const { descriptors, prompts } = getToolSearchCatalogDescriptors(catalog);
   const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
-  const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  const cacheKey = `code-mode:${swarmEnabled}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -229,7 +161,7 @@ export function buildCodeModeCatalogPrompt(
   // The catalog already reserves built-in namespace globals without constructing their runtimes.
   // MCP tools bind through namespaces, so skip rendering their compact hints here.
   const bindings = getPreparedCodeModeCatalogBindings(catalog);
-  const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
+  const catalogIndex = formatCodeModeCatalogIndex(bindings);
   // Only the effective core binding proves shell capability after client overrides.
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool

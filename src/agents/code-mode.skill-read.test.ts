@@ -420,8 +420,8 @@ it("keeps core signatures visible when the catalog overflows", () => {
   );
   expect(description).toContain('exec({command:["pwd","git diff --check"].join("\\n")})');
   const index = description.slice(description.indexOf("Enabled async tool globals"));
-  expect(index).toContain("additional tools omitted");
-  expect(index.length).toBeLessThanOrEqual(8_000);
+  expect(index).toMatch(/Other globals [^\n]*\bextra_0_x+\b/);
+  expect(index).not.toMatch(/^- extra_/m);
   const lines = index.split("\n");
   const shell = lines.find((line) => line.startsWith("- exec "));
   expect(shell).toContain("command: string");
@@ -449,11 +449,8 @@ it("keeps core signatures visible when the catalog overflows", () => {
 it.each([
   { name: "native scheduler", create: createCronTool },
   { name: "progress card", create: createProgressCardTool },
-])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
-  const fillers = Array.from({ length: 150 }, (_, i) => {
-    const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
-    return { ...tool, outputSchema: tool.parameters };
-  });
+])("keeps the admitted $name signature visible in a crowded catalog", ({ create }) => {
+  const fillers = Array.from({ length: 150 }, (_, i) => createStubTool(`a_${i}`));
   const scheduler = create();
   const pluginTool = { ...scheduler };
   setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
@@ -461,26 +458,9 @@ it.each([
     const targets = candidate ? [...fillers, candidate] : fillers;
     const { ctx, catalogRef } = createCatalogCodeModeHarness(targets);
     onTestFinished(() => clearToolSearchCatalog(ctx));
-    const entries = catalogRef.current?.entries ?? [];
-    const ranking = {
-      version: 1 as const,
-      at: 1,
-      orderedToolIds: entries
-        .filter((entry) => entry.name.startsWith("a_"))
-        .map((entry) => entry.id),
-    };
-    for (const usage of [undefined, ranking]) {
-      const prompt = buildCodeModeCatalogPrompt(ctx, entries, usage);
-      expect(prompt).toContain("additional tools omitted");
-      const index = prompt.slice(prompt.indexOf("Enabled async tool globals"));
-      const firstFiller = index.indexOf("\n- a_");
-      const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
-      expect(firstFiller).toBeGreaterThan(0);
-      // A short plugin row can still fit at the end. Only the admitted core tool is pinned.
-      expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
-      if (!candidate) {
-        expect(schedulerRow).toBe(-1);
-      }
-    }
+    const prompt = buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
+    expect(prompt).not.toMatch(/^- a_/m);
+    // Only the admitted core tool keeps its signature; a plugin copy is named only.
+    expect(prompt.includes(`\n- ${scheduler.name} `)).toBe(candidate === scheduler);
   }
 });

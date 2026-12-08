@@ -517,9 +517,9 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     expect(callableToolNames).toContain("web_search");
     expect(callableToolNames).not.toContain("web_fetch");
     expect(callableToolNames).not.toContain("memory_search");
-    expect(toolSchemaDirectoryPrompt).toContain("- web_search ");
-    expect(toolSchemaDirectoryPrompt).not.toContain("- web_fetch ");
-    expect(toolSchemaDirectoryPrompt).not.toContain("- memory_search ");
+    expect(toolSchemaDirectoryPrompt).toMatch(/Other globals [^\n]*\bweb_search\b/);
+    expect(toolSchemaDirectoryPrompt).not.toContain("web_fetch");
+    expect(toolSchemaDirectoryPrompt).not.toContain("memory_search");
   });
 
   it("keeps browser callable through automatic Tool Search for message-tool-only replies with lean disabled", async () => {

@@ -611,6 +611,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     // TRANSITIONAL(marker-retirement): bracket directives remain for automatic replies.
     output_directives: () =>
       !isMinimal &&
+      runtimeChannel &&
       (!sourceMessageToolOnly || messageToolAvailable) &&
       buildAssistantOutputDirectivesSection({
         sourceMessageToolOnly,
