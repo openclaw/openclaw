@@ -177,4 +177,46 @@ describe("resolveImageRequestEndpoint", () => {
     const endpoint = await resolveImageRequestEndpoint({ baseUrl: "https://vision.test" }, entry);
     expect(endpoint?.headers.Authorization).toBeUndefined();
   });
+
+  it("does not resolve an overridden defaults SecretRef", async () => {
+    const unresolved = { source: "env", provider: "default", id: "MISSING_TOKEN" } as never;
+    const endpoint = await resolveImageRequestEndpoint(
+      {
+        baseUrl: "https://vision.test",
+        request: {
+          auth: { mode: "authorization-bearer", token: unresolved },
+          headers: { Authorization: "Bearer explicit-token" },
+        },
+      },
+      entry,
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer explicit-token");
+  });
+
+  it("does not resolve a defaults SecretRef when an entry bearer wins", async () => {
+    const unresolved = { source: "env", provider: "default", id: "MISSING_TOKEN" } as never;
+    const endpoint = await resolveImageRequestEndpoint(
+      { baseUrl: "https://vision.test", request: { auth: bearer(unresolved) } },
+      { ...entry, request: { auth: bearer("entry-token") } },
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer entry-token");
+  });
+
+  it("matches case-insensitive Authorization overrides", async () => {
+    const unresolved = { source: "env", provider: "default", id: "MISSING_TOKEN" } as never;
+    const endpoint = await resolveImageRequestEndpoint(
+      {
+        baseUrl: "https://vision.test",
+        request: {
+          auth: { mode: "authorization-bearer", token: unresolved },
+          headers: { authorization: "Bearer lowercase-token" },
+        },
+      },
+      entry,
+    );
+    const authorization = Object.entries(endpoint?.headers ?? {}).find(
+      ([name]) => name.toLowerCase() === "authorization",
+    )?.[1];
+    expect(authorization).toBe("Bearer lowercase-token");
+  });
 });
