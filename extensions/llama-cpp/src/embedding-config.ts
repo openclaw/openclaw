@@ -1,44 +1,16 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
-  resolveLlamaCppEmbeddingModel,
-  resolveLlamaCppPresetPath,
-} from "./defaults.js";
+import { LEGACY_LLAMA_CPP_EMBEDDING_MODEL, resolveLlamaCppPresetPath } from "./defaults.js";
 
 type MemorySearch = NonNullable<NonNullable<OpenClawConfig["memory"]>["search"]>;
 
-function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySearch): boolean {
+export function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySearch): boolean {
   const provider = normalizeOptionalLowercaseString(search?.provider ?? defaults?.provider);
   return (
     provider === "local" ||
     (provider !== "none" &&
       normalizeOptionalLowercaseString(search?.fallback ?? defaults?.fallback) === "local")
   );
-}
-
-/** Enabled agents and their local fallbacks supply the managed router's embedding inventory. */
-export async function configuredLlamaCppEmbeddingSources(
-  config: OpenClawConfig,
-): Promise<string[]> {
-  const { listAgentIds, resolveAgentConfig } =
-    await import("openclaw/plugin-sdk/agent-scope-runtime");
-  const defaults = config.memory?.search;
-  const sources = new Set<string>();
-  for (const agentId of listAgentIds(config)) {
-    const override = resolveAgentConfig(config, agentId)?.memory?.search;
-    if (
-      (override?.enabled ?? defaults?.enabled ?? true) &&
-      usesLocalEmbeddings(override, defaults)
-    ) {
-      sources.add(
-        resolveLlamaCppEmbeddingModel({
-          modelPath: override?.local?.modelPath ?? defaults?.local?.modelPath,
-        }).source,
-      );
-    }
-  }
-  return [...sources];
 }
 
 export function preserveLlamaCppEmbeddingModel(cfg: OpenClawConfig): OpenClawConfig {

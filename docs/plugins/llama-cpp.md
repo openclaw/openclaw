@@ -767,6 +767,12 @@ pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
 
+Custom embedding downloads are cached by source. Adding another URL with the same
+filename keeps the first download available offline. OpenClaw can reuse a flat cache
+file from an older installation after verifying its SHA-256 for that source. If the
+host is offline and an old HTTPS download has no source binding, set `modelPath`
+to the existing local GGUF.
+
 ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
 an ONNX model download.

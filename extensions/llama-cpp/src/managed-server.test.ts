@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
@@ -453,21 +455,31 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps different downloads with identical basenames separate, including after removal", async () => {
+it("keeps case-equivalent embedding downloads distinct and available offline", async () => {
   const cacheDir = tempDirs.make("llama-embedding-downloads-");
-  const sources = ["https://one.example/model.gguf", "https://two.example/model.gguf"];
-  vi.spyOn(llamaServerInstall, "downloadVerifiedFile").mockImplementation(
-    async ({ destination, url }) => {
-      await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.writeFile(destination, "GGUF" + url);
-    },
-  );
-  const load = (source: string, embeddingSources: string[]) =>
-    ensureLlamaCppModel({ source, cacheDir, download: true, embeddingSources });
-  const [a, b] = await Promise.all(sources.map((source) => load(source, sources)));
-  expect(await fs.readFile(a!, "utf8")).toBe("GGUF" + sources[0]);
-  expect(await fs.readFile(b!, "utf8")).toBe("GGUF" + sources[1]);
-  expect(await load(sources[1]!, [sources[1]!])).toBe(b);
+  const a = "https://one.example/Model.gguf";
+  const b = "https://two.example/model.gguf";
+  // Both spellings of the old flat cache contain A, including on case-sensitive volumes.
+  for (const name of ["Model.gguf", "model.gguf"]) {
+    await fs.writeFile(path.join(cacheDir, name), "GGUF-A");
+  }
+  vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => ({
+    finalUrl: url,
+    release: async () => {},
+    // A has only its digest available; B must download because the legacy bytes differ.
+    response: new Response(url === a ? "" : "GGUF-B", {
+      headers: {
+        "x-checksum-sha256": createHash("sha256")
+          .update(url === a ? "GGUF-A" : "GGUF-B")
+          .digest("hex"),
+      },
+    }),
+  }));
+  const load = (source: string, download: boolean) =>
+    ensureLlamaCppModel({ source, cacheDir, download, purpose: "embedding" });
+  await load(a, true);
+  expect(await fs.readFile(await load(b, true), "utf8")).toBe("GGUF-B");
+  expect(await fs.readFile(await load(a, false), "utf8")).toBe("GGUF-A");
 });
 
 it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {

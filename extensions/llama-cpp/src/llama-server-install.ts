@@ -257,12 +257,38 @@ function readResponseSha256(response: Response): string | undefined {
   return encoded ? Buffer.from(encoded, "base64").toString("hex") : undefined;
 }
 
+/** Adopt a flat legacy GGUF only when its bytes match this source's digest. */
+export async function reuseVerifiedLlamaFile(
+  source: string,
+  destination: string,
+  sha256: string,
+): Promise<boolean> {
+  const temporary = `${destination}.partial-${randomUUID()}`;
+  try {
+    await fsp.mkdir(path.dirname(destination), { recursive: true });
+    await fsp.copyFile(source, temporary, fsp.constants.COPYFILE_FICLONE);
+    if ((await sha256File(temporary)) !== sha256.toLowerCase()) {
+      return false;
+    }
+    await fsp.rename(temporary, destination);
+    return true;
+  } catch (error) {
+    if (asOptionalRecord(error)?.code !== "ENOENT") {
+      throw error;
+    }
+    return false;
+  } finally {
+    await fsp.rm(temporary, { force: true });
+  }
+}
+
 export async function downloadVerifiedFile(params: {
   url: string;
   destination: string;
   expectedSha256?: string;
   expectedSize?: number;
   requireServerDigest?: boolean;
+  cachedFile?: string;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<void> {
@@ -295,6 +321,13 @@ export async function downloadVerifiedFile(params: {
         throw new Error(
           "the download server did not provide a SHA-256 digest; download the GGUF manually and configure its local path",
         );
+      }
+      if (
+        expectedSha256 &&
+        params.cachedFile &&
+        (await reuseVerifiedLlamaFile(params.cachedFile, params.destination, expectedSha256))
+      ) {
+        return;
       }
       const contentLength = Number(response.headers.get("content-length"));
       const totalSize =

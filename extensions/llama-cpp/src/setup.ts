@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { listAgentIds, resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mergeDeep } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type {
@@ -29,7 +30,7 @@ import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
 import {
   pinImplicitLlamaCppEmbeddingModel,
   preserveLlamaCppEmbeddingModel,
-  configuredLlamaCppEmbeddingSources,
+  usesLocalEmbeddings,
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
@@ -269,16 +270,29 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const managedExisting = existing?.localService ? existing : undefined;
   const mediaModels = resolveLlamaCppMediaModels(managedExisting);
   const cacheDir = resolveLlamaCppModelCacheDir(managedExisting);
-  const sources = await configuredLlamaCppEmbeddingSources(ctx.config);
-  const localMemoryIntent = sources.length > 0;
-  const embeddingModel = resolveLlamaCppEmbeddingModel({
-    modelPath: sources[0],
-    modelCacheDir: cacheDir,
+  const defaults = ctx.config.memory?.search;
+  const models = listAgentIds(ctx.config).flatMap((agentId) => {
+    const override = resolveAgentConfig(ctx.config, agentId)?.memory?.search;
+    // Match core memory config: each agent field overrides the top-level default.
+    if (
+      !(override?.enabled ?? defaults?.enabled ?? true) ||
+      !usesLocalEmbeddings(override, defaults)
+    ) {
+      return [];
+    }
+    return [
+      resolveLlamaCppEmbeddingModel({
+        modelPath: override?.local?.modelPath ?? defaults?.local?.modelPath,
+        modelCacheDir: cacheDir,
+      }),
+    ];
   });
-  const embeddingDownload =
-    sources.length > 1
-      ? "the first configured embedding model (other agents’ models download on first use)"
-      : describeEmbeddingDownload(embeddingModel.isDefault);
+  const embeddingModel = models[0] ?? resolveLlamaCppEmbeddingModel({ modelCacheDir: cacheDir });
+  const localMemoryIntent = models.length > 0;
+  const multipleModels = models.some((candidate) => candidate.source !== embeddingModel.source);
+  const embeddingDownload = multipleModels
+    ? "the first configured embedding model (other agents’ models download on first use)"
+    : describeEmbeddingDownload(embeddingModel.isDefault);
   // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
@@ -386,7 +400,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           : undefined,
         runtimeNote,
         recommendation.reason,
-        !embeddingModelIsDefault || sources.length > 1
+        !embeddingModelIsDefault || multipleModels
           ? "This estimate includes the default embedding model; your configured embedding model may need more memory and disk space."
           : undefined,
         "OpenClaw will check a real tool call before making this your default model.",
@@ -474,7 +488,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       cacheDir,
       download: true,
       signal: ctx.signal,
-      embeddingSources: sources,
+      purpose: "embedding",
       onProgress: (status) => progress.update(formatDownloadProgress(embeddingModelLabel, status)),
     });
     const managed = await prepareManagedLlamaServer({
@@ -501,10 +515,9 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       config: sourceConfig,
       managed,
       plan: plan.kind,
-      embeddingModel:
-        sources.length > 1
-          ? resolveLlamaCppEmbeddingModel(ctx.config.memory?.search?.local).source
-          : embeddingModel.source,
+      embeddingModel: multipleModels
+        ? resolveLlamaCppEmbeddingModel(ctx.config.memory?.search?.local).source
+        : embeddingModel.source,
       ...(plan.kind === "chat"
         ? {
             defaultModel: `${LLAMA_CPP_PROVIDER_ID}/${plan.candidate.model.id}`,

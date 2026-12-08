@@ -5,7 +5,6 @@ import path from "node:path";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -37,6 +36,7 @@ import {
 import {
   downloadVerifiedFile,
   ensureLlamaServerInstalled,
+  reuseVerifiedLlamaFile,
   sha256File,
   type LlamaDownloadProgress,
 } from "./llama-server-install.js";
@@ -183,14 +183,7 @@ async function resolveHuggingFaceArtifact(
   if (!expectedSha256) {
     throw new Error(`Hugging Face did not publish a SHA-256 LFS identity for ${source}`);
   }
-  return { fileName: huggingFaceCacheFile(parsed, file), url, expectedSize, expectedSha256 };
-}
-
-function huggingFaceCacheFile(
-  parsed: ReturnType<typeof parseHuggingFaceSource>,
-  file: string,
-): string {
-  return `hf_${[
+  const safeName = `hf_${[
     parsed.user,
     parsed.repository,
     parsed.revision === "main" ? "" : parsed.revision,
@@ -199,6 +192,7 @@ function huggingFaceCacheFile(
     .filter(Boolean)
     .join("_")
     .replace(/[^a-z\d._-]+/giu, "_")}`;
+  return { fileName: safeName, url, expectedSize, expectedSha256 };
 }
 
 function defaultArtifact(source: string): ModelArtifact | undefined {
@@ -277,32 +271,6 @@ async function resolveCachedModelArtifact(
   return artifact;
 }
 
-function localModelPath(source: string, cacheDir: string) {
-  const file = resolveHomePath(source);
-  if (/^(?:hf|huggingface|https):/iu.test(file)) {
-    return undefined;
-  }
-  return path.isAbsolute(file) ? file : path.resolve(cacheDir, file);
-}
-
-// Determine possible collisions locally. A Hub tag without a filename can resolve to
-// a different cache entry; never make a sibling's memory search fetch its metadata.
-function embeddingCachePath(source: string, cacheDir: string): string | undefined {
-  const local = localModelPath(source, cacheDir);
-  if (local !== undefined) {
-    return local;
-  }
-  const known = defaultArtifact(source);
-  if (known) {
-    return path.join(cacheDir, known.fileName);
-  }
-  if (/^https:/iu.test(source)) {
-    return path.join(cacheDir, path.basename(decodeURIComponent(new URL(source).pathname)));
-  }
-  const hf = parseHuggingFaceSource(source);
-  return hf.file ? path.join(cacheDir, huggingFaceCacheFile(hf, hf.file)) : undefined;
-}
-
 export async function resolveLlamaCppModelDownloadSize(
   source: string,
   cacheDir: string,
@@ -340,40 +308,32 @@ export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
   download: boolean;
-  embeddingSources?: readonly string[];
+  purpose?: "embedding";
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
   params.signal?.throwIfAborted();
-  const localPath = localModelPath(params.source, params.cacheDir);
-  if (localPath !== undefined) {
+  const localSource = resolveHomePath(params.source);
+  if (!/^(?:hf|huggingface|https):/iu.test(localSource)) {
+    const localPath = path.isAbsolute(localSource)
+      ? localSource
+      : path.resolve(params.cacheDir, localSource);
     await assertGguf(localPath);
     return localPath;
   }
-  const artifact = await resolveCachedModelArtifact(params.source, params.cacheDir, params.signal);
-  let destination = path.resolve(params.cacheDir, artifact.fileName);
-  if (params.embeddingSources && !defaultArtifact(params.source)) {
-    const dir = path.join(
-      params.cacheDir,
-      "embeddings",
-      createHash("sha256").update(params.source).digest("hex"),
-    );
-    const distinct = params.embeddingSources.some((source) => {
-      if (source === params.source) {
-        return false;
-      }
-      try {
-        const other = embeddingCachePath(source, path.resolve(params.cacheDir));
-        return !other || other === destination;
-      } catch {
-        // An invalid sibling cannot safely establish unique ownership of this basename.
-        return true;
-      }
-    });
-    if (distinct || (await pathEntryExists(dir))) {
-      destination = path.resolve(dir, artifact.fileName);
-    }
-  }
+  const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  const cacheDir = params.purpose === "embedding" ? path.resolve(params.cacheDir) : params.cacheDir;
+  const flat = path.join(cacheDir, artifact.fileName);
+  // A basename cannot identify an arbitrary download, including on case-insensitive volumes.
+  const scoped = params.purpose === "embedding" && !defaultArtifact(localSource);
+  const destination = scoped
+    ? path.join(
+        cacheDir,
+        "embeddings",
+        createHash("sha256").update(localSource).digest("hex"),
+        artifact.fileName,
+      )
+    : flat;
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
@@ -396,8 +356,16 @@ export async function ensureLlamaCppModel(params: {
         await assertGguf(destination);
         return destination;
       }
+      if (
+        scoped &&
+        artifact.expectedSha256 &&
+        (await reuseVerifiedLlamaFile(flat, destination, artifact.expectedSha256))
+      ) {
+        await assertGguf(destination);
+        return destination;
+      }
       if (!params.download) {
-        const repair = resolveLlamaCppMediaArtifact(params.source)
+        const repair = resolveLlamaCppMediaArtifact(localSource)
           ? " Run openclaw models auth login --provider llama-cpp --method local-media to download and verify the missing or invalid artifact."
           : " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
         // An existing file reached here only after failing the size/hash checks above.
@@ -412,6 +380,7 @@ export async function ensureLlamaCppModel(params: {
         expectedSha256: artifact.expectedSha256,
         expectedSize: artifact.expectedSize,
         requireServerDigest: !artifact.expectedSha256,
+        ...(scoped && !artifact.expectedSha256 ? { cachedFile: flat } : {}),
         onProgress: params.onProgress,
       });
       await assertGguf(destination);

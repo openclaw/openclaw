@@ -14,7 +14,6 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { configuredLlamaCppEmbeddingSources } from "./embedding-config.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
@@ -54,7 +53,7 @@ async function prepareEmbeddingServer(
     source: embeddingSource,
     cacheDir,
     download: true,
-    embeddingSources: preset ? await configuredLlamaCppEmbeddingSources(options.config) : undefined,
+    purpose: preset ? "embedding" : undefined,
   });
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
