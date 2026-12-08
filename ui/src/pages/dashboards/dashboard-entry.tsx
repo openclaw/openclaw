@@ -119,6 +119,7 @@ type DashboardEntryProps = {
 function DashboardActions(props: {
   sessionKey: string;
   class: string;
+  description: string;
   pinned: boolean;
   onTogglePin: (sessionKey: string) => void;
 }) {
@@ -138,7 +139,10 @@ function DashboardActions(props: {
       placement="bottom-end"
       label={t("dashboardsPage.actions")}
       triggerClass={iconButtonClass({ size: 28 })}
-      triggerAttributes={{ title: t("dashboardsPage.actions") }}
+      triggerAttributes={{
+        title: t("dashboardsPage.actions"),
+        "aria-description": props.description,
+      }}
       trigger={<Icon name="moreHorizontal" />}
       items={items()}
       onSelect={(item) => {
@@ -171,6 +175,16 @@ export function DashboardEntry(props: DashboardEntryProps) {
   const authorName = () =>
     author().id === props.gatewaySnapshot?.selfUser?.id ? t("dashboardsPage.you") : author().label;
   const title = createMemo(() => resolveSessionDisplayName(props.row.key, props.row));
+  const updatedTime = createMemo(() =>
+    props.row.updatedAt ? formatRelativeTimestamp(props.row.updatedAt) : null,
+  );
+  const updatedLabel = () => t("dashboardsPage.updatedLabel");
+  const unknownUpdate = () => t("dashboardsPage.updatedUnknown");
+  const identityContext = () =>
+    [
+      authorName(),
+      updatedTime() ? [updatedLabel(), updatedTime()].join(" ") : unknownUpdate(),
+    ].join(", ");
   const running = () => props.row.status === "running";
   const prefix = () => (props.variant === "row" ? "dashboard-row" : "dashboard-card");
   let entry!: HTMLElement;
@@ -190,11 +204,9 @@ export function DashboardEntry(props: DashboardEntryProps) {
     />
   );
   const titleText = () => (
-    <HoverMarquee
-      content={title()}
-      class="dashboard-card__title"
-      options={{ loop: true, host: () => entry }}
-    />
+    <span class="dashboard-card__title" dir="auto">
+      {title()}
+    </span>
   );
   const authorLine = () => (
     <>
@@ -207,11 +219,11 @@ export function DashboardEntry(props: DashboardEntryProps) {
     </>
   );
   const updated = () => (
-    <Show when={props.row.updatedAt} fallback={t("dashboardsPage.updatedUnknown")}>
-      {(updatedAt) => (
+    <Show when={updatedTime()} fallback={unknownUpdate()}>
+      {(time) => (
         <>
-          <span class="dashboard-card__updated-label">{t("dashboardsPage.updatedLabel")}</span>{" "}
-          <span class="dashboard-card__updated-time">{formatRelativeTimestamp(updatedAt())}</span>
+          <span class="dashboard-card__updated-label">{updatedLabel()}</span>{" "}
+          <span class="dashboard-card__updated-time">{time()}</span>
         </>
       )}
     </Show>
@@ -274,6 +286,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
             class={`${prefix()}__main`}
             href={destination().href}
             aria-label={title()}
+            aria-description={identityContext()}
             onClick={(event: MouseEvent) => {
               const current = target();
               if (current && props.handlers.onNavigate && shouldHandleNavigationClick(event)) {
@@ -290,6 +303,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
         {(onTogglePin) => (
           <DashboardActions
             sessionKey={props.row.key}
+            description={[title(), identityContext()].join(", ")}
             class={props.variant === "row" ? "dashboard-row__actions" : "dashboard-card__actions"}
             pinned={props.handlers.isPinned?.(props.row.key) ?? false}
             onTogglePin={onTogglePin()}

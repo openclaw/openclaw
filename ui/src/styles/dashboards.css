@@ -343,9 +343,10 @@
   grid-template-columns: 76px minmax(0, 1fr) 200px 150px 28px;
   gap: var(--space-4);
   align-items: center;
-  height: 64px;
+  min-height: 64px;
+  padding-block: var(--space-2);
   margin: 0 calc(-1 * var(--space-3));
-  padding: 0 var(--space-3);
+  padding-inline: var(--space-3);
   border-radius: var(--radius-lg);
   color: inherit;
 }
@@ -422,7 +423,6 @@
   height: 14px;
 }
 
-.dashboard-row .dashboard-card__title,
 .dashboard-row .dashboard-card__author-name {
   --hover-marquee-fade-width: 24px;
 
@@ -574,7 +574,6 @@
   padding: var(--space-3) 10px 6px;
 }
 
-/* Titles never ellipsize: they fade, and loop on card hover when they overflow. */
 .dashboard-card__heading {
   min-height: 22px;
   display: flex;
@@ -594,7 +593,11 @@
   line-height: 22px;
 }
 
-.dashboard-card .dashboard-card__title,
+.dashboard-card__title {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .dashboard-card .dashboard-card__author-name {
   --hover-marquee-fade-width: 24px;
 

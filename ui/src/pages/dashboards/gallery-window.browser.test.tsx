@@ -7,6 +7,47 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { DashboardsView } from "./view.tsx";
 import "../../styles.css";
 
+it.each(["grid", "list"] as const)(
+  "keeps the distinguishing end of a %s title visible on a phone",
+  async (view) => {
+    await page.viewport(390, 844);
+    const titles = ["East", "West"].map(
+      (room) =>
+        "International Collections Digitization and Conservation Operations Dashboard — " + room,
+    );
+    const { container, unmount } = mountSolid(() => (
+      <DashboardsView
+        data={{
+          result: sessionsResult(
+            titles.map((displayName, index) => ({
+              key: "agent:main:dashboard-" + index,
+              kind: "direct",
+              displayName,
+            })),
+          ),
+          error: null,
+          basePath: "",
+          fallbackAgentId: "main",
+          agents: [],
+          mainKey: "main",
+          globalScope: false,
+        }}
+        filters={{ view, group: "none", sort: "title", ownerIds: [], query: "" }}
+        handlers={{ onFilterChange: () => {} }}
+      />
+    ));
+    onTestFinished(unmount);
+    const labels = [...container.querySelectorAll(".dashboard-card__title")];
+    expect(labels.map((element) => element.textContent)).toEqual(titles);
+    for (const label of labels) {
+      const bounds = label.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      expect([...text.getClientRects()].every((line) => line.right <= bounds.right + 1)).toBe(true);
+    }
+  },
+);
+
 it("keeps the adjacent author’s dashboard reachable without reading offscreen rows", async () => {
   await page.viewport(1280, 850);
   const untouched = vi.fn();
