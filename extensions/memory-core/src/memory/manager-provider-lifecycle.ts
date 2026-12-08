@@ -40,6 +40,7 @@ import type {
   MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
 import {
+  matchesPublishedSettings,
   resolveMemoryIndexProviderIdentities,
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -276,7 +277,8 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
           ...identity,
           documentPrefix: this.settings.inputFormat?.document,
         }).some(
-          ({ model, providerKey }) => model === meta.model && providerKey === meta.providerKey,
+          ({ model, providerKey }) =>
+            model === meta.model && matchesPublishedSettings(providerKey, meta.providerKey),
         )
       : identity.provider.model === meta.model;
     if (!matches) {

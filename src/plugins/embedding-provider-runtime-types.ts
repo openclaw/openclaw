@@ -76,6 +76,7 @@ export type EmbeddingProviderIndexIdentity = {
 
 /** Created embedding provider instance used by memory/search callers. */
 export type EmbeddingProvider = {
+  weightsSha256?: string;
   id: string;
   model: string;
   dimensions?: number;

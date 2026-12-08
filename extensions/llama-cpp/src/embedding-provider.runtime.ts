@@ -14,6 +14,7 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { sha256File } from "./llama-server-install.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
@@ -38,11 +39,12 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
-): Promise<void> {
+) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   // Direct commands do not consume the managed preset, so a new default cannot
   // replace their loaded model or safely identify its existing vector space.
-  if (!resolveLlamaCppPresetPath(provider.localService) && !options.local?.modelPath?.trim()) {
+  const preset = resolveLlamaCppPresetPath(provider.localService);
+  if (!preset && !options.local?.modelPath?.trim()) {
     throw new Error(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
@@ -63,6 +65,9 @@ async function prepareEmbeddingServer(
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
+  return preset && /^https:\/\//iu.test(embeddingSource)
+    ? await sha256File(embeddingModelPath)
+    : undefined;
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -76,7 +81,7 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  await prepareEmbeddingServer(options, embeddingSource);
+  const weightsSha256 = await prepareEmbeddingServer(options, embeddingSource);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
@@ -144,6 +149,7 @@ export async function createLlamaCppEmbeddingProvider(
   const wrapped: EmbeddingProvider = {
     id: "local",
     model: canonicalModel,
+    weightsSha256,
     dimensions,
     // Reserve BOS/EOS, a possible SentencePiece prefix, and the causal context boundary.
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,

@@ -323,7 +323,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
-            indexIdentity.versionOrder === "older"));
+            indexIdentity.versionOrder === "older" &&
+            !(opts?.lexicalOnly && indexIdentity.code === "embedding_weights")));
       const shouldUpgradeProviderKey =
         indexIdentity.status === "valid" &&
         this.provider &&
