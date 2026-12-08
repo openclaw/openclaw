@@ -2,7 +2,7 @@
 summary: "Knowledge keyword search, exact lookup, citations, index behavior, and structured date queries"
 read_when:
   - You want to know how knowledge_grep ranks results or why a search returned nothing
-  - You are querying Knowledge by date with the timeline or chronicle tools
+  - You are querying Knowledge by date with the timeline tool
   - You need to know which Knowledge SQLite state is rebuildable
 title: "Knowledge retrieval and dates"
 sidebarTitle: "Retrieval and dates"
@@ -19,7 +19,8 @@ ranked search never proves that an inventory is complete.
 
 | Operation or input            | Meaning                                                                              |
 | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; every word token must match                 |
+| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; all words first, then any non-stopword      |
+| `mode: "all"`                 | Every word token must match; never falls back                                        |
 | `mode: "any"`                 | Any word token may match                                                             |
 | `mode: "phrase"`              | Word tokens in order and adjacent within one field                                   |
 | `knowledge_lookup({query})`   | Exact ID, full title, or alias; returns `found`, `ambiguous`, or `missing`           |
@@ -28,15 +29,24 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
+Without `mode`, a miss on all words retries with any non-stopword. Common English
+words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
+never retry. A match through [superseded wording](#superseded-wording) prevents
+the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
+Gateway API `memory.search`, which has no `mode` input, reports it in `warning`.
+
 Queries accept 1–64 word tokens within 500 characters. Punctuation separates
 tokens; `OR`, `NOT`, column syntax, and quotes are not executed as FTS syntax.
 Matching is case-insensitive. Decomposed diacritics fold away in any script, so
 decomposed `άλφα` and unaccented `αλφα` match alike. Precomposed letters with
 diacritics fold to their base letters across the Latin script, including Latin
 Extended-A (`cafe` matches `café`, and `c` matches `č`): an unaccented query
-does not reach a composed accented word in other scripts. There is no stemming,
-prefix search, or language-specific segmentation, so unsegmented CJK substrings
-may not match.
+does not reach a composed accented word in other scripts. English inflections
+match through the FTS5 Porter stemmer, which the index and the query share:
+`deploying` finds `deployed`, `deploys`, and `deploy`. The stemmer runs on every
+word, so in other languages it can occasionally join unrelated words that end
+in English suffixes. There is no prefix search or language-specific
+segmentation, so unsegmented CJK substrings may not match.
 Canonically equivalent Unicode spellings (composed NFC and decomposed NFD, e.g.
 Greek `άλφα`) retrieve the same records: in `all` and `any` modes each word
 matches its original spelling plus both canonical forms, so a partially
@@ -55,6 +65,25 @@ Defaults cover all active saved records. Invalid and duplicate IDs, withdrawn
 records, and records whose structured dependencies, endpoints, or entities are
 unavailable are excluded in every mode. Authored prose without declared
 dependencies cannot be redacted automatically.
+
+### Supplied conversation files
+
+In the built-in agent runtime, an unfiltered chat search that finds no vault
+records can also return matching lines from text files you supplied. Attach a
+text file or list workspace paths in your message, for example
+`Conversation files: notes/monday.md, notes/tuesday.txt`. The owner’s private chat also
+recognizes an explicit conversation-file list in the workspace's root `AGENTS.md`.
+
+The agent uses the current chat's `read` tool. `fileMatches` gives the filename,
+one-based line number, and an excerpt for up to three matches. If you send
+multiple attachments, each upload match also gives its position in your message.
+Chat history records the reads and selected excerpts. A message that steers the
+current run can supply its own files. Vault counts still describe saved records.
+
+The scan reads up to 256 Ki characters in up to 64 file reads, including
+continuation pages. `fileSearchIncomplete` means some text could not be
+searched. A sandbox that reads whole files skips files too large for the
+remaining budget and continues with the other supplied files.
 
 ### Superseded wording
 
@@ -131,10 +160,15 @@ There is no background indexing worker.
 
 ### What is rebuildable
 
-The `keyword_fts_v1_*`, `keyword_rows_v1_*`, `keyword_history_fts_v1_*`, and
-`keyword_history_rows_v1_*` tables, `keyword_state_v1`, and the temporal tables are
+The `keyword_fts_v2_*`, `keyword_rows_v2_*`, `keyword_history_fts_v2_*`, and
+`keyword_history_rows_v2_*` tables, `keyword_state_v1`, and the temporal tables are
 projections. Missing tables or changed fingerprints are rebuilt on the next
-query.
+query. Stores indexed before stemming have `v1` keyword tables. The first search
+after upgrading builds the `v2` tables and drops that scope's `v1` tables. If
+you roll back, write or withdraw notes, and then upgrade again, the next search
+refreshes both current and superseded wording. A checkpoint from the older
+tokenizer cannot mark the newer index up to date; stored notes and citations
+are unchanged by re-indexing.
 
 Do not drop `state.sqlite` to rebuild search. It also holds store identity,
 receipts, history, Git checkpoints, session activity, and withdrawal and
@@ -162,15 +196,14 @@ zone. The host resolves relative dates. Bounds are inclusive, and a date-only
 upper bound includes the whole UTC day. Date-only records match overlapping
 ranges without claiming an exact instant.
 
-| Tool                            | Use                                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `knowledge_timeline`            | Dated records, optionally by entity, kind, `timeField`, range, order, eligibility, and `includeSources` |
-| `knowledge_chronicle_day`       | One day, or its Monday–Sunday week. Timestamps use the requested IANA time zone (UTC default)           |
-| `knowledge_chronicle_since`     | Occurrence-time range, oldest first. Not "recently imported"                                            |
-| `knowledge_chronicle_last_seen` | Latest dated context for an entity at or before `occurredOnOrBefore` (default now)                      |
+| Question                                        | `knowledge_timeline` input                                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| What records have a date?                       | Omit `mode`. Filter by `entity`, `kind`, `timeField`, range, order, or eligibility.                                           |
+| What happened on a day or in its week?          | Set `mode: "day"` and `date` (`YYYY-MM-DD`). Add `week: true` for Monday–Sunday. `timezone` takes an IANA name (default UTC). |
+| What happened since a date, oldest first?       | Pass `since`, optional `until`, `order: "asc"`, and `timeField: "occurred_at"`. This is occurrence time, not import time.     |
+| What is the latest dated context for an entity? | Set `mode: "last_seen"` and `entity`. `occurredOnOrBefore` sets an inclusive cutoff (default now).                            |
 
-- On `knowledge_timeline`, `knowledge_chronicle_day`, and
-  `knowledge_chronicle_since`, `kind` matches the exact `record.type`, such as
+- In a timeline or day query, `kind` matches the exact `record.type`, such as
   `decision`, `event`, or `meeting`. It is not the record-kind category used by
   `knowledge_grep` and `knowledge_lookup` (`page`, `claim`, or `relationship`).
   Omit `kind` to include all eligible dated types; `kind: "claim"` does not select

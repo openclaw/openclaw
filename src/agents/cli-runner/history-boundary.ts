@@ -8,6 +8,7 @@ import {
   resolveSessionTranscriptDatabasePath,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -16,6 +17,7 @@ import {
   isNativeCliLoginAttestationEnabled,
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
+import { readLiveCliForkRequester, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -26,6 +28,9 @@ export type CliHistoryAdmission = {
   replaysHistory: boolean;
   /** The transcript this turn may read saved history from; absent when it may not. */
   target?: SessionTranscriptRuntimeTarget;
+  /** The requesting user entry in this fork's admitted transcript, when present. */
+  forkRequesterUserEntryId?: string;
+  liveForkRequester?: LiveCliForkRequester;
   /** Fingerprint of the identified account; absent for an unidentified login. */
   accountFingerprint?: string;
   /** True when the account comes from an attested native CLI login. */
@@ -49,14 +54,36 @@ function resolvePreparedChildEnv(
         })
       : undefined;
   try {
-    return resolveCliChildEnv(preparedBackend, params).env;
+    return resolveCliChildEnv(preparedBackend).env;
   } finally {
     restoreSkillEnv?.();
   }
 }
 
+function cliHistoryAccountDecision(
+  entry: Pick<SessionEntryWithForkRequesterInput, "sessionId" | "cliHistoryBoundary">,
+  accountFingerprint: string | undefined,
+) {
+  const stored =
+    entry.cliHistoryBoundary?.sessionId === entry.sessionId ? entry.cliHistoryBoundary : undefined;
+  const known = isKnownCliHistoryBoundary(stored);
+  const replaysHistory = !stored || (known && stored.authFingerprint === accountFingerprint);
+  const next: CliHistoryBoundary | undefined =
+    !stored && accountFingerprint
+      ? {
+          version: 1,
+          sessionId: entry.sessionId,
+          state: "known",
+          authFingerprint: accountFingerprint,
+        }
+      : known && !replaysHistory
+        ? { version: 1, sessionId: entry.sessionId, state: "mixed" }
+        : undefined;
+  return { replaysHistory, next };
+}
+
 /**
- * Saved history never moves from one identified CLI account to another (#140294). The session
+ * Saved history never moves from one identified CLI account to another. The session
  * records the first identified account that runs it; a later turn under a different or
  * unidentified account runs without saved history, and the session stays refused until `/new`
  * starts a new session id. Turns written by other runtimes or by an unidentified login before
@@ -70,15 +97,20 @@ export async function admitCliHistoryAccount(
     /** The prepared backend the CLI child runs from; native logins resolve only from it. */
     preparedBackend?: Parameters<typeof resolveCliChildEnv>[0];
   },
+  forkSource?: PreparedCliRunContext["params"]["cliForkHistorySource"],
 ): Promise<CliHistoryAdmission | undefined> {
+  if (!resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)) {
+    return undefined;
+  }
   const source = params.sessionTarget;
-  if (
-    params.sessionManager ||
-    !source ||
-    source.sessionId !== params.sessionId ||
-    (params.sessionKey !== undefined && params.sessionKey !== source.sessionKey) ||
-    !resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
-  ) {
+  const target =
+    !params.sessionManager &&
+    source &&
+    source.sessionId === params.sessionId &&
+    (params.sessionKey === undefined || params.sessionKey === source.sessionKey)
+      ? { ...source, storePath: resolveSessionTranscriptDatabasePath(source) }
+      : undefined;
+  if (!target && !forkSource) {
     return undefined;
   }
   const provider = normalizeProviderId(params.provider);
@@ -123,45 +155,48 @@ export async function admitCliHistoryAccount(
   const accountFingerprint = owner
     ? sha256Hex(JSON.stringify(["cli-history-v1", provider, owner]))
     : undefined;
+  const account = {
+    ...(accountFingerprint ? { accountFingerprint } : {}),
+    bindsNativeLogin: nativeLoginOwner !== undefined,
+  };
+  if (!target) {
+    const replaysHistory = Boolean(
+      forkSource && cliHistoryAccountDecision(forkSource, accountFingerprint).replaysHistory,
+    );
+    const anchor = replaysHistory ? params.sessionManager?.getLeafEntry() : undefined;
+    return {
+      ...account,
+      replaysHistory,
+      forkRequesterUserEntryId:
+        anchor?.type === "message" && anchor.message.role === "user" ? anchor.id : undefined,
+    };
+  }
   let replaysHistory = false;
-  const target = { ...source, storePath: resolveSessionTranscriptDatabasePath(source) };
+  let forkRequesterUserEntryId: string | undefined;
   await patchSessionEntryCore(
     target,
-    (current) => {
+    (current: SessionEntryWithForkRequesterInput) => {
       if (current.sessionId !== target.sessionId) {
         return {};
       }
-      const stored =
-        current.cliHistoryBoundary?.sessionId === target.sessionId
-          ? current.cliHistoryBoundary
-          : undefined;
-      const recorded = isKnownCliHistoryBoundary(stored) ? stored.authFingerprint : undefined;
-      // Older releases wrote `unknown` for any history they could not prove, including a
-      // real account switch, so it keeps refusing like `mixed`.
-      const mixed = stored !== undefined && !isKnownCliHistoryBoundary(stored);
-      replaysHistory = !mixed && (recorded === undefined || recorded === accountFingerprint);
-      const next: CliHistoryBoundary | undefined = mixed
-        ? undefined
-        : recorded === undefined
-          ? accountFingerprint
-            ? {
-                version: 1,
-                sessionId: target.sessionId,
-                state: "known",
-                authFingerprint: accountFingerprint,
-              }
-            : undefined
-          : recorded === accountFingerprint
-            ? undefined
-            : { version: 1, sessionId: target.sessionId, state: "mixed" };
-      return next ? { cliHistoryBoundary: next } : {};
+      const decision = cliHistoryAccountDecision(current, accountFingerprint);
+      replaysHistory = decision.replaysHistory;
+      forkRequesterUserEntryId = current.forkRequesterUserEntryId;
+      return decision.next ? { cliHistoryBoundary: decision.next } : {};
     },
     { preserveActivity: true, skipMaintenance: true },
   );
   return {
+    ...account,
     replaysHistory,
-    ...(replaysHistory ? { target: source } : {}),
-    ...(accountFingerprint ? { accountFingerprint } : {}),
-    bindsNativeLogin: nativeLoginOwner !== undefined,
+    ...(replaysHistory
+      ? {
+          target: source,
+          forkRequesterUserEntryId,
+          liveForkRequester: forkRequesterUserEntryId
+            ? readLiveCliForkRequester(target, provider, forkRequesterUserEntryId)
+            : undefined,
+        }
+      : {}),
   };
 }

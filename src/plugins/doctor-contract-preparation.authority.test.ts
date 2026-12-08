@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
-import { preparePluginDoctorContractModules } from "./doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { createDoctorGenerationFixture } from "./doctor-generation.test-support.js";
 import {
   adoptProcessPluginCache,
@@ -41,8 +41,8 @@ it.each(["replacement", "metadata"] as const)(
       await runOutsidePluginCache(() =>
         withPluginGenerationSourceCustody(async () => {
           await expect(
-            preparePluginDoctorContractModules({
-              surfaces: ["stateMigrations"],
+            readPluginDoctorContracts({
+              surface: "stateMigrations",
               inventory: {
                 records,
                 knownPluginIds: ["first", "second"],
@@ -76,3 +76,22 @@ it.each(["replacement", "metadata"] as const)(
     }
   },
 );
+
+it("does not reverify maintenance custody for records with no migration module", async () => {
+  const rootDir = dirs.make("doctor-no-migration-");
+  const empty = createDoctorGenerationFixture(rootDir, "empty").inventory({});
+  const measure = async (records: typeof empty.records) => {
+    let checks = 0;
+    await readPluginDoctorContracts({
+      inventory: { ...empty, records },
+      surface: "stateMigrations",
+      assertCurrent() {
+        checks++;
+      },
+    });
+    return checks;
+  };
+  const baseline = await measure([]);
+  expect(baseline).toBeGreaterThan(0);
+  expect(await measure(empty.records)).toBe(baseline);
+});

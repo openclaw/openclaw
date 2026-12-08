@@ -15,7 +15,18 @@ import {
   EffectiveSessionCommunicationPolicySchema,
 } from "./sessions-communication.js";
 import { SessionProviderReviewProjectionSchema } from "./sessions-provider-review.js";
-import { SessionSharingRoleSchema, SessionVisibilitySchema } from "./sessions-sharing-values.js";
+import {
+  SessionMemberPermissionLevelSchema,
+  SessionSharingRoleSchema,
+  SessionVisibilitySchema,
+} from "./sessions-sharing-values.js";
+
+export const SessionYieldWaitReasonSchema = Type.Union([
+  Type.Literal("children"),
+  Type.Literal("background-command"),
+  Type.Literal("message"),
+]);
+export type SessionYieldWaitReason = Static<typeof SessionYieldWaitReasonSchema>;
 
 /** Existing directory on a paired session host; never a Gateway-owned checkout. */
 export const SessionDeviceFolderSchema = closedObject({
@@ -201,6 +212,10 @@ export const SessionRowSchema = Type.Object(
     status: Type.Optional(SessionRunStatusSchema),
     /** Running background exec processes; absent when none remain. */
     backgroundProcessCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    waitingForBackgroundProcess: Type.Optional(Type.Boolean()),
+    yieldWaitReasons: Type.Optional(
+      Type.Array(SessionYieldWaitReasonSchema, { minItems: 1, maxItems: 3 }),
+    ),
     lastRunError: Type.Optional(Type.String()),
     suppressErrorNotice: Type.Optional(Type.Boolean()),
     providerReview: Type.Optional(SessionProviderReviewProjectionSchema),
@@ -236,6 +251,7 @@ export const SessionRowSchema = Type.Object(
         Type.Literal("ready"),
         Type.Literal("removed-snapshot"),
         Type.Literal("removed-fresh"),
+        Type.Literal("unavailable"),
       ]),
     ),
     repositoryWorkspaceId: Type.Optional(NonEmptyString),
@@ -290,6 +306,10 @@ export const SessionRowSchema = Type.Object(
     participantCount: Type.Optional(Type.Integer({ minimum: 0 })),
     visibility: Type.Optional(SessionVisibilitySchema),
     sharingRole: Type.Optional(SessionSharingRoleSchema),
+    /** Recipient-local invitation level, only for ceiling-role participants. */
+    invitedAccess: Type.Optional(SessionMemberPermissionLevelSchema),
+    /** Recipient-local role/session permission ceiling for invited sends. */
+    invitedPermission: Type.Optional(SessionPermissionModeSchema),
     /** Recipient-local send admission; null explicitly clears a previous restriction. */
     sendDisabledReason: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
     /** Recipient-local workspace admission; null clears a previous read restriction. */
@@ -314,6 +334,8 @@ export const SessionRowSchema = Type.Object(
     estimatedCostUsd: Type.Optional(Type.Number()),
     model: Type.Optional(Type.String()),
     modelProvider: Type.Optional(Type.String()),
+    /** Prepared catalog name for the selected model, not the model serving a run. */
+    modelDisplayName: Type.Optional(Type.String()),
     /** Runtime model serving this session while it differs from the selected model. */
     activeModel: Type.Optional(Type.String()),
     activeModelProvider: Type.Optional(Type.String()),

@@ -2,9 +2,52 @@
   "id": "codex",
   "categories": ["agent-runtimes"],
   "providers": ["codex"],
+  "providerNames": {
+    "codex": "Codex"
+  },
   "syntheticAuthRefs": ["codex"],
   "providerCatalogEntry": "./provider-discovery.ts",
   "backupResources": [
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/state_5.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/goals_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_v2_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/queue_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/thread_history_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/agent_message_board_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/message_board_guardian_1.sqlite"
+    },
     {
       "disposition": "regenerable",
       "scope": "agent",
@@ -428,6 +471,10 @@
               "credentialDirectory": { "type": "string" }
             }
           },
+          "directToolEndpoints": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#@\\\\\\s]+(?:/[^?#\\\\\\s]*)?$" }
+          },
           "codeModeOnly": {
             "type": "boolean",
             "default": false
@@ -746,6 +793,11 @@
     "appServer.remoteWorkspaceRoot": {
       "label": "Remote Workspace Root",
       "help": "Remote Codex app-server workspace root used to project OpenClaw cwd suffixes before starting Codex threads.",
+      "advanced": true
+    },
+    "appServer.directToolEndpoints": {
+      "label": "Direct Tool Endpoints",
+      "help": "Native inference base URLs that require ordinary function tools instead of Codex code mode. Match the complete base URL, including its path.",
       "advanced": true
     },
     "appServer.codeModeOnly": {

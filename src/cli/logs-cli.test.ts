@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { hasTerminalControl } from "../../packages/terminal-core/src/safe-text.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectText } from "../test-utils/text-assertions.js";
@@ -101,6 +102,20 @@ it("writes output directly to stdout/stderr", async () => {
   expectText(stderr, ["Log tail truncated (increase --limit or --max-bytes).", "Log cursor reset"]);
 });
 
+it.each([
+  [6000, 2_000_000, 5000, 1_000_000, "Log tail truncated at the maximum line and byte limits."],
+  [6000, 250_000, 5000, 250_000, "Log tail truncated (increase --max-bytes)."],
+  [200, 2_000_000, 200, 1_000_000, "Log tail truncated (increase --limit)."],
+] as const)(
+  "caps a Gateway request for %i lines and %i bytes and reports the available options",
+  async (lines, bytes, limit, maxBytes, notice) => {
+    callGatewayFromCli.mockResolvedValueOnce(logPage(["raw line"], undefined, { truncated: true }));
+    const { stderr } = await run(["--limit", String(lines), "--max-bytes", String(bytes)]);
+    expect(callGatewayFromCli.mock.calls[0]?.[2]).toMatchObject({ limit, maxBytes });
+    expect(stderr).toContain(notice);
+  },
+);
+
 it("reports a byte-budget re-anchor without claiming rotation in JSON output", async () => {
   callGatewayFromCli.mockResolvedValueOnce(
     logPage(["line after skipped burst"], undefined, {
@@ -200,6 +215,69 @@ it.each([
     });
   },
 );
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"] },
+  { mode: "pretty", args: ["--no-color"] },
+])(
+  "renders terminal control bytes in Gateway log lines and source metadata inertly in $mode output",
+  async ({ args }) => {
+    await withTty(process.stdout, async () => {
+      const esc = "\u001b";
+      const parsed = JSON.stringify({
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "INFO", name: JSON.stringify({ subsystem: `gw${esc}[2Jx` }) },
+        0: `⇄ res ✗ connect id=${esc}[2K${esc}[1A${esc}]0;owned\u0007ok`,
+      });
+      callGatewayFromCli.mockResolvedValueOnce({
+        file: `/tmp/${esc}[2Jopenclaw.log`,
+        lines: [parsed, `${esc}[2Kraw${esc}]52;c;QQ==\u0007 line\u0085`],
+      });
+      const { stdout } = await run(args);
+      expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+      expectText(stdout, ["Log file: /tmp/openclaw.log", "ok", "raw line"], [esc]);
+    });
+  },
+);
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"], line: "info gateway" },
+  { mode: "pretty", args: ["--no-color"], line: "info gateway" },
+])(
+  "keeps a control-only positional message blank in $mode output instead of printing the raw record",
+  async ({ args, line }) => {
+    await withTty(process.stdout, async () => {
+      callGatewayFromCli.mockResolvedValueOnce(
+        logPage([
+          JSON.stringify({
+            0: "\u001b[0m",
+            _meta: {
+              logLevelName: "INFO",
+              name: JSON.stringify({ subsystem: "gateway" }),
+              hostname: "example-host",
+            },
+          }),
+        ]),
+      );
+      const { stdout } = await run(args);
+      expect(stdout.trim().split("\n")).toEqual(["Log file: /tmp/openclaw.log", line]);
+    });
+  },
+);
+
+it("renders terminal control bytes in journal fallback source metadata inertly", async () => {
+  const esc = "\u001b";
+  callGatewayFromCli.mockResolvedValueOnce({
+    sourceKind: "journal",
+    localFallback: true,
+    source: `journal${esc}]0;owned\u0007`,
+    service: { pid: 7, unit: `openclaw${esc}[2J.service` },
+    lines: [`${esc}[2Kline`],
+  });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+  expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
+});
 
 it("rejects combining --local-time with --utc", async () => {
   const flags = ["--local-time", "--utc"];
@@ -410,6 +488,51 @@ it("retries loopback close errors in --follow mode instead of tailing fallback f
   expect((stderr.match(/gateway disconnected/g) ?? []).length).toBe(8);
   expect(stderr).toContain("gateway closed (1006 abnormal closure): abnormal closure");
   expect(stdout).not.toContain("local fallback line");
+});
+
+it("reuses one Gateway connection for --follow polls and keeps the --timeout deadline", async () => {
+  const untilAborted = (signal: AbortSignal) => {
+    const pending = Promise.withResolvers<never>();
+    signal.addEventListener("abort", () => pending.reject(signal.reason));
+    return pending.promise;
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(logPage(["second poll"], 2))
+    .mockImplementationOnce((_method, _params, options) => untilAborted(options.signal));
+  callGatewayFromCli
+    .mockImplementationOnce(async (_method, _opts, _params, extra) => {
+      await extra.onResponse(request, new AbortController().signal, logPage(["first poll"], 1));
+    })
+    .mockImplementationOnce((_method, _opts, _params, extra) => untilAborted(extra.signal))
+    .mockRejectedValueOnce(new Error("stop after reconnect"));
+
+  const { stdout, stderr } = await runFailure([...follow, "--timeout", "5"]);
+
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenNthCalledWith(
+    1,
+    "logs.tail",
+    expect.objectContaining({ cursor: 1 }),
+    expect.any(Object),
+  );
+  expectText(stdout, ["first poll", "second poll"]);
+  expect(stderr.match(/gateway disconnected/g)).toHaveLength(2);
+  expectText(stderr, ["stop after reconnect"]);
+});
+
+it("stops --follow when the reused connection closes for auth", async () => {
+  const message = "gateway closed (4001): client invalidated";
+  const request = vi.fn().mockRejectedValueOnce(new Error(message));
+  callGatewayFromCli.mockImplementationOnce(async (_method, _opts, _params, extra) => {
+    await extra.onResponse(request, new AbortController().signal, logPage(["first poll"], 1));
+    throw createGatewayCloseError({ code: 4001, reason: "client invalidated", message });
+  });
+
+  const { stderr } = await runFailure(follow);
+
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  expectText(stderr, [message], ["gateway disconnected"]);
 });
 
 it.each(["text", "json"])("redacts Gateway URLs in %s errors", async (mode) => {

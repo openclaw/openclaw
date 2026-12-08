@@ -58,6 +58,9 @@ rejected before execution. In the Node executor, dynamic imports constructed
 through `eval` or `Function` reject with the same module-access guidance and
 can be caught inside the cell. Uncaught rejections fail the owning cell.
 
+Cells cannot set `Error.prepareStackTrace` under either executor; `error.stack`
+keeps the engine's default text.
+
 `console.log`, `console.info`, `console.warn`, `console.error`, and
 `console.debug` emit diagnostic text through the same ordered output channel as
 `text` and `json`, not through host logs. They return `undefined`;
@@ -154,15 +157,17 @@ limit as native tools. An MCP handle has `source: "mcp"`, a fully qualified
 `callableName` such as `MCP.accounting.listInvoices`, the original MCP
 `toolName`, and an `apiPath` such as `mcp/accounting.d.ts`. Its remote description
 is limited to 512 UTF-16 code units without splitting surrogate pairs; input and
-output hints remain absent. Returning or emitting MCP discovery metadata uses
-the normal untrusted-content wrapper, even if no MCP tool is called.
+output hints remain absent.
 
-An unused search result does not mark the cell as external content. Reading an
-MCP or client handle's metadata does, even if the program discards that text;
-returning or emitting the handle also exposes its metadata. Reading MCP API
-declarations and executing network tools retain their external-content marking.
-This marking taints the current turn, so later memory writes remain untrusted.
-The distinction does not restore trust to previously quarantined memory files.
+Reading external metadata marks the cell even if the program returns only a
+number. Returning or emitting a handle also exposes its metadata. An unused
+search result leaves the cell unmarked.
+
+Code Mode treats a local stdio tool with `openWorldHint: false` as closed-world.
+Reading its description or discovering its declaration leaves the cell unmarked
+when every tool in that declaration is closed-world and it contains no shared
+server instructions. Client metadata, other MCP tools, and shared instructions
+mark the cell as external. Later memory writes in that turn are then untrusted.
 
 MCP handles invoke the existing namespace path with one object argument, including
 its input defaults, policy checks, approvals, and native MCP result projection.

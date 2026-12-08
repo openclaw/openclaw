@@ -4,7 +4,6 @@ import {
   splitSystemPromptCacheBoundary,
 } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
@@ -24,12 +23,13 @@ import {
 import {
   describeHistoryChange,
   fingerprintMessage,
+  sameHistoryFingerprint,
   type PromptHistoryFingerprint,
 } from "./prompt-cache-history.js";
 import { describeProviderPrefix } from "./prompt-cache-provider-prefix.js";
 import type { ProviderPromptState } from "./provider-prompt-state.js";
 
-type PromptHistoryRewriteReason = "compaction" | "pruning" | "runtimeContextCarrier";
+type PromptHistoryRewriteReason = "compaction" | "pruning";
 type PromptCacheIdentity = { sessionId: string; promptCacheKey?: string; sessionKey?: string };
 
 export type { PromptCacheChange };
@@ -68,6 +68,8 @@ type PromptCacheTracker = {
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
+  /** Whether this snapshot's request carried `prompt_cache_key`; unset until its body is recorded. */
+  requestCacheKeyPresent?: boolean;
   requestedAt: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
@@ -107,6 +109,23 @@ export function clearPromptCacheObservations(sessionId?: string): void {
   }
 }
 registerSessionResourceCleanup(clearPromptCacheObservations);
+
+/** The chat's most recent recorded request: its route and whether it carried a cache key. */
+export function readLastPromptCacheKeyFact(sessionKey: string) {
+  const chat = sessionKey.trim();
+  let last: PromptCacheTracker | undefined;
+  // Insertion order is request order: each new request re-inserts its tracker.
+  for (const tracker of trackers.values()) {
+    if (tracker.sessionKey === chat) {
+      last = tracker;
+    }
+  }
+  if (last?.requestCacheKeyPresent === undefined) {
+    return undefined;
+  }
+  const { provider, modelId, modelApi } = last.snapshot;
+  return { provider, modelId, modelApi, cacheKeyPresent: last.requestCacheKeyPresent };
+}
 
 // Unpublished provider declarations retain their existing identity contract.
 const toolSchemaFingerprints = new WeakMap<object, string>();
@@ -220,6 +239,24 @@ export function collectPromptCacheTools(
   const sorted = sortPromptCacheToolsByName(snapshots);
   toolFactSources.set(sorted, descriptions);
   return sorted;
+}
+
+function findHistoryRewrite(
+  previous: PromptCacheTracker,
+  history: PromptHistoryFingerprint[],
+  divergence: number,
+): PromptCacheChange | undefined {
+  for (let index = divergence; index < previous.history.length; index++) {
+    const before = previous.history[index]!;
+    const after = history[index];
+    if (!after || !sameHistoryFingerprint(before, after)) {
+      return {
+        code: "historyRewrite",
+        detail: `message ${index} (${after?.role ?? before.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(before, after)}`,
+      };
+    }
+  }
+  return undefined;
 }
 
 // Every session pins its tool block and system prompt on every route. Within one session the
@@ -338,22 +375,6 @@ export function beginPromptCacheObservation(
   for (const code of previous?.declaredRewrites ?? []) {
     changes.push({ code, detail: `${code} changed provider history` });
   }
-  // Server-side compaction returns its checkpoint on a new reply. From the next request on, the
-  // transport sends that checkpoint in place of the history it summarized: a compaction rebuild.
-  if (
-    previous &&
-    params.messages
-      .slice(previous.history.length)
-      .some(
-        (message) =>
-          message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-  ) {
-    changes.push({
-      code: "compaction",
-      detail: "provider compaction checkpoint replaced earlier history",
-    });
-  }
   const restarted = immediate.some(
     ({ code }) => code === "model" || code === "transport" || code === "cacheRetention",
   );
@@ -361,12 +382,9 @@ export function beginPromptCacheObservation(
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
   const violation =
-    divergence < 0 || restarted || previous?.declaredRewrites?.size
-      ? undefined
-      : {
-          code: "historyRewrite" as const,
-          detail: `message ${divergence} (${history[divergence]?.role ?? previous!.history[divergence]!.role}) differs from the previous request; history must be append-only; ${describeHistoryChange(previous!.history[divergence]!, history[divergence])}`,
-        };
+    previous && divergence >= 0 && !restarted && !previous.declaredRewrites?.size
+      ? findHistoryRewrite(previous, history, divergence)
+      : undefined;
   if (violation) {
     changes.push(violation);
   }
@@ -544,6 +562,7 @@ export function completePromptCacheObservation(
   if (!tracker) {
     return null;
   }
+  tracker.requestCacheKeyPresent = params.providerPrompt?.wire?.cacheKeyPresent;
   const changes = tracker.pendingChanges;
   tracker.pendingChanges = null;
 

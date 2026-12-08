@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
   createCatalogCodeModeHarness,
@@ -58,7 +57,6 @@ afterEach(() => clearRuntimeConfigSnapshot());
 
 const mocks = vi.hoisted(() => ({
   executeAgentTurn: vi.fn(),
-  preflight: vi.fn(async (_params: { abortSignal: AbortSignal }) => undefined),
   drainedRuns: vi.fn(async (_run: FollowupRun) => {}),
   executeFollowups: false,
   routeReply: vi.fn(async (..._args: unknown[]) => ({ ok: true, delivered: true })),
@@ -68,9 +66,8 @@ const executeAgentTurnMock = mocks.executeAgentTurn;
 const drainedRuns = mocks.drainedRuns;
 let executionStarted = createDeferred();
 
-// mock-isolation: Stalled-turn cases replace the complete compaction and memory-flush boundary.
+// mock-isolation: Stalled-turn cases replace the memory-flush boundary.
 vi.mock("./agent-runner-memory.js", () => ({
-  runSessionCompactionIfNeeded: (params: { abortSignal: AbortSignal }) => mocks.preflight(params),
   runMemoryFlushIfNeeded: async () => ({ sessionEntry: undefined, outcome: "skipped" }),
 }));
 
@@ -244,12 +241,11 @@ function createQueuedRequest(
 describe("runReplyAgent stalled turn continuation", () => {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     drainedRuns.mockReset();
     mocks.executeFollowups = false;
     executionStarted = createDeferred();
-    mocks.preflight.mockReset().mockResolvedValue(undefined);
     mocks.routeReply.mockClear();
     mocks.followupSettled = () => {};
     executeAgentTurnMock
@@ -266,7 +262,7 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   afterEach(async () => {
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
@@ -523,56 +519,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(recovery?.prompt).toContain(guidance);
     expect(newer).toBe(queued);
     expect(getFollowupQueueDepth(queueKey)).toBe(0);
-  });
-
-  it("leaves dispatch responsible for a stall before the request reaches the transcript", async () => {
-    const preflightStarted = createDeferred();
-    mocks.preflight.mockImplementationOnce(async ({ abortSignal }) => {
-      preflightStarted.resolve();
-      await new Promise<void>((resolve) => {
-        abortSignal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      abortSignal.throwIfAborted();
-      return undefined;
-    });
-    const stalled = await createStalledRun();
-    const settled = stalled.run.catch(() => undefined);
-    await awaitGateBeforeSettlement(
-      preflightStarted.promise,
-      stalled.run,
-      "The admitted turn settled before preflight",
-    );
-    stalled.operation.abortForStall();
-
-    const continued = stalled.runState.continueStalledTurn?.();
-    await settled;
-    stalled.operation.complete();
-    await stalled.operation.ownerSettlement;
-    expect(stalled.recorder.hasPersisted()).toBe(false);
-    expect(continued).toBe(false);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-    expect(executeAgentTurnMock).not.toHaveBeenCalled();
-    expect(await readTranscriptMessages(stalled.transcriptTarget)).toEqual([]);
-  });
-
-  it("leaves the notice with dispatch after a recorded authority revocation", async () => {
-    const revocation = new AbortController();
-    const operatorAuthority = createTestOperatorAuthority({
-      profileId: "operator",
-      scopes: ["operator.write"],
-      signal: revocation.signal,
-      assertCurrent: () => {},
-    });
-    const stalled = await createStalledRun({ operatorAuthority });
-    await stallBeforeOutput(stalled);
-    revocation.abort(new Error("operator authority revoked"));
-
-    expect(stalled.runState.continueStalledTurn?.()).toBe(false);
-    expect(operatorAuthority.signal?.aborted).toBe(true);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-
-    await settleStalledOwner(stalled);
-    expect(drainedRuns).not.toHaveBeenCalled();
   });
 
   it("sends the Web UI notice, not a second recovery, when the recovery also stalls", async () => {

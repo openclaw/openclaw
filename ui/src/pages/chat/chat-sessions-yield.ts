@@ -2,12 +2,13 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
+import { readMcpConnectAction } from "../../../../src/agents/mcp-connect-action.js";
+import { stripOpenClawMcpToolPrefix } from "../../../../src/agents/tool-display-call.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
-import { t } from "../../i18n/index.ts";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import {
   isStandaloneToolMessageForDisplay,
@@ -24,7 +25,11 @@ import {
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsUserTurn,
+  projectedContinuationBoundary,
+  readProjectedContinuation,
+} from "./chat-turn-boundary.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -38,9 +43,19 @@ function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   return receipt?.startIndex === 0 ? (safeParseJsonRecord(receipt.json) ?? null) : null;
 }
 
+// Claude CLI history keeps the loopback MCP name (mcp__openclaw__sessions_yield);
+// recognize the gateway tool it calls without changing the invocation.
+function handoffToolName(name: unknown): unknown {
+  return typeof name === "string" ? stripOpenClawMcpToolPrefix(name) : name;
+}
+
+function isSessionsYieldTool(name: unknown): boolean {
+  return handoffToolName(name) === "sessions_yield";
+}
+
 function isConfirmedYield(card: ToolCard): boolean {
   return (
-    card.name === "sessions_yield" &&
+    isSessionsYieldTool(card.name) &&
     Object.hasOwn(card, "args") &&
     card.completed === true &&
     card.isError !== true &&
@@ -49,11 +64,12 @@ function isConfirmedYield(card: ToolCard): boolean {
 }
 
 function isPublicHandoffTool(name: unknown): boolean {
+  const tool = handoffToolName(name);
   return (
-    name === "github_publish" ||
-    name === "image_generate" ||
-    name === "video_generate" ||
-    name === "music_generate"
+    tool === "github_publish" ||
+    tool === "image_generate" ||
+    tool === "video_generate" ||
+    tool === "music_generate"
   );
 }
 
@@ -72,7 +88,7 @@ function isConfirmedPublicHandoff(card: ToolCard): boolean {
   return (
     receipt?.status === "started" &&
     receipt.async === true &&
-    (card.name === "github_publish"
+    (handoffToolName(card.name) === "github_publish"
       ? receipt.yielded === true
       : typeof receipt.taskId === "string" && receipt.taskId.length > 0)
   );
@@ -81,7 +97,7 @@ function isConfirmedPublicHandoff(card: ToolCard): boolean {
 /** Keep handoff-capable calls and results until the projection can pair them. */
 export function hasHandoffToolCall(message: unknown): boolean {
   return extractToolCardsCached(message).some(
-    (card) => card.name === "sessions_yield" || isPublicHandoffTool(card.name),
+    (card) => isSessionsYieldTool(card.name) || isPublicHandoffTool(card.name),
   );
 }
 
@@ -170,7 +186,7 @@ function scanSessionsYieldItems(
     const item = items[index]!;
     const message = item.kind === "message" ? asRecord(item.message) : null;
     const cards = message ? extractToolCardsCached(message) : [];
-    const yieldCards = cards.filter((card) => card.name === "sessions_yield");
+    const yieldCards = cards.filter((card) => isSessionsYieldTool(card.name));
     const yields = yieldCards.filter(isConfirmedYield);
     const lastYield = yields.at(-1);
     const boundary: ChatItem[] = [];
@@ -240,15 +256,6 @@ function scanSessionsYieldItems(
           timestamp: timestamp !== null && timestamp > 0 ? timestamp : null,
           ...(lastYield.runId ? { runId: lastYield.runId } : {}),
         };
-        // Without words of its own, a message wait is a runtime status.
-        if (!acknowledgment && asRecord(lastYield.args)?.waitFor === "message") {
-          boundary.push({
-            kind: "notice",
-            key: `yield-status:${item.key}:${lastYield.id}`,
-            text: t("chat.waitingForMessage"),
-            timestamp: timestamp ?? 0,
-          });
-        }
       }
       laterActivity = true;
     }
@@ -292,11 +299,11 @@ function scanSessionsYieldItems(
         // Live inputs can precede the sanitized history row. Yield context is never a tool detail.
         if (
           isToolCallContentType(raw.type) &&
-          (id ? yieldIds.has(id) : raw.name === "sessions_yield")
+          (id ? yieldIds.has(id) : isSessionsYieldTool(raw.name))
         ) {
           return false;
         }
-        return id ? !ids.has(id) : !(yields.length > 0 && raw.name === "sessions_yield");
+        return id ? !ids.has(id) : !(yields.length > 0 && isSessionsYieldTool(raw.name));
       });
       remaining = content.length
         ? [
@@ -382,6 +389,13 @@ function scanSessionsYieldItems(
   return { items: projected.toReversed().flat(), pending };
 }
 
+export function toolCardNeedsUserAction(card: ToolCard): boolean {
+  return Boolean(
+    readNodePermissionRequest(asRecord(card.details)?.permissionMissing) ||
+    readMcpConnectAction(card),
+  );
+}
+
 /**
  * Keeps private yield calls out of tool details and separates a resumed run from the
  * run that handed off. A public acknowledgment becomes assistant text that stays
@@ -393,7 +407,7 @@ function scanSessionsYieldItems(
  * so working and waiting statuses are taken from there, not from the matching rows.
  */
 // Hidden tool calls keep assistant text, whose ordinary calls coalescing split
-// into their own rows. Only handoff and permission rows stay visible.
+// into their own rows. Handoffs and actionable results still feed the transcript.
 function keepsRowWithToolsHidden(item: ChatItem): boolean {
   if (item.kind !== "message") {
     return true;
@@ -417,7 +431,7 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
     hasHandoffToolCall(item.message) ||
     // A resumed run's first row keeps its Resumed rule; its hidden tools render nothing.
     readProjectedContinuation(item.message) !== undefined ||
-    cards.some((card) => readNodePermissionRequest(asRecord(card.details)?.permissionMissing))
+    cards.some(toolCardNeedsUserAction)
   );
 }
 
@@ -438,16 +452,7 @@ function projectContinuations(items: ChatItem[]): ChatItem[] {
     const opens = marked && continued !== runId;
     continued = marked ? runId : null;
     return opens
-      ? [
-          {
-            kind: "notice",
-            key: `resume:${item.key}`,
-            handoffBoundary: true,
-            text: "",
-            timestamp: rawMessageTimestamp(item.message) ?? 0,
-          },
-          item,
-        ]
+      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
       : [item];
   });
 }

@@ -23,11 +23,6 @@ const dictationHarness = vi.hoisted(() => {
       return this.active;
     }
 
-    handleClick = vi.fn(() => {
-      if (this.active) {
-        void this.finishActive();
-      }
-    });
     startDirect = vi.fn(() => {
       this.active = true;
       this.dispatchEvent(new Event("change"));
@@ -64,9 +59,6 @@ const dictationHarness = vi.hoisted(() => {
     dispose() {
       this.active = false;
     }
-    handlePointerDown() {
-      this.active = true;
-    }
   }
   const harness = {
     options: null as null | {
@@ -92,6 +84,7 @@ vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
     issue = null;
     realtimeStatus = "ready";
     dictationStatus = "ready";
+    readDictationReady = () => true;
     subscribe() {
       return () => {};
     }
@@ -184,14 +177,12 @@ describe("DirectDictationControl", () => {
     microphone?.click();
 
     expect(microphone).not.toBeNull();
-    expect(microphone?.classList.contains("chat-send-btn--hold-enabled")).toBe(false);
     expect(
       (microphone?.closest("openclaw-tooltip") as (HTMLElement & { content?: string }) | null)
         ?.content,
     ).toBe("Dictate");
     expect(captureSelection).toHaveBeenCalledOnce();
     expect(dictationHarness.controllers[0]?.startDirect).toHaveBeenCalledOnce();
-    expect(dictationHarness.controllers[0]?.handleClick).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
     control.dispose();
   });
@@ -299,7 +290,7 @@ describe("DirectDictationControl", () => {
 
     control.prepare("agent-a");
     const routeAController = dictationHarness.controllers[0];
-    routeAController?.handlePointerDown();
+    routeAController?.startDirect();
     const routeACommit = dictationHarness.options?.onCommit;
 
     control.prepare("agent-a");
@@ -315,6 +306,42 @@ describe("DirectDictationControl", () => {
     expect(insertTranscript).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  { draft: "ask me", start: 6, end: 6, limit: 8, spoken: "🌱", expected: "ask me " },
+  {
+    draft: "ask basil about peas?",
+    start: 4,
+    end: 9,
+    limit: 21,
+    spoken: "🌱 basil",
+    expected: "ask 🌱 ba about peas?",
+  },
+])(
+  "fits the dictated replacement into the available space in '$draft'",
+  ({ draft, start, end, limit, spoken, expected }) => {
+    const target = document.createElement("textarea");
+    target.maxLength = limit;
+    target.value = draft;
+    target.setSelectionRange(start, end);
+    const editor = createDirectDictationTextarea(() => target);
+    editor.captureSelection();
+    expect(editor.previewTranscript(placeComposerDictation, spoken)).toBe(expected);
+    expect(editor.insertTranscript(placeComposerDictation, spoken)).toBe(expected);
+    expect(target.value).toBe(expected);
+  },
+);
+
+it("keeps edits made after Stop when a late replacement reaches the limit", () => {
+  const target = document.createElement("textarea");
+  target.maxLength = 12;
+  target.value = "old";
+  const editor = createDirectDictationTextarea(() => target);
+  editor.captureSelection();
+  target.value = "pick a pear";
+  target.setSelectionRange(5, 6);
+  expect(editor.insertTranscript(placeComposerDictation, "ripe", true)).toBe("pick ri pear");
 });
 
 it("keeps a newer preview provisional when earlier dictation text arrives", () => {

@@ -24,6 +24,12 @@ non-code visualizations that belong together.
 
 For HTML widgets, OpenClaw core validates `widget_code` by parsing every inline JavaScript `<script>` (classic and module), skipping scripts with `src` or a non-JavaScript `type`, then wraps it once in the standard HTML document. Core rejects the call with the line and column of the first syntax error, so a widget with a broken script is never hosted. For an inline client, core stores that document as a Canvas document and returns a preview handle. The Control UI reads the document over its authenticated Gateway connection and renders it through the dedicated-origin, double-iframe sandbox used by dashboard widgets and MCP Apps. In the Control UI, conversation readers, including guests, can view its saved inline widgets. [Public conversation links](/web/urls#public-session-transcripts) show the same saved inline widgets read-only in a sandboxed frame, without prompts or host APIs. New widgets appear automatically when their result is saved; conversation access is checked again when loading them. The widget frame does not need its own login session. iOS, Android, macOS, and Linux Quick Chat use isolated web views. Full chat clients restore the widget after history reload. Quick Chat keeps the widget for its active reply.
 
+In the Control UI, an inline HTML or SVG widget can start drawing while the model is still writing it. This works for `show_widget` calls made directly or through tool search when the embedded agent runtime streams tool arguments. Backends that send only the finished call show the widget once it is saved.
+
+The preview updates in place as markup arrives. It cannot run scripts, respond to controls, follow links, load network resources, or reach host APIs. When the call succeeds, the saved widget replaces the preview. If the call is canceled, fails validation, or turns out not to be an inline HTML widget, the preview disappears. Previews are not saved or restored on reload. Large inputs can stop updating until the call finishes; the saved widget keeps the normal size limit.
+
+The Control UI hides routine widget activity but still shows failures and permission requests.
+
 Unchanged scripts reuse their syntax validation even when the surrounding markup changes. Large scripts are validated in a background worker. Syntax-error snippets and parser messages preserve complete Unicode code points when clipped to their existing UTF-16 limits.
 
 Channel plugins can register a contextual presenter behind the same core tool. In a configured Discord session, core hands the composed document to the Discord presenter, which stores it and posts the Activity button in the current channel. The model still makes one `show_widget` call. There is no transport-specific widget tool or content kind.
@@ -297,6 +303,17 @@ Embedded media counts toward the 10 MiB UTF-8 HTML limit, including base64
 encoding, the surrounding HTML, and OpenClaw's wrapper. The same document limit
 applies to inline widgets and pinned dashboards. For larger clips, use a direct
 HTTPS URL or a normal media attachment instead of base64.
+
+## Comment on a widget element
+
+Hover an inline widget and select **Annotate widget** beside Pin and More.
+Hover a live element to see its outline, then select it to open the same
+**Add to chat** comment input used for selected chat text. Press Enter to
+add the comment to your existing draft without sending it or activating the
+widget element. On touch devices, tap the pen and then the element.
+
+Strict embeds do not support element comments. If the saved widget predates
+this feature, ask the agent to re-render it.
 
 ## Interactive widgets
 

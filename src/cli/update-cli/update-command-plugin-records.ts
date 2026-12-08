@@ -8,10 +8,31 @@ import {
   setDeferredPluginMigrationConfigFacts,
 } from "../../config/deferred-plugin-migration-config.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
+import { serializePluginInstallRecordMap } from "../../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { DeferredPluginMigration } from "../../infra/deferred-plugin-migrations.js";
 import { commitPluginInstallRecordsOnly } from "../../plugins/install-record-commit.js";
+import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
+import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
+import { artifactKey } from "../../plugins/installs.js";
+
+/** Project the records just published by the caller's continuously held lifecycle lease. */
+export function collectPluginReloadTargets(
+  previous: Record<string, PluginInstallRecord>,
+  current: Record<string, PluginInstallRecord>,
+): PluginInstallBatchTarget[] {
+  const targets: PluginInstallBatchTarget[] = [];
+  for (const [pluginId, record] of Object.entries(current)) {
+    if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
+      const publishedRecordsJson = serializePluginInstallRecordMap({ [pluginId]: record });
+      // SAFETY: The writer serialized this typed record map without changing its keys.
+      const published = JSON.parse(publishedRecordsJson) as Record<string, PluginInstallRecord>;
+      targets.push({ pluginId, installHash: hashStableJson(published[pluginId]) });
+    }
+  }
+  return targets;
+}
 
 /**
  * Hooks for publishing changed plugin records. The combined writer commits the install index

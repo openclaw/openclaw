@@ -68,7 +68,7 @@ import {
   isStandaloneSessionCreate,
   prepareSessionCreateParent,
   resolveSessionCreateInheritance,
-  resolveSessionCreateSpawnPolicy,
+  resolveSpawnPolicy,
 } from "./session-create-inheritance.js";
 import {
   resolveSessionCreateTrustedOwners,
@@ -426,7 +426,7 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  const spawnToolPolicy = resolveSessionCreateSpawnPolicy(params, canonicalParentSessionKey);
+  const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
     if (preparedCreation) {
@@ -728,6 +728,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
@@ -961,10 +963,14 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialSessionTranscript(patched, entry, params, {
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
             cwd: runtimeCwd,
             isNew: createdNewEntry,
           });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");
@@ -987,7 +993,7 @@ async function createGatewaySessionInScope(
           ? { certifyNotCommitted: true as const }
           : {}),
         creationOperation: params.creationOperation,
-        label,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
@@ -1182,4 +1188,3 @@ async function createGatewaySessionInScope(
     releaseRuntimeSelection?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

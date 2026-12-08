@@ -1,6 +1,9 @@
+import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
+import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText } from "./output.js";
 import { runCapabilityCommand } from "./providers-command.js";
@@ -37,27 +40,50 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         } = await import("./shared.js");
         const file = opts.file;
         const agent = resolveCapabilityAgentOption(actionCommand, opts.agent);
-        const { getModelsCommandSecretTargetIds } = await import("../command-secret-targets.js");
+        const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
         const { describeVideoFile, runMediaFileWithModel, transcribeAudioFile } =
           await import("../../media-understanding/runtime.js");
+        const commandName = audio ? "infer audio transcribe" : "infer video.describe";
         const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
-          commandName: audio ? "infer audio transcribe" : "infer video.describe",
+          commandName,
           targetIds: getModelsCommandSecretTargetIds(),
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
+        const signal = getAsyncWorkSignal();
+        let mime: "audio/webm" | undefined;
+        if (
+          audio &&
+          cfg.tools?.media?.audio?.enabled !== false &&
+          mimeTypeFromFilePath(filePath) === "video/webm"
+        ) {
+          const { probeAudioWebmMime } = await import("../../media/media-probe.js");
+          const { withCommandProcessScope } = await import("../../process/exec-spawn.js");
+          mime = await withCommandProcessScope(() => probeAudioWebmMime(filePath), signal);
+          // A best-effort probe returns no MIME hint even when its child was canceled.
+          signal?.throwIfAborted();
+        }
         // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
+          mime,
           cfg,
           agentId,
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
+          ...(audio
+            ? {
+                resolveModelBearerToken: createAudioModelBearerResolver(
+                  cfg,
+                  agentId,
+                  "infer audio transcribe",
+                ),
+              }
+            : {}),
         };
-        const signal = getAsyncWorkSignal();
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }
           : undefined;
@@ -71,6 +97,19 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             throw new Error(
               "No audio transcription provider is configured or ready. Configure an audio-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.",
             );
+          }
+          if (audio && result.decision?.outcome === "disabled") {
+            throw new Error(
+              "Audio transcription is disabled (tools.media.audio.enabled is false).",
+            );
+          }
+          if (result.decision?.outcome === "skipped") {
+            const reason = findDecisionReason(result.decision, "skipped");
+            if (reason) {
+              throw new Error(
+                `Cannot ${actionCommand.name()} ${filePath}: ${reason.replace(/^\w+: /u, "")}`,
+              );
+            }
           }
           throw new Error(
             `No ${audio ? "transcript" : "description"} returned for ${kind}: ${filePath}`,

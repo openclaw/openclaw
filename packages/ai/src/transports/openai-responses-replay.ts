@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { boundSerializedToolArgumentsForReplay } from "../tool-arguments-replay.js";
 import type { Api, ToolCall } from "../types.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 import type { ReplayableResponseReasoningItem } from "./openai-responses-contracts.js";
@@ -26,16 +27,19 @@ export function replayOpenAIResponsesToolArguments(
   block: ToolCall,
   providerStyle: boolean,
   sameModel: boolean,
-): string {
+): { value: string; rewritten: boolean } {
   const value = providerStyle
     ? JSON.stringify(block.arguments)
     : typeof block.arguments === "string"
       ? block.arguments
       : JSON.stringify(block.arguments ?? {});
   const signature = sameModel && block.argumentsSignature;
-  return signature && signature.value === value && typeof signature.raw === "string"
-    ? signature.raw
-    : value;
+  const replay =
+    signature && signature.value === value && typeof signature.raw === "string"
+      ? signature.raw
+      : value;
+  const bounded = boundSerializedToolArgumentsForReplay(replay);
+  return { value: bounded, rewritten: bounded !== replay };
 }
 
 /** New transcripts retain exact bytes; legacy callers may still replay normalized values. */

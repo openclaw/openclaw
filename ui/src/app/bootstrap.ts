@@ -38,6 +38,7 @@ import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
   isResolvedDefaultLanding,
+  navigateApplicationLink,
   normalizeInitialApplicationLocation,
   resolveBootstrapModelCatalogTarget,
   resolveInitialApplicationLocation,
@@ -92,11 +93,6 @@ import { createWebPushCapability } from "./web-push.ts";
 
 export type { ApplicationRuntime } from "./application-runtime.ts";
 
-type PendingRouterStartNavigation = {
-  location: RouteLocation;
-  mode: "push" | "replace";
-};
-
 export function bootstrapApplication(
   initial = prepareApplicationStartup(),
   earlyGateway?: EarlyApplicationGateway,
@@ -134,7 +130,7 @@ export function bootstrapApplication(
     },
   );
   const getGatewayAuth = () => ({
-    hello: gateway.snapshot.hello,
+    hello: gateway.snapshot.phase === "connected" ? gateway.snapshot.hello : null,
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
@@ -319,7 +315,6 @@ export function bootstrapApplication(
     agentSelection,
     agents,
     overlays,
-    scopeUpgrade,
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
@@ -366,7 +361,8 @@ export function bootstrapApplication(
   let routerStarted = false;
   // Pre-start navigations are invisible to history; retain the latest request so
   // router.start() cannot resolve the stale browser URL over the user's route.
-  let pendingRouterStartNavigation: PendingRouterStartNavigation | null = null;
+  let pendingRouterStartNavigation: { location: RouteLocation; mode: "push" | "replace" } | null =
+    null;
   let pendingGatewayConnection =
     startup.pendingGatewayUrl !== null
       ? {
@@ -547,6 +543,7 @@ export function bootstrapApplication(
     context,
     router,
     documentMode,
+    navigateAppLink: (url) => navigateApplicationLink(context, url),
     get readOnlyConfig() {
       return isDocumentGateway() ? config.current.readOnlyConfig : undefined;
     },
@@ -634,7 +631,7 @@ export function bootstrapApplication(
             ? {
                 redirect: () =>
                   history.replace({
-                    ...locationForRoute("model-setup", basePath),
+                    ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
                 onInitialDecision: () => resolveInitialFirstRunDecision?.(),

@@ -22,6 +22,7 @@ import { firstHeader } from "../http-auth.js";
 import { randomRelayId } from "./auth-v2-crypto.js";
 import {
   authenticateExtensionWebSocket,
+  closeRotatedRelaySocket,
   trackAuthenticatedRelaySocket,
 } from "./auth-v2-websocket.js";
 import {
@@ -157,11 +158,38 @@ async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   }
 }
 
+function currentAuthority(): BrowserRelayAuthV2Authority | null {
+  const liveToken = readExtensionRelayToken();
+  if (!liveToken) {
+    invalidateBrowserRelayAuthV2Authority();
+    return null;
+  }
+  return getBrowserRelayAuthV2Authority(liveToken);
+}
+
 function bindSocket(
   ws: WebSocket,
   handlers: { onMessage: (raw: string) => void; onClose: () => void | Promise<void> },
+  authority: BrowserRelayAuthV2Authority,
 ): void {
-  ws.on("message", (data) => handlers.onMessage(rawDataToString(data)));
+  ws.on("message", (data) => {
+    if (ws.readyState !== 1) {
+      return;
+    }
+    // Admit each new command under the connection's original authority. The
+    // authority owner retires every old connection when the host key changes.
+    let current = false;
+    try {
+      current = currentAuthority() === authority;
+    } catch {
+      // A temporarily empty or unreadable secret cannot admit a new command.
+    }
+    if (!current) {
+      closeRotatedRelaySocket(ws);
+      return;
+    }
+    handlers.onMessage(rawDataToString(data));
+  });
   ws.on("close", () => {
     void Promise.resolve(handlers.onClose()).catch((error: unknown) =>
       log.warn(`Client cleanup incomplete: ${String(error)}`),
@@ -170,13 +198,17 @@ function bindSocket(
   ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
 }
 
-/** Wire an already-v2-authenticated extension socket to the bridge. */
-export function attachExtensionWebSocket(bridge: ExtensionRelayBridge, ws: WebSocket): void {
+/** Wire an authenticated extension socket to its admitted relay authority. */
+export function attachExtensionWebSocket(
+  bridge: ExtensionRelayBridge,
+  ws: WebSocket,
+  authority: BrowserRelayAuthV2Authority,
+): void {
   const handlers = bridge.attachExtensionSocket(ws, () => {
     ws.close(4008, "extension hello timeout");
     ws.terminate();
   });
-  bindSocket(ws, handlers);
+  bindSocket(ws, handlers, authority);
 }
 
 export async function startExtensionRelayServer(params: {
@@ -200,15 +232,6 @@ export async function startExtensionRelayServer(params: {
   const httpStates = new WeakMap<Duplex, HttpAuthState>();
   const socketAuthorities = new Map<Duplex, BrowserRelayAuthV2Authority>();
   const ownerConnections = new Map<WebSocket, () => Promise<void>>();
-
-  const currentAuthority = (): BrowserRelayAuthV2Authority | null => {
-    const liveToken = readExtensionRelayToken();
-    if (!liveToken) {
-      invalidateBrowserRelayAuthV2Authority();
-      return null;
-    }
-    return getBrowserRelayAuthV2Authority(liveToken);
-  };
 
   const clearSocketState = (socket: Duplex) => {
     const state = httpStates.get(socket);
@@ -507,7 +530,7 @@ export async function startExtensionRelayServer(params: {
                 resource,
                 removePreAuthGuard,
                 prepareAuthenticated: async () => () => {
-                  attachExtensionWebSocket(bridge, ws);
+                  attachExtensionWebSocket(bridge, ws, authority);
                   log.info("extension authenticated and connected to relay");
                 },
               });
@@ -532,7 +555,7 @@ export async function startExtensionRelayServer(params: {
         if (!trackAuthenticatedRelaySocket(authority, ws)) {
           return;
         }
-        attachExtensionWebSocket(bridge, ws);
+        attachExtensionWebSocket(bridge, ws, authority);
         log.warn("legacy extension relay authentication accepted");
       });
       return;
@@ -543,7 +566,7 @@ export async function startExtensionRelayServer(params: {
         clearTimeout(state.timer);
         httpStates.delete(socket);
         wss.handleUpgrade(req, socket, head, (ws) =>
-          bindSocket(ws, bridge.attachCdpClientSocket(ws)),
+          bindSocket(ws, bridge.attachCdpClientSocket(ws), state.authority),
         );
         return;
       }
@@ -561,7 +584,7 @@ export async function startExtensionRelayServer(params: {
       }
       wss.handleUpgrade(req, socket, head, (ws) =>
         trackAuthenticatedRelaySocket(authority, ws)
-          ? bindSocket(ws, bridge.attachCdpClientSocket(ws))
+          ? bindSocket(ws, bridge.attachCdpClientSocket(ws), authority)
           : undefined,
       );
       return;
@@ -573,6 +596,7 @@ export async function startExtensionRelayServer(params: {
     server.once("error", reject);
     server.listen(params.port, "127.0.0.1", () => resolve());
   });
+  server.unref();
 
   const resolvedPort = () => {
     const address = server.address();

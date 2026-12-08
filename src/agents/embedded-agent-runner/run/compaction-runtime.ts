@@ -19,7 +19,10 @@ import {
 } from "../../../context-engine/types.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { acknowledgeReplySessionTransition } from "../../../sessions/session-controller.session-reader.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import { retireSessionMcpRuntime } from "../../agent-bundle-mcp-manager-api.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
@@ -86,13 +89,15 @@ export type EmbeddedRunCompactionRecoveryInput = {
   usageAccumulator: UsageAccumulator;
 } & ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
+/** One recovery compaction: the provider rejected the request as too large, or the engine asked. */
 type RecoveryCompactionRequest = {
   tokenBudget: number;
-  trigger: "budget" | "overflow" | "timeout_recovery";
   diagId: string;
-  attempt: number;
-  maxAttempts: number;
   currentTokenCount?: number;
+  /** Summarize down to the minimum recent tail instead of the configured `keepRecentTokens`. */
+  minimumTail?: true;
+  /** The context engine asked at a settled tool boundary; defaults to a provider overflow. */
+  trigger?: "budget";
 };
 
 /** The host owns recovery progress even when the engine produces no hook notices. */
@@ -120,28 +125,26 @@ export async function compactEmbeddedRunForRecovery(
   let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
   try {
-    if (recovery.trigger === "overflow") {
-      // The detached flush needs its own capacity ticket, while this source keeps custody.
-      let outcome: string;
-      try {
-        const checkpoint = input.runParams.beforeRecoveryCompaction;
-        outcome = checkpoint
-          ? await outsideExecutionCapacity(() =>
-              checkpoint({
-                sessionId: owner.session.id,
-                ...input.modelSelection,
-                contextTokenBudget: recovery.tokenBudget,
-              }),
-            )
-          : "skipped: no reply-owned memory checkpoint";
-      } catch {
-        owner.assertActive();
-        log.warn("Overflow memory checkpoint failed; continuing compaction");
-        outcome = "failed";
-      }
+    // The detached flush needs its own capacity ticket, while this source keeps custody.
+    let outcome: string;
+    try {
+      const checkpoint = input.runParams.beforeRecoveryCompaction;
+      outcome = checkpoint
+        ? await outsideExecutionCapacity(() =>
+            checkpoint({
+              sessionId: owner.session.id,
+              ...input.modelSelection,
+              contextTokenBudget: recovery.tokenBudget,
+            }),
+          )
+        : "skipped: no reply-owned memory checkpoint";
+    } catch {
       owner.assertActive();
-      log.info(`[memory-flush] overflow checkpoint ${outcome}`);
+      log.warn("Overflow memory checkpoint failed; continuing compaction");
+      outcome = "failed";
     }
+    owner.assertActive();
+    log.info(`[memory-flush] overflow checkpoint ${outcome}`);
     const result = await executeRecoveryCompaction(input, recovery, owner);
     if (result.result.ok && result.result.compacted) {
       // Channel notices read the degraded/refused facts from this end event alone.
@@ -158,7 +161,7 @@ export async function compactEmbeddedRunForRecovery(
   }
 }
 
-/** Preserve one prepared owner snapshot throughout context and timeout recovery. */
+/** Preserve one prepared owner snapshot throughout overflow recovery. */
 async function executeRecoveryCompaction(
   input: EmbeddedRunCompactionRecoveryInput,
   recovery: RecoveryCompactionRequest,
@@ -178,8 +181,8 @@ async function executeRecoveryCompaction(
     sessionId: activeSession.id,
     sessionKey: input.resolvedSessionKey,
   };
-  const recoveryKind = recovery.trigger === "timeout_recovery" ? "timeout" : recovery.trigger;
-  const reason = `${recoveryKind === "budget" ? "context budget" : recoveryKind} recovery`;
+  const reason =
+    recovery.trigger === "budget" ? "engine-requested compaction" : "overflow recovery";
   await input.runOwnsCompactionBeforeHook(reason);
   owner.assertActive();
   const runtimeContext = {
@@ -211,27 +214,24 @@ async function executeRecoveryCompaction(
       sessionKey: runParams.sessionKey,
       explicitAgentId: input.contextEngineAgentId,
       contextEnginePluginId: input.resolveContextEnginePluginId(),
-      purpose:
-        recoveryKind === "budget"
-          ? "context-engine.compaction"
-          : `context-engine.${recoveryKind}-compaction`,
+      purpose: "context-engine.overflow-compaction",
     }),
     onCompactionHookMessages: input.onCompactionHookMessages,
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
-    trigger: recovery.trigger,
+    trigger: recovery.trigger ?? "overflow",
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     diagId: recovery.diagId,
-    attempt: recovery.attempt,
-    maxAttempts: recovery.maxAttempts,
+    attempt: 1,
+    maxAttempts: 1,
   };
   let observedCompactions = 0;
   let failure: EmbeddedAgentCompactResult["failure"];
   const runtimeSettings = input.buildRuntimeSettings({
     tokenBudget: recovery.tokenBudget,
-    ...(recovery.trigger === "overflow" ? { degradedReason: "context_overflow" } : {}),
+    ...(recovery.trigger === "budget" ? {} : { degradedReason: "context_overflow" }),
   });
   const compactParams: Parameters<ContextEngine["compact"]>[0] = {
     sessionId: activeSession.id,
@@ -250,6 +250,7 @@ async function executeRecoveryCompaction(
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     force: true,
+    reason: recovery.trigger ?? "overflow",
     compactionTarget: "budget",
     runtimeContext,
     runtimeSettings,
@@ -263,10 +264,11 @@ async function executeRecoveryCompaction(
           owner.withTranscriptWrites(backendParams.abortSignal, () => {
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
+                operatorAuthority: readRunOperatorAuthority(runParams),
                 requestBudget: input.state.compactionRequestBudget,
                 requestFromEntryId,
-                pendingRequestState:
-                  recovery.trigger === "timeout_recovery" ? undefined : "unresolved",
+                pendingRequestState: "unresolved",
+                ...(recovery.minimumTail ? { minimumTail: true } : {}),
                 memoryTranscript: owner.sessionManager
                   ? {
                       sessionManager: owner.sessionManager,

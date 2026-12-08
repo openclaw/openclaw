@@ -1,6 +1,26 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
+import type { ReplyMessageInjectionTarget } from "../../sessions/session-controller.js";
+import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { RespondFn } from "./response-types.js";
+
+/** A message to people never steers a run. Retain even an absent target across placement waits. */
+export function captureChatSendReplyTargets(
+  request: NormalizedChatSendRequest,
+  steer: ReplyMessageInjectionTarget | undefined,
+  entry: RpcSourceRef | undefined,
+) {
+  return {
+    expectedActiveReplyOperation: entry?.input.mailbox.owner.active,
+    target: request.activeSteer
+      ? steer
+      : entry?.input.policy.mode === "steer" && !request.humanAddressed && !request.participating
+        ? captureCurrentReplyMessageInjectionTarget(entry.input.mailbox.owner.id)
+        : undefined,
+  };
+}
 
 /** Capture the exact backend synchronously, before admission can yield. */
 export function prepareActiveSteerInput(

@@ -22,6 +22,7 @@ suite.define(() => {
         });
         const gateway = await ui.installSessionRows(page, [main, target], {
           sessionKey: main.key,
+          methodDelays: { "users.list": "forever" },
           methodResponses: {
             "sessions.delete": { ok: true, deleted: true },
             "cron.list": cronListResponseFixture({
@@ -55,16 +56,28 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: target.label })
+            ? page.locator(".session-row").filter({ hasText: target.label })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         const openDelete = async () => {
           await ui.visible(row);
+          // Click Advanced on the first frame, before its parent menu finishes opening.
+          const openingFrame =
+            surface === "sidebar"
+              ? await page.addStyleTag({
+                  content: `openclaw-session-menu .session-menu__panel[data-phase="opening"] {
+                    animation-play-state: paused;
+                    animation-delay: -1ms;
+                  }`,
+                })
+              : null;
           if (surface === "sidebar") {
             await row.click({ button: "right" });
           } else {
             await ui.button(row, "Open session menu", false).click();
           }
           await ui.menuItem(page, "Advanced").click();
+          await gateway.setMethodDelay("users.list", null);
+          await openingFrame?.evaluate((style) => style.parentNode?.removeChild(style));
           await support.activateSelfRemovingControl(
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );

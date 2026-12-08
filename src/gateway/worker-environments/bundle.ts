@@ -100,16 +100,6 @@ function resolvePackageRoot(packageRoot: string | undefined): string {
   return resolved;
 }
 
-async function isReleasedPackageInstall(packageRoot: string): Promise<boolean> {
-  const entries = new Set(await fs.readdir(packageRoot));
-  return (
-    !entries.has(".git") &&
-    !entries.has("pnpm-lock.yaml") &&
-    !entries.has("bun.lock") &&
-    !entries.has("bun.lockb")
-  );
-}
-
 type NpmPackageIdentity = {
   filename?: string;
   name: string;
@@ -308,10 +298,8 @@ async function writeTarball(params: {
         noMtime: true,
         portable: true,
         strict: true,
-        onWriteEntry: ({ stat }) => {
-          if (stat) {
-            stat.mode = (stat.mode & ~0o777) | WORKER_BUNDLE_ARTIFACT_MODE;
-          }
+        onWriteEntry: (entry) => {
+          entry.mode = WORKER_BUNDLE_ARTIFACT_MODE;
         },
       },
       params.entries.map((entry) => entry.path),
@@ -605,8 +593,10 @@ export async function resolveWorkerNpmInstallationArtifact(params: {
     );
   }
   const packageRoot = resolvePackageRoot(params.packageRoot);
-  const packageInstall = await isReleasedPackageInstall(packageRoot);
-  if (!packageInstall) {
+  const entries = await fs.readdir(packageRoot);
+  if (
+    [".git", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((marker) => entries.includes(marker))
+  ) {
     throw new Error(
       "Worker npm install requires the gateway to run from a packaged release install",
     );

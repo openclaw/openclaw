@@ -63,9 +63,14 @@ suite.define(() => {
     const retained = "agent:main:selection-proof-retained";
     const removed = "agent:main:selection-proof-removed";
     const keys = [replaced, retained, removed];
+    const titles = new Map([
+      [replaced, "Replace this selection"],
+      [retained, "Keep this selection"],
+      [removed, "Remove this selection"],
+    ]);
     try {
       for (const key of keys) {
-        await client.request("sessions.create", { key, agentId: "main", label: key });
+        await client.request("sessions.create", { key, agentId: "main", label: titles.get(key) });
       }
       const initial = await client.request<SessionsListResult>("sessions.list", {
         agentId: "main",
@@ -81,8 +86,6 @@ suite.define(() => {
         const deletes: unknown[] = [];
         const deleteRequests = new Set<string>();
         const deleteResponse = createDeferredCore<unknown>();
-        const listRequests: string[] = [];
-        let listResponses = 0;
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
             const frame = JSON.parse(payload.toString());
@@ -90,21 +93,11 @@ suite.define(() => {
               deletes.push(frame.params);
               deleteRequests.add(frame.id);
             }
-            if (
-              frame.type === "req" &&
-              frame.method === "sessions.list" &&
-              frame.params?.source === "sessions-page"
-            ) {
-              listRequests.push(frame.id);
-            }
           });
           socket.on("framereceived", ({ payload }) => {
             const frame = JSON.parse(payload.toString());
             if (frame.type === "res" && deleteRequests.has(frame.id)) {
               deleteResponse.resolve(frame);
-            }
-            if (frame.type === "res" && frame.ok && listRequests.includes(frame.id)) {
-              listResponses++;
             }
           });
         });
@@ -112,17 +105,12 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const roster = page.locator("openclaw-sessions-page");
         const checkbox = (key: string) =>
-          roster.locator(`input[type="checkbox"][aria-label$=": ${key}"]`);
+          roster.getByRole("checkbox", { name: `Select session: ${titles.get(key)}`, exact: true });
+        await roster.getByRole("button", { name: "Select", exact: true }).click();
         for (const key of keys) {
           await checkbox(key).check();
         }
-        const beforeRefresh = listResponses;
-        await roster.locator(".sessions-toolbar__refresh").click();
-        await expect.poll(() => listResponses).toBeGreaterThan(beforeRefresh);
-        for (const key of keys) {
-          await expect.poll(() => checkbox(key).isChecked()).toBe(true);
-        }
-        await roster.locator(".data-table-bulk-bar .danger").click();
+        await roster.locator(".sessions-selection__delete").click();
         const confirmation = await waitForConfirmModal(page);
         // deleteSelected captured its rows before this real owner publication.
         // Its post-confirmation reference check must still admit the retained row.
@@ -130,6 +118,7 @@ suite.define(() => {
           key: retained,
           label: "Retained selection refreshed",
         });
+        titles.set(retained, "Retained selection refreshed");
         await roster.getByText("Retained selection refreshed", { exact: true }).waitFor();
         for (const key of [removed, replaced]) {
           expect(
@@ -141,6 +130,7 @@ suite.define(() => {
           agentId: "main",
           label: "Selection successor",
         });
+        titles.set(replaced, "Selection successor");
         await roster.getByText("Selection successor", { exact: true }).waitFor();
         await expect.poll(() => checkbox(removed).count()).toBe(0);
         await expect.poll(() => checkbox(replaced).isChecked()).toBe(false);

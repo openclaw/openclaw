@@ -36,9 +36,11 @@ import {
   upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { appendAbortedSessionTranscriptPartial } from "./session-accessor.sqlite-transcript-reports.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
+import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
@@ -160,6 +162,19 @@ const expectAssistant = (message: AssistantMessage & { responseId: string }) =>
   expectReport({ kind: "assistant", message });
 
 describe("SQLite report payload selection", () => {
+  it("reuses the compiled payload read across sessions and sequences", async () => {
+    const db = await seedReports();
+    using compile = vi.spyOn(getSessionKysely(db).getExecutor(), "compileQuery");
+    const read = (sessionId: string, seq: number) =>
+      readTranscriptReportEvent({ db }, sessionId, seq);
+    expect(read(scope.sessionId, 1)?.id).toBe("root");
+    expect(read("another-session", 1)).toBeUndefined();
+    expect(read(scope.sessionId, 2)?.id).toBe("old");
+    expect(read(scope.sessionId, 99)).toBeUndefined();
+    expect(read(scope.sessionId, 0)?.id).toBe(scope.sessionId);
+    expect(compile.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
   it("reserves report identity, environment, and queue order", async ({ state }) => {
     await seedReports();
     const options = { agentId: scope.agentId };

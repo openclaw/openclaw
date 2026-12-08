@@ -70,8 +70,23 @@ describe("chat-model-ref helpers", () => {
     expect(normalizeChatModelOverrideValue("gpt-5-mini", ambiguous)).toBe("gpt-5-mini");
   });
 
-  it("does not double-prefix provider-native catalog ids", () => {
-    expect(buildQualifiedChatModelValue("openrouter/auto", "openrouter")).toBe("openrouter/auto");
+  it.each(["openrouter/auto", "openrouter/free"])("keeps the native OpenRouter ref %s", (id) => {
+    expect(buildQualifiedChatModelValue(id, "openrouter")).toBe(id);
+  });
+
+  it("keeps a literal namespaced model distinct from an unprefixed sibling", () => {
+    const catalog = [
+      { provider: "acme", id: "foo-1", name: "Short" },
+      { provider: "acme", id: "acme/foo-1", name: "Namespaced" },
+    ];
+    const lookup = buildCatalogDisplayLookup(catalog);
+    expect(catalog.map((entry) => buildChatModelOptionFromLookup(entry, lookup))).toEqual([
+      { value: "acme/foo-1", label: "Short" },
+      { value: "acme/acme/foo-1", label: "Namespaced" },
+    ]);
+    expect(resolve("foo-1", "acme", catalog)).toBe("acme/foo-1");
+    expect(resolve("acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
+    expect(resolve("acme/acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
   });
 
   it.each([

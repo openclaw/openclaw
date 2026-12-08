@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
@@ -43,7 +44,10 @@ function summarizeChildren(
         ])
       : child.attention;
     childAttention.push(attention);
-    unreadChildCount += Number(child.unread) + (descendants?.unreadChildCount ?? 0);
+    // A hidden run counts only while reading its parent can acknowledge it.
+    unreadChildCount +=
+      Number(onlySubagents ? isAcknowledgeableHiddenRun(child) : child.unread) +
+      (descendants?.unreadChildCount ?? 0);
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
     runningChildCount +=
       Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
@@ -81,8 +85,10 @@ function summarizeChildren(
  */
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
+  grouping?: SidebarSessionsGrouping;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
+  childKeysByParent?: ReadonlyMap<string, readonly string[]>;
   loadingChildKeys: ReadonlySet<string>;
   isChildSessionVisible?: (parentKey: string, childKey: string, row?: GatewaySessionRow) => boolean;
   /** Orders each parent's children like the roots; omitted keeps link order. */
@@ -92,6 +98,7 @@ export function projectSessionTree(params: {
 }): SidebarRecentSession[] {
   const {
     roots,
+    grouping = "category",
     mainSessionKeys = new Set<string>(),
     rowsByKey,
     loadingChildKeys,
@@ -99,11 +106,10 @@ export function projectSessionTree(params: {
     resolveAttention,
     toSidebarSession,
   } = params;
-  const childKeysByParent = collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
-  const hasRootCategory = (row: GatewaySessionRow | undefined) =>
-    typeof row?.category === "string" &&
-    row.category.trim().length > 0 &&
-    !isSubagentSessionKey(row.key);
+  let childKeysByParent = params.childKeysByParent;
+
+  const hasGroupRoot = (row: GatewaySessionRow | undefined) =>
+    grouping === "category" && row?.category?.trim() && !isSubagentSessionKey(row.key);
 
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
@@ -115,9 +121,13 @@ export function projectSessionTree(params: {
     const childSessionKeys =
       row.archived === true
         ? []
-        : (childKeysByParent.get(normalizeDefaultMainSessionAliasForUi(row.key)) ?? []).filter(
+        : (
+            (childKeysByParent ??= collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys)).get(
+              normalizeDefaultMainSessionAliasForUi(row.key),
+            ) ?? []
+          ).filter(
             (key) =>
-              !hasRootCategory(rowsByKey.get(key)) &&
+              !hasGroupRoot(rowsByKey.get(key)) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );
     const ownsAncestor = !ancestors.has(row.key);
@@ -199,6 +209,11 @@ export function projectSessionTree(params: {
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
       loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
+      hasRunningDescendant: descendants.some(
+        (child) =>
+          child.hasRunningDescendant ||
+          (child.status !== "queued" && childShowsParentWorking(child)),
+      ),
       containsActiveDescendant: children.some(
         (child) => child.active || child.visuallyActive || child.containsActiveDescendant,
       ),
@@ -216,15 +231,19 @@ export function projectSessionTree(params: {
       if (isSubagentSessionKey(row.key)) {
         return false;
       }
-      if (hasRootCategory(row)) {
+      if (hasGroupRoot(row)) {
         return true;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
-      if (parentKey && isSubagentSessionKey(parentKey)) {
-        reattachedRoots.add(row.key);
-        return true;
+      if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
+        return false;
       }
-      return !parentKey || !rootKeys.has(parentKey);
+      // A category admits a fallback root, not an independent branch. A cached
+      // parent or folded run can still attach it under a projected ancestor.
+      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
+        reattachedRoots.add(row.key);
+      }
+      return true;
     })
     .map((row) => build(row, false, new Set()));
   // A missing or archived ancestor cannot reattach a row; keep its existing root fallback.

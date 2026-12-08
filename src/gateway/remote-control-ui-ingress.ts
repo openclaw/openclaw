@@ -51,6 +51,7 @@ const requestHeaders = new Set([
   "accept-language",
   "accept-encoding",
   "authorization",
+  "x-openclaw-gateway-authorization",
   "content-type",
   "range",
   "if-range",
@@ -64,6 +65,8 @@ const requestHeaders = new Set([
   "service-worker",
 ]);
 const responseHeaders = new Set([
+  "x-openclaw-gateway-authorization-accepted",
+  "x-openclaw-gateway-authorization-rejected",
   "content-type",
   "content-length",
   "content-encoding",
@@ -259,7 +262,7 @@ export function createGatewayControlUiIngressFactory(params: {
             ? error
             : new GatewayControlUiIngressError(
                 "forbidden",
-                "Remote ingress principal authority changed; reopen the binding under current authority.",
+                "Remote ingress principal binding changed. Reopen the binding and try again.",
               );
         invalidated.abort(denial);
         prepared.release();
@@ -403,7 +406,6 @@ export function createGatewayControlUiIngressFactory(params: {
         : principalSignal;
       const assertRequestCurrent = () => {
         requestSignal.throwIfAborted();
-        principalSnapshot.assertCurrent();
         if (host.resolveGatewayContext?.() !== context) {
           throw new GatewayControlUiIngressError("closed", "Gateway request owner was replaced.");
         }

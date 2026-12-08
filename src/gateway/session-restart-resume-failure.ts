@@ -8,6 +8,7 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 /** A recorded wait with no surviving source ends through its exact lifecycle owner. */
@@ -85,30 +86,24 @@ export async function recordRestartResumeFailure(params: {
       2048,
     ),
   );
-  try {
-    await recordGatewaySessionRunFailure({
-      target: {
-        ...target,
-        sessionId: entry.sessionId,
-        expectedOwner: {
-          lifecycleRevision: entry.lifecycleRevision,
-          activeWriterRunId: entry.activeWriterRunId,
-        },
+  const reason =
+    error instanceof OperatorRefusalError
+      ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+      : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
+  await recordGatewaySessionRunFailure({
+    target: {
+      ...target,
+      sessionId: entry.sessionId,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
       },
-      runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
-      error: diagnostic,
-      notice:
-        `The Gateway restarted, but this run could not resume. ${diagnostic} ` +
-        "Resolve this error, then send a new message to continue.",
-      assertCommitAllowed: () => signal.throwIfAborted(),
-    });
-  } catch (noticeError) {
-    signal.throwIfAborted();
-    // Independently authorized queued inputs still continue if this notice cannot persist.
-    log.warn(
-      `Restart resume failure notice could not be recorded for ${target.sessionKey}: ${truncateSessionRunError(sanitizeSessionRunError(noticeError), 512)}`,
-    );
-  }
+    },
+    runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
+    error: diagnostic,
+    notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
+    assertCommitAllowed: () => signal.throwIfAborted(),
+  });
 }
 
 /** Observe the admitted input through completion before releasing its retained authority. */

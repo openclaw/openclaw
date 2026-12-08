@@ -34,11 +34,13 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -115,11 +117,6 @@ export type CronServiceDeps = {
   cronEnabled: boolean;
   /** CronConfig for session retention settings. */
   cronConfig?: CronConfig;
-  /** Best-effort host diagnostics after inventory publication, outside cron readiness and operations. */
-  describeJobLoadWarning?: (
-    job: CronStoredJob,
-    signal: AbortSignal,
-  ) => string | undefined | Promise<string | undefined>;
   /** Disallow automation jobs that run commands or scripts on the host. */
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
@@ -166,13 +163,11 @@ export type CronServiceDeps = {
   /**
    * Delay in ms between missed job executions on startup.
    * Prevents overwhelming the gateway when many jobs are overdue.
-   * See: https://github.com/openclaw/openclaw/issues/18892
    */
   missedJobStaggerMs?: number;
   /**
    * Maximum number of missed jobs to run immediately on startup.
    * Additional missed jobs will be rescheduled to fire gradually.
-   * See: https://github.com/openclaw/openclaw/issues/18892
    */
   maxMissedJobsPerRestart?: number;
   /**
@@ -210,6 +205,8 @@ export type CronServiceDeps = {
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
+      /** Keep the private notice at its recorded address and refuse a repair turn at a rebound address. */
+      requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
       createIfMissing?: true;
@@ -218,6 +215,12 @@ export type CronServiceDeps = {
       jobId?: string;
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Post a script's passive notification without making it another requester's model input. */
+  postScriptNotice?: (
+    text: string,
+    target: SessionEventTarget,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   deferSessionEvent?: (
     text: string,
     job: CronJob,
@@ -231,12 +234,22 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
+  /**
+   * Requeues this job's saved notices that are due, retaining their records until a run starts
+   * with them. Settlement waits for cleanup without changing the started run's outcome.
+   */
+  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
+  releaseDeferredSessionEvents?: () => Promise<void>;
+  rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
+  discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
     sessionKey?: string;
   };
   runIsolatedAgentJob: (params: {
+    manualRun?: boolean;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -256,10 +269,12 @@ export type CronServiceDeps = {
         /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;
@@ -376,12 +391,13 @@ type CronServiceDepsInternal = Omit<CronServiceDeps, "env" | "nowMs"> & {
 /** Dependencies consumed by job policy before its mutation is committed. */
 export type CronJobPolicyContext = {
   deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
-    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId">>;
+    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   /** Resolved by the host for this exact job while its recovery transaction holds the row. */
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
 };
 
 export type CronServiceState = {
+  readAvailableMemoryBytes?: () => number | undefined;
   deps: CronServiceDepsInternal;
   store: CronStoreFile | null;
   /** Revisions of the last published definitions, replaced with each committed snapshot. */
@@ -547,8 +563,23 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
   return promise;
 }
 
+/** Cleanup cannot undo a committed disable or removal. */
+export async function discardCommittedJobNotices(state: CronServiceState, jobId: string) {
+  try {
+    await state.deps.discardDeferredSessionEvents?.(jobId);
+  } catch (error) {
+    state.deps.log.warn(
+      { jobId, error: String(error) },
+      "cron: saved deferred notices were not removed",
+    );
+  }
+}
+
 /** Dispatches a cron event without letting subscriber errors escape scheduler work. */
 export function emit(state: CronServiceState, evt: CronEvent, context?: CronEventContext) {
+  if (evt.action === "removed") {
+    void discardCommittedJobNotices(state, evt.jobId);
+  }
   try {
     const publicEvent = evt.job ? { ...evt, job: toPublicCronJob(evt.job) } : evt;
     if (context) {
@@ -573,6 +604,7 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
+  let historyChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
     try {
@@ -597,6 +629,7 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
+        historyChanged ||= previous.state.oneShotEnded !== next.state.oneShotEnded;
         continue;
       }
     }
@@ -604,6 +637,10 @@ export function emitCronDefinitionChanges(
   }
   for (const previous of previousById.values()) {
     publish(previous, undefined);
+  }
+  // Recovery changes list membership without changing any definition. Refresh the inventory once.
+  if (historyChanged) {
+    publish(undefined, undefined);
   }
 }
 
@@ -679,6 +716,17 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** Offer a handoff without changing the job executing on its current owner’s account. */
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
+  /** A creator edited work now owned by another human; do not execute it on their behalf. */
+  requireOwnerReauthorization?: true;
+  /** The operator source was captured by this request, not kept or retained from the job. */
+  operatorSourceCaptured?: true;
+  /** Narrow a personally managed operator or unbound job to the editing conversation’s cap. */
+  adoptPersonalOwner?: CronStoredJob["owner"];
+  /** The watcher observed its command exit while the Gateway was draining. */
+  watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   /** Null forbids policy adoption; undefined retains in-process operator defaults. */

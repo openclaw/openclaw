@@ -25,6 +25,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -188,12 +189,7 @@ process.stdout.write('durable-command-output\\n');
     await delay(20);
   }
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const before = process.memoryUsage();
   const cpu = process.cpuUsage();
@@ -201,7 +197,7 @@ process.stdout.write('durable-command-output\\n');
   start = performance.now();
   process.once("SIGTERM", () => {
     controller.abort(
-      values.control ? createAgentRunDirectAbortError() : createAgentRunRestartAbortError(),
+      values.control ? createAgentRunDirectAbortError("rpc") : createAgentRunRestartAbortError(),
     );
     interrupted.resolve();
   });
@@ -257,7 +253,7 @@ process.stdout.write('durable-command-output\\n');
     }),
   );
 } finally {
-  controller.abort(createAgentRunDirectAbortError());
+  controller.abort(createAgentRunDirectAbortError("rpc"));
   interrupted.resolve();
   // Failed setup must still join physical cleanup and accepted finalizer writes.
   await Promise.allSettled([shutdownProcessSupervisor(), request]);

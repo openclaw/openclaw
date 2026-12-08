@@ -37,6 +37,7 @@ import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
 } from "./components/chat-message-media.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   getSessionWorkspace,
@@ -44,10 +45,7 @@ import {
   openSessionWorkspacePreview,
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-} from "./components/chat-session-workspace.ts";
+import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./components/chat-sidebar.test-support.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
@@ -117,6 +115,53 @@ function videoAttachment(
 
 afterEach(() => {
   document.body.replaceChildren();
+});
+
+it("names the pane's agent in Browser and keeps a localized fallback when access is lost", async () => {
+  let name = "Sardine";
+  const context = createInitializationContext(
+    createGatewayBrowserClientFixture({
+      request: vi.fn(async () => ({
+        agents: [{ id: "writer", name }],
+        defaultId: "writer",
+        mainKey: "main",
+        scope: "per-sender",
+      })),
+    }),
+  );
+  const mount = document.body.appendChild(document.createElement("div"));
+  const state = createPageState(context, { afterCommit: () => () => {} }, mount);
+  state.sidebarLayout = openSlot({ columns: [] }, "browser");
+  state.browserPanelAvailable = true;
+  await context.agents.ensureList();
+  const render = (agentId: string | null) =>
+    renderPanelFixture(
+      mount,
+      state.sidebarLayout,
+      sidebarPanelDefinitions(sidebarPanelFixtureParams(state, { agentId })),
+      undefined,
+      context,
+    );
+  const expectDescription = (expectedAgent: string) =>
+    waitForSolid(() =>
+      expect(mount.querySelector(".empty-state__description")?.textContent).toBe(
+        `A shared browser for you and ${expectedAgent}.`,
+      ),
+    );
+  await render("writer");
+  await vi.dynamicImportSettled();
+  await expectDescription("Sardine");
+  const panel = mount.querySelector("openclaw-browser-panel");
+  name = "Scout";
+  await context.agents.refreshList();
+  await expectDescription("Scout");
+  await render(null);
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
+  state.browserPanelAvailable = false;
+  await render("writer");
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBeNull();
 });
 
 it("renders and updates the shared workspace catalog inside the Files panel", async () => {

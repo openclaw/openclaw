@@ -27,6 +27,7 @@ export type DelegatedToolPolicyContext = {
 export type DelegatedToolDenyFloor = {
   policyAgentId: string;
   deny: string[];
+  completionBlocksGrant?: boolean;
   continuation?: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId">;
 };
 
@@ -85,7 +86,7 @@ export function selectDelegatedToolPolicy(params: {
   const continuation = params.floor?.continuation;
   const requesterSessionKey = continuation?.requesterSessionKey ?? params.requesterSessionKey;
   if (
-    params.inheritedToolPolicySource === "sender" ||
+    params.inheritedToolPolicySource !== undefined ||
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||
         params.targetAgentId !== continuation.targetAgentId)) ||
@@ -105,6 +106,11 @@ export function selectDelegatedToolPolicy(params: {
   if (params.floor.policyAgentId !== params.requesterAgentId) {
     throw new Error(
       "Delegated tool policy owner differs from the executing requester; borrowed restrictions cannot be waived.",
+    );
+  }
+  if (params.floor.completionBlocksGrant) {
+    throw new Error(
+      "The next agent couldn't start with the requested tools. Send a new message in this chat to continue.",
     );
   }
   return {
@@ -177,7 +183,7 @@ export function resolveDelegatedExecutionToolPolicy(params: {
   if (
     !params.config ||
     !floor ||
-    params.inheritedToolPolicySource === "sender" ||
+    params.inheritedToolPolicySource !== undefined ||
     !child ||
     !(child.rest.startsWith("subagent:") || child.rest.startsWith("dashboard:")) ||
     child.agentId !== floor.targetAgentId ||

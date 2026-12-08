@@ -14,6 +14,10 @@ identities without creating a device identity, including during `--fix`.
 
 ## Gateway service recovery
 
+On Linux, Doctor looks for legacy user services in `$XDG_CONFIG_HOME/systemd/user`
+when `XDG_CONFIG_HOME` is absolute, otherwise in `~/.config/systemd/user`. Run
+Doctor with the same `XDG_CONFIG_HOME` as your systemd user manager.
+
 Run `openclaw gateway status --deep` to inspect the installed service and its
 runtime before choosing a recovery action. Use `openclaw gateway install` for a
 missing service, `openclaw gateway start` for an installed service that is not
@@ -33,14 +37,18 @@ Gateway stopped for maintenance. Doctor reports changed keys and backup paths;
 supported custom settings survive the rewrite. Automatic native-policy repair
 preserves unknown operator edits and uncertain definitions for operator review.
 Other command or credential changes still require interactive confirmation.
-After successful standalone `openclaw doctor --fix`, an already stopped managed
-Gateway starts and verifies readiness when its service targets the current
+When the profile uses a remote Gateway, `openclaw doctor --fix` leaves an already
+stopped local Gateway stopped. In local mode, standalone repair starts the managed
+Gateway and verifies readiness when its service targets the current
 installation and final inspection positively verifies its ownership and offline
 state. If that inspection fails, times out, or leaves ownership uncertain, Doctor
 records the reason and leaves the service stopped. Inspect it with
 `openclaw gateway status --deep` before starting it manually.
-Update-time Doctor leaves activation with the updater. A stopped
-service targeting another installation keeps its definition and stop state; run
+Update-time Doctor leaves activation with the updater. If a running Gateway needs
+a launcher change to use the active installation, Doctor leaves it running and
+refuses shared-state repair. Run Doctor from the installation that owns the
+Gateway instead. A stopped service targeting another installation keeps its
+definition and stop state; run
 the reported profile-aware `openclaw gateway install --force` command from the
 intended installation to reconcile it (installation may start the service).
 It preserves the service's profile and an explicit service port when no port is

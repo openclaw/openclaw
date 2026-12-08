@@ -44,6 +44,7 @@ export type QaMockProviderDispatchResult = {
   model: string;
   failure?: QaMockProviderFailure;
   onResponseSent?: () => void;
+  recordHttpFailureStatus?: (status: number) => void;
   previewPauseMs?: number;
   previewPause?: () => Promise<void>;
   responsePauseMs?: number;
@@ -171,12 +172,18 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   requestKind: MockOpenAiRequestKind;
   compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
   outcome: MockOpenAiRequestOutcome;
+  /** Status actually written by the HTTP transport for an injected failure, not a WebSocket frame. */
+  httpStatus?: number;
+  /** Wall-clock time of that HTTP response’s finish event. */
+  httpFinishedAt?: number;
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;
   plannedWireToolName?: string;
   plannedToolArgs?: Record<string, unknown>;
 };
+
+export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -236,6 +243,7 @@ export const QA_BLOCK_STREAMING_PROMPT_RE = /block streaming qa check/i;
 export const QA_TOOL_PROGRESS_PROMPT_RE = /tool progress( error)? qa check/i;
 export const QA_GROUP_VISIBLE_REPLY_TOOL_PROMPT_RE = /qa group visible reply tool check/i;
 export const QA_GROUP_PROGRESS_THEN_EMPTY_PROMPT_RE = /qa group progress then empty check/i;
+export const QA_GROUP_BATCHED_SEND_PROMPT_RE = /qa group batched send check/i;
 export const QA_MSTEAMS_THREAD_DEDUPE_PROMPT_RE = /qa msteams thread message-tool final dedupe/i;
 export const QA_THREAD_REPLY_RECEIPT_PROMPT_RE =
   /qa thread reply receipt check[\s\S]*channel id: `([^`]+)`[\s\S]*thread id: `([^`]+)`/i;
@@ -346,6 +354,9 @@ export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTE
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
+export const QA_IMAGE_GENERATION_SUCCESS =
+  "Protocol note: generated the QA lighthouse image successfully.";
 export const QA_IMAGE_GENERATION_PROMPT_RE =
   /image generation check|capability flip image check|\/tool\s+image_generate/i;
 export const QA_REASONING_ONLY_RETRY_NEEDLE =

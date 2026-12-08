@@ -60,9 +60,13 @@ export function selectConversationRowsFromDatabase(
     query = query.where("c.channel", "=", channel);
   }
   if (options.deliveryAddress) {
+    // Only chat sessions answer for an address: inbound and exact outbound routes record
+    // a chat type. A request hint (isolated agent call, cron) records only where that
+    // session's replies go, which is not a claim on the chat.
     query = query
       .where("c.account_id", "=", options.deliveryAddress.accountId)
-      .where("c.delivery_target", "=", options.deliveryAddress.target);
+      .where("c.delivery_target", "in", options.deliveryAddress.targets)
+      .where("s.chat_type", "is not", null);
     query = options.deliveryAddress.threadId
       ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)
       : query.where("c.thread_id", "is", null);

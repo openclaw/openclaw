@@ -28,6 +28,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   deliveryState: CronResolvedDeliveryState;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
   activeJobMarker?: CronActiveJobMarker;
+  onceIntervalChangeId?: string;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
   executionSettlement?: Promise<unknown>;
@@ -76,9 +77,10 @@ export type CronProviderRunSlot = {
 };
 
 /** `stopped`: the wait ended without a slot, so the payload must not start. */
-export type ConditionFiredRunSlot = "taken" | "taken-after-wait" | "stopped";
+export type ConditionFiredRunSlot = "taken" | "stopped";
 
 export type ExecuteJobCoreOptions = {
+  manualRun?: boolean;
   /** Queue admission supplies this fact so receipt I/O cannot reorder payload starts. */
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
@@ -88,6 +90,7 @@ export type ExecuteJobCoreOptions = {
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
   /** The condition fired; resolves once the run holds a run slot or must stop without one. */
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;
   providerRunSlot?: CronProviderRunSlot;

@@ -9,9 +9,12 @@ import {
   prepareGatewaySuspend,
   resetGatewaySuspendCoordinatorForLifecycleRestart,
 } from "../../infra/gateway-suspend-coordinator.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { dispatchGatewayMethod } from "../../plugin-sdk/gateway-method-runtime.js";
+import { getGatewayRequestAuthorityV1 } from "../../plugin-sdk/gateway-request-authority.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
+import { resolveRequestClientIp } from "../../plugin-sdk/webhook-ingress.js";
 import { registerPluginHttpRoute } from "../../plugins/http-registry.js";
 import {
   createEmptyPluginRegistry,
@@ -31,6 +34,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setControlUiPluginAuthCookie } from "../control-ui-plugin-auth-cookie.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import type { HealthSummary } from "../health/types.js";
 import {
   authorizeControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
@@ -117,6 +121,7 @@ describe("plugin HTTP route runtime scopes", () => {
           auth,
           handler: () => {
             scope = getPluginRuntimeGatewayRequestScope();
+            expect(getGatewayRequestAuthorityV1()).toBeUndefined();
             requireScope("agent", scope?.client?.connect.scopes);
             return true;
           },
@@ -132,7 +137,9 @@ describe("plugin HTTP route runtime scopes", () => {
       expect(response.log.warn).toHaveBeenCalledWith(
         "plugin http route failed (route): Error: missing scope: operator.write",
       );
-      expect(scope?.client?.connect.scopes).toEqual(auth === "plugin" ? [] : ["operator.read"]);
+      expect(scope?.client?.connect.scopes).toEqual(
+        auth === "plugin" ? undefined : ["operator.read"],
+      );
       expect(scope?.hasCurrentClientAuthority).toBeUndefined();
     },
   );
@@ -182,6 +189,127 @@ describe("plugin HTTP route runtime scopes", () => {
       expect(scope?.client?.authenticatedUserProfile).toEqual(
         auth === "gateway" ? profile : undefined,
       );
+    },
+  );
+
+  it.each(["HTTP", "WebSocket"] as const)(
+    "runs %s routes without Gateway auth with no caller and the attributed client address",
+    async (transport) => {
+      const seen: unknown[] = [];
+      const observe = (req: IncomingMessage) => {
+        seen.push(getPluginRuntimeGatewayRequestScope()?.client, resolveRequestClientIp(req));
+        return true;
+      };
+      const { handler, upgrade } = setup([
+        createRoute({ auth: "plugin", handler: observe, handleUpgrade: observe }),
+      ]);
+      // The spoofed header must not win over the Gateway's own attribution.
+      const req = {
+        url: SECURE_HOOK_PATH,
+        headers: { "x-forwarded-for": "203.0.113.9" },
+        socket: { remoteAddress: "127.0.0.1" },
+      } as unknown as IncomingMessage;
+      const authContext = { gatewayRequestClientIp: "198.51.100.42" };
+      const socket = new PassThrough();
+      try {
+        const handled =
+          transport === "HTTP"
+            ? (await dispatchPluginRequest(handler, { req, authContext })).handled
+            : await upgrade(req, socket, Buffer.alloc(0), undefined, authContext);
+        expect(handled).toBe(true);
+        expect(seen).toEqual([undefined, "198.51.100.42"]);
+      } finally {
+        socket.destroy();
+      }
+    },
+  );
+
+  it("dispatches Gateway methods only from routes with Gateway auth", async () => {
+    const context = createDirectChatContext({
+      getHealthCache: () => null,
+      refreshHealthSnapshot: async () => ({ ok: true, ts: 1 }) as HealthSummary,
+    });
+    const outcomes: Record<string, string> = {};
+    const dispatchRoute = (auth: "plugin" | "gateway") =>
+      createRoute({
+        auth,
+        gatewayMethodDispatchAllowed: true,
+        handler: async () => {
+          outcomes[auth] = await dispatchGatewayMethod("health", {}).then(
+            (result) => (result.ok ? "answered" : `refused: ${result.error?.message}`),
+            (error: unknown) => `refused: ${String(error)}`,
+          );
+          return true;
+        },
+      });
+    for (const auth of ["plugin", "gateway"] as const) {
+      const { handler } = setup([dispatchRoute(auth)], {
+        getGatewayRequestContext: () => context,
+      });
+      expect((await dispatchPluginRequest(handler)).handled).toBe(true);
+    }
+    expect(outcomes).toEqual({
+      plugin: expect.stringContaining("requires an authenticated plugin request scope"),
+      gateway: "answered",
+    });
+  });
+
+  it.each(["trusted-proxy", "token"] as const)(
+    "projects individual identity separately from attribution with %s",
+    async (authMethod) => {
+      const profileId = "profile-a";
+      let authority: ReturnType<typeof getGatewayRequestAuthorityV1>;
+      let grantCurrent = true;
+      const response = await invoke(
+        {
+          handler: async () => {
+            authority = getGatewayRequestAuthorityV1();
+            expect(authority?.attributionProfileId).toBe(profileId);
+            expect(authority?.personProfileId).toBe(
+              authMethod === "trusted-proxy" ? profileId : undefined,
+            );
+            expect(authority?.requiredGrantPluginId).toBe("policy");
+            await authority?.revalidate();
+            grantCurrent = false;
+            expect(() => authority?.assertCurrent()).not.toThrow();
+            await expect(authority?.revalidate()).resolves.toBeUndefined();
+            expect(() => authority?.assertCurrent("policy")).not.toThrow();
+            expect(() => authority?.assertCurrent("other-policy")).toThrow(
+              GatewayOperatorAccessDeniedError,
+            );
+            return true;
+          },
+        },
+        {
+          ...trusted,
+          gatewayRequestAuth: {
+            authMethod,
+            trustDeclaredOperatorScopes: false,
+            ...(authMethod === "trusted-proxy" ? { personProfileId: profileId } : {}),
+            authenticatedUserProfile: {
+              profileId,
+              displayName: null,
+              hasAvatar: false,
+              updatedAt: 1,
+            },
+            operatorAccessAuthority: {
+              requiredPolicyPlugin: "policy",
+              // Multiple contributing policies cannot be represented by one recovery grant.
+              gatewayAccessGrant: undefined,
+              signal: new AbortController().signal,
+              assertCurrent() {
+                if (!grantCurrent) {
+                  throw new Error("grant ended");
+                }
+              },
+            },
+          },
+        },
+      );
+      expect(response).toMatchObject({ handled: true, res: { statusCode: 200 } });
+      grantCurrent = true;
+      expect(() => authority?.assertCurrent()).toThrow("Gateway request authority expired");
+      expect(getGatewayRequestAuthorityV1()).toBeUndefined();
     },
   );
 

@@ -191,15 +191,15 @@ test("an already-aborted poll leaves buffered output unread", async () => {
   check(await poll(), { status: "running", sessionId: session.id }, ["interactive prompt"]);
 });
 
-test("Send now stops a poll wait without cancelling its background process", async () => {
+test("a new message stops a poll wait without cancelling its background process", async () => {
   const { session, poll } = harness();
   const controller = new AbortController();
   const pending = poll(30_000, controller.signal);
   await vi.advanceTimersByTimeAsync(0);
   controller.abort(new ToolInterruptedByUser());
   check(await pending, { status: "running", sessionId: session.id }, [
-    "Poll interrupted by the user",
-    "remains independently managed",
+    "Poll ended early for a new message",
+    "keeps running",
   ]);
   expect(getSession(session.id)).toBe(session);
   expect(session.exited).toBe(false);
@@ -363,6 +363,18 @@ function managedSession(managed = true) {
   }
   return fixture;
 }
+
+test("clear refuses a running session without stopping or unlisting it", async () => {
+  const { session, call } = managedSession();
+  check(await call("clear"), { status: "failed" }, [
+    "still running",
+    "cannot be cleared",
+    "kill",
+    "remove",
+  ]);
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
+  expect(cancel).not.toHaveBeenCalled();
+});
 
 test("remove hides a running session without releasing its active-process count", async () => {
   const { session, call } = managedSession();

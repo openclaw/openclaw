@@ -288,6 +288,10 @@ describe("skill command discovery through workspace loading", () => {
         canonicalWorkspaceDir: project,
       };
       expect((await sessionCommands({ worktree })).skills).toEqual(both);
+      const toolOverrides = { skills: { "node-agent-skill": false } };
+      expect((await sessionCommands({ worktree, toolOverrides })).skills).toEqual([
+        "gateway-project-skill",
+      ]);
     });
   });
 
