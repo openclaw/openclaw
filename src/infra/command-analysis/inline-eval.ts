@@ -27,6 +27,10 @@ type InterpreterFlagSpec = {
   joinedFlagDenyExact?: ReadonlySet<string>;
   joinedFlagDenyPrefixes?: readonly string[];
   prefixFlags?: readonly PrefixFlagSpec[];
+  valueFlags?: readonly {
+    flag: string;
+    matches: (value: string) => boolean;
+  }[];
   shortClusterFlags?: readonly ShortClusterFlagSpec[];
   scanPastDoubleDash?: boolean;
 };
@@ -209,6 +213,14 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     scanPastDoubleDash: true,
   },
   {
+    names: ["git"],
+    exactFlags: new Set(["--upload-pack", "--receive-pack", "--exec"]),
+    valueFlags: [
+      { flag: "-c", matches: (value) => isGitCommandConfig(value, false) },
+      { flag: "--config-env", matches: (value) => isGitCommandConfig(value, true) },
+    ],
+  },
+  {
     names: ["make", "gmake"],
     exactFlags: new Set(["-f", "--file", "--makefile", "--eval"]),
     rawExactFlags: new Set(["-E"]),
@@ -297,6 +309,38 @@ function createInlineEvalHit(
     flag,
     argv,
   };
+}
+
+function isGitCommandConfig(value: string, fromEnv: boolean): boolean {
+  const separator = value.indexOf("=");
+  if (separator < 0) {
+    return false;
+  }
+  const key = normalizeLowercaseStringOrEmpty(value.slice(0, separator));
+  return (
+    /^core\.(?:pager|sshcommand|editor|fsmonitor|hookspath)$/.test(key) ||
+    (key.startsWith("alias.") && key.length > 6 && (fromEnv || value[separator + 1] === "!"))
+  );
+}
+
+function matchValueFlag(
+  spec: InterpreterFlagSpec,
+  token: string,
+  nextToken: string | undefined,
+): string | null {
+  for (const { flag, matches } of spec.valueFlags ?? []) {
+    const prefix = flag.startsWith("--") ? `${flag}=` : flag;
+    const value =
+      token === flag
+        ? nextToken
+        : token.startsWith(prefix)
+          ? token.slice(prefix.length)
+          : undefined;
+    if (value !== undefined && matches(value)) {
+      return flag;
+    }
+  }
+  return null;
 }
 
 function matchAbbreviatedFlag(spec: InterpreterFlagSpec, lower: string): string | null {
@@ -416,6 +460,7 @@ export function detectInterpreterInlineEvalArgv(
       }
       const lower = normalizeLowercaseStringOrEmpty(token);
       const flag =
+        matchValueFlag(spec, token, argv[idx + 1]) ||
         matchAbbreviatedFlag(spec, lower) ||
         (spec.exactFlags.has(lower) ? lower : null) ||
         matchJoinedExactFlag(spec, token, lower) ||

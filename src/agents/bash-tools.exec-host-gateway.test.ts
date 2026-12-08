@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
+import { makeExecutable, makeExecApprovalsTempDir } from "../infra/exec-approvals-test-helpers.js";
 import type {
   ExecAllowlistEntry,
   ExecApprovalDecision,
@@ -146,7 +147,11 @@ const followupMock = vi.hoisted(() => vi.fn<SendExecApprovalFollowupResult>(asyn
 const approvalRouteMock = vi.hoisted(() =>
   vi.fn<typeof import("./bash-tools.exec-host-shared.js").createExecApprovalRequestRoute>(),
 );
-const inlineEvalMock = vi.hoisted(() => vi.fn<() => typeof INLINE_EVAL_HIT | null>());
+const inlineEvalMock = vi.hoisted(() =>
+  vi.fn<
+    typeof import("../infra/command-analysis/inline-eval.js").detectInterpreterInlineEvalArgv
+  >(),
+);
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
@@ -738,6 +743,63 @@ describe("processGatewayAllowlist", () => {
     expect(approvalRouteMock).toHaveBeenCalledTimes(1);
     expect(result.deniedResult?.details.status).toBe("failed");
   });
+
+  it.runIf(process.platform !== "win32").each([
+    ["git -c 'alias.probe=!printf probe' probe", true, true],
+    ["git -c 'alias.probe=!printf probe' probe", false, false],
+    ["git -c user.name=x commit -m y", true, false],
+  ] as const)(
+    "checks path-allowlisted %s with strictInlineEval=%s",
+    async (command, strictInlineEval, asks) => {
+      const actualApprovals = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
+        "../infra/exec-approvals.js",
+      );
+      const actualInlineEval = await vi.importActual<
+        typeof import("../infra/command-analysis/inline-eval.js")
+      >("../infra/command-analysis/inline-eval.js");
+      const workdir = makeExecApprovalsTempDir();
+      const allowlist = [{ pattern: makeExecutable(workdir, "git") }];
+      const env = { PATH: workdir };
+      const analysis = await actualApprovals.evaluateShellAllowlistWithAuthorization({
+        command,
+        allowlist,
+        cwd: workdir,
+        env,
+        safeBins: new Set(),
+        platform: process.platform,
+      });
+      expect(analysis).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+      mockAllowlist(analysis);
+      mockHostPolicy({
+        approvals: { allowlist, file: { version: 1, agents: {} } },
+        hostAsk: "on-miss",
+      });
+      inlineEvalMock.mockImplementation(actualInlineEval.detectInterpreterInlineEvalArgv);
+      requiresApprovalMock.mockReturnValue(
+        actualApprovals.requiresExecApproval({
+          ask: "on-miss",
+          security: "allowlist",
+          ...analysis,
+        }),
+      );
+
+      const result = await runGatewayAllowlist({
+        command,
+        workdir,
+        env,
+        ask: "on-miss",
+        strictInlineEval,
+      });
+
+      expect(approvalRouteMock).toHaveBeenCalledTimes(asks ? 1 : 0);
+      if (asks) {
+        expectCall(approvalRouteMock, { requiresExplicitApproval: true });
+        expect(result.deniedResult?.details.status).toBe("failed");
+      } else {
+        expect(result.execCommandOverride).toBeDefined();
+      }
+    },
+  );
 
   it("auto-reviews strict inline-eval commands instead of forcing human approval", async () => {
     const command = "python3 -c 'print(1)'";

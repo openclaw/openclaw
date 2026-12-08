@@ -234,7 +234,7 @@ Example shared policy (socket credentials are held by the local client owner):
           "lastResolvedPath": "/Users/user/Projects/.../bin/rg"
         },
         {
-          "pattern": "~/path/to/**/bin/git"
+          "pattern": "~/path/to/**/bin/ls"
         }
       ],
       "mcpTools": [
