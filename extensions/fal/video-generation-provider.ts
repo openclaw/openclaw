@@ -162,6 +162,13 @@ function isFalPromptOnlyVideoModel(model: string): boolean {
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
+  if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
+    return {
+      generate: PROMPT_ONLY_CONTROLS,
+      imageToVideo: { enabled: false },
+      videoToVideo: { enabled: false },
+    };
+  }
   const unsupported = isFalPromptOnlyVideoModel(model)
     ? PROMPT_ONLY_CONTROLS
     : isFalSeedance2Model(model)
@@ -256,9 +263,6 @@ function buildFalVideoRequestBody(
         ? toImageDataUrl({ buffer: input.buffer, mimeType: input.mimeType })
         : undefined);
   }
-  // MiniMax Live on fal currently documents prompt + optional image_url only.
-  // Keep the default model conservative so queue requests do not hang behind
-  // unsupported knobs such as duration/resolution/aspect-ratio overrides.
   if (isFalPromptOnlyVideoModel(model)) {
     return requestBody;
   }
@@ -270,6 +274,11 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   const imageCount = req.inputImages?.length ?? 0;
   const videoCount = req.inputVideos?.length ?? 0;
   const audioCount = req.inputAudios?.length ?? 0;
+  if (imageCount > 0 && normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
+    throw new Error(
+      "HeyGen Video Agent does not support reference images. Remove the image or choose a video model that supports images.",
+    );
+  }
   if (isFalSeedance2ReferenceModel(model)) {
     for (const [count, max, label] of [
       [imageCount, SEEDANCE_REFERENCE_MAX_IMAGES, "reference images"],

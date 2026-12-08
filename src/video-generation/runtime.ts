@@ -223,12 +223,12 @@ async function runVideoGeneration(
           // Reference inputs must be explicitly supported; never silently drop assets.
           const visualLabel =
             inputImageCount > 0 && inputVideoCount > 0
-              ? "combined image/video reference inputs"
+              ? "images and videos together"
               : inputImageCount > 0
-                ? "reference image inputs"
-                : "reference video inputs";
+                ? "reference images"
+                : "reference videos";
           if (!modeCapabilities || !("enabled" in modeCapabilities) || !modeCapabilities.enabled) {
-            return `${label} does not support ${visualLabel}; skipping to avoid silent reference drop`;
+            return `${label} does not support ${visualLabel}. Remove the reference files or choose a video model that supports them.`;
           }
         }
         for (const [kind, count, limitKey] of [
