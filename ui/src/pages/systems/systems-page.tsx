@@ -34,6 +34,7 @@ import {
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import { indexSystemsAttachedSessions, type SystemsInventoryRow } from "./systems-data.ts";
+import { forgetSystemsDetailsScroll, trackSystemsDetailsScroll } from "./systems-details-scroll.ts";
 import { SystemMeasurements } from "./systems-measurements.tsx";
 import { createSystemsRead } from "./systems-read.ts";
 import { systemKindLabel, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
@@ -137,7 +138,12 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
   );
 }
 
-function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow }) {
+function SystemsDetails(props: {
+  controller: Systems;
+  row?: SystemsInventoryRow;
+  presented: boolean;
+  onClose: () => void;
+}) {
   const controller = () => props.controller;
   const related = createMemo(() => props.row?.sessions);
   const attachmentIds = createMemo(() => props.row?.environment.worker?.attachedSessionIds);
@@ -160,7 +166,13 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
   onSettled(() => {
     const opener = document.activeElement;
     panel.focus();
+    const initialScrollCleanup = trackSystemsDetailsScroll(
+      controller(),
+      panel,
+      () => props.presented,
+    );
     return () => {
+      initialScrollCleanup?.();
       if (panel.contains(document.activeElement) && opener instanceof HTMLElement) {
         opener.focus();
       }
@@ -178,9 +190,7 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
         <button
           class="systems-icon-button systems-focus"
           aria-label={t("systems.closeDetails")}
-          onClick={() =>
-            controller().updatePresentation({ showDetails: !controller().state.showDetails })
-          }
+          onClick={() => props.onClose()}
         >
           <Icon name="x" />
         </button>
@@ -352,6 +362,11 @@ function SystemsWorkspace(props: {
 }) {
   const controller = () => props.controller;
   const row = () => controller().selected();
+  const setDetails = (showDetails: boolean) => {
+    const owner = controller();
+    forgetSystemsDetailsScroll(owner);
+    owner.updatePresentation({ showDetails });
+  };
   const inventoryKnown = () => controller().state.inventory !== null;
   const initialInventoryPending = () => !inventoryKnown() && props.inventoryRead.pending();
   const readStatus = () => {
@@ -479,9 +494,7 @@ function SystemsWorkspace(props: {
           title={t("systems.details")}
           aria-label={t("systems.details")}
           aria-pressed={controller().state.showDetails ? "true" : "false"}
-          onClick={() =>
-            controller().updatePresentation({ showDetails: !controller().state.showDetails })
-          }
+          onClick={() => setDetails(!controller().state.showDetails)}
         >
           <Icon name="panelRightOpen" />
         </button>
@@ -544,7 +557,7 @@ function SystemsWorkspace(props: {
                   row={selected()}
                   controller={controller()}
                   summary
-                  onDetails={() => controller().updatePresentation({ showDetails: true })}
+                  onDetails={() => setDetails(true)}
                   collapsed={controller().state.healthCollapsed}
                   onCollapsedChange={(collapsed) => controller().setHealthCollapsed(collapsed)}
                 />
@@ -585,11 +598,7 @@ function SystemsWorkspace(props: {
               {row() ? (
                 <button
                   class="systems-text-button systems-focus"
-                  onClick={() =>
-                    controller().updatePresentation({
-                      showDetails: !controller().state.showDetails,
-                    })
-                  }
+                  onClick={() => setDetails(!controller().state.showDetails)}
                 >
                   {t("systems.details")}
                 </button>
@@ -598,7 +607,12 @@ function SystemsWorkspace(props: {
           )}
         </div>
         {controller().state.showDetails ? (
-          <SystemsDetails controller={controller()} row={row()} />
+          <SystemsDetails
+            controller={controller()}
+            row={row()}
+            presented={props.presented}
+            onClose={() => setDetails(false)}
+          />
         ) : null}
       </div>
     </section>

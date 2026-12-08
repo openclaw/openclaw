@@ -779,6 +779,137 @@ suite.define(() => {
     },
   );
 
+  it("restores Device details to each Systems history entry without moving keyboard focus", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessions: [],
+          featureMethods: ["environments.list", "node.list", "system.info"],
+          methodResponses: {
+            "environments.list": {
+              environments: [
+                { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
+                {
+                  id: "node:storage",
+                  type: "node",
+                  label: "Storage device",
+                  platform: "linux",
+                  status: "available",
+                },
+              ],
+            },
+            "node.list": {
+              nodes: [
+                {
+                  nodeId: "storage",
+                  displayName: "Storage device",
+                  platform: "linux",
+                  connected: true,
+                  paired: true,
+                  caps: [],
+                  commands: [],
+                  hostStats: {
+                    ...systemInfo,
+                    updatedAtMs: Date.now(),
+                    disks: Array.from({ length: 15 }, (_, index) => ({
+                      path: "/mnt/volume-" + (index + 1),
+                      totalBytes: 1024 ** 4,
+                      availableBytes: (50 + index) * 1024 ** 3,
+                    })),
+                  },
+                },
+              ],
+            },
+            "system.info": systemInfo,
+          },
+        });
+
+        const openPage = async (name: string, path: string) => {
+          const rail = page.locator(".sidebar-rail");
+          const pinned = rail.locator(`a[href="/${path}"]:visible`).first();
+          if (await pinned.count()) {
+            await pinned.click();
+          } else {
+            await rail.getByRole("button", { name: "Pages", exact: true }).click();
+            await page
+              .getByRole("link", { name, exact: true })
+              .filter({ visible: true })
+              .last()
+              .click();
+          }
+          await page.waitForURL(suite.server.baseUrl + path);
+        };
+        const details = page.locator(".systems-details");
+        const waitForUsage = async () => {
+          await page.waitForURL(suite.server.baseUrl + "usage");
+          await page.locator("openclaw-usage-page").waitFor();
+          await details.waitFor({ state: "hidden" });
+        };
+        const close = details.getByRole("button", { name: "Close details", exact: true });
+        const volumes = details.locator(".systems-vital--disk");
+        const top = () => details.evaluate((element) => element.scrollTop);
+        const anchor = () =>
+          details.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            const row = [...element.querySelectorAll(".systems-vital--disk")].find((volume) => {
+              const bounds = volume.getBoundingClientRect();
+              return bounds.bottom > box.top && bounds.top < box.bottom;
+            });
+            return (
+              row && { label: row.textContent, offset: row.getBoundingClientRect().top - box.top }
+            );
+          });
+        const scroll = async (delta: number) => {
+          await details.hover({ position: { x: 120, y: 295 } });
+          await page.mouse.wheel(0, delta);
+          await expect.poll(top).toBe(delta);
+          const visible = await anchor();
+          expect(visible).toBeDefined();
+          return { offset: delta, visible };
+        };
+        const expectPosition = async (position: Awaited<ReturnType<typeof scroll>>) => {
+          await expect.poll(() => volumes.count()).toBe(15);
+          await expect.poll(top).toBe(position.offset);
+          expect(await anchor()).toEqual(position.visible);
+          await expect
+            .poll(() => details.evaluate((element) => element === document.activeElement))
+            .toBe(true);
+        };
+
+        await page.goto(suite.server.baseUrl + "systems");
+        await page
+          .locator(".systems-sidebar")
+          .getByRole("button", { name: /Storage device/ })
+          .click();
+        const open = page
+          .locator(".systems-toolbar")
+          .getByRole("button", { name: "Device details" });
+        await open.click();
+        await expect.poll(() => volumes.count()).toBe(15);
+        const older = await scroll(604);
+        await openPage("Usage", "usage");
+        await waitForUsage();
+        await page.goBack();
+        await expectPosition(older);
+
+        await page.goForward();
+        await waitForUsage();
+        await openPage("Systems", "systems");
+        await expect.poll(top).toBe(0);
+        const newer = await scroll(520);
+        await page.goBack();
+        await waitForUsage();
+        await page.goForward();
+        await expectPosition(newer);
+        await page.keyboard.press("Tab");
+        await expect
+          .poll(() => close.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+      },
+    );
+  });
+
   it("scrolls the systems middle sidebar without moving the personal rail", async () => {
     await suite.withPage(
       {
