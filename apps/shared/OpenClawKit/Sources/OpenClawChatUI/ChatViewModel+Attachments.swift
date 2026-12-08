@@ -1,6 +1,6 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
-import ImageIO
 import OpenClawKit
 import UniformTypeIdentifiers
 
@@ -654,7 +654,13 @@ extension OpenClawChatViewModel {
             data: data,
             fileName: fileName,
             mimeType: mimeType,
-            preview: video.flatMap { OpenClawPlatformImage(data: $0.poster) },
+            preview: video.map {
+                #if canImport(UIKit)
+                return OpenClawPlatformImage(cgImage: $0.poster)
+                #else
+                return OpenClawPlatformImage(cgImage: $0.poster, size: .zero)
+                #endif
+            },
             durationSeconds: video?.duration,
             id: preparation ?? UUID())
         attachment.videoPixelSize = video?.size
@@ -687,7 +693,8 @@ extension OpenClawChatViewModel {
         }.value
     }
 
-    private nonisolated static func videoPreview(url: URL) async -> (poster: Data, size: CGSize, duration: Double?)? {
+    private nonisolated static func videoPreview(url: URL) async
+    -> (poster: CGImage, size: CGSize, duration: Double?)? {
         await Task.detached(priority: .userInitiated) {
             do {
                 let asset = AVURLAsset(url: url)
@@ -696,22 +703,10 @@ extension OpenClawChatViewModel {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 640, height: 640)
                 let image = try await generator.image(at: .zero).image
-                let encoded = NSMutableData()
-                guard let destination = CGImageDestinationCreateWithData(
-                    encoded,
-                    UTType.jpeg.identifier as CFString,
-                    1,
-                    nil)
-                else { return nil }
-                CGImageDestinationAddImage(
-                    destination,
-                    image,
-                    [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
-                guard CGImageDestinationFinalize(destination) else { return nil }
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
                 let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
                 let displaySize = CGRect(origin: .zero, size: size).applying(transform).size
-                return (encoded as Data, displaySize, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+                return (image, displaySize, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
             } catch {
                 return nil
             }

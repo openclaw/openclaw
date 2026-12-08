@@ -1,5 +1,7 @@
+import AVFoundation
 import Foundation
 import OpenClawKit
+import UIKit
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -32,6 +34,32 @@ final class PickedVideoAttachmentTests: XCTestCase {
         XCTAssertEqual(movie.fileName, "chart.mov")
         XCTAssertEqual(movie.mimeType, "video/quicktime")
         XCTAssertEqual(movie.data, original)
+        XCTAssertEqual(movie.videoPixelSize, CGSize(width: 160, height: 112))
+        XCTAssertEqual(try XCTUnwrap(movie.durationSeconds), 2, accuracy: 0.05)
+
+        let preview = try XCTUnwrap(movie.preview)
+        XCTAssertEqual(preview.scale, 1)
+        XCTAssertEqual(preview.imageOrientation, .up)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
+        let frame = try await generator.image(at: .zero).image
+        let images = try [XCTUnwrap(preview.cgImage), frame]
+        let pixels = try images.map { image in
+            let context = try XCTUnwrap(CGContext(
+                data: nil,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: image.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return try Data(bytes: XCTUnwrap(context.data), count: image.width * image.height * 4)
+        }
+        XCTAssertEqual(images[0].width, frame.width)
+        XCTAssertEqual(images[0].height, frame.height)
+        XCTAssertTrue(pixels[0].elementsEqual(pixels[1]), "The local poster must preserve the generated frame.")
     }
 
     func testPickedMovieFitsBesideAnotherAttachmentWithoutTrimming() async throws {
