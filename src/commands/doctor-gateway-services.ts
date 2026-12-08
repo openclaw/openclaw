@@ -251,7 +251,12 @@ export async function maybeRepairGatewayServiceConfig(
 
   const platform = process.platform;
   const service = resolveGatewayService();
-  const command = await service.readCommand(process.env).catch(() => null);
+  const command = await service
+    .readCommand(
+      process.env,
+      platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
+    )
+    .catch(() => null);
   if (!command) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
@@ -345,6 +350,7 @@ export async function maybeRepairGatewayServiceConfig(
     platform,
     env: process.env,
     command,
+    windowsTaskAutoStartSuspended: options.serviceMaintenance?.windowsTaskAutoStartSuspended,
     expectedGatewayToken,
     expectedManagedServiceEnvKeys: readManagedServiceEnvKeysFromEnvironment(
       expectedPlan.environment,
