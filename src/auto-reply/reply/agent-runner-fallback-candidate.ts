@@ -162,7 +162,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           trigger: resolveReplyRunTrigger(turn),
         }),
       },
-      selection: buildRunEntrySelection(selection, turn.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, turn.followupRun.run),
+        sessionEntry: turn.getActiveSessionEntry(),
+      },
       identity: {
         runId: params.runId,
         agentId: turn.followupRun.run.agentId,

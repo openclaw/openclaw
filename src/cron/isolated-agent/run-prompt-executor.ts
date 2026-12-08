@@ -262,6 +262,7 @@ export function createCronPromptExecutor(
         cfg: params.cfgWithAgentDefaults,
         provider: params.liveSelection.provider,
         model: params.liveSelection.model,
+        sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
