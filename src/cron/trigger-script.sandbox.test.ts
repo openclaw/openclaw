@@ -69,6 +69,7 @@ function finish(code, output = "") {
 }
 function save() { fs.writeFileSync(statePath, JSON.stringify(state)); }
 if (args[0] === "info") finish(0, "cron-fixture-daemon\n");
+if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) finish(0);
 if (args[0] === "create") {
   if (state.exists) finish(1, "container name is already in use");
   state.exists = true;

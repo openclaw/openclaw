@@ -33,9 +33,21 @@ vi.mock("./sandbox/docker-backend.js", () => ({
   dockerSandboxBackendManager: {},
   podmanSandboxBackendManager: {},
 }));
+// mock-isolation: Keep runtime registry state inside this identity fixture.
 vi.mock("./sandbox/registry.js", () => ({
+  readRegistry: async () => ({ entries: [] }),
+  readBrowserRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),
+}));
+vi.mock("./sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/container-engine.js")>()),
+  execContainer: (await import("./sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+vi.mock("./sandbox/docker-mount-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/docker-mount-source.js")>()),
+  resolveDockerSourceNamespace: async () => undefined,
 }));
 vi.mock("../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],

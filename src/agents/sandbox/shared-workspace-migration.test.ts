@@ -23,6 +23,7 @@ vi.mock("./docker-mount-source.js", async (importOriginal) => ({
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],
 }));
+// mock-isolation: This workspace-admission contract does not load remote skill providers.
 vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: () => undefined }));
 // mock-isolation: Keep workspace admission independent of host exec-approval storage.
 vi.mock("../exec-defaults.js", () => ({
