@@ -11,10 +11,7 @@ import {
   type MemoryFlushToolsPlan,
 } from "../../plugins/memory-state.js";
 import type { ReplyPayload } from "../types.js";
-import {
-  resolveCompactionThreshold,
-  resolveResponsesServerCompactionThreshold,
-} from "./memory-flush.js";
+import { resolveCompactionThreshold } from "./memory-flush.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
 const DEFAULT_MEMORY_FLUSH_SOFT_TOKENS = 4_000;
@@ -120,14 +117,12 @@ export function resolveMemoryFlushPlanForRun(
   };
 }
 
-/** The token count where built-in maintenance compacts; preflight and context pressure share it. */
+/** The built-in runtime's compaction trigger for context-pressure reporting. */
 export function resolveBuiltInCompactionTrigger(params: {
   cfg: OpenClawConfig;
   contextWindowTokens: number;
-  provider?: string;
-  modelId?: string;
 }): number {
-  const { cfg, contextWindowTokens, provider, modelId } = params;
+  const { cfg, contextWindowTokens } = params;
   const reserveTokensFloor =
     resolveMemoryFlushPlanForRun({ cfg, contextWindowTokens })?.plan.reserveTokensFloor ??
     resolveEffectiveCompactionReserveTokens({
@@ -137,12 +132,6 @@ export function resolveBuiltInCompactionTrigger(params: {
   return resolveCompactionThreshold({
     contextWindowTokens,
     reserveTokensFloor,
-    minimumThresholdTokens: resolveResponsesServerCompactionThreshold({
-      contextWindowTokens,
-      cfg,
-      provider,
-      modelId,
-    }),
   });
 }
 

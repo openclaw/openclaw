@@ -27,10 +27,10 @@ import {
   formatPostCompactionStaleRejection,
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
+import { readPostCompactionContext } from "../continuation/post-compaction-workspace-context.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
-import { readPostCompactionContext } from "./post-compaction-context.js";
 import {
   deliverQueuedPostCompactionDelegate,
   formatPostCompactionDelegateTaskPreview,
@@ -110,7 +110,7 @@ export type DispatchPostCompactionDelegatesParams = {
   sessionKey: string;
   sessionStore?: Record<string, SessionEntry>;
   storePath?: string;
-  /** Preflight compaction already put the refresh in this turn's prompt. */
+  /** A caller that already refreshed the workspace context may skip rereading it. */
   workspaceContextRefreshed?: boolean;
 };
 

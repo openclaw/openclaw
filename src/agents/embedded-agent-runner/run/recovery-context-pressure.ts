@@ -73,8 +73,6 @@ export async function emitRecoveryContextPressure(
       compactionTriggerTokens: resolveBuiltInCompactionTrigger({
         cfg: input.runParams.config ?? {},
         contextWindowTokens,
-        provider: input.modelSelection.provider,
-        modelId: input.modelSelection.model,
       }),
     });
   } catch (error) {

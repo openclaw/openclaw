@@ -172,10 +172,9 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     traceAgentPhase: <T>(name: string, run: () => Promise<T> | T) => Promise<T>;
   };
 
-/** The built-in runtime warns from the trigger preflight compaction uses; others keep window ratios. */
+/** The built-in runtime reports its compaction trigger; others keep window ratios. */
 function resolveBuiltInContextPressure(params: {
   cfg: OpenClawConfig;
-  defaultModel: string;
   followupRun: FollowupRun;
   sessionEntry: SessionEntry;
   sessionKey: string;
@@ -185,16 +184,12 @@ function resolveBuiltInContextPressure(params: {
   if (!followupRunsBuiltInCompaction(params, runtimeId)) {
     return undefined;
   }
-  const { provider } = followupRun.run;
-  const model = followupRun.run.model ?? params.defaultModel;
   const contextWindowTokens = resolveFollowupContextTokens(params, runtimeId);
   return {
     contextWindowTokens,
     compactionTriggerTokens: resolveBuiltInCompactionTrigger({
       cfg,
       contextWindowTokens,
-      provider,
-      modelId: model,
     }),
     admittedToolNames: resolveRecordedToolNames(sessionEntry),
     isRequestCompactionAdmitted: (entry: SessionEntry) =>
@@ -322,7 +317,6 @@ async function executePreparedReplyAgentRunWithCompletion(
       ...(enabled
         ? resolveBuiltInContextPressure({
             cfg,
-            defaultModel,
             followupRun,
             sessionEntry: activeSessionEntry,
             sessionKey,

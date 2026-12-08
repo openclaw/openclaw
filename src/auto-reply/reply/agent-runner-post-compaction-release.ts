@@ -10,7 +10,6 @@ import { resolveSessionEntryFromStore } from "../../config/sessions/session-acce
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveLiveContinuationRuntimeConfig } from "../continuation/config.js";
 import { stagePostCompactionDelegate } from "../continuation/delegate-store-post-compaction.js";
 import { isFollowupRunAborted, type FollowupRun } from "./queue/types.js";
 
@@ -146,36 +145,6 @@ export async function releaseQueuedCompactionTolerant(
     const reason = error instanceof Error ? error.message : String(error);
     log.warn(
       `[request_compaction:post-compaction-release-failed] session=${params.sessionKey ?? "none"} reason=${reason}`,
-    );
-  }
-}
-
-/**
- * Maintenance compaction releases staged delegates like an in-run seam: the warning that had
- * the agent stage them promised this. The turn proceeds if the release fails: a delegate not yet
- * claimed stays staged, and one claimed before the failure waits for startup recovery.
- */
-export async function releaseMaintenanceCompactionDelegates(params: {
-  activeSessionStore: Record<string, SessionEntry>;
-  cfg: OpenClawConfig;
-  followupRun: FollowupRun;
-  sessionEntry: SessionEntry;
-  sessionKey: string;
-  storePath?: string;
-  workspaceContextRefreshed: boolean;
-}): Promise<void> {
-  if (!resolveLiveContinuationRuntimeConfig(params.cfg).enabled) {
-    return;
-  }
-  try {
-    await releasePostCompactionDelegatesAfterCompaction({
-      ...params,
-      compactionCount: params.sessionEntry.compactionCount,
-    });
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    log.warn(
-      `[continuation:post-compaction-release-failed] session=${params.sessionKey} seam=maintenance reason=${reason}`,
     );
   }
 }

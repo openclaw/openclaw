@@ -90,6 +90,7 @@ export async function runEmbeddedFallbackCandidate(
     return { source, terminal };
   };
   let maintenanceAuthProfile: CompletedAgentAuthSelection | undefined;
+  let compactionRequestBudget: CompactionRequestBudget | undefined;
   const sourceReplyDeliveryRuntime = readSourceReplyDeliveryRuntime(params.candidateRun);
   const candidateRun = {
     ...params.candidateRun,
@@ -326,6 +327,9 @@ export async function runEmbeddedFallbackCandidate(
         onAttemptTerminalReplaced: lifecycleBackstop.replaceAttemptTerminal,
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
+        },
+        onCompactionRequestBudget: (budget) => {
+          compactionRequestBudget = budget;
         },
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
