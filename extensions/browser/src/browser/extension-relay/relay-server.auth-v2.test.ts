@@ -302,13 +302,15 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
         stdio: ["ignore", "pipe", "inherit"],
       },
     );
-    onTestFinished(() => child.kill("SIGKILL"));
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
     let port = "";
     child.stdout.on("data", (chunk: Buffer) => (port += chunk.toString()));
     const exited = once(child, "exit").then(([code]) => code);
-    const timedOut = new Promise((resolve) =>
-      setTimeout(() => resolve("still running"), 20_000).unref(),
-    );
+    const timedOut = new Promise((resolve) => {
+      setTimeout(() => resolve("still running"), 20_000).unref();
+    });
     expect(await Promise.race([exited, timedOut])).toBe(0);
     expect(Number(port)).toBeGreaterThan(0);
   }, 30_000);
