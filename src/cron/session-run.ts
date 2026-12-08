@@ -236,6 +236,7 @@ export async function runCronSessionTurn(
       resolveHookExternalContentSource(baseSessionKey);
     const promptTimeMs = Date.now();
     let sessionId: string | undefined;
+    const standingGrant = params.deliveryAttemptFence?.standingGrantAuthority;
     const receipt = enqueueSessionEvent(params.text, {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -284,6 +285,13 @@ export async function runCronSessionTurn(
         deliveryAttemptFence:
           requestedChat && (route || conversationDelivery)
             ? {
+                standingGrantAuthority: standingGrant && {
+                  ...standingGrant,
+                  assertCurrent: () => {
+                    standingGrant.assertCurrent();
+                    assertDeliveryCurrent();
+                  },
+                },
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
                 beforeAttempt: beforeDeliver,
                 assertCurrent: () => {

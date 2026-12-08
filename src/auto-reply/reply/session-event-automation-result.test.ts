@@ -46,6 +46,7 @@ import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-to
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
+import { claimCronRunReceiptForTest } from "../../cron/store/run-receipt-store.test-support.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
 import {
@@ -57,6 +58,7 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   peekDeliverableSystemEventEntries,
@@ -74,6 +76,7 @@ import { captureSessionControllerStop } from "../../sessions/session-controller.
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
@@ -220,6 +223,69 @@ it("keeps a stopped event input in preparation through committed staging", ({
       active.complete();
       await Promise.allSettled([receipt.settled, sourceSettlement, active.ownerSettlement]);
     }
+  }));
+
+it("keeps the occurrence receipt on the announcing tick, not other input to its conversation", async ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("announcing-tick-receipt", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:receipt-check" };
+    const sessionId = "receipt-check";
+    await replaceSessionEntry(scope, {
+      sessionId,
+      lifecycleRevision: "original",
+      delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+      updatedAt: Date.now(),
+    });
+    const job = {
+      ...makeCronJob({
+        agentId: scope.agentId,
+        sessionTarget: `session:${scope.sessionKey}`,
+        delivery: { mode: "announce" },
+        payload: { kind: "agentTurn", message: request },
+      }),
+      sourceConversation: { ...scope, sessionId, lifecycleRevision: "original" },
+    };
+    const storePath = path.join(state.stateDir, "cron.json");
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const handle = claimCronRunReceiptForTest(storePath, job, Date.now());
+    const seen: (string | undefined)[] = [];
+    model.mockReset().mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      const authority = lookupCronRunExecSource(params.runId)?.standingGrantAuthority;
+      authority?.assertCurrent();
+      seen.push(authority?.handle.receiptId);
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    });
+    const tick = await runCronSessionTurn({
+      ...TEST_SCHEDULED_TURN,
+      ...scope,
+      cfg,
+      job,
+      text: request,
+      abortSignal: signal,
+      deliveryAttemptFence: {
+        beforeAttempt: async () => {},
+        assertCurrent() {},
+        standingGrantAuthority: {
+          handle,
+          context: captureOpenClawStateWorkerContext(),
+          assertCurrent() {},
+        },
+      },
+    });
+    expect(tick, tick.error).toMatchObject({ status: "ok", executionStarted: true });
+    const other = enqueueSessionEventForHost(request, {
+      ...scope,
+      source: "session",
+      deliver: false,
+      abortSignal: signal,
+      expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+    });
+    await expect(withinTest(other.settled, signal)).resolves.toMatchObject({ status: "completed" });
+    expect(seen).toEqual([handle.receiptId, undefined]);
   }));
 
 it.for(["resume", "cancel", "membership removal"] as const)(
