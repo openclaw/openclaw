@@ -385,31 +385,6 @@ function shaTokens(message) {
   return [...message.matchAll(/\b[a-f0-9]{7,40}\b/giu)].map((match) => match[0].toLowerCase());
 }
 
-function assessFollowUp({ recorded, pick, correction, candidate, carried }) {
-  if (!recorded) {
-    return { disposition: "lead", evidence: "reference only" };
-  }
-  const changed = (from, paths) =>
-    git(["diff", "--name-only", "-z", from, candidate, "--", ...paths]);
-  const paths = entryPaths(changedEntries(correction));
-  if (paths.length && !changed(correction, paths)) {
-    return {
-      disposition: carried ? "carried" : "present-equivalent",
-      evidence: "candidate has the corrected files",
-    };
-  }
-  if (recorded.disposition !== "missing") {
-    const affected = [...paths, ...entryPaths(changedEntries(pick))];
-    if (affected.length && changed(recorded.sha, affected)) {
-      return {
-        disposition: "unresolved",
-        evidence: "affected files changed since review; reassess this correction",
-      };
-    }
-  }
-  return { disposition: recorded.disposition, evidence: recorded.reason };
-}
-
 export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) {
   const candidateSha = resolveCommit(candidate, "candidate");
   const scanEndSha = resolveCommit(scanEnd, "scan end");
@@ -418,17 +393,9 @@ export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) 
   }
   const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
   const picks = new Map();
-  const decisions = new Map();
   for (const commit of logRecords(baseSha + ".." + candidateSha).toReversed()) {
     for (const m of commit.message.matchAll(/^\(cherry picked from commit ([a-f0-9]{40})\)$/gmu)) {
       picks.set(m[1], commit);
-    }
-    for (const m of commit.message.matchAll(
-      /^Backport-companion: ([a-f0-9]{40}) ([a-f0-9]{40}) (carried|present-equivalent|missing|not-applicable) (\S[^\n]*)$/gmu,
-    )) {
-      const rows = decisions.get(m[2]) ?? new Map();
-      rows.set(m[1], { sha: commit.sha, disposition: m[3], reason: m[4] });
-      decisions.set(m[2], rows);
     }
   }
   const upstreamCommits = logRecords(baseSha + ".." + scanEndSha);
@@ -446,9 +413,7 @@ export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) 
   }
   const followUps = [];
   for (const { sha, time, subject, message } of upstreamCommits) {
-    const reviewed = decisions.get(sha);
     const sources = new Set([
-      ...(reviewed?.keys() ?? []),
       ...shaTokens(message).flatMap((token) =>
         (byPrefix.get(token.slice(0, 7)) ?? []).filter((source) => source.startsWith(token)),
       ),
@@ -456,27 +421,16 @@ export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) 
     ]);
     for (const source of sources) {
       const pick = picks.get(source);
-      const recorded = reviewed?.get(source);
-      if (!pick || source === sha || (!recorded && time < pick.time)) {
+      if (!pick || source === sha || time < pick.time) {
         continue;
       }
-      const result = assessFollowUp({
-        recorded,
-        pick: pick.sha,
-        correction: sha,
-        candidate: candidateSha,
-        carried: picks.has(sha),
-      });
-      followUps.push({ sha, subject, source, pick: pick.sha, ...result });
+      followUps.push({ sha, subject, source, pick: pick.sha });
     }
   }
   return {
     scanEndSha,
     pickCount: picks.size,
     followUps,
-    blocked: followUps.some(
-      (row) => row.disposition === "missing" || row.disposition === "unresolved",
-    ),
   };
 }
 
@@ -484,14 +438,13 @@ export function formatPickFollowUps(report) {
   return [
     `Pick follow-ups at ${short(report.scanEndSha)} (${report.pickCount} picks):`,
     ...report.followUps.map(
-      (row) =>
-        `- ${row.disposition}: ${short(row.sha)} ${row.subject} (source ${short(row.source)}): ${row.evidence}`,
+      (row) => `- ${short(row.sha)} ${row.subject} (source ${short(row.source)})`,
     ),
   ].join("\n");
 }
 
 function parseArgs(argv) {
-  const options = { selected: [], json: false, check: false, fetchHistory: false };
+  const options = { selected: [], json: false, fetchHistory: false };
   let packageManagerSeparator = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -499,7 +452,7 @@ function parseArgs(argv) {
       packageManagerSeparator = true;
       continue;
     }
-    if (arg === "--check" || arg === "--json") {
+    if (arg === "--json") {
       options[arg.slice(2)] = true;
       continue;
     }
@@ -524,11 +477,11 @@ function parseArgs(argv) {
   const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
   if (
     !options.scanend ||
-    ((options.check || options.fetchHistory) && !followUps) ||
+    (options.fetchHistory && !followUps) ||
     (!followUps && (!options.baseline || options.selected.length === 0))
   ) {
     throw new Error(
-      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json] [--check] [--fetch-history]",
+      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json] [--fetch-history]",
     );
   }
   return {
@@ -537,7 +490,6 @@ function parseArgs(argv) {
     scanEnd: options.scanend,
     selected: options.selected,
     json: options.json,
-    check: options.check,
     fetchHistory: options.fetchHistory,
   };
 }
@@ -602,9 +554,6 @@ function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.selected.length === 0) {
     const report = findPickFollowUps(options);
-    if (options.check && report.blocked) {
-      process.exitCode = 1;
-    }
     process.stdout.write(
       `${options.json ? JSON.stringify(report, null, 2) : formatPickFollowUps(report)}\n`,
     );

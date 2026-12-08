@@ -147,7 +147,7 @@ describe("release-backport-companions", () => {
     });
   });
 
-  it("keeps mentions advisory and reopens only the affected companion decision", () => {
+  it("reports SHA and PR references without enforcing legacy companion decisions", () => {
     const repo = fixture();
     const file = "scripts/prometheus-ipc-producer.mjs";
     git(repo.root, ["switch", "-qc", "line", repo.baseline]);
@@ -163,40 +163,25 @@ describe("release-backport-companions", () => {
     const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
       [file]: "corrected\n",
     });
-    const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
-    const scan = (exit: number) => {
-      const result = audit(repo.root, { candidate: "line", "scan-end": "main" }, "--check");
-      expect(result.status, result.stderr).toBe(exit);
-      const { followUps }: { followUps: { sha: string; disposition: string }[] } = JSON.parse(
-        result.stdout,
-      );
-      return Object.fromEntries(followUps.map(({ sha, disposition }) => [sha, disposition]));
-    };
     git(repo.root, ["switch", "-q", "line"]);
-    commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
-    expect(scan(0)).toMatchObject({ [reference]: "lead", [correction]: "lead" });
     commit(
       repo.root,
-      `audit\n\nBackport-companion: ${repo.selected} ${guard} not-applicable producer disabled`,
-      { notes: "decision" },
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} missing old decision`,
+      {
+        [file]: "changed after review\n",
+      },
     );
-    commit(repo.root, "refresh release notes", { notes: "final" });
-    expect(scan(0)[guard]).toBe("not-applicable");
-    commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
-    expect(scan(1)).toMatchObject({ [guard]: "unresolved", [correction]: "lead" });
-    commit(
-      repo.root,
-      `audit\n\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded\nBackport-companion: ${repo.selected} ${correction} missing producer still broken`,
-      { notes: "reassessed" },
+    const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).followUps).toEqual(
+      expect.arrayContaining(
+        [reference, correction].map((sha) => expect.objectContaining({ sha })),
+      ),
     );
-    commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
-    expect(scan(1)).toMatchObject({ [guard]: "missing", [correction]: "present-equivalent" });
-    commit(repo.root, "protect release caller", { caller: "guarded" });
-    expect(scan(0)[guard]).toBe("present-equivalent");
   });
 
   it.skipIf(process.platform === "win32")(
-    "blocks a recorded missing correction from a depth-one publisher",
+    "reports a correction after deepening a depth-one checkout",
     () => {
       const repo = fixture();
       git(repo.root, ["switch", "-q", "main"]);
@@ -217,7 +202,7 @@ describe("release-backport-companions", () => {
       const root = tempDirs.make("shallow-companion-publisher-");
       git(root, ["clone", "-q", "--depth=1", "--branch=line", pathToFileURL(repo.root).href, "."]);
       git(root, ["fetch", "-q", "--depth=1", "origin", "main:refs/remotes/origin/main"]);
-      const shallow = audit(root, { candidate, "scan-end": "origin/main" }, "--check");
+      const shallow = audit(root, { candidate, "scan-end": "origin/main" });
       expect(shallow.status).toBe(1);
       expect(shallow.stderr).toContain("git merge-base failed");
       const bin = join(root, "bin");
@@ -239,7 +224,6 @@ describe("release-backport-companions", () => {
           "--scan-end",
           "origin/main",
           "--fetch-history",
-          "--check",
           "--json",
         ],
         {
@@ -252,13 +236,12 @@ describe("release-backport-companions", () => {
           },
         },
       );
-      expect(result.status, result.stderr).toBe(1);
+      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout, result.stderr).not.toBe("");
       expect(JSON.parse(result.stdout)).toMatchObject({
-        blocked: true,
         pickCount: 1,
         followUps: expect.arrayContaining([
-          expect.objectContaining({ sha: correction, disposition: "missing" }),
+          expect.objectContaining({ sha: correction }),
         ]),
       });
       expect(git(root, ["rev-parse", "--is-shallow-repository"])).toBe("true");
