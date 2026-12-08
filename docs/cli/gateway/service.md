@@ -101,8 +101,12 @@ corrections do not shorten or extend their deadlines.
 
 On Windows, Scheduled Task stop and restart first ask the verified Gateway to drain
 and exit. Older or unresponsive Gateways fall back to termination of the captured
-process tree; a replacement instance is preserved. Transient SQLite sharing errors
-after confirmed process exit are retried; if inspection remains unavailable, the
+supervisor before its child, so an intentional stop cannot trigger crash recovery.
+A replacement instance is preserved. If first-start database maintenance
+briefly blocks owner inspection, stop and restart wait within the existing 15-second
+lease-read budget, then verify ownership before stopping the process. Maintenance
+that outlasts that budget still fails without bypassing database custody.
+Transient SQLite sharing errors after confirmed process exit are retried; if inspection remains unavailable, the
 command warns and checks that the Gateway port is free before continuing with restart.
 The 15-second SQLite retry budget measures elapsed time, so system-clock corrections
 do not shorten or extend it.

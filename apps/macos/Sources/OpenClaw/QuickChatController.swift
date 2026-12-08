@@ -106,6 +106,9 @@ final class QuickChatController: NSObject {
         self.recentSessionsProvider = recentSessionsProvider
         self.allowsHotkeyRegistrationInTests = allowsHotkeyRegistrationInTests
         super.init()
+        self.model.onConversationChanged = { [weak replyBinding = self.replyBinding] target in
+            replyBinding?.rebindIfActive(route: target)
+        }
         self.model.onSendDispatched = { [weak self] route in
             guard let self else { return }
             self.stopDictation()
@@ -304,7 +307,7 @@ final class QuickChatController: NSObject {
         guard self.isVisible else { return }
         if self.replyBinding.isExpanded {
             self.replyBinding.hide()
-        } else if let route = self.model.routingTarget {
+        } else if let route = self.model.conversationTarget {
             self.replyBinding.show(route: route)
         }
         self.focusEditor()
@@ -590,9 +593,6 @@ final class QuickChatController: NSObject {
                 guard let self else { return }
                 self.stopDictation()
                 self.model.selectAgent(agent.id)
-                if let route = self.model.routingTarget {
-                    self.replyBinding.rebindIfActive(route: route)
-                }
             })
         }
         self.presentMenu(menu, invalidatingRecents: true)
@@ -670,9 +670,6 @@ final class QuickChatController: NSObject {
                 guard let self else { return }
                 self.stopDictation()
                 self.model.selectSessionOverride(recent.target)
-                if let route = self.model.routingTarget {
-                    self.replyBinding.rebindIfActive(route: route)
-                }
             })
         }
         self.presentMenu(menu)

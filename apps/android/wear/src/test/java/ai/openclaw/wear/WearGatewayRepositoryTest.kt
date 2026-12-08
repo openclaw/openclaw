@@ -642,8 +642,8 @@ class WearGatewayRepositoryTest {
     val tracker = WearHistoryLoadTracker()
     val token = tracker.start("session-1")
 
-    tracker.observeDelta("other-session", text = "wrong", complete = true, runId = "other")
-    tracker.observeDelta("session-1", text = "Hello world", complete = true, runId = "run-1")
+    tracker.observeStream("other-session", text = "wrong", complete = true, runId = "other")
+    tracker.observeStream("session-1", text = "Hello world", complete = true, runId = "run-1")
 
     assertTrue(tracker.isCurrent(token))
     assertEquals(

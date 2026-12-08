@@ -7,6 +7,10 @@ read_when: "You are moving, stopping, or recovering a placed session, or you nee
 
 Dispatch a session to a worker, synchronize its workspace, and move, stop, or recover it. The Gateway retains the conversation and accepted workspace results even when a worker machine is lost.
 
+If a disposable cloud worker disconnects during Stop, OpenClaw waits up to 45 seconds for its node to reconnect. One provider inspection can end that wait sooner if the lease is gone. If the node stays offline, OpenClaw retires the lease even when inspection still reports it active.
+
+The conversation and saved workspace stay intact, and staged results remain available for recovery. Send another message to continue from the last saved workspace. Paired devices and retained disks keep their existing recovery requirements.
+
 ## Retained-disk lifecycle integration
 
 Repository-only cloud profiles may opt in with
@@ -62,8 +66,12 @@ newly admitted or replaced claims keep their live execution ownership. Gateway
 shutdown drains accepted recovery work before stopping the environment service.
 Gateway readiness does not imply that every retained worker is ready to execute.
 When a worker reconnects, the Gateway retries pending workspace recovery for that
-worker without waiting for the next periodic sweep. A new message can run once
+worker without waiting for the next periodic sweep. If the connection drops during
+final workspace verification, OpenClaw drains outstanding work and releases the old
+workspace lock before recovery verifies the result again. A new message can run once
 the interrupted turn's files are settled; reconnecting does not replay the old turn.
+Stop also retries a result already handed to recovery before waiting for its turn
+to end. If recovery remains blocked, Stop reports that error and preserves the saved result.
 
 ## Dispatch a session
 

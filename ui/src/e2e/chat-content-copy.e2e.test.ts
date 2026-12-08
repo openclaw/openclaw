@@ -200,6 +200,9 @@ suite.define(() => {
       await fraction.waitFor();
       await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await copy(fraction, "Copy", fractionSentence);
+      await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
+      await page.keyboard.press("ControlOrMeta+C");
+      await polledClipboard(page).toBe(fractionSentence);
 
       const display = page.locator('.chat-bubble[data-entry-id="copy-display"]');
       await display.locator(".katex").waitFor();
