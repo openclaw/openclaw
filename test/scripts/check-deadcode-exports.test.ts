@@ -704,6 +704,26 @@ function other(lineageCompletion: typeof lineageWriter) {
     ).toBe("");
   });
 
+  it("models the live build fence's concurrent module member reads", () => {
+    const consumer = path.resolve("scripts/lib/live-gateway-dist-fence.mts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{[^}\n]*describeManagedGatewayBinding as __dynamic\d+_\d+\b[^}\n]*\} from "\.\.\/src\/daemon\/managed-gateway-bindings\.ts";/u;
+    expect(compile()).toMatch(edge);
+    const read = "describeManagedGatewayBinding: bindings.describeManagedGatewayBinding,";
+    for (const removed of [
+      replaceFixture(
+        source,
+        'import("../../src/daemon/managed-gateway-bindings.ts"),',
+        "Promise.resolve({}),",
+      ),
+      replaceFixture(source, read, "") + `\n// ${read}\nconst example = ${JSON.stringify(read)};`,
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
+  });
+
   it("models a computed checkout module member only while its binding and call exist", () => {
     const consumerPath = path.resolve(
       ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs",

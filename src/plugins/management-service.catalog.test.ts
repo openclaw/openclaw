@@ -424,7 +424,9 @@ describe("managed plugin catalog", () => {
       hasIcon: true,
       channelIds: ["workboard-chat"],
     });
-    expect(resolved).toEqual([{ kind: "file", path: iconPath, rootPath: "/tmp/workboard" }]);
+    expect(resolved).toEqual([
+      { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks: false },
+    ]);
     expect(catalog.plugins[0]).not.toHaveProperty("hasActivityIcon");
     expect(catalog.plugins[0]).not.toHaveProperty("activityIconTools");
     expect(await activityIcon("workboard")).toBeUndefined();
@@ -552,11 +554,39 @@ describe("managed plugin catalog", () => {
       for (const [toolName, expectedPath] of probes) {
         expect(await activityIcon("workboard", toolName)).toEqual(
           expectedPath
-            ? { kind: "file", path: expectedPath, rootPath: "/tmp/workboard" }
+            ? {
+                kind: "file",
+                path: expectedPath,
+                rootPath: "/tmp/workboard",
+                rejectHardlinks: false,
+              }
             : undefined,
         );
       }
       expect(await activityIcon("absent", "Task.Search")).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["bundled", false],
+    ["global", true],
+    ["config", true],
+  ] as const)(
+    "applies the plugin hardlink policy to icon sources for %s plugins",
+    async (origin, rejectHardlinks) => {
+      const iconPath = "/tmp/workboard/assets/icon.svg";
+      const activityIconPath = "/tmp/workboard/assets/activity.svg";
+      mockMetadata({ enabled: false, iconPath, activityIconPath, origin });
+
+      expect(await iconSources("workboard")).toEqual([
+        { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks },
+      ]);
+      expect(await activityIcon("workboard")).toEqual({
+        kind: "file",
+        path: activityIconPath,
+        rootPath: "/tmp/workboard",
+        rejectHardlinks,
+      });
     },
   );
 

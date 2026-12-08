@@ -208,11 +208,41 @@ record_residue() {
 
 assert_no_residue() {
   local file="$1"
-  if [ -s "$file" ]; then
+  shift
+  if [ ! -s "$file" ]; then
+    return 0
+  fi
+  if [ "$#" -eq 0 ]; then
     echo "update left transaction residue" >&2
     cat "$file" >&2
     return 1
   fi
+  openclaw update cleanup --dry-run --json >"$file-cleanup.json" 2>"$file-cleanup.stderr" || return "$?"
+  node --input-type=module - "$file" "$@" <<'RESIDUE'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { assertCompletedUpdate, assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
+const [file, ...receipts] = process.argv.slice(2);
+const completedRuns = new Set(receipts.map(receipt => {
+  const raw = fs.readFileSync(receipt, "utf8");
+  const result = JSON.parse(raw.slice(raw.indexOf("{")));
+  assertCompletedUpdate(result);
+  const run = result.run ?? result;
+  assertTerminalUpdateReceipt(run, "succeeded");
+  return run.runId;
+}));
+const cleanup = JSON.parse(fs.readFileSync(`${file}-cleanup.json`, "utf8"));
+assert.equal(cleanup.dryRun, true);
+assert.equal(cleanup.status, "preview");
+const retained = new Set(cleanup.artifacts.filter(item =>
+  item.kind === "database-snapshot" && item.outcome === "protected" &&
+  item.reason === "awaiting-later-verified-update" &&
+  item.runs.length === 1 && completedRuns.has(item.runs[0])
+).map(item => item.path));
+const residue = fs.readFileSync(file, "utf8").trim().split("\n");
+assert.deepEqual(residue.filter(entry => !retained.has(entry)), [], "update left transaction residue");
+console.log("Retained current update database snapshots:", residue);
+RESIDUE
 }
 
 wait_service_active() {
@@ -364,6 +394,7 @@ run_positive_hops() {
   local lane=positive
   openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" 18792
   local previous_pid current_pid hop target assert_started route=""
+  local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
   local hops=(first second)
@@ -386,7 +417,7 @@ run_positive_hops() {
       wait_service_active
       [ "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" = "$previous_pid" ] || return 1
       record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
-      assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
+      assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt" "${completed_receipts[@]}"
       record_service_state "$ARTIFACT_DIR/$lane-service-after-$hop.txt"
       continue
     fi
@@ -415,8 +446,9 @@ run_positive_hops() {
       echo "$hop hop reported a missing runtime import" >&2
       return 1
     fi
+    completed_receipts+=("$ARTIFACT_DIR/$lane-$hop.stdout")
     record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
-    assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
+    assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt" "${completed_receipts[@]}"
     record_service_state "$ARTIFACT_DIR/$lane-service-after-$hop.txt"
     service_pids+=("$current_pid")
     if [ "$hop" = first ]; then
@@ -462,7 +494,7 @@ run_missing_path_admission() {
   node scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs \
     "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json" "$route"
   record_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
-  assert_no_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
+  assert_no_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt" "$ARTIFACT_DIR/$lane-update.stdout"
   stop_lane
   first_hop_timing "$lane assertions" "$assert_started"
   first_hop_timing "$lane total" "$started"

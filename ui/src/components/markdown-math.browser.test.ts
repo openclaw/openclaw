@@ -203,6 +203,21 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(fade()).toBe("none");
   });
 
+  it.each([
+    ["⟹", String.raw`P \implies Q`],
+    ["≠", String.raw`a \neq b`],
+    ["≠", String.raw`a \ne b`],
+  ])("finds %s rendered by %s", async (symbol, equation) => {
+    const markdown = `\\(${equation}\\)`;
+    const host = mount(markdown);
+    await typeset(host);
+    expect(host.querySelector("math")!.textContent).toContain(symbol);
+    const search = compileTranscriptSearch(symbol);
+    expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
+    const match = search.highlightMatcher!.firstMatch(host)!;
+    expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
+  });
+
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
     const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {

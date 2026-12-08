@@ -2196,11 +2196,34 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
     if event.event == "config.changed" {
         config_changed.store(true, Ordering::SeqCst);
     }
-    if event.event != "chat" {
+    let side_result = event.event == "chat.side_result";
+    if event.event != "chat" && !side_result {
         return;
     }
     if let Some(payload) = event.payload.as_object() {
         let mut payload = payload.clone();
+        if side_result {
+            if payload.get("kind").and_then(Value::as_str) != Some("btw") {
+                return;
+            }
+            let Some(text) = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return;
+            };
+            if payload.get("isError").and_then(Value::as_bool) == Some(true) {
+                payload.insert("state".to_string(), json!("error"));
+                payload.insert("errorMessage".to_string(), json!(text));
+            } else {
+                payload.insert("state".to_string(), json!("final"));
+                payload.insert(
+                    "message".to_string(),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": text}]}),
+                );
+            }
+        }
         // Stamp the socket that delivered this event, not whichever route is active now.
         payload.insert("gatewayGeneration".to_string(), json!(generation));
         let _ = app.emit_to(QUICKCHAT_LABEL, CHAT_EVENT, payload);

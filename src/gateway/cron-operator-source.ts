@@ -192,10 +192,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (!previous) {
     return params.capture;
   }
-  // A stream's schedule is its process definition, not timing; enabling it remains a control.
   const processDefinition =
     params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" || params.patch.schedule.kind === "stream");
+    (params.job.schedule.kind === "stream" ||
+      params.patch.schedule.kind === "stream" ||
+      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
+        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
   // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
     !params.job.requiresOperatorSource &&

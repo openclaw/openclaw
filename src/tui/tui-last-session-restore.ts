@@ -28,6 +28,9 @@ export function createTuiLastSessionRestore(params: {
       : null;
   };
   return {
+    get pending() {
+      return !applied;
+    },
     get provisionalSessionKey() {
       return provisionalSessionKey;
     },
