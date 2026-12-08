@@ -194,8 +194,12 @@ describe("update status localization", () => {
     });
 
     expect(projected?.banner?.tone).toBe("warn");
-    expect(projected?.banner?.text).toContain("managed by an external supervisor");
-    expect(projected?.banner?.text).toContain("Use your server or deployment's update workflow");
+    expect(projected?.banner?.text).toContain(
+      "skipped this attempt because it was externally managed",
+    );
+    expect(projected?.banner?.text).toContain(
+      "Ask whoever manages this deployment to update OpenClaw",
+    );
     expect(projected?.banner?.text).not.toContain("openclaw triage");
     expect(projected?.attempt?.reason).toBe("external-supervisor-update-required");
     expect(projected?.failure).toBeNull();
@@ -265,7 +269,7 @@ describe("update status localization", () => {
       reason: "managed-service-handoff-unavailable",
       key: "managedServiceHandoffUnavailable",
       guidance:
-        "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
+        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
     },
   ])("localizes known update failure guidance for $reason", ({ reason, key, guidance }) => {
     const translate = vi.spyOn(i18n, "t");

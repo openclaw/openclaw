@@ -547,11 +547,7 @@ export function ChatPlacementStartupNotice(props: {
   onDiscard?: () => void;
 }) {
   const statusError = () => props.status?.error ?? t("newSession.createFailed");
-  const formatStartupError = (message: string) =>
-    props.status?.discardAndReload
-      ? message
-      : t("newSession.placementStartFailed", { error: message });
-  const displayError = () => formatStartupError(formatWebUiIconErrorText(statusError()));
+  const displayError = () => formatWebUiIconErrorText(statusError());
   // History can own the bubble before startup observes its receipt. Keep the
   // notice actions reachable when transcript deduplication hides the row.
   const hasInlineTurn = () => {
@@ -592,7 +588,7 @@ export function ChatPlacementStartupNotice(props: {
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
           class={COMPOSER_ERROR_CARD}
-          error={formatStartupError(statusError())}
+          error={statusError()}
           action={
             <Show
               when={props.status?.discardAndReload}
