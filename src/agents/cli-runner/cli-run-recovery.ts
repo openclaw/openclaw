@@ -5,11 +5,12 @@ import {
 } from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { runCliCleanup } from "./cleanup.js";
 import { isCliReusedProcessAuthFailure } from "./exit-error.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import {
-  buildCliSessionHistoryPrompt,
   loadCliSessionPromptContext,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
@@ -132,7 +133,23 @@ export async function runCliRecovery<TAttempt>(params: {
       isFailoverError(err) &&
       isCliSessionInvalidatingFailoverReason(err.reason)
     ) {
-      const { reseedMessages } = await loadCliSessionPromptContext({
+      if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
+        return await failTerminal(new Error(CLI_FORK_HISTORY_REFUSAL));
+      }
+      const history = await loadCliSessionPromptContext({
+        forkRecovery: {
+          prompt: runParams.prompt,
+          maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+            context.contextWindowInfo?.tokens ?? 0,
+          ),
+        },
+        forkImageInput:
+          context.executionTarget.kind === "plugin"
+            ? {
+                workspaceDir: context.workspaceDir,
+                ...resolveImageSanitizationLimits(runParams.config),
+              }
+            : undefined,
         sessionManager: runParams.sessionManager,
         abortSignal: runParams.abortSignal,
         rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
@@ -142,13 +159,9 @@ export async function runCliRecovery<TAttempt>(params: {
           authEpochVersion: context.authEpochVersion,
         }),
       });
-      context.openClawHistoryPrompt = buildCliSessionHistoryPrompt({
-        messages: reseedMessages,
-        prompt: runParams.prompt,
-        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
-          context.contextWindowInfo?.tokens ?? 0,
-        ),
-      });
+      context.forkImages = history.forkImages;
+      context.freshForkImageContext = history.freshForkImageContext;
+      context.openClawHistoryPrompt = history.openClawHistoryPrompt;
     }
     let recoveryError = err;
     let forkAttempted = false;

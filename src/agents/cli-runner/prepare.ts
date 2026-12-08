@@ -135,7 +135,7 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount } from "./history-boundary.js";
+import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -1482,10 +1482,8 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
-      throw new Error(
-        "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
-      );
+    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
+      throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is

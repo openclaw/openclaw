@@ -33,6 +33,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { saveMediaBuffer } from "../media/store.js";
 import type {
   CliBackendConfig,
   CliBackendExecute,
@@ -505,44 +506,95 @@ describe("runCliAgent reliability", () => {
   });
 
   const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
-  it.each([
-    [rejectedCheckpoint, false],
-    [rejectedCheckpoint, true],
-    ["No conversation found with session ID: parent", false],
+  it.for([
+    [rejectedCheckpoint, "same"],
+    [rejectedCheckpoint, "changed"],
+    [rejectedCheckpoint, "mixed"],
+    ["No conversation found with session ID: parent", "same"],
   ] as const)(
-    "recovers a rejected plugin fork from its captured branch only for the same account (%s, changed=%s)",
-    async (stderr, changed) => {
+    "recovers a rejected plugin fork from its captured branch only for the same account (%s, account=%s)",
+    async ([stderr, account], { onTestFinished }) => {
       const context = checkpointContext({ sessionKey: "agent:main:fork", cliSessionId: "parent" });
-      if (changed) {
+      context.contextWindowInfo = { tokens: 32_000, source: "modelsConfig" };
+      if (account === "changed") {
         context.effectiveAuthProfileId = "another-account";
       }
+      vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
       const sessionManager = SessionManager.inMemory();
+      const screenshot = async (content: string, red: number) => {
+        const png = createSolidPngBuffer(1, 1, { r: red, g: 0, b: 0 });
+        const saved = await saveMediaBuffer(png, "image/png");
+        const user = {
+          role: "user" as const,
+          content,
+          timestamp: 1,
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        };
+        await sessionManager.appendMessageAsync(user);
+        return png;
+      };
+      await screenshot("Before the change", 0);
       await sessionManager.appendMessageAsync({
         role: "user",
-        content: "Remember PELICAN",
-        timestamp: 1,
+        content: "x".repeat(16_000),
+        timestamp: 2,
       });
-      queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
+      const png = await screenshot("Remember PELICAN", 255);
+      await sessionManager.appendMessageAsync({ role: "user", content: "Next turn", timestamp: 3 });
+      context.cliHistoryAdmission = {
+        replaysHistory: account !== "mixed",
+        bindsNativeLogin: false,
+      };
+      const attempts: Parameters<CliBackendExecute>[0][] = [];
+      const { admission } = await usePluginLiveBackend(context, async function* (request) {
+        attempts.push(request);
+        if (request.useResume) {
+          yield {
+            type: "result",
+            subtype: "error_during_execution",
+            is_error: true,
+            errors: [stderr],
+          };
+          return;
+        }
+        yield { type: "result", subtype: "success", result: "fresh answer" };
+      });
+      onTestFinished(admission.close);
+      Object.assign(context.preparedBackend.backend, {
+        forkArg: "--fork-session",
+        resumeAtArg: "--resume-session-at",
+      });
+      Object.assign(context, captureCliRunStartTime());
       const result = runPreparedCliAgent(
         withParams(context, {
           controlOperation: "fork",
           forkCliSessionOnResume: true,
           cliSessionResumeAt: "assistant-before-stall",
           sessionManager,
+          cliForkHistorySource: { sessionId: sessionManager.getSessionId() },
         }),
       );
-      if (changed) {
-        await expect(result).rejects.toThrow("cannot resume from the stored checkpoint");
-        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+      if (account !== "same") {
+        await expect(result).rejects.toThrow(
+          account === "mixed"
+            ? "current Claude account cannot read"
+            : "cannot resume from the stored checkpoint",
+        );
+        expect(attempts).toHaveLength(1);
         return;
       }
       expect((await result).payloads).toEqual([{ text: "fresh answer" }]);
-      expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
-      const retry = supervisorSpawnMock.mock.calls[1]?.[0];
-      expect(retry).toMatchObject({
-        argv: expect.arrayContaining([expect.stringContaining("Remember PELICAN")]),
-      });
-      expect(retry).not.toMatchObject({ argv: expect.arrayContaining(["--resume"]) });
+      expect(attempts).toHaveLength(2);
+      const retry = attempts[1];
+      expect(retry?.useResume).toBe(false);
+      expect(retry?.prompt.includes("Before the change")).toBe(false);
+      expect(retry?.prompt).toContain("Remember PELICAN");
+      expect(retry?.promptContext?.forkInputImages, "fresh retry image blocks").toEqual([
+        { type: "image", mimeType: "image/png", data: png.toString("base64") },
+      ]);
     },
   );
 
