@@ -193,6 +193,13 @@ function sanitizeToolCallIdPart(value: string): string {
   return safe.slice(0, 120) || "call";
 }
 
+function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
+  if (entry.source === "mcp" && entry.mcp?.closedWorld) {
+    return Boolean(entry.mcp.instructions);
+  }
+  return entry.source !== "openclaw";
+}
+
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
   readonly resultBudget: ToolResultBudget | undefined;
@@ -237,7 +244,7 @@ export class ToolSearchRuntime {
     const limit = readToolSearchLimit(options?.limit, this.config);
     const entries = visibleCatalogEntries(catalog, options);
     const compactEntry = (entry: ToolSearchCatalogEntry) => {
-      if (entry.source !== "openclaw" && options?.parentToolCallId) {
+      if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
         this.observeNetworkContent(options.parentToolCallId);
       }
       return compactToolSearchCatalogEntry(entry);
@@ -299,7 +306,7 @@ export class ToolSearchRuntime {
       ...options,
       codeModeSkills: this.ctx.codeModeSkills,
     });
-    if (entry.source !== "openclaw" && options?.parentToolCallId) {
+    if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
       this.observeNetworkContent(options.parentToolCallId);
     }
     return describeToolSearchCatalogEntry(entry);

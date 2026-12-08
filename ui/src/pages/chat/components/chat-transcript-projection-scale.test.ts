@@ -138,7 +138,7 @@ describe("transcript projection", () => {
     vi.useRealTimers();
   });
 
-  it("adds and clears the background wait on the same transcript without showing the working claw", async () => {
+  it("adds, changes, and clears a yielded wait without showing the working claw", async () => {
     const props = threadProps("background-wait", undefined, [
       { role: "user", content: "Wait for the command.", timestamp: 1 },
     ]);
@@ -148,18 +148,24 @@ describe("transcript projection", () => {
       kind: "direct" as const,
       hasActiveRun: false,
     };
-    const refresh = async (waitingForBackgroundProcess: boolean) => {
-      props.selectedSession = { ...selected, waitingForBackgroundProcess };
+    const refresh = async (
+      yieldWaitReasons?: NonNullable<typeof props.selectedSession>["yieldWaitReasons"],
+    ) => {
+      props.selectedSession = { ...selected, yieldWaitReasons };
       thread.draw();
       await thread.settle();
     };
-    await refresh(false);
+    await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
-    await refresh(true);
+    await refresh(["background-command"]);
     expect(thread.container.textContent).toContain("Waiting for a background command");
     expect(thread.query(".chat-reading-indicator")).toBeNull();
-    await refresh(false);
+    await refresh(["message"]);
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
   it("parks hidden live text without projecting rows and catches up on return", async () => {

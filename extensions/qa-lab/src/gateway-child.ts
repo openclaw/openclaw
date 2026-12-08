@@ -253,6 +253,10 @@ async function startOwnedGatewayChild(
     tempRoot,
     configPath,
     runtimeEnv: runningEnv,
+    readUpdateTrial: lifetime.controller
+      ? (options?: { deadlineMs?: number }) =>
+          requireRpcClient().request("qa-lab.update.trial", {}, options)
+      : undefined,
     // Verified launchers implement a Gateway-only process boundary, not a direct CLI.
     cliCommand:
       params.command && !params.command.processBoundary
