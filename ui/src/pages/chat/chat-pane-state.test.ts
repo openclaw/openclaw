@@ -446,6 +446,38 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
+  it("opens the model picker only from the current failed run", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null as string | null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    const openModelPicker = vi.fn();
+    let current = true;
+    const actions = createChatPaneRunRecoveryActions(state, {
+      canSend: true,
+      isCurrent: () => current,
+      latestFailedRunId: () => "run-a",
+      openModelPicker,
+    });
+    actions.onChooseAnotherModel?.("old-run");
+    expect(openModelPicker).not.toHaveBeenCalled();
+    actions.onChooseAnotherModel?.("run-a");
+    expect(openModelPicker).toHaveBeenCalledOnce();
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    current = false;
+    actions.onChooseAnotherModel?.("run-a");
+    expect(openModelPicker).toHaveBeenCalledOnce();
+    expect(
+      createChatPaneRunRecoveryActions(state, {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => "run-a",
+      }).onChooseAnotherModel,
+    ).toBeUndefined();
+  });
   it("does not expose actions without their capabilities", () => {
     const state = {
       sessionKey: "session-a",

@@ -599,6 +599,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           this.state === state && this.connectionGeneration === selectionConnectionGeneration,
         latestFailedRunId: () =>
           chatFailureRunId(state.chatRunError, selectedChatSessionRow(state)),
+        openModelPicker:
+          selectedChatSessionRow(state)?.modelSelectionLocked === true
+            ? undefined
+            : () => {
+                state.chatModelPickerOpenSessionKey = state.sessionKey;
+              },
       }),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,

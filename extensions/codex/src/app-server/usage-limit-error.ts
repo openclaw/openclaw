@@ -146,15 +146,19 @@ export function resolveCodexPromptError(
   ) {
     return new AgentHarnessModelRequestPolicyError();
   }
-  if (isChatGptModelVersionError(source.message, info)) {
-    const version = runtime.serverVersion ? ` than ${runtime.serverVersion}` : "";
-    embeddedAgentLog.warn("codex app-server model requires a newer Codex", {
+  // The ChatGPT backend reports a missing or unauthorized model and a model newer than the
+  // running Codex with the same refusal, and the protocol exposes no minimum Codex version.
+  // Keep the advice conditional instead of presenting an update as the required repair,
+  // while retaining the update-required classification that lets Control UI offer recovery.
+  if (isChatGptAccountModelRefusal(source.message, info)) {
+    const version = runtime.serverVersion ? ` on Codex ${runtime.serverVersion}` : "";
+    embeddedAgentLog.warn("codex app-server model is unavailable for this ChatGPT account", {
       ...runtime,
       nativeMessage: source.message,
     });
     return Object.assign(
       new AgentHarnessRuntimeUpdateRequiredError(
-        `${runtime.model} needs a newer Codex${version}. ${formatCodexUpdateInstruction(runtime)} Or choose another model.`,
+        `${runtime.model} is not available for this ChatGPT account${version}. Either the model name is wrong, or this Codex is too old for the model. ${formatCodexUpdateInstruction(runtime)} Or choose another model.`,
       ),
       { nativeMessage: source.message, ...(status === undefined ? {} : { status }) },
     );
@@ -167,7 +171,7 @@ export function resolveCodexPromptError(
       });
 }
 
-function isChatGptModelVersionError(
+function isChatGptAccountModelRefusal(
   message: string | null | undefined,
   codexErrorInfo: JsonValue | null | undefined,
 ): boolean {

@@ -48,6 +48,8 @@ export function ChatRunFailureNotice(props: {
   repeatCount?: number;
   onRetry?: () => void;
   onStartNewSession?: () => void;
+  /** Opens this conversation's model picker; absent when model selection is locked. */
+  onChooseAnotherModel?: () => void;
 }) {
   const panelId = `chat-run-failure-${++nextPanelId}`;
   const [line, setLine] = createSignal<HTMLElement>();
@@ -184,6 +186,18 @@ export function ChatRunFailureNotice(props: {
             >
               {t("chat.recovery.startNewSession")}
             </button>
+            {/* The same refusal also covers a model this account cannot use, so offer the picker too. */}
+            <Show when={startNewSession() && props.onChooseAnotherModel}>
+              {(choose) => (
+                <button
+                  type="button"
+                  class="btn btn--sm chat-run-failure__retry"
+                  onClick={() => choose()()}
+                >
+                  {t("chat.recovery.chooseAnotherModel")}
+                </button>
+              )}
+            </Show>
           </Match>
           <Match when={props.onRetry}>
             <button

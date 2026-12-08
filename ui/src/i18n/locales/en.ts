@@ -1523,6 +1523,7 @@ const startupEnglish = {
       failedRepeatCount: "{count} times",
       tryAgain: "Try again",
       startNewSession: "Start a new session",
+      chooseAnotherModel: "Choose another model",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
       continuePrompt:

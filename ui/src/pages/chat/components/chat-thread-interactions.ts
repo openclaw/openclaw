@@ -189,6 +189,7 @@ export type ChatThreadProps = Omit<
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
     onStartNewSession?: (runId: string, summary: string) => void;
+    onChooseAnotherModel?: (runId: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;

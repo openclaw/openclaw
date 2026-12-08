@@ -285,6 +285,45 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
   );
 });
 
+it.each([true, false])(
+  "offers another model beside the update session only from its owner (unlocked %s)",
+  (unlocked) => {
+    const onStartNewSession = vi.fn();
+    const onChooseAnotherModel = vi.fn();
+    const item = failure("gpt-6.2-sol is not available for this ChatGPT account on Codex 0.164.0.");
+    drawNotice(
+      {
+        ...item,
+        runError: {
+          ...item.runError,
+          cause: { provider: "openai", code: "harness_update_required" as const },
+        },
+      },
+      {
+        failureActionsRunId: "run-a",
+        onStartNewSession,
+        ...(unlocked ? { onChooseAnotherModel } : {}),
+      },
+    );
+    const choose = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent === "Choose another model",
+    );
+    expect(
+      Array.from(container.querySelectorAll("button")).some(
+        (button) => button.textContent === "Start a new session",
+      ),
+    ).toBe(true);
+    if (!unlocked) {
+      expect(choose).toBeUndefined();
+      return;
+    }
+    expect(choose?.classList.contains("primary")).toBe(false);
+    choose?.click();
+    expect(onChooseAnotherModel).toHaveBeenCalledExactlyOnceWith("run-a");
+    expect(onStartNewSession).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps an update session incognito when the failed conversation was incognito", async () => {
   const create = vi.fn<ApplicationContext["sessions"]["createResult"]>().mockResolvedValue({
     key: "agent:cx:dashboard:incognito-update",
