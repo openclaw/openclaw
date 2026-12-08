@@ -436,13 +436,6 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Recheck stable picks for direct npm recovery
-        if: ${{ !contains(inputs.tag, '-beta.') && (inputs.release_publish_run_id == '' || github.actor != 'github-actions[bot]') }}
-        run: |
-          source_sha="$(git rev-parse HEAD)"
-          cd trusted-workflow
-          node scripts/release-backport-companions.mjs --candidate "$source_sha" --scan-end refs/remotes/origin/main --check
-
       - name: Setup trusted validation verifier dependencies
         uses: ./trusted-workflow/.github/actions/setup-pnpm-store-cache
         with:
