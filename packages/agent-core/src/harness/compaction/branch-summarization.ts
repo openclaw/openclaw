@@ -129,6 +129,9 @@ Summary of that exploration:
 
 `;
 
+const BRANCH_SUMMARY_OUTPUT_TOKENS = 2048;
+const REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS = 8192;
+
 const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
   introduction:
     "Create a structured summary of this conversation branch for context when returning later.",
@@ -180,7 +183,7 @@ export async function generateBranchSummary(
   );
   const contextWindow = model.contextWindow || 128000;
   const maxSummaryOutputTokens = Math.min(
-    2048,
+    model.reasoning ? REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS : BRANCH_SUMMARY_OUTPUT_TOKENS,
     Math.max(1, Math.floor(contextWindow / 4)),
     model.maxTokens > 0 ? model.maxTokens : 2048,
   );

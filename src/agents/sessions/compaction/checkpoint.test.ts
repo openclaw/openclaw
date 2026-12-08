@@ -279,7 +279,6 @@ describe("checkpoint compaction", () => {
 
     await run({ warm });
 
-    // A checkpoint in another language moves the continuing model's replies into it.
     const instruction = warm.mock.calls[0]![0];
     expect(instruction).toContain(
       "- Language: Write the summary in the language of the user's own messages, not the language of tool output, retrieved content, or other sources.",

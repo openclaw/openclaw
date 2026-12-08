@@ -198,6 +198,32 @@ describe("branch summarization", () => {
     );
   });
 
+  it("leaves a reasoning model room to think before the branch summary", async () => {
+    const model = createCompactionModel({
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 65_536,
+    });
+    const capture = createCapturingStream(model);
+    const entries = createLongBranchEntries(12);
+
+    expect((await capture.summarize(entries)).ok).toBe(true);
+    expect(capture.readCapture().maxOutputTokens).toBe(8192);
+    expect(capture.readCapture().prompt).toContain("turn-0");
+  });
+
+  it("keeps a reasoning model's branch summary within its own output limit", async () => {
+    const model = createCompactionModel({
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 4096,
+    });
+    const capture = createCapturingStream(model);
+
+    expect((await capture.summarize([userEntry("Rename the flag.", 0)])).ok).toBe(true);
+    expect(capture.readCapture().maxOutputTokens).toBe(4096);
+  });
+
   it("charges sender-heavy entries before selecting a branch history budget", () => {
     const attributed = user("old", 1, { senderId: "alice-id", senderName: "A".repeat(256) });
     const recent = user("new", 2);
