@@ -358,7 +358,7 @@ const context: Context = {
           cacheRead: 0,
           cacheWrite: 0,
           totalTokens: 0,
-          cost: model.cost,
+          cost: { ...model.cost, total: 0 },
         },
         stopReason: "stop" as const,
         timestamp: index * 2 + 1,
