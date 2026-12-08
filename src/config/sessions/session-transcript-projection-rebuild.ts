@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   expressionBuilder,
   sql,
@@ -25,6 +24,7 @@ import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
@@ -36,7 +36,6 @@ import {
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -237,11 +236,8 @@ export function selectSessionTranscriptProjectionReadSelection(
       for (const row of navigationRows) {
         sourceIndexedSeq = row.seq;
         sourceRowCount += 1;
-        const event: unknown = JSON.parse(row.event_json);
-        yield {
-          seq: row.seq,
-          ...(isRecord(event) ? projectTranscriptNavigationFields(event) : {}),
-        };
+        const navigation = readTranscriptNavigation(row.event_json);
+        yield { seq: row.seq, ...navigation };
       }
     })(),
   );

@@ -1,7 +1,6 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
 import { describe, expect, it } from "vitest";
-import { projectTranscriptNavigationFields } from "../../config/sessions/transcript-navigation-fields.js";
+import { readTranscriptNavigation } from "../../config/sessions/session-transcript-navigation.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { rebuildAgentPortProjections } from "./agent-port-projections.js";
 
@@ -54,13 +53,10 @@ function recordingPostgres(eventsBySession: Record<string, TranscriptEventRow[]>
             rows: rows.map((row) => {
               const navigation =
                 row.navigation_json === null
-                  ? (() => {
-                      const event: unknown = JSON.parse(row.event_json);
-                      return isRecord(event) ? projectTranscriptNavigationFields(event) : {};
-                    })()
+                  ? readTranscriptNavigation(row.event_json)
                   : JSON.parse(row.navigation_json).navigation;
               return {
-                event_json: JSON.stringify(navigation),
+                event_json: JSON.stringify(navigation ?? {}),
                 seq: row.seq,
                 created_at: row.created_at,
               };
@@ -214,6 +210,8 @@ describe("rebuildAgentPortProjections on PostgreSQL", () => {
     expect(reads).toHaveLength(2);
     expect(reads[0]!.sql).toContain("json_typeof(event_json::json)");
     expect(reads[0]!.sql).toContain("json_each(event_json::json)");
+    expect(reads[0]!.sql).toContain("pg_input_is_valid(event_json, 'jsonb')");
+    expect(reads[0]!.sql).toContain("ELSE event_json");
     expect(reads[0]!.sql).not.toContain("event_json::jsonb");
     expect(reads[1]!.sql).toContain("ANY($2::bigint[])");
     expect(reads[1]!.values).toEqual(["session-a", [0]]);
