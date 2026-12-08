@@ -132,7 +132,7 @@ export function projectCompactionAccountingPatch(
   current: InternalSessionEntry,
   params: {
     amount?: number;
-    compactionKind?: "context-engine" | "native-harness" | "volitional";
+    compactionKind?: "context-engine" | "native-harness" | "server-endpoint" | "volitional";
     now?: number;
     /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;

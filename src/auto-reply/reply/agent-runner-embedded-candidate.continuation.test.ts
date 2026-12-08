@@ -80,6 +80,7 @@ vi.mock("./agent-runner-post-compaction-release.js", () => ({
 }));
 
 import { createTestPreparedRunAdmission } from "../../agents/admitted-run-context.test-support.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { createOpenClawContinuationTools } from "../../agents/openclaw-tools.continuation.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { runEmbeddedFallbackCandidate } from "./agent-runner-embedded-candidate.js";
@@ -165,6 +166,11 @@ function runCandidate(
     runtimeConfig: config,
     provider: "openai",
     model: "gpt-5.6-luna",
+    preparedModelProfile: prepareThinkingProfileFixture({
+      provider: "openai",
+      modelId: "gpt-5.6-luna",
+      level: "medium",
+    }),
     isFallbackRetry: false,
     agentHarnessRuntimeOverride: undefined,
     // Concrete candidate runtime, as upstream's reply fixtures resolve it (#163909).

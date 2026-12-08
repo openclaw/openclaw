@@ -3,6 +3,7 @@ import path from "node:path";
 // Tests continuation-owned run-reply-agent behaviors (silent continuation replies, post-compaction notices).
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -35,7 +36,7 @@ describe("runReplyAgent auto-compaction token update", () => {
       internalEventExecution?: SessionEventExecution;
       onBlockReply?: (payload: unknown) => Promise<void> | void;
       reasoningPayloadsEnabled?: boolean;
-      onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+      onAgentRunTerminalOutcome?: (outcome: AgentRunTerminalOutcome) => void;
     },
   ) {
     const sessionKey = "main";

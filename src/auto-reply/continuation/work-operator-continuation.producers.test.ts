@@ -244,9 +244,11 @@ it.for([
       }
       const turn = await context(admin.identity.senderId);
       // The channel turn's own operator authority, as reply preparation pins it.
+      const requesterAuthority = getRequesterProfile(turn)?.operatorAuthority;
       const authority = expectDefined(
-        getRequesterProfile(turn)?.operatorAuthority ??
-          getCommandOwnerAuthority(turn)?.operatorAuthority,
+        requesterAuthority && !("refusal" in requesterAuthority)
+          ? requesterAuthority
+          : getCommandOwnerAuthority(turn)?.operatorAuthority,
         "channel operator authority",
       );
       expect(authority.scopes).toEqual(change === "role promoted" ? MEMBER : ADMIN);

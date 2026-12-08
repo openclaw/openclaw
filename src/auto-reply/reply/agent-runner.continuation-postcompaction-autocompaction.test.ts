@@ -416,11 +416,21 @@ describe("runReplyAgent :: request-compaction handoff", () => {
       totalTokensFresh: true,
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       systemPromptReport: {
+        source: "run",
+        generatedAt: Date.now(),
         systemPrompt: { chars: 0, projectContextChars: 0, nonProjectContextChars: 0 },
         injectedWorkspaceFiles: [],
         skills: { promptChars: 0, entries: [] },
-        tools: { entries: [{ name: "continue_delegate" }, { name: "request_compaction" }] },
-      } as SessionEntry["systemPromptReport"],
+        tools: {
+          listChars: 0,
+          schemaChars: 0,
+          entries: ["continue_delegate", "request_compaction"].map((name) => ({
+            name,
+            summaryChars: 0,
+            schemaChars: 0,
+          })),
+        },
+      },
     };
     await replaceSessionEntry({ storePath, sessionKey }, entry);
     const sessionStore = { [sessionKey]: entry };
