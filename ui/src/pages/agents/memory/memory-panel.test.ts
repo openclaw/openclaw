@@ -125,7 +125,7 @@ it("toasts a confirmed validation rejection without replacing the disable warnin
   await waitForSolid(() => {
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
-      message: "Couldn’t change dreaming settings. Check your connection and try again.",
+      message: "OpenClaw rejected the Dreaming settings change.",
     });
     expect(page.query<HTMLButtonElement>(CONFIRM_BUTTON)?.disabled).toBe(false);
   });

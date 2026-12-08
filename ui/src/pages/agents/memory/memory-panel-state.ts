@@ -398,7 +398,10 @@ export function createAgentMemory(
       return;
     }
     if (outcome === "validation-rejected") {
-      showToast({ severity: "error", message: t("dreaming.toggleConfirmation.failed") });
+      showToast({
+        severity: "error",
+        message: t("dreaming.toggleConfirmation.validationRejected"),
+      });
       return;
     }
     if (outcome !== "updated") {
