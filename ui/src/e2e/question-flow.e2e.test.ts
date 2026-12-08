@@ -866,50 +866,74 @@ suite.define(() => {
     await page.locator("openclaw-app-shell").waitFor();
   });
 
-  it("keeps the file field and question actions inside the phone panel before and after selection", async () => {
+  it("keeps long uploaded filenames distinguishable and removable in the phone question", async () => {
     const page = await newPage({ width: 390, height: 844 }, true);
     const request = questionRecord("file-question-layout", {
       header: "Notes file",
       question: "Which notes file should be included?",
       options: [],
       presentation: "form",
-      isOther: true,
+      multiSelect: true,
       resource: { viewId: "file-review", selection: "explicit", userOptions: { kind: "file" } },
     });
-    const name =
-      "chapter07_revision0426_reviewannotations_editorialreadingorder_sourceappendix.txt";
-    await installMockGateway(page, {
-      featureMethods: ["question.get", "mcp.app.formResource"],
+    const prefix = "chapter07_revision0426_reviewannotations_editorialreadingorder_sourceappendix";
+    const files = [
+      { uri: "review://notes/amber", name: `${prefix}_amber.txt` },
+      { uri: "review://notes/violet", name: `${prefix}_violet.txt` },
+    ];
+    const answers = { answers: { deploy_target: [files[1].uri] } };
+    const gateway = await installMockGateway(page, {
+      featureMethods: ["question.get", "question.resolve", "mcp.app.formResource"],
       methodResponses: {
         "question.get": { question: request },
-        "mcp.app.formResource": { resources: [{ uri: "review://notes", name }] },
+        "mcp.app.formResource": { resources: files },
+        "question.resolve": { status: "answered", answers },
       },
     });
     await page.goto(new URL("ask/" + request.id, suite.server.baseUrl).toString());
     const panel = page.locator(".chat-question-panel");
     const input = panel.getByLabel("Notes file");
-    const remove = button(panel, "Remove");
     await input.waitFor();
     const checkFit = async () => {
       const overflow = await panel.evaluate((el) => el.scrollWidth - el.clientWidth);
       expect(overflow).toBeLessThanOrEqual(1);
     };
     await checkFit();
-    await input.setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Notes") });
-    await remove.waitFor();
+    const chooser = page.waitForEvent("filechooser");
+    await input.tap();
+    await (
+      await chooser
+    ).setFiles(
+      files.map(({ name }) => ({ name, mimeType: "text/plain", buffer: Buffer.from("Notes") })),
+    );
+    for (const { name } of files) {
+      const filename = panel.getByText(name, { exact: true });
+      await filename.waitFor();
+      const layout = await filename.evaluate((element) => {
+        const label = element.getBoundingClientRect();
+        const action = element.parentElement!.querySelector("button")!.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(element);
+        return {
+          lines: text.getClientRects().length,
+          textRight: text.getBoundingClientRect().right,
+          labelRight: label.right,
+          actionLeft: action.left,
+          actionHeight: action.height,
+        };
+      });
+      expect(layout.lines).toBeGreaterThan(1);
+      expect(layout.textRight).toBeLessThanOrEqual(layout.labelRight + 1);
+      expect(layout.labelRight).toBeLessThan(layout.actionLeft);
+      expect(layout.actionHeight).toBeGreaterThanOrEqual(44);
+    }
     await checkFit();
-    const filename = panel.getByText(name, { exact: true });
-    const label = await filename.boundingBox();
-    const action = await remove.boundingBox();
-    expect(await filename.getAttribute("title")).toBe(name);
-    expect(await filename.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-    expect(label!.x + label!.width).toBeLessThan(action!.x);
-    expect(label!.y).toBeGreaterThanOrEqual(action!.y - 1);
-    expect(label!.y + label!.height).toBeLessThanOrEqual(action!.y + action!.height + 1);
-    await remove.tap();
-    await remove.waitFor({ state: "detached" });
-    await checkFit();
-    expect(await button(panel, "Submit").isDisabled()).toBe(true);
+    const removeAmber = button(panel, `Remove ${files[0].name}`);
+    await removeAmber.tap();
+    await removeAmber.waitFor({ state: "detached" });
+    await button(panel, `Remove ${files[1].name}`).waitFor();
+    await button(panel, "Submit").tap();
+    await expectResolution(gateway, { id: request.id, answers });
   });
 
   it("keeps a long /ask document on one scroller with reachable answers at phone width", async () => {

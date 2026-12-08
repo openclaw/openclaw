@@ -310,10 +310,11 @@ export function ChatQuestionResource(props: ResourceProps) {
           <For each={uploaded.filter((entry) => props.selected.has(entry.uri))}>
             {(entry) => (
               <div class="chat-question-panel__selected-resource">
-                <span title={entry.name}>{entry.name}</span>
+                <span>{entry.name}</span>
                 <button
                   class="btn btn--sm"
                   type="button"
+                  aria-label={t("common.multiSelect.remove", { value: entry.name })}
                   disabled={isBusy() || props.disabled}
                   onClick={() =>
                     dispatchSelection([...props.selected].filter((value) => value !== entry.uri))

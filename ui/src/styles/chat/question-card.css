@@ -627,8 +627,6 @@ openclaw-chat-question-panel {
   gap: 8px;
 }
 
-.chat-question-panel__selected-resource > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.chat-question-panel__selected-resource > button {
+  min-height: 44px;
 }
