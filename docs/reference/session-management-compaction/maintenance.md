@@ -168,13 +168,15 @@ asynchronous restoration first. Storage and usage inventory can count cold
 transcripts without restoring them. Usage refreshes and exact-range reports read
 verified archive chunks directly when existing rollups cannot answer the request;
 they keep transcript payloads cold and store results in the existing usage cache.
-Full raw-transcript reads, exact event matching, message-presence checks, and
-latest-assistant text reads also consume verified archive chunks without restoring
-payloads. Matching preserves newest-first selection and active-branch membership;
-a stale active projection still uses restoration and reconciliation. These reads
-verify the entire archive before returning a result, so corruption cannot look
-like missing history. Repeated reads decompress the archive again rather than
-keeping its payload resident. Conversation writes, model-context reads, and activity-summary
+Full raw-transcript reads, restore, and explicit integrity verification read and
+verify every archive chunk. Exact event matching and latest-assistant reads scan
+newest-first; message-presence reads do the same. Each selective read verifies
+the chunk manifest and fully verifies every chunk it visits, then stops when its
+match is established. It may return without checking older chunks; a selective
+hit does not certify the untouched archive. Active matching checks the retained
+SQLite index and active projections, and a stale projection still uses restoration
+and reconciliation. Repeated reads decompress only visited chunks rather than
+keeping their payloads resident. Conversation writes, model-context reads, and activity-summary
 generation can restore the transcript.
 Archive/unarchive notifications check recap freshness before loading a transcript;
 a current recap does not trigger restoration. New activity and terminal runs still
