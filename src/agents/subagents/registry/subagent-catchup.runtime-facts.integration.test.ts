@@ -42,6 +42,10 @@ import {
 const PARENT = "agent:main:main";
 const CHILD = "agent:main:subagent:catchup-child";
 const RESULT = "Retained child result: the requested check found three actionable failures.";
+const temporalFact = {
+  kind: "conversation-data",
+  text: expect.stringContaining("## Temporal Context\n"),
+};
 function completedChild(overrides: Parameters<typeof makeRegistryRun>[0]) {
   return makeRegistryRun({
     childSessionKey: CHILD,
@@ -153,7 +157,7 @@ it("reads a cold private envelope without changing delivery or processing receip
       expect(facts.every((fragment) => fragment.kind === "conversation-data")).toBe(true);
       expect(text).toContain('run_json="private-catchup"');
     } else {
-      expect(facts).toEqual([]);
+      expect(facts).toEqual([temporalFact]);
     }
   }
   expect(subagentRuns.size).toBe(0);
@@ -231,7 +235,7 @@ it("refreshes a warm reader after another writer persists a result", async () =>
   const params = factParams();
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   try {
-    expect(await buildRuntimeFactsContext(params)).toEqual([]);
+    expect(await buildRuntimeFactsContext(params)).toEqual([temporalFact]);
     const child = completedChild({
       runId: "catchup-other-writer",
       requesterStorePath: resolvePhysicalSessionStorePath({ sessionKey: PARENT }),

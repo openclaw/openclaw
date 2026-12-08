@@ -507,6 +507,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
             capabilityToolNames: input.capabilityToolNames,
             executionHost: input.executionHost,
             cfg: attempt.config ?? {},
+            userMessage: attempt.skipPreparedUserTurnMessage
+              ? undefined
+              : attempt.userTurnTranscriptRecorder?.message,
             sessionKey: attempt.sessionKey,
             sessionId: attempt.sessionId,
             sessionTarget: attempt.sessionTarget,

@@ -16,7 +16,8 @@ const params = {
   cfg: {},
 };
 const fact = (text: string) => ({ kind: "conversation-data", text });
-const context = (text: string) => [fact(text)];
+const temporal = fact(expect.stringContaining("## Temporal Context\n"));
+const context = (text: string) => [fact(text), temporal];
 const media = (...lines: string[]) => context(["## Media Generation Tasks", ...lines].join("\n"));
 const mediaParams = {
   ...params,
@@ -33,12 +34,37 @@ const build = async (input: Parameters<typeof buildRuntimeFactsContext>[0] = par
   (await buildRuntimeFactsContext(input)).at(0)?.text;
 async function expectContext(
   input: Parameters<typeof buildRuntimeFactsContext>[0],
-  expected: unknown = [],
+  expected: unknown = [temporal],
 ) {
   expect(await buildRuntimeFactsContext(input)).toEqual(expected);
 }
 afterEach(() => vi.restoreAllMocks());
 
+it.each([false, true])("refreshes date and timezone; session_status=%s", async (status) => {
+  const clock = vi.spyOn(Date, "now");
+  const cfg = { agents: { defaults: { userTimezone: "America/Los_Angeles" } } };
+  const input = {
+    ...params,
+    cfg,
+    executionHost: false,
+    capabilityToolNames: new Set(status ? ["session_status"] : []),
+  };
+  for (const [time, zone, date] of [
+    ["2026-09-01T06:59:59Z", "America/Los_Angeles", "2026-08-31"],
+    ["2026-09-01T07:00:00Z", "America/Los_Angeles", "2026-09-01"],
+    ["2026-09-01T07:00:00Z", "Pacific/Honolulu", "2026-08-31"],
+  ] as const) {
+    clock.mockReturnValue(Date.parse(time));
+    cfg.agents.defaults.userTimezone = zone;
+    const facts = await buildRuntimeFactsContext(input);
+    expect(facts).toEqual([
+      fact(
+        expect.stringContaining(`## Temporal Context\nCurrent date: ${date}\nTime zone: ${zone}`),
+      ),
+    ]);
+    expect(facts[0]?.text.includes("`session_status`")).toBe(status);
+  }
+});
 it("scopes, sorts and refreshes executable hints", () =>
   withMockedPlatform("win32", async () => {
     const main = { allowlist: [{ pattern: "C:\\Tools\\z.exe", argPattern: "--version" }] };
@@ -99,7 +125,7 @@ it.each(["linux", "win32"] as const)("gates approval reads on %s and exec capabi
     expect(load).not.toHaveBeenCalled();
     await expectContext(
       params,
-      platform === "win32" ? context("## Approved executables\nunavailable") : [],
+      platform === "win32" ? context("## Approved executables\nunavailable") : [temporal],
     );
     if (platform === "linux") {
       expect(load).not.toHaveBeenCalled();

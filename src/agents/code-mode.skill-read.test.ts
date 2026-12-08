@@ -423,7 +423,17 @@ it("keeps core signatures visible when the catalog overflows", () => {
   expect(index).toMatch(/Other globals [^\n]*\bextra_0_x+\b/);
   expect(index).not.toMatch(/^- extra_/m);
   expect(index).toContain("additional tools omitted");
-  expect(index.length).toBeLessThanOrEqual(8_000);
+  const othersLength = (text: string) =>
+    text.split("\n").find((line) => line.startsWith("Other globals"))!.length;
+  expect(othersLength(index)).toBeLessThanOrEqual(4_100);
+  const entries = catalogRef.current?.entries ?? [];
+  const ranked = buildCodeModeCatalogPrompt(ctx, entries, {
+    version: 1,
+    at: 1,
+    orderedToolIds: entries.filter((entry) => entry.name.startsWith("extra_")).map((e) => e.id),
+  });
+  expect(ranked).toContain("additional tools omitted");
+  expect(othersLength(ranked)).toBeLessThanOrEqual(4_100);
   const lines = index.split("\n");
   const shell = lines.find((line) => line.startsWith("- exec "));
   expect(shell).toContain("command: string");

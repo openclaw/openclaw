@@ -105,6 +105,6 @@ it("preserves the complete system prompt across child state in code mode", async
   // A request without an earlier subagent snapshot carries the empty form.
   expectSubagentCarrier(
     empty.messages,
-    /^## Active Subagents\nnone$/,
+    /^## Active Subagents\nnone\n\n## Temporal Context\nCurrent date: \d{4}-\d{2}-\d{2}\nTime zone: [^\n]+$/,
   );
 });

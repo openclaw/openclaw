@@ -128,7 +128,7 @@ function formatCodeModeCatalogIndex(
         others,
         usageRanking,
         MAX_CODE_MODE_OTHER_GLOBALS_CHARS,
-        () => 0,
+        (included) => included,
       );
     } else {
       let chars = 0;
