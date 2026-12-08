@@ -8,7 +8,7 @@ title: "Exec tool"
 
 Run shell commands in the workspace. `exec` is a mutating shell surface: commands can create, edit, or delete files wherever the selected host or sandbox filesystem permits. Disabling OpenClaw filesystem tools such as `write`, `edit`, or `apply_patch` does not make `exec` read-only.
 
-Gateway, sandbox, and worker-local execution support foreground and background execution via `process`. On Linux, Gateway-hosted background commands can opt into [durable execution](/gateway/background-process#durable-processes) to survive Gateway restarts. Remote `host=node` execution uses synchronous `system.run` and never creates a `process` session, even when `process` is enabled. If `process` is disallowed, local `exec` also runs synchronously and ignores `yieldMs`/`background`; durable execution is refused. Background sessions are scoped to their originating session. Child sessions can also manage ancestor processes within the same agent; unrelated session trees and other agents cannot access them. A sandboxed child can manage an ancestor’s process only when it runs in the child’s sandbox runtime.
+Gateway, sandbox, and worker-local execution support foreground and background execution via `process`. On a Linux or macOS Gateway, `background: true` services run as [durable processes](/gateway/background-process#durable-processes) and survive Gateway restarts when the host's service manager can run them. Remote `host=node` execution uses synchronous `system.run` and never creates a `process` session, even when `process` is enabled. If `process` is disallowed, local `exec` also runs synchronously and ignores `yieldMs`/`background`. Background sessions are scoped to their originating session. Child sessions can also manage ancestor processes within the same agent; unrelated session trees and other agents cannot access them. A sandboxed child can manage an ancestor’s process only when it runs in the child’s sandbox runtime.
 
 Completed calls return command output directly. Use `process` only when `exec` reports that a command is still running and provides a `sessionId`; an identifier printed by the command is ordinary output, not a process handle.
 
@@ -22,7 +22,7 @@ After a Gateway restart, the agent keeps working on your request using saved res
 
 On Linux, Gateway-hosted foreground, PTY, background, and durable exec commands share one automatic workload memory budget. A single command can use the unused allowance; starting more commands does not multiply it. No configuration is required.
 
-The RAM allowance starts from physical memory or the Gateway's cgroup constraint, whichever is smaller. On cgroup v2, OpenClaw checks the current group and its visible ancestors for RAM and swap limits, including a parent service or slice above a delegated Gateway. OpenClaw targets reserves of the larger of 256 MiB or one eighth of that capacity for the host, plus the larger of one eighth or 1.5 times the Gateway's resident usage for the Gateway. On small hosts, the shared RAM allowance preserves the former single-command allowance: the smaller of one quarter of capacity and half the RAM left after the Gateway's resident usage, rounded down by less than 1 MiB. The resulting RAM budget uses whole MiB so the kernel retains the same limit between commands. Swap has a separate allowance: the smallest of configured host swap, the inherited swap limit, and one quarter of that capacity. Swap does not enlarge the RAM allowance. The budget is held stable during the Gateway lifetime.
+The RAM allowance starts from physical memory or the Gateway's cgroup constraint, whichever is smaller. On cgroup v2, OpenClaw checks the current group and its visible ancestors for RAM and swap limits, including a parent service or slice above a delegated Gateway. OpenClaw targets reserves of the larger of 256 MiB or one eighth of that capacity for the host, plus the larger of one eighth or 1.5 times the Gateway's resident usage for the Gateway. On small hosts, the shared RAM allowance preserves the former single-command allowance: the smaller of one quarter of capacity and half the RAM left after the Gateway's resident usage, rounded down by less than 1 MiB. The resulting RAM budget uses whole MiB so the kernel retains the same limit between commands. Swap has a separate allowance: the smallest of configured host swap, the inherited swap limit, and one quarter of that capacity. Swap does not enlarge the RAM allowance. OpenClaw recomputes the budget when each command starts, so the Gateway's reserve follows its current resident usage rather than an earlier peak; running commands are checked against the latest budget.
 
 The shared sampler counts RAM and swap separately across registered command trees, including retained durable units. Each process is charged its proportional share (PSS) of RAM and swap, so pages shared by processes such as browser helpers or forked workers count once. A process whose PSS is unreadable, such as a non-dumpable process, is charged its full resident RAM and swap. Overlapping watched roots count each PID once. Durable usage comes from the unit's cgroup, so descendants are counted while the root command runs, including after Gateway adoption. Units already running before an upgrade retain their existing unit limits until they finish, while their usage also counts toward the shared sampled budget.
 
@@ -85,23 +85,21 @@ Return a running process handle after this delay (ms), at most 120000; larger va
 </ParamField>
 
 <ParamField path="awaitResults" type="boolean" default="false">
-Keep the tool call open until the command exits and its terminal result is collected. Use this for bounded tests and builds whose result is needed before continuing, including headless coding runs, instead of a short `yieldMs` followed by polling. It takes precedence over `yieldMs`; Stop and process deadlines still apply. Cannot be combined with `background: true` or `durable: true`.
+Keep the tool call open until the command exits and its terminal result is collected. Use this for bounded tests and builds whose result is needed before continuing, including headless coding runs, instead of a short `yieldMs` followed by polling. It takes precedence over `yieldMs`; Stop and process deadlines still apply. Cannot be combined with `background: true`.
 
 In [Code Mode](/tools/code-mode/tool-surface#required-results), set `awaitResults: true` on the outer cell to collect ordinary nested shell commands without model polling. Explicit `background: true` commands remain detached.
 </ParamField>
 
 <ParamField path="background" type="boolean" default="false">
 Start a deliberately independent service immediately. Request Stop leaves it running; stop it separately with its process handle. Use `yieldMs` for ordinary work. The process timeout still applies after the tool returns.
-</ParamField>
 
-<ParamField path="durable" type="boolean" default="false">
-Keep a background command running across Gateway restarts. Requires explicit `background: true` or `yieldMs`, the `process` tool, and Gateway-host execution on either Linux with systemd 250 or newer and a reachable systemd user manager (`XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`), or macOS with the Gateway running in a logged-in user's GUI session (`launchctl managername` reports `Aqua`). Unsupported hosts and unavailable user managers return an error; execution never silently falls back to a non-durable process. Sandbox, remote node, worker, and Windows execution are unsupported.
+A Gateway-hosted service without `pty: true` runs durable and survives Gateway restarts when the host can run it: Linux with systemd 250 or newer and a reachable systemd user manager for the Gateway's user (`XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`), or macOS with the Gateway running in a logged-in user's GUI session (`launchctl managername` reports `Aqua`). Everywhere else it runs as an ordinary background process, with no error: sandbox, remote node, worker and Windows execution, a host without a reachable user manager (for example a system service account without linger), incognito sessions, `pty: true`, and every service while the [secret-egress proxy](/gateway/secrets#secret-egress-proxy) is enabled, because its grants end with the Gateway. Yielded commands (`yieldMs` or the exec timeout) always stay ordinary.
 
-Durable commands have no interactive input: `pty: true`, `awaitResults: true`, and process input actions are refused. Exec policy, approvals, cwd restrictions, and environment preparation still apply. Durable commands launch without secret-egress proxy grants, secret-store sentinels, or proxy environment because those grants end when the Gateway restarts. The result reports how many credentials were omitted. Use the managed GitHub identity, the command's own configuration, or non-durable background execution for commands that need credentials. A managed GitHub identity's direct credential is still injected at launch, but its token is not refreshed for the running command and can expire during long work.
+A durable service has no interactive input: `process write`, `send-keys`, `submit` and `paste` are refused; start the service with `pty: true` when it needs input. Exec policy, approvals, cwd restrictions, and environment preparation still apply. A managed GitHub identity's direct credential is injected at launch, but its token is not refreshed for the running command and can expire during long work. Session reset, new, delete or archive stops a durable service like any other.
 
-Durable units receive their launch environment as user-manager unit properties held in memory/tmpfs and readable by the same Unix user via `systemctl --user show`; use durable mode only where the Gateway user's other processes may see that environment. On macOS the launch environment is written to a private (`0600`) spec file under `$OPENCLAW_STATE_DIR/processes/`, which the job's wrapper deletes before it starts the command; it is never placed in the launchd job definition. Durable process bookkeeping does not copy launch environment values into its OpenClaw state-database records or logs.
+Durable units receive their launch environment as user-manager unit properties held in memory/tmpfs and readable by the same Unix user via `systemctl --user show`. On macOS the launch environment is written to a private (`0600`) spec file under `$OPENCLAW_STATE_DIR/processes/`, which the job's wrapper deletes before it starts the command; it is never placed in the launchd job definition. Durable process bookkeeping does not copy launch environment values into its OpenClaw state-database records or logs.
 
-On Linux the process uses a transient systemd user service; on macOS a transient launchd job whose wrapper enforces `timeoutSeconds` itself (Linux uses `RuntimeMaxSec`). The command completes when its root command exits, like ordinary exec: the exit status is recorded and wakes the session at once. Processes it left running keep running as ordinary background sessions that the completion names, and `process kill`, session reset and Gateway stop end them. Output appends under `$OPENCLAW_STATE_DIR/processes/`. After restart, the same registry adopts the process under its existing session scope; `process list`, `poll`, `log`, and `kill` continue to work. See [durable processes](/gateway/background-process#durable-processes) for completion authority, retention, and host lifetime limits.
+On Linux the process uses a transient systemd user service; on macOS a transient launchd job whose wrapper enforces `timeoutSeconds` itself (Linux uses `RuntimeMaxSec`). The command completes when its root command exits, like ordinary exec: the exit status is recorded and wakes the session. Processes it left running keep running as ordinary background sessions that the completion names, and `process kill`, session reset and Gateway stop end them. Output appends under `$OPENCLAW_STATE_DIR/processes/`. After restart, the same registry adopts the process under its existing session scope; `process list`, `poll`, `log`, and `kill` continue to work. See [durable processes](/gateway/background-process#durable-processes) for completion authority, retention, and host lifetime limits.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
@@ -113,7 +111,7 @@ Seconds before this call returns. What happens then depends on whether the call 
 
 Expiry of the kill deadline terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
 
-Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0` disables the exec process timeout for that call. For a persistent service on the gateway or in a sandbox, use `background: true` with `timeoutSeconds: 0`, then stop it with `process` action `kill` when finished. Surviving a Gateway restart additionally requires `durable: true`; disabling the timeout alone does not extend the host or worker lifetime.
+Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0` disables the exec process timeout for that call. For a persistent service on the gateway or in a sandbox, use `background: true` with `timeoutSeconds: 0`, then stop it with `process` action `kill` when finished. A Gateway-host service without `pty` survives a Gateway restart where the host has a systemd user manager or a macOS login session; disabling the timeout alone does not extend the host or worker lifetime.
 
 Codex foreground `node_exec` inherits this budget, including per-agent defaults,
 instead of the ordinary dynamic-tool timeout. Node transport waits remain bounded
@@ -285,6 +283,8 @@ For ordinary configured full/off execution without prompts for these forms, leav
 
 Gateway-hosted commands use an `openclaw` launcher tied to the running Gateway's installation. Source checkouts pin any inherited TSX preload to that checkout on both Node and Bun, so the launcher also works from an agent workspace outside the checkout.
 
+Gateway-hosted commands do not inherit the Gateway's port, shared token or password, or service and supervisor markers. The `openclaw` launcher adds them back only while the command still selects the Gateway's own state directory and config path, so `openclaw status`, `openclaw update` and `openclaw gateway restart` reach the running Gateway. A source checkout's CLI, a test suite, or a Gateway started with another `OPENCLAW_STATE_DIR` starts without them and cannot reach or supervise the running Gateway by accident. Pass `--port`, `--token` or an explicit `env` entry to target it on purpose.
+
 Prepared child commands resolve the launcher's concrete path before they start.
 Switching an installation symlink during an update does not redirect a command
 that was already prepared. A fresh `openclaw` invocation follows the updated link.
@@ -398,10 +398,10 @@ If ordinary work returns a running handle, collect that handle instead of restar
 {"tool":"process","action":"poll","sessionId":"<id>","timeout":30000}
 ```
 
-Run noninteractive work that survives a Gateway restart on a supported Linux host:
+Run noninteractive work that survives a Gateway restart on a supported Linux or macOS host:
 
 ```json
-{ "tool": "exec", "command": "npm run build", "background": true, "durable": true }
+{ "tool": "exec", "command": "npm run build", "background": true }
 ```
 
 Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If only waiting remains and the exit wakes this conversation, end the turn instead of polling. New output while it is still running does not wake the session.
@@ -416,7 +416,7 @@ Send keys (tmux-style):
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
 ```
 
-When a terminal starts, wait for its first output before sending arrow keys, Home, or End. OpenClaw uses normal cursor keys unless the program requests application mode. In a GNU Screen PTY such as `screen-256color`, plain Home and End use Screen's key sequences in both modes.
+When a terminal starts, wait for its first output before sending arrow keys, Home, or End. OpenClaw uses normal cursor keys unless the program requests application mode. In GNU Screen and tmux PTYs such as `screen-256color` and `tmux-256color`, plain Home and End use the terminal's key sequences in both modes.
 
 For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends literal UTF-8 text, hex bytes, then named keys, in that order:
 

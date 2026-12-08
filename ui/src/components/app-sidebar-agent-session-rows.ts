@@ -206,31 +206,33 @@ export function projectSidebarAgentSessionRows({
       }
     }
   }
-  const currentRootKeys = new Set(
-    [
-      ...rowsByKey.keys(),
-      ...scopedRootRows.map((row) => row.key),
-      ...(selectedFallback ? [selectedFallback.key] : []),
-      ...(lineageRoot &&
-      areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
-        ? [lineageRoot.key]
-        : []),
-    ].map(normalizeDefaultMainSessionAliasForUi),
-  );
+  const reachableKeys = grouped
+    ? new Set(
+        [
+          ...rowsByKey.keys(),
+          ...scopedRootRows.map((row) => row.key),
+          ...(selectedFallback ? [selectedFallback.key] : []),
+          ...(lineageRoot &&
+          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+            ? [lineageRoot.key]
+            : []),
+        ].map(normalizeDefaultMainSessionAliasForUi),
+      )
+    : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
-  // Detail caches supplement the current forest, including parent-owned links,
-  // rather than every Home/category root previously visited in chip mode.
-  const reachableKeys = new Set(currentRootKeys);
-  for (const key of reachableKeys) {
-    for (const child of childKeysByParent.get(key) ?? []) {
-      reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+  if (reachableKeys) {
+    for (const key of reachableKeys) {
+      for (const child of childKeysByParent.get(key) ?? []) {
+        reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+      }
     }
   }
   const sessionCandidateRows = [...visibleRowsByKey.values()].filter(
     (row) =>
+      !isSubagentSessionKey(row.key) &&
       !isMainSession(row.key) &&
       inScope(row) &&
-      (!grouped || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
+      (!reachableKeys || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
   );
   const categorizedChildRows = collectCategorizedChildRootRows({
     rows: sessionCandidateRows,
@@ -308,6 +310,7 @@ function prepareReferenceScope(
   involvedChildren?: readonly GatewaySessionRow[],
 ) {
   const sourceRows = result?.sessions ?? [];
+  const now = Date.now();
   const visibility = projectSidebarAgentVisibility(
     host,
     agentId,
@@ -320,8 +323,23 @@ function prepareReferenceScope(
     rows: visibility.rows,
     childRowsByParent: visibility.childSessionRowsByParent,
   });
+  let until = Infinity;
+  for (const rows of [
+    sourceRows,
+    involvedChildren ?? [],
+    ...Object.values(host.sessionData.childSessionRowsByParent),
+  ]) {
+    for (const row of rows) {
+      for (const deadline of [row.snoozedUntil, row.agentStatus?.expiresAt]) {
+        if (deadline !== undefined && deadline > now) {
+          until = Math.min(until, deadline);
+        }
+      }
+    }
+  }
   let childKeysByParent: ReturnType<typeof collectSidebarSessionChildKeys> | undefined;
   return {
+    until,
     visibility,
     involvedKeys,
     rowsByKey,
@@ -331,6 +349,29 @@ function prepareReferenceScope(
 }
 
 export type SidebarReferenceMemo = SidebarProjectionMemo<ReturnType<typeof prepareReferenceScope>>;
+
+export function sidebarReferenceScope(
+  host: ReferenceHost,
+  agentId: string,
+  result: SessionsListResult | null | undefined,
+  referenceMemo?: SidebarReferenceMemo,
+  involvingMe = false,
+  involvedChildren?: readonly GatewaySessionRow[],
+  mainSessionKeys: ReadonlySet<string> = new Set([host.selectedAgentMainSessionKey(agentId)]),
+) {
+  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
+  const children = involvedChildren?.length ? involvedChildren : undefined;
+  const prepare = () =>
+    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
+  return referenceMemo
+    ? referenceMemo.read(
+        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
+        prepare,
+        undefined,
+        (cached) => Date.now() < cached.until,
+      )
+    : prepare();
+}
 
 /** Explicit references use the same tree and lifecycle visibility as Home. */
 export function projectSidebarSessionReference({
@@ -358,16 +399,15 @@ export function projectSidebarSessionReference({
   referenceMemo?: SidebarReferenceMemo;
   ownerId?: string | null;
 }) {
-  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
-  const children = involvedChildren?.length ? involvedChildren : undefined;
-  const prepare = () =>
-    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
-  const scope = referenceMemo
-    ? referenceMemo.read(
-        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
-        prepare,
-      )
-    : prepare();
+  const scope = sidebarReferenceScope(
+    host,
+    agentId,
+    result,
+    referenceMemo,
+    involvingMe,
+    involvedChildren,
+    mainSessionKeys,
+  );
   const { visibility, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
   const own = navigationState.toSidebarSession(scopedRow);
@@ -375,6 +415,7 @@ export function projectSidebarSessionReference({
   // Pinning removes incoming links to this root. All other links are shared
   // unless its descriptor supplies a different ordered list of children.
   const sharedLinks =
+    row.archived === true ||
     listedChildren === row.childSessions ||
     ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
       (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
@@ -386,7 +427,7 @@ export function projectSidebarSessionReference({
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
-    childKeysByParent: sharedLinks ? scope.childKeys() : undefined,
+    childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
     loadingChildKeys: host.sessionData.loadingChildSessionKeys,
     isChildSessionVisible: (parent, key, child) =>
       key !== row.key &&

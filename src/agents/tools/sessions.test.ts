@@ -14,12 +14,17 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
+import {
+  readFollowupRequest,
+  SessionFollowupCompletion,
+} from "../subagents/completion/session-followup-completion.js";
 import { createSessionsChannelTestRegistry } from "./sessions-channel-fixture.test-support.js";
 import {
   registerSessionsSendFixedOwnerTests,
@@ -66,6 +71,30 @@ vi.mock("./sessions-send-tool.a2a.js", () => ({
 vi.mock("../../sessions/session-participant-recording.js", () => ({
   recordSessionParticipantBestEffort: vi.fn(),
 }));
+
+const retainedFollowup = vi.hoisted(() => ({ enabled: false }));
+vi.mock("./sessions-send-followup-custody.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./sessions-send-followup-custody.js")>();
+  return {
+    ...actual,
+    prepareSessionsSendFollowup: async (
+      params: Parameters<typeof actual.prepareSessionsSendFollowup>[0],
+    ) =>
+      retainedFollowup.enabled
+        ? {
+            ...params,
+            requesterSessionId: "requester-incarnation",
+            custody: {
+              signal: new AbortController().signal,
+              assertCurrent: () => {},
+              release: () => {},
+              run: <T>(run: () => T) => run(),
+              runWithRequester: <T>(run: () => Promise<T>) => run(),
+            },
+          }
+        : actual.prepareSessionsSendFollowup(params),
+  };
+});
 
 let createSessionsListTool: typeof import("./sessions-list-tool.js").createSessionsListTool;
 let createSessionsSendTool: typeof import("./sessions-send-tool.js").createSessionsSendTool;
@@ -341,6 +370,96 @@ describe("sessions_list gating", () => {
   });
 });
 
+describe("plugin-owned child followup", () => {
+  it.each(["native", "owned", "wrong-plugin", "wrong-child", "wrong-requester"] as const)(
+    "delivers one completion with %s ownership",
+    async (ownership) => {
+      const storePath = path.join(sessionDirs.make(), "sessions.json");
+      const child = "agent:main:subagent:plugin-child";
+      const runId = `plugin-followup-${ownership}`;
+      await seedMainSession(MAIN_AGENT_SESSION_KEY, "requester-incarnation", storePath);
+      await seedMainSession(child, "child-incarnation", storePath, {
+        spawnedBy: MAIN_AGENT_SESSION_KEY,
+        pluginOwnerId: "fixture-owner",
+      });
+      let completion: SessionFollowupCompletion | undefined;
+      const notices: string[] = [];
+      runSessionsSendA2AFlow.mockImplementation(async () => {
+        notices.push("native:finished");
+      });
+      const scope = {
+        pluginId: "fixture-owner",
+        isWebchatConnect: () => false,
+        sessionSendCompletionOwner:
+          ownership === "native"
+            ? undefined
+            : {
+                request: {},
+                pluginId: ownership === "wrong-plugin" ? "other-plugin" : "fixture-owner",
+                requesterSessionKey:
+                  ownership === "wrong-requester" ? "agent:main:other" : MAIN_AGENT_SESSION_KEY,
+                childSessionKey: ownership === "wrong-child" ? "agent:main:subagent:other" : child,
+              },
+      };
+      callGatewayMock.mockImplementation(
+        async (request: { method: string; params?: Record<string, unknown> }) => {
+          if (request.method === "agent") {
+            const retained = readFollowupRequest(runId, child);
+            if (retained) {
+              completion = SessionFollowupCompletion.bind(retained);
+              retained.completion = completion;
+              completion.markAccepted(runId);
+            }
+            return { runId, acceptedAt: 123 };
+          }
+          return {};
+        },
+      );
+      retainedFollowup.enabled = true;
+      try {
+        const result = await withPluginRuntimeGatewayRequestScope(scope, () =>
+          createSessionsSendTool({
+            agentSessionKey: MAIN_AGENT_SESSION_KEY,
+            idempotencyKey: runId,
+            callGateway: callGatewayMock,
+            config: { ...createAllSessionsConfig(), session: { store: storePath } },
+          }).execute("plugin-followup", {
+            sessionKey: child,
+            message: "finish this",
+            timeoutSeconds: 0,
+            mode: "followup",
+          }),
+        );
+        const owned = ownership === "owned";
+        if (completion) {
+          await completion.settle(runId, {
+            status: "ok",
+            replyText: "finished",
+            terminalReply: { disposition: "visible", text: "finished" },
+          });
+          completion.finishExecution(runId);
+          await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledTimes(1));
+        }
+        if (owned) {
+          notices.push("plugin:finished");
+        }
+        expect(notices).toEqual([owned ? "plugin:finished" : "native:finished"]);
+        expect(requireDetails(result)).toMatchObject({
+          status: "accepted",
+          targetDisposition: "queued",
+          delivery: { status: owned ? "skipped" : "pending" },
+        });
+        if (owned) {
+          expect(completion).toBeUndefined();
+        }
+      } finally {
+        completion?.close();
+        retainedFollowup.enabled = false;
+      }
+    },
+  );
+});
+
 describe("sessions_send gating", () => {
   it.each([
     { name: "missing target", params: {}, error: "Either sessionKey or label is required" },
@@ -428,7 +547,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         message: "ping",
         timeoutSeconds,
-        watch: true,
       });
 
       expect(requireDetails(result)).toMatchObject({
@@ -436,7 +554,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(
@@ -537,7 +654,10 @@ describe("sessions_send gating", () => {
     });
 
     expect(
-      await sendDetails({ sessionKey: "current", message: "use this as my reply" }, tool),
+      await sendDetails(
+        { sessionKey: "current", message: "use this as my reply", timeoutSeconds: 30 },
+        tool,
+      ),
     ).toMatchObject({
       status: "error",
       error: "sessions_send cannot target the calling session; use your own reply instead",

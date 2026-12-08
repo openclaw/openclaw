@@ -186,7 +186,7 @@ describe("candidate publication changelog scope", () => {
     expect(() => publish(later)).toThrow("- " + later + " freeze notes");
   });
 
-  it("uses pinned tooling notes only when the record covers the exact frozen candidate", () => {
+  it("does not let pinned tooling notes repair a new frozen candidate", () => {
     const f = createFixture();
     f.write("package.json", '{"files":[]}');
     f.writeSelected(clean, clean, false, f.commit());
@@ -203,10 +203,32 @@ describe("candidate publication changelog scope", () => {
     f.writeSelected(clean + " Refreshed notes.", clean, false, candidate);
     expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
     f.commit();
-    expect(() => checkFinalReleaseNotes(input)).not.toThrow();
-    expect(loadPublicationReleaseNotes(input).section).toContain("Refreshed notes.");
-    expect(loadPublicationReleaseNotes({ ...input, toolingRoot: undefined }).section).not.toContain(
-      "Refreshed notes.",
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    expect(loadPublicationReleaseNotes(input).section).not.toContain("Refreshed notes.");
+  });
+
+  it("allows updating just the selected contribution record and rejects edits to another release", () => {
+    const f = createFixture();
+    f.writeSelected(clean, clean, true, f.targetSha);
+    f.write("package.json", '{"files":[]}');
+    f.write("src/product.ts", "export const enabled = true;");
+    const candidate = f.commit();
+    const input = { rootDir: f.root, repository: "example/project", tag: "v" + version };
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: candidate })).toThrow(
+      "changes still need a decision",
+    );
+    const record = "CHANGELOG/records/" + version + ".md";
+    f.write(
+      record,
+      f
+        .git("show", candidate + ":" + record)
+        .replace(/(?<=\.\.)[a-f0-9]{40}(?= history:)/u, candidate),
+    );
+    const refreshed = f.commit();
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: refreshed })).not.toThrow();
+    f.write("CHANGELOG/2026.7.1.md", "## 2026.7.1\n\n- Rewritten history.\n");
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: f.commit() })).toThrow(
+      "Unexpected release changelog delta after the notes audit: CHANGELOG/2026.7.1.md",
     );
   });
 

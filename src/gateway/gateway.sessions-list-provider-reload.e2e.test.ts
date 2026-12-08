@@ -11,7 +11,7 @@ import { createStartupTestState } from "./server-startup.test-support.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
-it("serves session lists during provider reload and publishes the successor policy", async ({
+it("serves session reads during provider reload and publishes the successor policy", async ({
   signal,
 }) => {
   await using state = await createStartupTestState("session-list-provider-reload", {
@@ -119,12 +119,14 @@ it("serves session lists during provider reload and publishes the successor poli
       const key = "agent:main:dashboard:reload-proof";
       await gateway.client.request("sessions.create", { key, label: "Reload proof" });
       const { client } = gateway;
+      const describe = () => client.request("sessions.describe", { key });
       const list = () =>
         client.request<SessionsListResult>("sessions.list", {
           agentId: "main",
           includeGlobal: true,
           includeUnknown: true,
         });
+      expect(await describe()).toMatchObject({ session: { key, thinkingDefault: "low" } });
       const before = await list();
       expect(before.defaults.thinkingDefault).toBe("low");
       expect(before.sessions.some((row) => row.key === key)).toBe(true);
@@ -137,13 +139,15 @@ it("serves session lists during provider reload and publishes the successor poli
         awaitGateBeforeSettlement(stopping.promise, reload, "reload did not stop the old provider"),
         signal,
       );
-      // The old provider is stopping and the reload is pending: the list answers at once
+      // The old provider is stopping and the reload is pending: session reads answer at once
       // from the retained catalog without the retired provider's policy.
+      expect(await withinTest(describe(), signal)).toMatchObject({ session: { key } });
       const during = await withinTest(list(), signal);
       expect(during.defaults.thinkingDefault).not.toBe("low");
       expect(during.sessions.some((row) => row.key === key)).toBe(true);
       release.resolve();
       await reload;
+      expect(await describe()).toMatchObject({ session: { key, thinkingDefault: "high" } });
       const after = await list();
       expect(after.defaults.thinkingDefault).toBe("high");
       expect(after.sessions.some((row) => row.key === key)).toBe(true);

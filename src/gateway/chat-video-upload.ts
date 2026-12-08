@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { deleteMediaBuffer, saveMediaStream, type SavedMedia } from "../media/store.js";
 import { discardPreparedInboundMedia } from "./chat-attachments.js";
-import { sendJson } from "./http-common.js";
+import { sendGatewayAuthFailure, sendJson } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
@@ -89,7 +90,13 @@ export async function receiveChatVideo(
   clients: ReadonlySet<GatewayClient>,
 ) {
   res.setHeader("Cache-Control", "no-store");
-  const ticket = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
+  const selected = selectGatewayHttpAuthorization(req);
+  if (!selected.ok) {
+    sendGatewayAuthFailure(res, selected);
+    return true;
+  }
+  const ticket =
+    selected.token && /^[A-Za-z0-9_-]{43}$/.test(selected.token) ? selected.token : undefined;
   const slot = ticket && tickets.get(ticket);
   if (
     req.method !== "PUT" ||

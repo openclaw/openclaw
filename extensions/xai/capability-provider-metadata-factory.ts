@@ -120,6 +120,10 @@ export function isXaiReferenceImageRole(role: string | undefined): boolean {
 }
 
 const XAI_VIDEO_15_CAPABILITIES = {
+  generate: {
+    ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
+    resolutions: ["480P", "720P", "1080P"],
+  },
   imageToVideo: {
     ...XAI_VIDEO_GENERATION_MODE,
     ...XAI_FIRST_FRAME_MODE,
@@ -135,6 +139,7 @@ const XAI_VIDEO_15_MODEL_IDS = new Set([
   XAI_VIDEO_15_MODEL,
   "grok-imagine-video-1.5-preview",
   "grok-imagine-video-1.5-2026-05-30",
+  "grok-imagine-video-1.5-lite",
 ]);
 
 export function isXaiVideo15Model(model: string | undefined): boolean {
@@ -154,7 +159,7 @@ export function createXaiVideoGenerationProviderMetadata(
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {
         capabilities: XAI_VIDEO_15_CAPABILITIES,
-        modes: ["imageToVideo"],
+        modes: ["generate", "imageToVideo"],
       },
     },
     isConfiguredAsync: (ctx) =>

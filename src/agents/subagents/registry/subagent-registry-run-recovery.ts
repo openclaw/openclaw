@@ -33,10 +33,6 @@ import {
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
-import {
-  safeRemoveAttachmentsDir,
-  shouldRemoveSubagentAttachments,
-} from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -369,15 +365,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     ) {
       return;
     }
+    // Completion custody binds this child to the spawning attempt across resumes.
     // An individual review cannot speak for a multi-child cohort, including a sibling
-    // already cleaned up. Use the spawning attempt's accepted receipts, not session history.
+    // already cleaned up. Count the attempt's accepted receipts, not session history.
     const [spawn, sibling] = mergeAcceptedSessionSpawnsForRun(instance);
-    if (
-      !spawn ||
-      sibling ||
-      !isSameSubagentRunOwner(this.options.runs.get(spawn.runId), child) ||
-      spawn.childSessionKey !== child.childSessionKey
-    ) {
+    if (!spawn || sibling || spawn.childSessionKey !== child.childSessionKey) {
       return;
     }
     const stillWaiting = () => {
@@ -810,9 +802,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     } else if (!preserveCompletedRun && previousRunId !== nextRunId) {
       this.options.clearPendingLifecycleError(previousRunId);
       this.options.resumedRuns.delete(getSubagentRunRuntimeKey(source));
-      if (shouldRemoveSubagentAttachments(source)) {
-        void safeRemoveAttachmentsDir(source);
-      }
       if (
         resolveSubagentChildAuthority(source).status === "verified" &&
         source.execution.transcriptTarget &&

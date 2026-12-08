@@ -6,8 +6,11 @@ import {
   prepareCdpPageSession,
   prepareCdpTargetSession,
   readCdpDocumentIdentities,
+  readCdpCurrentHistoryUrl,
+  withCdpDocumentRead,
   type CdpActionTimeouts,
   type CdpDocumentIdentities,
+  type CurrentDocumentPolicy,
 } from "./cdp-page-session.js";
 import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
 import {
@@ -32,10 +35,27 @@ export async function getDocumentIdentitiesViaCdp(opts: {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<CdpDocumentIdentities> {
   return await withCdpSocket(opts.wsUrl, async (send) => await readCdpDocumentIdentities(send), {
     commandTimeoutMs: opts.timeoutMs ?? 5000,
+    signal: opts.signal,
+    abortScope: "operation",
     ...(opts.lookup ? { lookup: opts.lookup } : {}),
+  });
+}
+
+export async function getCurrentHistoryUrlViaCdp(opts: {
+  wsUrl: string;
+  lookup?: typeof dnsLookupCb;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  return await withCdpSocket(opts.wsUrl, readCdpCurrentHistoryUrl, {
+    commandTimeoutMs: opts.timeoutMs,
+    lookup: opts.lookup,
+    signal: opts.signal,
+    abortScope: "operation",
   });
 }
 
@@ -68,46 +88,56 @@ export async function readCdpTargetCrashState(opts: {
   }
 }
 
-export async function captureScreenshot(opts: {
-  wsUrl: string;
-  lookup?: typeof dnsLookupCb;
-  fullPage?: boolean;
-  format?: "png" | "jpeg";
-  quality?: number; // jpeg only (0..100)
-  timeoutMs?: number;
-  /** Effective launch mode recorded on the owned Chrome process, when known. */
-  headless?: boolean;
-}): Promise<Buffer> {
+export async function captureScreenshot(
+  opts: CurrentDocumentPolicy & {
+    wsUrl: string;
+    lookup?: typeof dnsLookupCb;
+    fullPage?: boolean;
+    format?: "png" | "jpeg";
+    quality?: number; // jpeg only (0..100)
+    timeoutMs?: number;
+    /** Effective launch mode recorded on the owned Chrome process, when known. */
+    headless?: boolean;
+  },
+): Promise<Buffer> {
   return await withCdpSocket(
     opts.wsUrl,
-    async (send) => {
-      await send("Page.enable");
+    async (send) =>
+      await withCdpDocumentRead(send, opts, async () => {
+        await send("Page.enable");
 
-      // Headless background tabs need activation to produce a frame. Preserve
-      // focus only when the browser process is authoritatively known headed.
-      if (opts.headless !== false) {
-        await send("Page.bringToFront").catch(() => {});
-      }
+        // Headless background tabs need activation to produce a frame. Preserve
+        // focus only when the browser process is authoritatively known headed.
+        if (opts.headless !== false) {
+          await send("Page.bringToFront").catch(() => {});
+        }
 
-      const format = opts.format ?? "png";
-      const quality =
-        format === "jpeg" ? Math.max(0, Math.min(100, Math.round(opts.quality ?? 85))) : undefined;
+        const format = opts.format ?? "png";
+        const quality =
+          format === "jpeg"
+            ? Math.max(0, Math.min(100, Math.round(opts.quality ?? 85)))
+            : undefined;
 
-      // This path has no Playwright viewport owner. Chromium captures the whole
-      // document without changing its layout; emulated pages use their owner session.
-      const result = (await send("Page.captureScreenshot", {
-        format,
-        ...(quality !== undefined ? { quality } : {}),
-        ...(opts.fullPage ? { captureBeyondViewport: true } : {}),
-      })) as { data?: string };
+        // This path has no Playwright viewport owner. Chromium captures the whole
+        // document without changing its layout; emulated pages use their owner session.
+        const result = (await send("Page.captureScreenshot", {
+          format,
+          ...(quality !== undefined ? { quality } : {}),
+          ...(opts.fullPage ? { captureBeyondViewport: true } : {}),
+        })) as { data?: string };
 
-      const base64 = result?.data;
-      if (!base64) {
-        throw new Error("Screenshot failed: missing data");
-      }
-      return Buffer.from(base64, "base64");
+        const base64 = result?.data;
+        if (!base64) {
+          throw new Error("Screenshot failed: missing data");
+        }
+        return Buffer.from(base64, "base64");
+      }),
+    {
+      commandTimeoutMs: opts.timeoutMs,
+      lookup: opts.lookup,
+      signal: opts.signal,
+      abortScope: "operation",
     },
-    { commandTimeoutMs: opts.timeoutMs, lookup: opts.lookup },
   );
 }
 

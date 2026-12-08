@@ -19,6 +19,7 @@ const enApprovals = {
     pending: "{count} pending",
     morePending: "{count} more pending",
     reviewRequest: "Review approval from {agent}: {command}",
+    reviewChange: "Review change",
     decisionRequest: "{decision}: {command}",
     allowOnce: "Allow once",
     alwaysAllow: "Always allow",
@@ -62,6 +63,9 @@ const enApprovals = {
     unavailableDescription: "Check the approval link and your access, then try again.",
     connectionErrorTitle: "Disconnected",
     connectionErrorDescription: "Reconnect to review this approval and record a decision.",
+    evidenceUnavailableTitle: "Complete request unavailable",
+    evidenceUnavailableDescription:
+      "Refresh to load the exact pending change before approving it. You can still deny this request.",
     retry: "Try again",
     execTitle: "Command approval",
     watcherTitle: "Watcher approval: {name}",

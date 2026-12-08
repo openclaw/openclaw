@@ -43,7 +43,9 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
 3. Resolve the shipped section through `scripts/lib/release-changelog.mjs`
    so historical tags and current split artifacts use the same reader. Make
    `CHANGELOG/YYYY.M.PATCH.md` and its matching contribution record on `main`
-   match the tagged release, and refresh the root index. If `main` already has
+   match the notes shipped from the tagged release, and refresh the root index.
+   For the already-shipped `v2026.12.2` recovery (#211596 and #211650), use the
+   actual published notes, not the stale notes in the immutable tag. If `main` already has
    an approved docs mirror, preserve that prose and verify its frozen record
    matches the shipped accounting; do not replace it with initial notes.
    Include the stable `appcast.xml` update when the mac

@@ -16,12 +16,18 @@ export class SidebarProjectionMemo<T> {
     return this.#revision;
   }
 
-  read(inputs: () => readonly unknown[], project: () => T, equals?: (a: T, b: T) => boolean): T {
+  read(
+    inputs: () => readonly unknown[],
+    project: () => T,
+    equals?: (a: T, b: T) => boolean,
+    retain?: (value: T) => boolean,
+  ): T {
     const slots = inputs();
     if (
       !this.#slots ||
       slots.length !== this.#slots.length ||
-      slots.some((slot, index) => !Object.is(slot, this.#slots![index]))
+      slots.some((slot, index) => !Object.is(slot, this.#slots![index])) ||
+      retain?.(this.#value) === false
     ) {
       const next = project();
       if (!this.#slots || !equals?.(this.#value, next)) {

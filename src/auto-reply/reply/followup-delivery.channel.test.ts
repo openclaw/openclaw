@@ -19,7 +19,7 @@ import {
   createSettledExecution,
   createTurn as createBaseTurn,
 } from "./followup-delivery.test-helpers.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
   pluginId: "a2a",

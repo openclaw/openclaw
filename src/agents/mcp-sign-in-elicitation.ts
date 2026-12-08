@@ -31,7 +31,7 @@ function buildSignInResult(serverName: string, url: string): AgentToolResult<unk
 export function withMcpSignInCards(tools: AnyAgentTool[], canOfferSignIn: boolean): AnyAgentTool[] {
   for (const tool of tools) {
     const mcp = getPluginToolMeta(tool)?.mcp;
-    if (mcp?.operation !== "tool") {
+    if (mcp?.operation !== "tool" && mcp?.operation !== "resources_read") {
       continue;
     }
     const { execute } = tool;

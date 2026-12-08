@@ -18,7 +18,7 @@ An older followup does not disable steering for later input. OpenClaw tries each
 
 ## Runtime boundary
 
-Ordinary steering does not interrupt a tool call that is already running. An assistant message's tool calls are a committed plan until one of them starts executing:
+Steering ends a running wait, not the work behind it: a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
@@ -35,7 +35,7 @@ extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
 In the Control UI, a waiting steer has a small **Send now** link below its normal
-user bubble. A session writer can use it to interrupt supported running tools
+user bubble. A session writer can use it to interrupt the other supported running tools
 without aborting the run. Each interrupted tool records that the user interrupted
 it; the steer then reaches the next model decision after those results. Repeated
 clicks do not reinject the message or interrupt later work. When a running tool
@@ -43,10 +43,10 @@ cannot safely stop, the runtime does not support tool-only interruption, or no
 tool is running because the model is still answering, the UI shows the steer as
 **Steering…** instead of offering the link, and its hover text explains the wait.
 
-Foreground local `exec` waits for process cleanup before delivery. Interrupting a
-`process` poll only stops that wait; its independently owned background command
-keeps running, and the tool result tells the model how to poll or stop it. Node,
-durable, and explicitly backgrounded execution do not offer this shortcut.
+Interrupting a local `exec` or a `process` poll only stops the wait: the command
+keeps running as a background process, its exit still wakes the session, and the
+tool result tells the model how to poll or stop it. Node execution and exec without
+the `process` tool keep their normal boundary.
 Code Mode aggregate tools and native or remote backends do not support tool-only
 interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
@@ -203,7 +203,7 @@ completion report to the parent.
 
 Configured permissions are resolved when each new execution is admitted and remain stable for that execution. Human messages waiting for admission use current policy. Already admitted native work retains its prepared policy while waiting to run. A new delegation resolves current destination policy for the original requester, or for an explicitly selected authenticated participant on a tool that supports `user`. Native delegation retains the original requester. A delegation may intentionally use a more capable agent; selecting a participant does not establish that person’s intent or approval. Cancellation and current-owner checks still apply, and accepted asynchronous work survives normal source-turn completion.
 
-This setting does not broaden cross-session authorization. When explicit `sessions_send(mode="steer")` cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
+Inter-session messages from `sessions_send` carry no authority: a message that joins an active run is labelled data under that run's owner. When a steering send cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
 Automatic credential rotation and model fallback also retain the active turn.
 New input can steer that turn while the selected model remains unchanged, fallback

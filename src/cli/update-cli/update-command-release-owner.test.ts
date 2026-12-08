@@ -173,10 +173,7 @@ async function converted(relativeSlot = "openclaw") {
   await fs.symlink(selected, slot, "junction");
 }
 
-it.each([
-  [{ tag: "main" }, "package", "openclaw"],
-  [{ channel: "stable" }, "git", "lib/node_modules/openclaw"],
-] as const)(
+it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
   "refuses a converted installation's mutating route %j (%s, %s)",
   async (opts, kind, slot) => {
     facts.kind = kind;
@@ -185,6 +182,23 @@ it.each([
     await expect(updateCommand({ ...options(), ...opts })).rejects.toThrow("resident launcher");
     expect(legacy).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["stable", "beta"] as const)(
+  "switches Git to the %s package release without the in-place installer",
+  async (channel) => {
+    facts.kind = "git";
+    for (const resident of [false, true]) {
+      if (resident) {
+        await converted("lib/node_modules/openclaw");
+      }
+      await updateCommand({ ...options(), channel, tag: "./openclaw.tgz", restart: false });
+      expect(release).toHaveBeenLastCalledWith(
+        expect.objectContaining({ channel, tag: expect.any(String), restart: false }),
+      );
+      expect(legacy).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -216,28 +230,6 @@ it("uses the first-switch preparer for requested or saved dev, but not for a one
   } finally {
     vi.unstubAllEnvs();
   }
-});
-
-it("keeps native flags and the admitted SHA when an unowned historical target needs its installer", async () => {
-  const sha = "b".repeat(40);
-  release.mockResolvedValueOnce({ sha, timeoutMs: 2300 });
-  await updateCommand({ ...options(), channel: "dev", fullIntegrityCheck: true, restart: false });
-  expect(legacy).toHaveBeenCalledOnce();
-  expect(legacy.mock.calls[0]).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ fullIntegrityCheck: true, restart: false }),
-      expect.objectContaining({ devTarget: { mode: "detached", ref: sha }, timeoutMs: 2300 }),
-    ]),
-  );
-});
-
-it("does not let the in-place installer overwrite a resident-owned package after historical admission", async () => {
-  await converted();
-  release.mockResolvedValueOnce({ sha: "b".repeat(40), timeoutMs: 2000 });
-  await expect(updateCommand({ ...options(), channel: "dev" })).rejects.toThrow(
-    "resident launcher",
-  );
-  expect(legacy).not.toHaveBeenCalled();
 });
 
 it.each(["package", "git"] as const)(

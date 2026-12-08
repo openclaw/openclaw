@@ -201,6 +201,9 @@ export function createOpenAiCompatibleSpeechProvider<
     );
   }
 
+  const isConfigured: SpeechProviderPlugin["isConfigured"] = ({ cfg, providerConfig }) =>
+    Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) }));
+
   return {
     id: options.id,
     label: options.label,
@@ -248,8 +251,8 @@ export function createOpenAiCompatibleSpeechProvider<
       ...(asFiniteNumber(params.speed) == null ? {} : { speed: asFiniteNumber(params.speed) }),
     }),
     listVoices: async () => options.voices.map((voice) => ({ id: voice, name: voice })),
-    isConfigured: ({ cfg, providerConfig }) =>
-      Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) })),
+    isConfigured,
+    isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
