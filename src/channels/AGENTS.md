@@ -9,6 +9,7 @@
 
 ## Public Contracts
 
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards). Cover delivery guarantees in their owning tests, including the [ingress drain tests](message/ingress-drain.test.ts).
 - Channel plugin types: `src/channels/plugins/types.{plugin,core,adapters}.ts`.
 
 ## Durable Ingress

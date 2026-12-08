@@ -4,6 +4,7 @@ Public contract between plugins/core; changes can affect bundled + third-party p
 
 ## Source Of Truth
 
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) for SDK exports. Preserve `@deprecated` tags on shipped declarations and document migrations in the [SDK migration guide](../../docs/plugins/sdk-migration.md).
 - Docs:
   - `docs/plugins/sdk-overview.md`
   - `docs/plugins/sdk-entrypoints.md`

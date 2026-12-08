@@ -20,6 +20,7 @@
 
 ## Guardrails
 
+- Follow the [source-comment rule](../../../AGENTS.md#runtime-and-code-safeguards). Express delivery guarantees as assertions about queue custody and transport receipts.
 - Prefer pure param/spec/normalization helpers for send-argument, media-source,
   alias, and payload-shape coverage. Do not import real delivery runtimes when
   the test only asserts normalized arguments.

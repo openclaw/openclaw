@@ -1,5 +1,7 @@
 # Channel Contract Helper Boundary
 
+Follow the [source-comment rule](../../../../../AGENTS.md#runtime-and-code-safeguards) in contract helpers. Preserve the sample payloads and target IDs used as parser inputs.
+
 ## Bundled Plugin Imports
 
 - Bundled plugin modules: via `src/test-utils/bundled-plugin-public-surface.ts`
