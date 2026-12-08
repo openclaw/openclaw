@@ -132,14 +132,14 @@ import {
   retainCliPluginExecutionConsumer,
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
-import { isClaudeCliBackendId, normalizeCliModel } from "./helpers.js";
+import { isClaudeCliBackendId } from "./helpers.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
 import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import { resolveCliModelCapabilities } from "./model-capabilities.js";
-import { readNativeReplyPrompt } from "./native-session-system-prompt.js";
+import { readNativeReplyPrompt, resolveCliModelSelection } from "./native-session-system-prompt.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import * as mcp from "./prepare-mcp.js";
@@ -543,7 +543,8 @@ async function prepareCliRunContextWithinReadFence(
     : undefined;
 
   const modelId = (params.model ?? "default").trim() || "default";
-  const normalizedCatalogModel = normalizeCliModel(modelId, backendResolved.config);
+  const { modelId: normalizedCatalogModel, contextWindow: selectorWindow } =
+    resolveCliModelSelection(modelId, backendResolved);
   const isClaudeCli = isClaudeCliBackendId(params.provider);
   const localFork = params.controlOperation === "fork" && !skipsTurnPrefix;
   if (
@@ -576,14 +577,17 @@ async function prepareCliRunContextWithinReadFence(
   const forkPrompt =
     localFork && params.cliSessionId && params.cliSessionResumeAt
       ? readNativeReplyPrompt(
-          backendResolved.id,
+          backendResolved,
           params.cliSessionId,
           normalizedContextModelId,
           params.cliSessionResumeAt,
         )
       : undefined;
-  if (forkPrompt) {
-    params = { ...params, contextWindow: forkPrompt.contextWindow };
+  const contextWindow = forkPrompt
+    ? (selectorWindow ?? forkPrompt.contextWindow)
+    : (params.contextWindow ?? selectorWindow);
+  if (contextWindow !== params.contextWindow) {
+    params = { ...params, contextWindow };
   }
   const modelProvider =
     normalizeOptionalString(params.modelProvider) ??

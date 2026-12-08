@@ -128,7 +128,7 @@ it("reuses the selected reply's prompt and context window only on its model", as
   setRuntimeConfigSnapshot(config);
   await run(config, {
     model: "opus",
-    nativeModelId: "claude-opus-5-5",
+    nativeModelId: "claude-opus-5-5[1m]",
     extraSystemPrompt: "First instructions",
     contextWindow: "1m",
   });
@@ -143,7 +143,7 @@ it("reuses the selected reply's prompt and context window only on its model", as
     forkCliSessionOnResume: true,
     cliSessionResumeAt: "reply-1",
   } as const;
-  await run(config, { ...fork, model: "opus-5-5" });
+  await run(config, { ...fork, model: "opus-5-5[1m]" });
   await run(config, { ...fork, model: "haiku" });
   const [first, , sameModel, override] = sent;
   expect(first?.systemPrompt).toContain("First instructions");
