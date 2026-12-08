@@ -5,7 +5,14 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { getSessionColdStorageStatus } from "../../config/sessions/session-cold-storage-status.js";
+import { runSessionColdStorageMaintenance } from "../../config/sessions/session-cold-storage.js";
+import { setTranscriptActivity } from "../../config/sessions/session-cold-storage.test-support.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -47,7 +54,9 @@ describe("prepareHarnessContextMedia", () => {
         sessionId: "saved-image-session",
         storePath: state.statePath("sessions.sqlite"),
       };
-      const config = { session: { store: target.storePath } };
+      const config = {
+        session: { store: target.storePath, maintenance: { coldStorage: { afterDays: 1 } } },
+      };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
@@ -139,7 +148,22 @@ describe("prepareHarnessContextMedia", () => {
       const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
       await child.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
       expect((await bind(inherited)(request)).images).toEqual([]);
+      const middle = { ...target, ...inherited };
+      const twoDaysAgo = Date.now() - 2 * 86_400_000;
+      replaceSessionEntrySync(middle, {
+        ...loadSessionEntry(middle)!,
+        updatedAt: twoDaysAgo,
+        lastActivityAt: twoDaysAgo,
+        lastInteractionAt: twoDaysAgo,
+      });
+      setTranscriptActivity(
+        { agentId: target.agentId, path: target.storePath },
+        middle.sessionId,
+        twoDaysAgo,
+      );
+      expect((await runSessionColdStorageMaintenance({ config })).archivedTranscripts).toBe(1);
       expect((await bind(nested)(request)).images).toEqual(restored.images);
+      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },

@@ -2585,6 +2585,9 @@ src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
+src/config/sessions/session-cold-storage-chunks.ts
+src/config/sessions/session-cold-storage-codec.ts
+src/config/sessions/session-cold-storage-payload-read.ts
 src/config/sessions/session-cold-storage-read.ts
 src/config/sessions/session-entry-read-errors.ts
 src/config/sessions/session-transcript-append-postimage.ts
@@ -2644,6 +2647,7 @@ src/config/sessions/session-accessor.sqlite-reset-window.ts
 src/config/sessions/session-transcript-navigation.ts
 src/config/sessions/session-accessor.sqlite-read.ts
 src/config/sessions/session-accessor.sqlite-sharing-acquisition.ts
+src/config/sessions/session-accessor.sqlite-transcript-identity.ts
 src/config/sessions/session-accessor.sqlite-transcript-parent.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.queries.ts

@@ -47,14 +47,17 @@ export function readInheritedThrough(header: unknown): string[] {
 export function readInheritedTranscriptEntrySource(
   entry: Pick<SessionEntry, "sessionId" | "forkSource"> | undefined,
   { sessionId, messageId, idempotencyKey }: InheritedTranscriptMessage,
-  header: unknown,
+  readHeader: () => unknown,
   readAnchor: (id: string) => TranscriptEntryAnchor | undefined,
   readCopiedNavigation: (tips: string[]) => Iterable<unknown>,
   readStoredKey: () => string | null | undefined,
 ) {
   const source = entry?.forkSource;
-  const row = asOptionalRecord(header);
-  if (!source || entry.sessionId !== sessionId || row?.type !== "session" || row.id !== sessionId) {
+  if (!source || entry.sessionId !== sessionId) {
+    return undefined;
+  }
+  const row = asOptionalRecord(readHeader());
+  if (row?.type !== "session" || row.id !== sessionId) {
     return undefined;
   }
   if (

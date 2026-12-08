@@ -34,6 +34,7 @@ import {
 import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
+import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
   InheritedTranscriptMessage,
@@ -288,7 +289,12 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         readInheritedTranscriptEntrySource(
           readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
           inheritedMessage,
-          readTranscriptHeaderFromDatabase(database, resolved.sessionId),
+          () => {
+            const readColdPayload = createSessionColdPayloadReader(database, resolved.sessionId);
+            return readColdPayload
+              ? JSON.parse(readColdPayload(0))
+              : readTranscriptHeaderFromDatabase(database, resolved.sessionId);
+          },
           readAnchor,
           (tips) => {
             const identities = readTranscriptAppendIdentities(

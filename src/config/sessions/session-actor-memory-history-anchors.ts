@@ -121,7 +121,7 @@ export function readSessionActorMemoryAnchors(
       inheritedMessageSource: readInheritedTranscriptEntrySource(
         current,
         inheritedMessage,
-        window.events[0]?.event,
+        () => window.events[0]?.event,
         (id) => available.get(id),
         (tips) => {
           const end = tips.reduce(
