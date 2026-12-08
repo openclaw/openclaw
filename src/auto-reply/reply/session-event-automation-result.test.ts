@@ -99,6 +99,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
+import * as sessionHandoff from "./session-event-handoff.js";
 import {
   configureEventState,
   runEventFixture,
@@ -239,7 +240,11 @@ it.for([
   ["announce", "revoke"],
   ["announce", "rotate"],
   ["announce", "notice"],
+  ["announce", "hook"],
+  ["none", "notice"],
   ["none", "hook"],
+  ["unresolved", "notice"],
+  ["unresolved", "hook"],
 ] as const)(
   "occurrence receipt: %s delivery, %s input or change",
   async ([mode, scenario], { signal, onTestFinished }) =>
@@ -274,14 +279,24 @@ it.for([
         sourceConversation: conversation,
       };
       await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      using handoff = vi.spyOn(sessionHandoff, "enqueueSessionEventForHost");
+      let delivered: boolean | undefined;
       const cron = createCronRegressionState({
         storePath,
         defaultAgentId: scope.agentId,
         nowMs: () => now,
         admitScheduledOccurrence: ({ job: scheduledJob }) =>
           admitGatewayCronOccurrence(scheduledJob, () => ({ agentId: scope.agentId, cfg })),
-        runSessionEvent: (options) =>
-          runCronSessionTurn({ ...options, ...scope, cfg, cronStorePath: storePath }),
+        runSessionEvent: async (options) => {
+          const result = await runCronSessionTurn({
+            ...options,
+            ...scope,
+            cfg,
+            cronStorePath: storePath,
+          });
+          delivered = result.delivered;
+          return result;
+        },
         runIsolatedAgentJob: async () => {
           throw new Error("Expected the scheduled conversation route");
         },
@@ -306,7 +321,7 @@ it.for([
           prompt: params.prompt,
         });
         await withinTest(release.promise, signal);
-        return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
       });
       const tick = onTimer(cron);
       try {
@@ -317,11 +332,20 @@ it.for([
         expect(prompt).not.toContain(passive);
         expect(peekSystemEventEntries(queueKey).map((entry) => entry.text)).toContain(passive);
         const source = expectDefined(lookupCronRunExecSource(runId), "registered scheduler run");
+        const automation = expectDefined(
+          handoff.mock.calls[0]?.[1].scheduledAutomation,
+          "scheduled handoff",
+        );
+        const fence = expectDefined(automation.deliveryAttemptFence, "delivery fence");
+        expect(fence.beforeAttempt === automation.beforeDeliver).toBe(mode === "announce");
         if (scenario === "notice" || scenario === "hook") {
           if (scenario === "notice") {
             expect(prompt).toContain(attached);
           }
-          expect(source.standingGrantAuthority?.handle.receiptId).toBeUndefined();
+          expect({
+            admissionHasReceipt: Boolean(source.standingGrantAuthority),
+            deliveryHasReceipt: Boolean(fence.standingGrantAuthority),
+          }).toEqual({ admissionHasReceipt: false, deliveryHasReceipt: false });
         } else {
           const authority = expectDefined(
             source.standingGrantAuthority,
@@ -331,6 +355,7 @@ it.for([
             inspectActiveCronRunReceipt({ storePath, jobId: job.id }),
             "scheduler receipt",
           );
+          expect(fence.standingGrantAuthority?.handle.receiptId).toBe(current.receiptId);
           expect(authority.handle.receiptId).toBe(current.receiptId);
           authority.assertCurrent();
           if (scenario === "revoke") {
@@ -354,6 +379,9 @@ it.for([
           await cron.schedulerDrain;
           await cron.deps.scheduler.stop();
         }
+      }
+      if (mode === "announce" && scenario !== "revoke" && scenario !== "rotate") {
+        expect(delivered).toBe(true);
       }
       if (scenario === "ordinary") {
         let separateSource: ReturnType<typeof lookupCronRunExecSource>;

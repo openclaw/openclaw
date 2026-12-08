@@ -5,6 +5,7 @@ import { CronRunReceiptRevisionError } from "./store/run-receipt.types.js";
 export type CronCompletionDeliveryFence = {
   /** The same receipt owner used by delivery, for standing exec grants. */
   standingGrantAuthority?: CronStandingGrantAuthority;
+  assertScheduledToolsCurrent?: () => void;
   beforeAttempt: () => Promise<void>;
   assertCurrent: () => void;
   /** Diagnostics settle through the captured receipt owner, never delivery authority. */

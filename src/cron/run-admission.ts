@@ -117,6 +117,7 @@ export function prepareCronRunAdmission(params: {
   const assertRunCurrent = composeSessionSourceAssertion([
     assertAdmittedRun,
     deliveryAttemptFence?.standingGrantAuthority?.assertCurrent ??
+      deliveryAttemptFence?.assertScheduledToolsCurrent ??
       deliveryAttemptFence?.assertCurrent,
   ]);
   // This opaque token remains unusable until this exact operational instance

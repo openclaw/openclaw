@@ -132,10 +132,9 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
         jobId: automation.job.id,
         jobName: automation.job.name,
         jobConfigRevision: resolveCronJobConfigRevision(automation.job),
-        ...(automation.standingGrantEligible &&
-          cronAdmission.standingGrantAuthority && {
-            standingGrantAuthority: cronAdmission.standingGrantAuthority,
-          }),
+        ...(cronAdmission.standingGrantAuthority && {
+          standingGrantAuthority: cronAdmission.standingGrantAuthority,
+        }),
       });
     }
     const abortSignals = [

@@ -15,6 +15,7 @@ import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
+import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
@@ -237,6 +238,34 @@ export async function runCronSessionTurn(
     const promptTimeMs = Date.now();
     let sessionId: string | undefined;
     const standingGrant = params.deliveryAttemptFence?.standingGrantAuthority;
+    let deliveryAttemptFence: CronCompletionDeliveryFence | null =
+      requestedChat && (route || conversationDelivery)
+        ? {
+            ...(standingGrant && {
+              standingGrantAuthority: {
+                ...standingGrant,
+                assertCurrent: () => {
+                  standingGrant.assertCurrent();
+                  assertDeliveryCurrent();
+                },
+              },
+            }),
+            recordWithheld: params.deliveryAttemptFence?.recordWithheld,
+            beforeAttempt: beforeDeliver,
+            assertCurrent: () => {
+              params.deliveryAttemptFence?.assertCurrent();
+              assertDeliveryCurrent();
+            },
+          }
+        : params.deliveryAttemptFence;
+    const receiptEligible = !externalSource && notices.events.length === 0;
+    if (!receiptEligible && deliveryAttemptFence?.standingGrantAuthority) {
+      const { standingGrantAuthority, ...deliveryOnly } = deliveryAttemptFence;
+      deliveryAttemptFence = {
+        ...deliveryOnly,
+        assertScheduledToolsCurrent: standingGrantAuthority.assertCurrent,
+      };
+    }
     const receipt = enqueueSessionEvent(params.text, {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -249,11 +278,6 @@ export async function runCronSessionTurn(
       scheduledAutomation: {
         job,
         occurrence: params.occurrence,
-        ...(standingGrant &&
-          !externalSource &&
-          notices.events.length === 0 && {
-            standingGrantEligible: true,
-          }),
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,
         admissionSource: params.admissionSource,
@@ -287,26 +311,7 @@ export async function runCronSessionTurn(
             : prompt;
         },
         executionIdentity: params.executionIdentity,
-        deliveryAttemptFence:
-          requestedChat && (route || conversationDelivery)
-            ? {
-                ...(standingGrant && {
-                  standingGrantAuthority: {
-                    ...standingGrant,
-                    assertCurrent: () => {
-                      standingGrant.assertCurrent();
-                      assertDeliveryCurrent();
-                    },
-                  },
-                }),
-                recordWithheld: params.deliveryAttemptFence?.recordWithheld,
-                beforeAttempt: beforeDeliver,
-                assertCurrent: () => {
-                  params.deliveryAttemptFence?.assertCurrent();
-                  assertDeliveryCurrent();
-                },
-              }
-            : params.deliveryAttemptFence,
+        deliveryAttemptFence,
         assertCurrent,
         bindSessionCreation: (operation) => notices.bindCreation(operation),
         beforeDeliver,
