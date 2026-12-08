@@ -56,9 +56,6 @@ export async function readMemoryTable(
     );
   }
   const reply = asOptionalRecord(JSON.parse(result.stdout));
-  if (reply?.legacy === true) {
-    throw legacyMemorySchemaError();
-  }
   if (typeof reply?.error === "string") {
     throw new Error(`memory-lancedb: ${operation} failed: ${reply.error}`);
   }
@@ -67,6 +64,9 @@ export async function readMemoryTable(
 
 export async function readMemoryStats(source: MemoryStatsSource, agentId: string): Promise<number> {
   const reply = await readMemoryTable(source, agentId);
+  if (reply?.legacy === true) {
+    throw legacyMemorySchemaError();
+  }
   if (typeof reply?.count !== "number" || !Number.isSafeInteger(reply.count) || reply.count < 0) {
     throw new Error("memory-lancedb: statistics reader returned an invalid count.");
   }

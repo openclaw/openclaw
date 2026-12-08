@@ -18,6 +18,11 @@ const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
 );
+const lanceDbRecovery = Type.Union([
+  Type.Literal("migration-required"),
+  Type.Literal("plugin-required"),
+]);
+export const LanceDbImportRecovery = Type.Object({ lanceDbStatus: lanceDbRecovery });
 export const LanceDbImportPage = Type.Object({
   entries: Type.Array(
     Type.Object({
@@ -81,7 +86,11 @@ export const MemoryImportProgressOutput = Type.Object({
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   unchanged: Type.Optional(Type.Literal(true)),
   nextCursor: Type.Optional(Type.Union([cursor, MemoryImportPath])),
-  lanceDbStatus: Type.Optional(Type.Union([Type.Literal("unavailable"), Type.Literal("failed")])),
+  lanceDbStatus: Type.Optional(
+    Type.Union([Type.Literal("unavailable"), Type.Literal("failed"), lanceDbRecovery]),
+  ),
 });
+
+export type LanceDbImportStatus = Static<typeof MemoryImportProgressOutput>["lanceDbStatus"];
 
 export { MemoryImportPath };

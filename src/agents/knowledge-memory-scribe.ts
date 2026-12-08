@@ -5,7 +5,7 @@ type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
   nextCursor?: string;
-  lanceDbStatus?: "unavailable" | "failed";
+  lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
   unchanged?: true;
 };
@@ -201,14 +201,19 @@ export class MemoryScribeWork {
         ? "daily notes"
         : undefined,
     ].filter(Boolean);
-    const lanceDbIssue =
-      this.lanceDbStatus === "failed"
-        ? "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database."
-        : morePages
-          ? "More LanceDB memories remain to check."
-          : this.lanceDbStatus === "unavailable"
-            ? "LanceDB memories were skipped in this conversation."
-            : undefined;
+    const lanceDbIssue = this.lanceDbStatus
+      ? {
+          "migration-required":
+            "These LanceDB memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
+          "plugin-required":
+            "To import saved memories, make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
+          failed:
+            "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
+          unavailable: "LanceDB memories were skipped in this conversation.",
+        }[this.lanceDbStatus]
+      : morePages
+        ? "More LanceDB memories remain to check."
+        : undefined;
     const issues = [
       !this.workspaceChecked
         ? "This run did not check the selected Memory files."
@@ -241,7 +246,7 @@ export class MemoryScribeWork {
       missing.length > 0 ||
       uncheckedLanceDb ||
       morePages ||
-      this.lanceDbStatus === "failed" ||
+      (this.lanceDbStatus !== undefined && this.lanceDbStatus !== "unavailable") ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
     return needsRetry
       ? `Scribe status: needs attention — ${summary} Start the import again.`

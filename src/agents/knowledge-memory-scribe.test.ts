@@ -31,9 +31,13 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
 it("requires a workspace check and the selected LanceDB pages, and reports the failed source", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;
-  await work.observe({ files: [], completed: [], lanceDbStatus: "failed" }, undefined, null);
+  await work.observe(
+    { files: [], completed: [], lanceDbStatus: "migration-required" },
+    undefined,
+    null,
+  );
   expect(work.report()).toMatch(
-    /needs attention.*did not check the selected Memory files.*Could not read LanceDB/,
+    /needs attention.*did not check the selected Memory files.*openclaw doctor --fix/,
   );
   await work.observe({ files: [], completed: [] }, undefined, null);
   expect(work.report()).toMatch(/needs attention.*did not check the selected Memory files/);
@@ -51,6 +55,12 @@ it("cannot report a file-only check as a completed saved-memory import", async (
     .completionCheck!.memoryScribe!;
   await work.observe({ files: [], completed: [] }, undefined, undefined, ["MEMORY.md"]);
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
+  await work.observe(
+    { files: [], completed: [], lanceDbStatus: "plugin-required" },
+    undefined,
+    null,
+  );
+  expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);
   await work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, null);
   expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
 });

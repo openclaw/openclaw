@@ -239,6 +239,9 @@ describe("MemoryDB agent isolation", () => {
 
   test("refuses an unscoped legacy table until doctor migrates it", async () => {
     await createLegacyTable();
+    await expect(
+      readMemoryImportPage({ ...migrationParams(), pluginRoot: getTmpDir(), agentId: "main" }),
+    ).resolves.toEqual({ lanceDbStatus: "migration-required" });
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(db.list("main")).rejects.toThrow(
         'Run "openclaw doctor --fix" to assign legacy rows to the default agent',

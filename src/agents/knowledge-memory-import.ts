@@ -62,7 +62,7 @@ export async function readLanceDbImportPage(
           const loader = getPluginSetupModuleLoader(plugin, source, location.boundaryRoot);
           const reader = loader.initialize(() => loader(source));
           if (!isRecord(reader) || typeof reader.readMemoryImportPage !== "function") {
-            throw new Error("Update the Memory (LanceDB) plugin to import its saved memories.");
+            return { lanceDbStatus: "plugin-required" };
           }
           return reader.readMemoryImportPage({
             config,
@@ -81,9 +81,7 @@ export async function readLanceDbImportPage(
     config.plugins?.entries?.[id]?.config?.dbPath ||
     existsSync(path.join(stateDir, "memory", "lancedb", "memories.lance"))
   ) {
-    throw new Error(
-      "The LanceDB reader is unavailable. Check that the Memory (LanceDB) plugin is installed, up to date, and allowed.",
-    );
+    return { lanceDbStatus: "plugin-required" };
   }
   return { entries: [] };
 }

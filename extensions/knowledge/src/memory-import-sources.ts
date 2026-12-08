@@ -8,6 +8,8 @@ import { Check } from "typebox/value";
 import {
   MemoryImportPath,
   LanceDbImportPage,
+  LanceDbImportRecovery,
+  type LanceDbImportStatus,
   MEMORY_IMPORT_CHECK_LIMIT,
   type CheckedMemorySource,
 } from "./memory-import-progress-contract.js";
@@ -191,7 +193,7 @@ export async function listLanceDbImportSources(
 ): Promise<{
   files: CheckedMemorySource[];
   nextCursor?: string;
-  lanceDbStatus?: "unavailable" | "failed";
+  lanceDbStatus?: LanceDbImportStatus;
 }> {
   const read = tool.toolBindings?.knowledge_memory_import_lancedb;
   if (tool.sandboxed || tool.sandbox || typeof read !== "function") {
@@ -199,6 +201,9 @@ export async function listLanceDbImportSources(
   }
   try {
     const page: unknown = await read(cursor, signal, idFilter);
+    if (Check(LanceDbImportRecovery, page)) {
+      return { files: [], lanceDbStatus: page.lanceDbStatus };
+    }
     if (Check(LanceDbImportPage, page)) {
       return {
         files: page.entries.map(({ id, text, createdAt }) => ({

@@ -23,6 +23,9 @@ export async function readMemoryImportPage(params: {
     idFilter: params.idFilter,
     signal: params.signal,
   });
+  if (result?.legacy === true) {
+    return { lanceDbStatus: "migration-required" as const };
+  }
   const page = asOptionalRecord(result?.page);
   if (!page || !Array.isArray(page.entries) || typeof page.hasMore !== "boolean") {
     throw new Error("LanceDB returned an invalid memory page.");
