@@ -110,7 +110,7 @@ export function selectDelegatedToolPolicy(params: {
   }
   if (params.floor.completionBlocksGrant) {
     throw new Error(
-      "No child was created. The saved restrictions from child completion block every tool this delegation could grant. Ask the user to send a new message to start the delegation.",
+      "The next agent couldn't start with the requested tools. Send a new message in this chat to continue.",
     );
   }
   return {

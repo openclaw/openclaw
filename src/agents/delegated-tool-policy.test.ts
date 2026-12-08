@@ -276,7 +276,7 @@ describe("deny-only native tool delegation", () => {
       [child]: entry(["exec*", "group:fs"]),
     });
     const floor = prepareFloor(resumed);
-    expect(() => select({ config: cfg, floor })).toThrow("No child was created");
+    expect(() => select({ config: cfg, floor })).toThrow("couldn't start with the requested tools");
     cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
     expect(select({ config: cfg, floor })).toBeUndefined();
   });
