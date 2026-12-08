@@ -41,6 +41,7 @@ if [ -x /usr/sbin/update-ca-certificates ]; then
   }
 fi
 `;
+// Resume a stalled transfer quickly; the no-progress budget still bounds a dead origin.
 const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 export type CrabboxWorkerNodeEnrollment = Awaited<
@@ -409,7 +410,7 @@ setPhase("preparation");
     request.once("response", (response) => response.on("error", () => {}));
     // Observe transport progress without changing when the pinned request may send credentials.
     request.once("socket", (socket) => {
-      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled after 15 seconds without progress. Reprovision the worker"), { code: "DOWNLOAD_STALLED" })));
+      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled for 15 seconds without progress"), { code: "ETIMEDOUT" })));
       socket.once("connect", () => { reportPhase(url.protocol === "https:" ? "download TLS" : "download HTTP response"); });
       socket.once("secureConnect", () => { if (!pin) reportPhase("download HTTP response"); });
     });

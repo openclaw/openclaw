@@ -502,19 +502,19 @@ describe("bootstrap artifact download retries", () => {
   );
 
   it.each(["headers", "body"] as const)(
-    "fails a stalled %s download after 15 idle seconds without retrying",
+    "retries a stalled %s attempt after 15 idle seconds, retaining received bytes",
     async (stall) => {
       const result = await download([{ durationMs: 5 * 60_000, stall }, "success"]);
-      expectDownload(result, 1, {
-        elapsedMs: 15_000,
-        requests: [workerToken],
-        ranges: [undefined],
+      expectDownload(result, 0, {
+        elapsedMs: 15_000 + 250,
+        requests: [workerToken, workerToken],
+        ranges: [undefined, stall === "body" ? resumedRange : undefined],
         aborted: [workerToken],
-        delays: [],
       });
       expect(result.output).toContain(
-        "download stalled after 15 seconds without progress. Reprovision the worker (download attempt 1)",
+        "failed (ETIMEDOUT) from https://gateway.example.test; retrying download attempt 2",
       );
+      expect(result.removed.filter(({ bytes }) => bytes > 0)).toEqual([]);
     },
   );
 
