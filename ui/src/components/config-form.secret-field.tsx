@@ -9,6 +9,7 @@ import type {
 import { formatUiError } from "../lib/format-error.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import type { CredentialDraft } from "../lib/secrets-store/credential-draft.ts";
 import { Icon } from "./solid/icon.tsx";
 
 const SAVED_VISIBLE_MS = 2500;
@@ -17,6 +18,7 @@ type SecretFieldSource = {
   path: Array<string | number>;
   hints: ConfigUiHints;
   secretFields: ConfigSecretFields | undefined;
+  secretInput?: boolean;
   /** The Gateway redacted this value, so it is a secret whatever its marking says. */
   stored: () => boolean;
   /** The value is a SecretRef, which no form writes over. */
@@ -30,7 +32,8 @@ export function createSecretFieldHold(read: () => SecretFieldSource) {
     const source = read();
     return (
       source.secretFields !== undefined &&
-      (source.stored() || isSecretConfigField(source.path, source.hints))
+      (!source.secretFields.saveWithForm || source.secretInput === true) &&
+      (source.secretInput || source.stored() || isSecretConfigField(source.path, source.hints))
     );
   });
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
@@ -48,10 +51,14 @@ export function createSecretFieldHold(read: () => SecretFieldSource) {
       (!source.stored() || source.secretFields?.source(source.path).kind === "literal")
     );
   });
-  const text = createMemo(() => {
+  const draft = createMemo(() => {
     revision();
     const source = read();
     return active() && writable() ? source.secretFields?.read(source.path) : undefined;
+  });
+  const text = createMemo(() => {
+    const value = draft();
+    return typeof value === "string" ? value : undefined;
   });
   let error = "";
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -70,6 +77,7 @@ export function createSecretFieldHold(read: () => SecretFieldSource) {
     active,
     writable,
     text,
+    draft,
     saving,
     saved,
     /** The latest refusal; the field shows it and clears it on the next edit. */
@@ -77,7 +85,7 @@ export function createSecretFieldHold(read: () => SecretFieldSource) {
     /** Typed text can be shown; a new edit always starts hidden. */
     revealed: () => text() !== undefined && showsTyped(),
     toggleRevealed: () => setShowsTyped((value) => !value),
-    edit(next: string, stored: string) {
+    edit(next: CredentialDraft, stored: unknown) {
       const source = read();
       error = "";
       if (text() === undefined) {

@@ -20,6 +20,7 @@ import {
 } from "../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntries } from "../plugins/provider-install-catalog.js";
 import { listRecommendedToolInstalls } from "../plugins/recommended-tool-installs.js";
+import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import {
   findSetupCredentialChoice,
   listSetupInferenceAuthOptions,
@@ -172,7 +173,18 @@ async function prepareSetupInferenceOptions(agentId?: string) {
     ...(utilityModel && setupSelection?.modelTarget === "utility"
       ? { setupModel: utilityModel }
       : {}),
-    manualProviders: listSetupInferenceManualProviders(authChoices),
+    manualProviders: listSetupInferenceManualProviders(authChoices).map((provider) =>
+      Object.assign(provider, {
+        secretNames: [
+          ...(getProviderEnvVarsCore(provider.brandId ?? provider.id, {
+            config: cfg,
+            workspaceDir: workspace,
+            metadataSnapshot: pluginMetadataSnapshot,
+            includeUntrustedWorkspacePlugins: false,
+          }) ?? []),
+        ],
+      }),
+    ),
     authOptions,
     prepareOptions: listSetupInferencePrepareOptions(authChoices),
     nativeSessionCatalogs,

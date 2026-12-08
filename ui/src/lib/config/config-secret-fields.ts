@@ -1,17 +1,29 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSecretRefShape } from "../../../../src/config/redact-snapshot.secret-ref.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
-import { REDACTED_SENTINEL } from "../config-form-utils.ts";
+import { copyWithPathPatch, REDACTED_SENTINEL } from "../config-form-utils.ts";
 import { listen } from "../reactive/listener.ts";
+import {
+  prepareCredentialDraft,
+  isNewStoredCredential,
+  type CredentialDraft,
+  type StoreCredentialRef,
+} from "../secrets-store/credential-draft.ts";
 import { showToast } from "../toast.ts";
 import type { ConfigPatchAck } from "./config-draft-model.ts";
 import { buildSecretFieldPatch, secretRowMatchesSavedList } from "./config-secret-field-patch.ts";
 import { resolveEditableSnapshotConfig } from "./config-state-model.ts";
-import { storedSecretSource, type StoredSecretSource } from "./stored-secret-source.ts";
+import {
+  isStoredSecretReference,
+  storedSecretSource,
+  type StoredSecretSource,
+} from "./stored-secret-source.ts";
 
 type ConfigPath = Array<string | number>;
 
@@ -61,12 +73,21 @@ function canWriteOver(
 
 /** What a form may do with the stored secret at a path. */
 export type StoredSecretSources = {
+  credentialClient?: () => Pick<GatewayBrowserClient, "request"> | null;
+  isReference?: (path: ConfigPath) => boolean;
   source: (path: ConfigPath) => StoredSecretSource;
 };
 
 export type ConfigSecretFields = StoredSecretSources & {
-  read: (path: ConfigPath) => string | undefined;
-  hold: (path: ConfigPath, text: string, label: string) => void;
+  saveWithForm?: boolean;
+  /** A native collection edit carries form-owned intent with its existing row identity. */
+  remapChildren?: (
+    path: ConfigPath,
+    keys: ReadonlyMap<string | number, string | number>,
+    edit: () => boolean,
+  ) => boolean;
+  read: (path: ConfigPath) => CredentialDraft | undefined;
+  hold: (path: ConfigPath, text: CredentialDraft, label: string) => void;
   release: (path: ConfigPath) => void;
   save: (path: ConfigPath, value: unknown) => Promise<{ ok: true } | { ok: false; error: string }>;
   subscribe: (listener: () => void) => () => void;
@@ -81,7 +102,7 @@ type SecretFieldsContext = Pick<
  * Unsaved secret fields stay here, outside the config draft, so no autosave can carry them.
  * They survive the field unmounting, and a field Save is the only way they reach the Gateway.
  */
-function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFields {
+function createConfigSecretFields(context: SecretFieldsContext) {
   const runtime = context.runtimeConfig;
   const entries = new Map<
     string,
@@ -90,7 +111,8 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       /** The saved value the field showed when typing began. */
       baseline: unknown;
       label: string;
-      text: string;
+      saveWithForm?: boolean;
+      text: CredentialDraft;
       routeId: string;
       pathname: string;
       search: string;
@@ -150,7 +172,9 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
     }
   };
   const noteLeft = (pathname: string) => {
-    const left = [...entries.values()].find((entry) => entry.pathname !== pathname);
+    const left = [...entries.values()].find(
+      (entry) => !entry.saveWithForm && entry.pathname !== pathname,
+    );
     if (left) {
       showToast({
         severity: undefined,
@@ -190,9 +214,68 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       }
     });
   };
-  const write = (path: ConfigPath, value: unknown, saveScope: number) =>
+  const prepare = async (
+    client: Pick<GatewayBrowserClient, "request">,
+    path: ConfigPath,
+    value: unknown,
+    onStored: (reference: StoreCredentialRef, fieldPath: ConfigPath, prepared: unknown) => void,
+    saveScope = currentScope(),
+  ): Promise<unknown> => {
+    syncScope();
+    let preparedValue = value;
+    for (const entry of entries.values()) {
+      if (!path.every((segment, index) => entry.path[index] === segment)) {
+        continue;
+      }
+      const relative = entry.path.slice(path.length);
+      const fieldValue = relative.reduce<unknown>(
+        (node, segment) =>
+          isRecord(node) || Array.isArray(node) ? Reflect.get(node, segment) : undefined,
+        preparedValue,
+      );
+      // Only explicit held intent can create an entry. A form draft carries its valid string,
+      // while an individual field Save may carry that same held object inside a new group.
+      if (
+        !isNewStoredCredential(entry.text) ||
+        (fieldValue !== entry.text && (!entry.saveWithForm || fieldValue !== entry.text.value))
+      ) {
+        continue;
+      }
+      const draft = entry.text;
+      await prepareCredentialDraft(client, draft, (reference) => {
+        const patched = copyWithPathPatch(preparedValue, relative, reference);
+        if (!patched.ok) {
+          throw new Error(t("configForm.draftRejected"));
+        }
+        preparedValue = patched.value;
+        if (
+          saveScope === currentScope() &&
+          entries.get(fieldKey(entry.path)) === entry &&
+          entry.text === draft
+        ) {
+          entry.text = reference;
+          notify();
+        }
+        onStored(reference, entry.path, preparedValue);
+      });
+      if (saveScope !== currentScope()) {
+        throw new Error(t("secretsStore.credential.targetChanged"));
+      }
+    }
+    return preparedValue;
+  };
+  const write = (
+    path: ConfigPath,
+    value: unknown,
+    saveScope: number,
+    onStored: (reference: StoreCredentialRef, fieldPath: ConfigPath, prepared: unknown) => void,
+  ) =>
     runtime.runExternalMutation<ConfigPatchAck>(
-      (client) => {
+      async (client) => {
+        const preparedValue = await prepare(client, path, value, onStored, saveScope);
+        if (!rowsMatch(path) || writable(path) === false) {
+          throw new Error(t("configForm.draftRejected"));
+        }
         const snapshot = runtime.state.configSnapshot;
         const base = resolveEditableSnapshotConfig(snapshot);
         if (!base || !snapshot?.hash) {
@@ -202,7 +285,7 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
           base,
           draft: runtime.state.configForm,
           path,
-          value,
+          value: preparedValue,
         });
         return client.request<ConfigPatchAck>("config.patch", {
           baseHash: snapshot.hash,
@@ -228,12 +311,70 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
     return { ok: false as const, error: "" };
   };
   return {
-    source: (path) => storedSecretSource(runtime.state.configSnapshot, path),
-    read(path) {
+    prepare,
+    remapChildren(
+      path: ConfigPath,
+      keys: ReadonlyMap<string | number, string | number>,
+      edit: () => boolean,
+    ): boolean {
+      syncScope();
+      const affected = [...entries].filter(
+        ([, entry]) =>
+          entry.saveWithForm &&
+          entry.path.length > path.length &&
+          path.every((segment, index) => entry.path[index] === segment) &&
+          keys.get(entry.path[path.length]!) !== entry.path[path.length],
+      );
+      if (affected.length === 0) {
+        return edit();
+      }
+      const moved: string[] = [];
+      for (const [key] of affected) {
+        entries.delete(key);
+      }
+      for (const [, entry] of affected) {
+        const next = keys.get(entry.path[path.length]!);
+        if (next !== undefined) {
+          const nextPath = [...path, next, ...entry.path.slice(path.length + 1)];
+          const key = fieldKey(nextPath);
+          entries.set(key, { ...entry, path: nextPath });
+          moved.push(key);
+        }
+      }
+      // Publish the new ownership before synchronous row rendering; rejected edits restore it.
+      const accepted = edit();
+      if (!accepted) {
+        for (const key of moved) {
+          entries.delete(key);
+        }
+        for (const [key, entry] of affected) {
+          entries.set(key, entry);
+        }
+      }
+      notify();
+      return accepted;
+    },
+    releaseWithin(path: ConfigPath) {
+      for (const [key, entry] of entries) {
+        if (path.every((segment, index) => entry.path[index] === segment)) {
+          entries.delete(key);
+        }
+      }
+      notify();
+    },
+    credentialClient: () => {
+      const snapshot = context.gateway.snapshot;
+      return snapshot.phase === "connected" && hasOperatorAdminAccess(snapshot.hello?.auth ?? null)
+        ? snapshot.client
+        : null;
+    },
+    isReference: (path: ConfigPath) => isStoredSecretReference(runtime.state.configSnapshot, path),
+    source: (path: ConfigPath) => storedSecretSource(runtime.state.configSnapshot, path),
+    read(path: ConfigPath) {
       syncScope();
       return entries.get(fieldKey(path))?.text;
     },
-    hold(path, text, label) {
+    hold(path: ConfigPath, text: CredentialDraft, label: string, saveWithForm?: boolean) {
       wire();
       syncScope();
       scope = currentScope();
@@ -244,6 +385,7 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
         path: [...path],
         baseline: held ? held.baseline : savedValue(runtime.state.configSnapshot, path),
         label,
+        saveWithForm,
         text,
         routeId: matches[0]?.routeId ?? "",
         pathname: location.pathname,
@@ -251,12 +393,15 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       });
       notify();
     },
-    release(path) {
+    release(path: ConfigPath) {
       if (entries.delete(fieldKey(path))) {
         notify();
       }
     },
-    async save(path, value) {
+    async save(
+      path: ConfigPath,
+      value: unknown,
+    ): Promise<{ ok: true } | { ok: false; error: string }> {
       syncScope();
       const saveScope = currentScope();
       if (writable(path) === false) {
@@ -265,14 +410,27 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       if (!rowsMatch(path)) {
         return { ok: false, error: t("configForm.draftRejected") };
       }
-      let result = await write(path, value, saveScope);
+      let credential = value;
+      const stored: string[] = [];
+      const onStored = (
+        reference: StoreCredentialRef,
+        _fieldPath: ConfigPath,
+        prepared: unknown,
+      ) => {
+        stored.push(reference.id);
+        if (saveScope === currentScope()) {
+          credential = prepared;
+        }
+      };
+      let result = await write(path, credential, saveScope, onStored);
       if (!result.ok && result.reason === "conflict" && saveScope === currentScope()) {
         // Only this field goes out, so the latest saved config can safely take it.
         await runtime.refresh({ background: true });
         if (saveScope !== currentScope()) {
           return { ok: false, error: "" };
         }
-        result = writable(path) === false ? result : await write(path, value, saveScope);
+        result =
+          writable(path) === false ? result : await write(path, credential, saveScope, onStored);
       }
       if (saveScope !== currentScope()) {
         return { ok: false, error: "" };
@@ -283,15 +441,26 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       if (!result.ok && !rowsMatch(path)) {
         return { ok: false, error: t("configForm.draftRejected") };
       }
-      return result.ok ? { ok: true } : { ok: false, error: result.error };
+      return result.ok
+        ? { ok: true }
+        : {
+            ok: false,
+            error: [
+              ...stored.map((name) => t("secretsStore.credential.created", { name })),
+              result.error,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          };
     },
-    subscribe: (listener) => registerListener(listeners, listener),
+    subscribe: (listener: () => void) => registerListener(listeners, listener),
   };
 }
 
-const owners = new WeakMap<object, ConfigSecretFields>();
+type ConfigSecretFieldOwner = ReturnType<typeof createConfigSecretFields>;
+const owners = new WeakMap<object, ConfigSecretFieldOwner>();
 
-export function configSecretFields(context: SecretFieldsContext): ConfigSecretFields {
+export function configSecretFields(context: SecretFieldsContext): ConfigSecretFieldOwner {
   let owner = owners.get(context.runtimeConfig);
   if (!owner) {
     owner = createConfigSecretFields(context);

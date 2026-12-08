@@ -40,6 +40,25 @@ Reference an entry from `openclaw.json` with the `store` source:
 }
 ```
 
+### Reuse a secret during setup
+
+Model API-key forms and configuration fields that accept a SecretRef offer **Saved secrets**.
+Choose an entry by name without revealing its value. Declared credential names appear first
+(for example, `HF_TOKEN` and `HUGGINGFACE_HUB_TOKEN` for Hugging Face, or
+`TWILIO_AUTH_TOKEN` for the SMS Auth Token). Search for a custom name or keep manual entry.
+Selecting an entry changes only the form; its **Save** or **Connect** action confirms the reference.
+
+When entering a new token, **Save to shared Secrets and use its reference** is an explicit,
+unchecked-by-default choice. The suggested name is editable. The destination is this Gateway's
+shared store, not an agent-private store, and the new entry is protected. Setup never replaces an
+existing entry with the same name: use that entry or choose another name. Leaving the option off
+preserves the form's existing manual-entry behavior. OAuth sign-in is unchanged.
+
+If entry creation succeeds but connection or configuration fails, the entry remains in shared
+Secrets and the form retains its reference for retry. The failure message identifies that partial
+success. Saving an entry alone does not verify a model connection; the existing model-reply check
+still determines readiness.
+
 Control UI mutations and routed CLI writes automatically refresh the active secrets runtime when a changed name is referenced by a `store` SecretRef in the active source config or auth-profile snapshot. Names that are not referenced skip that work. Offline CLI changes are loaded when the Gateway starts. If an online write succeeds but runtime refresh fails, the error reports the saved change; resolve the provider error and run `openclaw secrets reload`.
 
 The agent can also ask you to add an entry with the [`secrets` tool](/tools/secrets): it names the entry and the reason, you type the value into a masked prompt, and the Gateway writes it directly into the store. The value never enters the chat, the transcript, or the model's context, and the same automatic runtime refresh applies.

@@ -1,6 +1,7 @@
 import { createDeferred } from "@solidjs/signals";
 import { createMemo, Errored, For, isPending, Loading, Match, Show, Switch } from "solid-js";
 import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
+import { CredentialField } from "../../components/credential-field.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -237,7 +238,7 @@ function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectR
               nextTabTarget={() => input}
             />
           </div>
-          <label class="field">
+          <div class="field">
             <span>
               {provider()
                 ? t("modelSetup.manual.accessValueFor", {
@@ -245,22 +246,19 @@ function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectR
                   })
                 : t("modelSetup.manual.accessValue")}
             </span>
-            <input
-              class="input"
-              ref={(element) => {
+            <CredentialField
+              value={props.manualApiKey}
+              label={t("modelSetup.manual.accessValue")}
+              inputRef={(element) => {
                 input = element;
               }}
-              type="password"
-              autocomplete="off"
-              required
-              aria-invalid={props.manualError ? "true" : undefined}
-              aria-describedby={`model-discovery-manual-help${props.manualError ? " model-discovery-manual-error" : ""}`}
-              value={props.manualApiKey}
               disabled={props.actionsDisabled}
               placeholder={t("modelSetup.manual.accessValuePlaceholder")}
-              onInput={(event) => props.onManualApiKeyChange(event.currentTarget.value)}
+              secretNames={provider()?.secretNames}
+              onInput={props.onManualApiKeyChange}
             />
-          </label>
+            {props.manualSecretNotice ? <p role="status">{props.manualSecretNotice}</p> : undefined}
+          </div>
           <div id="model-discovery-manual-help" class="model-setup__manual-help">
             <Icon name="shieldCheck" />
             <span>{t("modelSetup.manual.verifyHint")}</span>

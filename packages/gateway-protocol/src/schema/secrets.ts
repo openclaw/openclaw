@@ -67,8 +67,20 @@ export const SecretsStoreListResultSchema = closedObject({
   entries: Type.Array(SecretStoreEntrySchema),
 });
 
+/** Credential pickers receive names and the configured store alias, never values. */
+export const SecretsStoreReferencesResultSchema = closedObject({
+  provider: NonEmptyString,
+  entries: Type.Array(
+    closedObject({
+      name: SecretStoreNameSchema,
+      kind: Type.Union([Type.Literal("secret"), Type.Literal("env")]),
+    }),
+  ),
+});
+
 /** Create or replace one team secret-store entry. */
 export const SecretsStoreSetParamsSchema = closedObject({
+  ifAbsent: Type.Optional(withSince("2026.12", Type.Boolean())),
   expectedOwnerId: Type.Optional(withSince("2026.9", Type.String({ minLength: 1 }))),
   inheritExistingKind: Type.Optional(withSince("2026.9", Type.Boolean())),
   valueSource: Type.Optional(withSince("2026.9", Type.Literal("argv"))),
@@ -115,6 +127,7 @@ export const SecretsStoreMutationResultSchema = closedObject({
 
 export type SecretStoreEntry = Static<typeof SecretStoreEntrySchema>;
 export type SecretsStoreListResult = Static<typeof SecretsStoreListResultSchema>;
+export type SecretsStoreReferencesResult = Static<typeof SecretsStoreReferencesResultSchema>;
 export type SecretsStoreSetParams = Static<typeof SecretsStoreSetParamsSchema>;
 export type SecretsStoreDeleteParams = Static<typeof SecretsStoreDeleteParamsSchema>;
 export type SecretsStoreMutationResult = Static<typeof SecretsStoreMutationResultSchema>;

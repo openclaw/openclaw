@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ConfigSecretFields } from "../lib/config/config-secret-fields.ts";
 import type { StoredSecretSource } from "../lib/config/stored-secret-source.ts";
+import type { CredentialDraft } from "../lib/secrets-store/credential-draft.ts";
 import { expectElement, renderTextInputFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { resolveConfigObjectFields } from "./config-form.node.collection.ts";
@@ -17,7 +18,7 @@ const reference: StoredSecretSource = { kind: "reference" };
 const environment = (name: string): StoredSecretSource => ({ kind: "environment", name });
 
 function fakeSecretFields(source: StoredSecretSource = literal) {
-  const held = new Map<string, string>();
+  const held = new Map<string, CredentialDraft>();
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
   return {
@@ -111,12 +112,18 @@ describe("stored secrets", () => {
     expect(onPatch).not.toHaveBeenCalled();
   });
 
-  it("lets a form with its own Save take the replacement as an edit", () => {
-    const { input, onPatch } = render({ value: REDACTED, replace: true });
-    expect(input.readOnly).toBe(false);
-    type(input, "new-token");
-    expect(onPatch).toHaveBeenCalledWith(path, "new-token");
-  });
+  it.each([false, true])(
+    "lets a form with its own Save take a plaintext replacement (credential owner %s)",
+    (withCredentials) => {
+      const secretFields = withCredentials
+        ? { ...fakeSecretFields(), saveWithForm: true }
+        : undefined;
+      const { input, onPatch } = render({ value: REDACTED, replace: true, secretFields });
+      expect(input.readOnly).toBe(false);
+      type(input, "new-token");
+      expect(onPatch).toHaveBeenCalledWith(path, "new-token");
+    },
+  );
 
   it("keeps a SecretRef read-only and says why", () => {
     const secretFields = fakeSecretFields();

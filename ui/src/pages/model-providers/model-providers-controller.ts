@@ -18,6 +18,7 @@ import {
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import type { CredentialDraft } from "../../lib/secrets-store/credential-draft.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
 import { createModelProviderConfigActions } from "./config-actions.ts";
@@ -667,6 +668,12 @@ export function createModelProviders(
       probeResults: state.probeResults,
       keyEditorProvider: state.keyEditorProvider,
       keyDraft: state.keyDraft,
+      credentialNames: Object.fromEntries(
+        (data.authStatus?.providerCapabilities ?? []).map((entry) => [
+          entry.provider,
+          entry.secretNames ?? [],
+        ]),
+      ),
       profileOrders: state.profileOrders,
       addProviderOpen: addProviderOpen(),
       addProviderId: state.addProviderId,
@@ -684,9 +691,9 @@ export function createModelProviders(
         setMessage(provider, null);
       },
       onCloseKeyEditor: () => closeKeyEditor(),
-      onKeyDraftChange: (value: string) => (state.keyDraft = value),
+      onKeyDraftChange: (value: CredentialDraft) => (state.keyDraft = value),
       onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+        void mutateApiKey(provider, configKey, state.keyDraft),
       onProbe: (cardId: string, providers: string[]) =>
         void profileActions.probe(cardId, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>

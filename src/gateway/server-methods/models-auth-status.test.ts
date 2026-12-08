@@ -594,6 +594,7 @@ describe("models.authStatus", () => {
         apiKeySupported: true,
         quickApiKeySetup: true,
         quickApiKeyLabel: "openai-legacy",
+        secretNames: ["CODEX_API_KEY", "OPENAI_API_KEY"],
       },
     ]);
   });

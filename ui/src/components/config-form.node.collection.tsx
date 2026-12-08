@@ -234,7 +234,22 @@ function resolveArrayContent(
     : schemaDefaultValueText(schema);
   const rowIdentities = rows.read(arrayValue);
   const patch = (nextValue: unknown[], identities: readonly symbol[]) =>
-    rows.patch(nextValue, identities, (next) => onPatch(path, next));
+    rows.patch(nextValue, identities, (next) => {
+      const commit = () => onPatch(path, next) !== false;
+      const remap = params.secretFields?.remapChildren;
+      if (!remap) {
+        return commit();
+      }
+      const positions = new Map(identities.map((identity, index) => [identity, index]));
+      const keys = new Map<number, number>();
+      for (const [index, identity] of rowIdentities.entries()) {
+        const nextIndex = positions.get(identity);
+        if (nextIndex !== undefined) {
+          keys.set(index, nextIndex);
+        }
+      }
+      return remap(path, keys, commit);
+    });
   const {
     minItems: minimumItems,
     maxItems: maximumItems,

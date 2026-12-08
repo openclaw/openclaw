@@ -9,6 +9,7 @@ export type ChannelConfigUiHint = Pick<
   | "tags"
   | "advanced"
   | "sensitive"
+  | "secretNames"
   | "placeholder"
   | "presentation"
   | "itemTemplate"

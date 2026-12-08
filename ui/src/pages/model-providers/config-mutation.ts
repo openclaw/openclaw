@@ -14,6 +14,11 @@ import {
   modelSettingPatch,
   withModelSettingPrimary,
 } from "../../lib/model-setting.ts";
+import {
+  prepareCredentialDraft,
+  type CredentialDraft,
+  type StoreCredentialRef,
+} from "../../lib/secrets-store/credential-draft.ts";
 import type { DefaultModelSelection, DefaultsDraft, ModelBehaviorConfig } from "./data.ts";
 
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
@@ -377,23 +382,33 @@ export async function runModelProviderApiKeyMutation(
     client: GatewayBrowserClient;
     agentId: string;
     provider: string;
-    apiKey: string;
+    apiKey: CredentialDraft;
+    onStored?: (reference: StoreCredentialRef) => void;
     success: string;
   },
 ): Promise<{ ok: false } | { ok: true; warning: string | null; rejected: boolean }> {
   const isCurrent = () => owner.isCurrentClient() && owner.isCurrentAgent();
   owner.setBusy(true);
   owner.setMessage(null);
+  let stored: StoreCredentialRef | undefined;
   try {
     const result = await owner.runtimeConfig.runExternalMutation(
       async (client) => {
         if (client !== params.client) {
           throw new Error(t("modelProviders.requestFailed"));
         }
+        const apiKey = await prepareCredentialDraft(client, params.apiKey, (reference) => {
+          stored = reference;
+          params.onStored?.(reference);
+        });
+        // Creation and binding are separate requests; a changed form target retires the second.
+        if (!isCurrent()) {
+          throw new Error(t("modelProviders.requestFailed"));
+        }
         const target = { provider: params.provider, agentId: params.agentId };
         const receipt = await client.request<{ warning?: string; profileId?: string }>(
           "models.authSetApiKey",
-          { ...target, apiKey: params.apiKey },
+          { ...target, apiKey },
         );
         invalidateModelAuthStatusRequests(client);
         return receipt;
@@ -404,7 +419,13 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     if (!result.ok) {
-      owner.setMessage({ kind: "error", text: result.error });
+      owner.setMessage({
+        kind: "error",
+        text: result.error,
+        ...(stored
+          ? { warning: t("secretsStore.credential.savedBeforeFailure", { name: stored.id }) }
+          : {}),
+      });
       return { ok: false };
     }
     const warning = await modelProviderMutationWarnings(result, () => owner.refreshProviders());
@@ -416,9 +437,23 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
-    const warnings = [message.warning, warning].filter(Boolean).join(" ");
+    const warnings = [
+      message.warning,
+      warning,
+      stored && message.kind !== "success"
+        ? t("secretsStore.credential.savedBeforeFailure", { name: stored.id })
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
     owner.setMessage({ ...message, ...(warnings ? { warning: warnings } : {}) });
-    return { ok: true, warning, rejected: message.kind === "error" };
+    return {
+      ok: true,
+      warning,
+      rejected:
+        message.kind === "error" ||
+        (typeof params.apiKey !== "string" && message.kind !== "success"),
+    };
   } finally {
     if (isCurrent()) {
       owner.setBusy(false);

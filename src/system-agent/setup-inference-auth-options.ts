@@ -19,6 +19,7 @@ type SetupInferenceOptionPresentation = {
 export type SetupInferenceManualProvider = SetupInferenceOptionPresentation & {
   /** Provider family shown above the specific credential method. */
   groupLabel?: string;
+  secretNames?: string[];
 };
 
 export type SetupInferenceAuthOption = SetupInferenceOptionPresentation & {

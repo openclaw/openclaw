@@ -82,6 +82,18 @@ function warnedAt(snapshot: ConfigSnapshot, path: ConfigPath): boolean {
   });
 }
 
+/** Whether the saved form value is a reference, rather than a new local selection. */
+export function isStoredSecretReference(
+  snapshot: ConfigSnapshot | null | undefined,
+  path: ConfigPath,
+): boolean {
+  const saved = valueAt(resolveEditableSnapshotConfig(snapshot), path)?.value;
+  return (
+    (isRecord(saved) && isSecretRefShape(saved)) ||
+    (typeof saved === "string" && isEnvPlaceholder(saved))
+  );
+}
+
 /**
  * Classifies a stored secret, which reaches the form only as the redaction sentinel.
  *

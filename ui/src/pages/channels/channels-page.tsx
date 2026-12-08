@@ -14,6 +14,10 @@ import {
   type ChannelConfigEdit,
 } from "../../lib/channels/index.ts";
 import {
+  configSecretFields,
+  type ConfigSecretFields,
+} from "../../lib/config/config-secret-fields.ts";
+import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
   resolveEditableSnapshotConfig,
@@ -29,6 +33,7 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
+  applyChannelConfigEdits,
   buildChannelConfigPatch,
   dropConflictingChannelConfigEdits,
   editChannelField,
@@ -57,6 +62,12 @@ const CHANNELS_DOCS_URL = "https://docs.openclaw.ai/channels";
 
 export function ChannelsPage() {
   const context = useApplication();
+  const credentialFields = configSecretFields(context);
+  const formCredentialFields: ConfigSecretFields = {
+    ...credentialFields,
+    saveWithForm: true,
+    hold: (path, text, label) => credentialFields.hold(path, text, label, true),
+  };
   const channelCapability = context.acquireChannels(createChannelCapability);
   channelCapability.syncConfigEditsScope(gatewayPresentationScope(context.gateway).key);
   const [selectedChannel, setSelectedChannel] = createSignal<string | null>(
@@ -304,11 +315,12 @@ export function ChannelsPage() {
     onSaved?: () => void,
     retry = true,
   ): Promise<boolean> {
-    const edits = channelCapability.state.configEdits[channelId];
-    if (!edits) {
+    const pendingEdits = channelCapability.state.configEdits[channelId];
+    if (!pendingEdits) {
       onSaved?.();
       return true;
     }
+    let edits = pendingEdits;
     const bases = channelCapability.state.configEditBases[channelId] ?? [];
     const config = context.runtimeConfig.state;
     const client = config.client;
@@ -318,6 +330,45 @@ export function ChannelsPage() {
     interruptedSave = null;
     setSaveFeedback(null);
     setSavingChannel(channelId);
+    const savedSecrets: string[] = [];
+    try {
+      // Resolve only the final form: an opt-in that was changed or discarded must not create a secret.
+      const effective = applyChannelConfigEdits(
+        resolveChannelConfigValue(config.configForm ?? {}, channelId),
+        channelId,
+        keptChannelEdits(config, channelId, config.configForm ?? {}, edits),
+      );
+      if (!client) {
+        throw new Error(t("secretsStore.credential.reconnectToSave"));
+      }
+      await credentialFields.prepare(
+        client,
+        ["channels", channelId],
+        effective,
+        (reference, path) => {
+          savedSecrets.push(reference.id);
+          if (
+            isCurrentConfigConnection(config, client, configEpoch) &&
+            channelCapability.state.configEdits[channelId] === edits
+          ) {
+            edits = [...edits, { path, value: reference }];
+            channelCapability.replaceConfigEdits(channelId, edits, bases);
+          }
+        },
+      );
+    } catch (error) {
+      setSavingChannel(null);
+      setSaveFeedback({ channelId, kind: "error", message: formatUiError(error), savedSecrets });
+      return false;
+    }
+    if (
+      !client ||
+      !isCurrentConfigConnection(config, client, configEpoch) ||
+      channelCapability.state.configEdits[channelId] !== edits
+    ) {
+      setSavingChannel(null);
+      return false;
+    }
     const patched = await context.runtimeConfig
       .patchFromSnapshot((snapshot) => {
         conflicts = findChannelConfigConflicts(bases, snapshot);
@@ -351,7 +402,7 @@ export function ChannelsPage() {
       return true;
     }
     if (conflicts.length > 0) {
-      setSaveFeedback({ channelId, kind: "conflict", paths: conflicts });
+      setSaveFeedback({ channelId, kind: "conflict", paths: conflicts, savedSecrets });
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
@@ -359,10 +410,10 @@ export function ChannelsPage() {
       // whether the write landed.
       if (sent) {
         interruptedSave = { channelId, edits };
-        setSaveFeedback({ channelId, kind: "interrupted" });
+        setSaveFeedback({ channelId, kind: "interrupted", savedSecrets });
         void confirmInterruptedSave();
       } else {
-        setSaveFeedback({ channelId, kind: "notSaved" });
+        setSaveFeedback({ channelId, kind: "notSaved", savedSecrets });
       }
       return false;
     }
@@ -373,7 +424,7 @@ export function ChannelsPage() {
       return saveChannelConfig(channelId, onSaved, false);
     }
     if (sent && config.lastError) {
-      setSaveFeedback({ channelId, kind: "error", message: config.lastError });
+      setSaveFeedback({ channelId, kind: "error", message: config.lastError, savedSecrets });
     }
     return false;
   }
@@ -385,6 +436,7 @@ export function ChannelsPage() {
   ) {
     if (channelCapability.state.configEdits[channelId] === edits) {
       channelCapability.discardConfigEdits(channelId);
+      credentialFields.releaseWithin(["channels", channelId]);
       setSavedChannel(channelId);
       onSaved?.();
     }
@@ -455,6 +507,7 @@ export function ChannelsPage() {
 
   async function discardChannelConfig(channelId: string, onDiscarded?: () => void) {
     channelCapability.discardConfigEdits(channelId);
+    credentialFields.releaseWithin(["channels", channelId]);
     pluginPresentation.details.reset(channelId);
     if (interruptedSave?.channelId === channelId) {
       interruptedSave = null;
@@ -644,6 +697,7 @@ export function ChannelsPage() {
       channels,
       config,
       configEdits: channels.configEdits,
+      credentialFields: formCredentialFields,
       savingChannel: savingChannel(),
       savedChannel: savedChannel(),
       saveFeedback: saveFeedback(),

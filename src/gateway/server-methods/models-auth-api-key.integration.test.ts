@@ -5,6 +5,7 @@ import {
   validateModelsAuthSetApiKeyResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
+import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   connectGatewayClient,
@@ -71,6 +72,9 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
         scopes: ["operator.read"],
       });
       try {
+        await expect(reader.request("secrets.store.references", {})).rejects.toThrow(
+          "operator.admin",
+        );
         await expect(reader.request("models.authSetApiKey", request)).rejects.toThrow(
           "operator.admin",
         );
@@ -78,6 +82,33 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
         await disconnectGatewayClient(reader);
       }
       expect(persisted()?.[saved.profileId]).toMatchObject({ key: request.apiKey });
+      const reference = { source: "store", provider: "default", id: "HF_TOKEN" } as const;
+      await client.request("secrets.store.set", {
+        name: reference.id,
+        value: "synthetic-reusable-key",
+        kind: "secret",
+        ifAbsent: true,
+      });
+      expect(await client.request("secrets.store.references", {})).toMatchObject({
+        provider: "default",
+        entries: [{ name: "HF_TOKEN", kind: "secret" }],
+      });
+      await client.request("models.authSetApiKey", { ...request, apiKey: reference });
+      expect(persisted()?.[saved.profileId]).toMatchObject({ type: "api_key", keyRef: reference });
+      expect(persisted()?.[saved.profileId]).not.toHaveProperty("key");
+      expect(
+        getActiveSecretsRuntimeSnapshot()
+          ?.authStores.flatMap((entry) => Object.entries(entry.store.profiles))
+          .find(([id]) => id === saved.profileId)?.[1],
+      ).toMatchObject({ key: "synthetic-reusable-key", keyRef: reference });
+      expect(await fs.readFile(state.configPath, "utf8")).not.toContain("synthetic-reusable-key");
+      await client.request("secrets.store.set", {
+        name: reference.id,
+        value: "synthetic-rotated-key",
+        kind: "secret",
+      });
+      expect(persisted()?.[saved.profileId]).toMatchObject({ keyRef: reference });
+      expect(persisted()?.[saved.profileId]).not.toHaveProperty("key");
     } finally {
       await disconnectGatewayClient(client);
       await server.close({ reason: "API-key contract test complete" });

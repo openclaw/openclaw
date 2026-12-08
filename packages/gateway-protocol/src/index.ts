@@ -83,6 +83,7 @@ export type {
   SecretStoreEntry,
   SecretsStoreDeleteParams,
   SecretsStoreListResult,
+  SecretsStoreReferencesResult,
   SecretsStoreMutationResult,
   SecretsStoreSetParams,
 } from "./schema/secrets.js";

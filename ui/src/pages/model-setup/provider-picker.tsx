@@ -6,6 +6,11 @@ import type {
 import { Icon } from "../../components/solid/icon.tsx";
 import { Menu, type MenuHandle } from "../../components/solid/menu.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
+import {
+  credentialDraftHasValue,
+  isNewStoredCredential,
+  type CredentialDraft,
+} from "../../lib/secrets-store/credential-draft.ts";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
 
 type ManualProvider = SystemAgentSetupDetectResult["manualProviders"][number];
@@ -13,15 +18,25 @@ type ManualProvider = SystemAgentSetupDetectResult["manualProviders"][number];
 export function manualProviderActivation(
   providers: readonly ManualProvider[],
   providerId: string,
-  apiKey: string,
+  apiKey: CredentialDraft,
 ): SystemAgentSetupActivateParams | null {
   const provider = providers.find((candidate) => candidate.id === providerId);
-  const value = apiKey.trim();
-  return provider && value
+  if (!credentialDraftHasValue(apiKey)) {
+    return null;
+  }
+  const value =
+    typeof apiKey === "string"
+      ? apiKey.trim()
+      : isNewStoredCredential(apiKey)
+        ? apiKey.saveAs
+        : apiKey;
+  return provider && value && (typeof value === "string" || value.source === "store")
     ? {
         kind: "api-key",
         authChoice: provider.id,
-        apiKey: value,
+        ...(typeof value === "string"
+          ? { apiKey: value }
+          : { apiKeyRef: { source: "store" as const, provider: value.provider, id: value.id } }),
         ...(provider.modelTarget ? { modelTarget: provider.modelTarget } : {}),
       }
     : null;

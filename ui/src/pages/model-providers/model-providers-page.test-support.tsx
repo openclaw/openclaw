@@ -35,6 +35,7 @@ import {
   modelCatalogEventInvalidation,
   publishModelCatalogResult,
 } from "../../lib/model-catalog-cache.ts";
+import type { CredentialDraft } from "../../lib/secrets-store/credential-draft.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -182,7 +183,7 @@ export async function expandProvider(
   return row!;
 }
 
-export async function saveKey(page: ModelProvidersPageTestElement, value: string) {
+export async function saveKey(page: ModelProvidersPageTestElement, value: CredentialDraft) {
   publishRouteData(page, createApiKeyProviderData());
   page.view.props.onOpenKeyEditor("openai");
   page.view.props.onKeyDraftChange(value);

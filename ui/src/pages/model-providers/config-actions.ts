@@ -6,6 +6,10 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import {
+  credentialDraftHasValue,
+  type CredentialDraft,
+} from "../../lib/secrets-store/credential-draft.ts";
 import { activateAddedKey, startAddedChat } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
@@ -167,15 +171,16 @@ export function createModelProviderConfigActions(deps: {
   async function mutateApiKey(
     provider: string,
     configKey: string,
-    apiKey: string,
+    apiKey: CredentialDraft,
     action: "edit" | "add" = "edit",
     activate = false,
   ) {
     const client = gateway.client;
     const key = action === "add" ? "add" : `key:${provider}`;
-    if (!client || !canMutate() || state.busy[key] || apiKey === "") {
+    if (!client || !canMutate() || state.busy[key] || !credentialDraftHasValue(apiKey)) {
       return;
     }
+    let currentDraft = apiKey;
     const clientEpoch = gateway.epoch;
     const capturedAgentEpoch = getAgentEpoch();
     const agentId = state.selectedAgentId;
@@ -234,6 +239,17 @@ export function createModelProviderConfigActions(deps: {
             agentId,
             provider: configKey,
             apiKey,
+            onStored: (reference) => {
+              if (!isCurrent()) {
+                return;
+              }
+              currentDraft = reference;
+              if (action === "add") {
+                state.addProviderKey = reference;
+              } else {
+                state.keyDraft = reference;
+              }
+            },
             success: t(
               action === "add" ? "modelProviders.add.saved" : "modelProviders.apiKey.saved",
               { provider },
@@ -249,8 +265,8 @@ export function createModelProviderConfigActions(deps: {
     if (!result?.ok || !isCurrent()) {
       return;
     }
-    // A key the provider rejected stays in its form, ready to correct. A check that couldn't
-    // finish says nothing about the key, so the saved key closes its form as before.
+    // Rejected keys and unverified saved references stay available for correction.
+    // An inconclusive inline-key check keeps its existing close-on-save behavior.
     if (result.rejected) {
       return;
     }
@@ -260,14 +276,14 @@ export function createModelProviderConfigActions(deps: {
         state.addProviderKey = "";
         return;
       }
-      if (state.addProviderId === provider && state.addProviderKey.trim() === apiKey) {
+      if (state.addProviderId === provider && state.addProviderKey === currentDraft) {
         setAddProviderOpen(Boolean(result.warning));
         if (!result.warning) {
           state.addProviderId = "";
         }
         state.addProviderKey = "";
       }
-    } else if (state.keyEditorProvider === provider && state.keyDraft.trim() === apiKey) {
+    } else if (state.keyEditorProvider === provider && state.keyDraft === currentDraft) {
       closeKeyEditor();
     }
   }
@@ -309,11 +325,11 @@ export function createModelProviderConfigActions(deps: {
       state.addStartChat = null;
       setMessage("add", null);
     },
-    onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
+    onAddProviderKeyChange: (value: CredentialDraft) => (state.addProviderKey = value),
     onAddProvider: (activate: boolean) => {
       const provider = state.addProviderId;
       if (provider) {
-        void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add", activate);
+        void mutateApiKey(provider, provider, state.addProviderKey, "add", activate);
       }
     },
     onAddStartChat: async () => {

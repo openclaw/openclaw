@@ -24,6 +24,7 @@ import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveConfiguredRoute } from "./inference-route.js";
@@ -59,6 +60,43 @@ async function writeConfig(setup: Setup, value: Setup["config"] | string) {
 afterEach(resetSetupInferenceState);
 
 describe("setup activation credentials and configuration", () => {
+  it("stages an explicitly selected store reference and never falls back when it is missing", async () => {
+    const reference = { source: "store", provider: "default", id: "SETUP_API_KEY" } as const;
+    const setup = await fixture({ authMethod: "api_key", storeRef: reference.id });
+    await writeSecretStoreEntry({
+      scope: { kind: "team" },
+      name: reference.id,
+      value: credential.key,
+      kind: "secret",
+      updatedBy: "test",
+    });
+    expect(await setup.activate("api-key", true, { apiKeyRef: reference })).toMatchObject({
+      ok: true,
+    });
+    const profiles = readAuthStore(setup.agentDir)?.profiles;
+    expect(Object.values(profiles ?? {})).toEqual([
+      expect.objectContaining({ type: "api_key", keyRef: reference }),
+    ]);
+    expect(Object.values(profiles ?? {})[0]).not.toHaveProperty("key");
+    const before = await fs.readFile(setup.configPath, "utf8");
+    expect(before).not.toContain(credential.key);
+    const probes = setup.run.mock.calls.length;
+    expect(
+      await setup.activate("api-key", true, {
+        apiKeyRef: { ...reference, id: "MISSING_SETUP_KEY" },
+      }),
+    ).toMatchObject({ ok: false });
+    expect(setup.run).toHaveBeenCalledTimes(probes);
+    expect(readAuthStore(setup.agentDir)?.profiles).toEqual(profiles);
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
+    setup.login.mockResolvedValueOnce({ profiles: [], defaultModel: modelRef });
+    expect(await setup.activate("api-key", true, { apiKeyRef: reference })).toMatchObject({
+      ok: false,
+    });
+    expect(setup.run).toHaveBeenCalledTimes(probes);
+    expect(readAuthStore(setup.agentDir)?.profiles).toEqual(profiles);
+  });
+
   it("does not start first-model activation when its config baseline already has a primary", async () => {
     const setup = await fixture({ primaryModel: "stable/working-model" });
     const result = await setup.activate("saved-auth:openai%3Adefault", true, {

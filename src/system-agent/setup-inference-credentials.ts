@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import {
   applyProviderPluginAuthMethodResultConfig,
   prepareAuthChoiceLoadedPluginProvider,
@@ -453,8 +454,12 @@ export async function stageProviderAuthCandidate(
   agentRuntimeId?: string,
 ): Promise<StagedCandidate | StageFailure> {
   const { params } = ctx;
-  const apiKey = params.apiKey?.trim();
-  if (!interactive && !apiKey) {
+  let apiKey = params.apiKey?.trim();
+  const reference = params.apiKeyRef;
+  if (reference && (interactive || apiKey || reference.source !== "store")) {
+    return { error: "Choose either a saved store secret or a new API key." };
+  }
+  if (!interactive && !apiKey && !reference) {
     return { error: "Enter an API key or token first." };
   }
   const authChoice = params.authChoice?.trim();
@@ -599,6 +604,13 @@ export async function stageProviderAuthCandidate(
           return { error: "This provider login requires an interactive setup session." };
         }
         throwIfSetupInferenceCancelled(params);
+        if (reference) {
+          apiKey = await (
+            await import("../secrets/resolve.js")
+          ).resolveSecretRefString(reference, { config: loaded.config });
+          registerSecretValueForRedaction(apiKey);
+          throwIfSetupInferenceCancelled(params);
+        }
         const store = interactive
           ? await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir)
           : undefined;
@@ -637,6 +649,29 @@ export async function stageProviderAuthCandidate(
           params.signal,
         );
         throwIfSetupInferenceCancelled(params);
+        if (reference) {
+          if (result.profiles.length === 0) {
+            throw new Error(
+              "This provider did not retain the selected static credential. Enter a new token instead.",
+            );
+          }
+          result = {
+            ...result,
+            profiles: result.profiles.map(({ credential, secretStorage: _storage, ...profile }) => {
+              if (credential.type === "api_key" && credential.key === apiKey) {
+                const { key: _key, ...metadata } = credential;
+                return { ...profile, credential: { ...metadata, keyRef: reference } };
+              }
+              if (credential.type === "token" && credential.token === apiKey) {
+                const { token: _token, ...metadata } = credential;
+                return { ...profile, credential: { ...metadata, tokenRef: reference } };
+              }
+              throw new Error(
+                "This provider did not retain the selected static credential. Enter a new token instead.",
+              );
+            }),
+          };
+        }
         let config = applyProviderPluginAuthMethodResultConfig({ config: loaded.config, result });
         if (interactive && choice.appGuidedDiscovery === true) {
           const guided = method.appGuidedSetup;

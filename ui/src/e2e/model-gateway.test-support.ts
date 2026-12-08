@@ -8,7 +8,11 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-export function createModelChatUpstream(modelId: string, requests: { hasAuth: boolean }[]) {
+export function createModelChatUpstream(
+  modelId: string,
+  requests: { hasAuth: boolean; accepted?: boolean }[],
+  expectedApiKey?: () => string,
+) {
   return createServer((request, response) => {
     void buffer(request).then((raw) => {
       if (request.url === "/v1/models") {
@@ -20,7 +24,24 @@ export function createModelChatUpstream(modelId: string, requests: { hasAuth: bo
         response.writeHead(404).end();
         return;
       }
-      requests.push({ hasAuth: Boolean(request.headers.authorization) });
+      const accepted =
+        !expectedApiKey || request.headers.authorization === `Bearer ${expectedApiKey()}`;
+      requests.push({
+        hasAuth: Boolean(request.headers.authorization),
+        ...(expectedApiKey ? { accepted } : {}),
+      });
+      if (!accepted) {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message: "Synthetic provider rejected this credential",
+              code: "invalid_api_key",
+            },
+          }),
+        );
+        return;
+      }
       const model = JSON.parse(raw.toString() || "{}").model;
       const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
         `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -42,6 +63,7 @@ export function createModelGatewayFixture(options: {
   instanceName: string;
   createUpstream: () => Server;
   config: (baseUrl: string) => Record<string, unknown>;
+  env?: (baseUrl: string) => Record<string, string | undefined>;
 }) {
   let instance: OpenClawTestInstance;
   const suite = createControlUiE2eSuite({
@@ -52,6 +74,7 @@ export function createModelGatewayFixture(options: {
         offsets: [0],
         createListener: options.createUpstream,
       });
+      const baseUrl = `http://127.0.0.1:${upstream.claim.port}`;
       instance = await createOpenClawTestInstance({
         name: options.instanceName,
         reserveIdlePort: false,
@@ -59,6 +82,7 @@ export function createModelGatewayFixture(options: {
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
           VITEST: undefined,
           NODE_ENV: undefined,
+          ...options.env?.(baseUrl),
           // Host keys would bypass first-run checks or keep a removed provider signed in.
           ...Object.fromEntries(
             Object.keys(process.env)
@@ -66,7 +90,7 @@ export function createModelGatewayFixture(options: {
               .map((key) => [key, undefined]),
           ),
         },
-        config: options.config(`http://127.0.0.1:${upstream.claim.port}`),
+        config: options.config(baseUrl),
       });
       const close = async () => {
         try {

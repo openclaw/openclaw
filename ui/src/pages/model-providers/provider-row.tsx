@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
+import { CredentialField } from "../../components/credential-field.tsx";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../components/solid/provider-icon.tsx";
@@ -15,6 +16,10 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { modelSettingFallbacks, modelSettingPrimary } from "../../lib/model-setting.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import {
+  credentialDraftHasValue,
+  type CredentialDraft,
+} from "../../lib/secrets-store/credential-draft.ts";
 import {
   modelCatalogRef,
   type ModelProviderCard,
@@ -183,25 +188,27 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
 }
 
 export function ApiKeyInput(props: {
-  value: string;
+  value: CredentialDraft;
   disabled: boolean;
-  onInput: (value: string) => void;
+  onInput: (value: CredentialDraft) => void;
+  secretNames?: readonly string[];
   replace?: boolean;
-  /** Inline beside its own actions, where the placeholder already names the field. */
   labelHidden?: boolean;
   inputRef?: (element: HTMLInputElement) => void;
-  /** The label already names the field; a form with nothing else needs no second prompt. */
   labelOnly?: boolean;
 }) {
   return (
-    <label class="field">
+    <div class="field">
       <span class={{ "settings-control__sr-label": props.labelHidden }}>
         {t("modelProviders.apiKey.label")}
       </span>
-      <input
-        ref={(element) => props.inputRef?.(element)}
-        type="password"
-        autocomplete="off"
+      <CredentialField
+        value={props.value}
+        label={t("modelProviders.apiKey.label")}
+        disabled={props.disabled}
+        inputRef={props.inputRef}
+        secretNames={props.secretNames}
+        onInput={props.onInput}
         placeholder={
           props.labelOnly
             ? undefined
@@ -211,11 +218,8 @@ export function ApiKeyInput(props: {
                   : "modelProviders.apiKey.placeholder",
               )
         }
-        value={props.value}
-        disabled={props.disabled}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
       />
-    </label>
+    </div>
   );
 }
 
@@ -272,6 +276,7 @@ function KeyForm(props: ProviderRowProps & { onCancel?: () => void }) {
         labelHidden
         inputRef={(element) => (input = element)}
         value={props.keyDraft}
+        secretNames={props.credentialNames?.[props.card.id]}
         disabled={busy() || mutationDisabled() || authModeBlocked()}
         onInput={(value) => props.onKeyDraftChange(value)}
         replace={
@@ -292,7 +297,12 @@ function KeyForm(props: ProviderRowProps & { onCancel?: () => void }) {
         </button>
         <button
           class="btn primary btn--sm"
-          disabled={busy() || mutationDisabled() || authModeBlocked() || !props.keyDraft.trim()}
+          disabled={
+            busy() ||
+            mutationDisabled() ||
+            authModeBlocked() ||
+            !credentialDraftHasValue(props.keyDraft)
+          }
           onClick={() => props.onSaveKey(props.card.id, props.card.configKey ?? props.card.id)}
         >
           {props.busy[`check:key:${props.card.id}`]

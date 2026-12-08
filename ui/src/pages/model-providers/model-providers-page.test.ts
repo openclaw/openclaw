@@ -696,29 +696,54 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(2));
   });
 
-  it("cancels a queued key save when the selected agent changes", async () => {
-    const { settingsAgentSelection, context, notifySelection, runtimeConfig, request } =
-      createHarness("main");
-    const gate = deferred();
-    runtimeConfig.beforeExternalDispatch.mockImplementationOnce(() => gate.promise);
-    const page = appendPage(context);
-    await waitForProviders(page);
-    await saveKey(page, "main-agent-key");
-    await waitForSolid(() => expect(runtimeConfig.beforeExternalDispatch).toHaveBeenCalledOnce());
-    settingsAgentSelection.state.selectedId = "writer";
-    settingsAgentSelection.state.scopeId = "writer";
-    notifySelection();
-    await vi.waitFor(() => expect(page.view.props.credentialAgentLabel).toBe("Writer"));
-    page.view.props.onOpenKeyEditor("anthropic");
-    page.view.props.onKeyDraftChange("writer-agent-unsaved-key");
-    gate.resolve();
-    await runtimeConfig.runExternalMutation.mock.results[0]?.value;
+  it.each(["queued", "shared-store"])(
+    "cancels a %s key save when the selected agent changes",
+    async (phase) => {
+      const { settingsAgentSelection, context, notifySelection, runtimeConfig, request } =
+        createHarness("main");
+      const gate = deferred();
+      if (phase === "queued") {
+        runtimeConfig.beforeExternalDispatch.mockImplementationOnce(() => gate.promise);
+      } else {
+        const originalRequest = request.getMockImplementation()!;
+        request.mockImplementation((method) =>
+          method === "secrets.store.set" ? gate.promise : originalRequest(method),
+        );
+      }
+      const page = appendPage(context);
+      await waitForProviders(page);
+      await saveKey(
+        page,
+        phase === "queued"
+          ? "main-agent-key"
+          : {
+              saveAs: { source: "store", provider: "default", id: "NEW_MODEL_KEY" },
+              value: "main-agent-key",
+            },
+      );
+      await waitForSolid(() =>
+        phase === "queued"
+          ? expect(runtimeConfig.beforeExternalDispatch).toHaveBeenCalledOnce()
+          : expect(request).toHaveBeenCalledWith(
+              "secrets.store.set",
+              expect.objectContaining({ name: "NEW_MODEL_KEY" }),
+            ),
+      );
+      settingsAgentSelection.state.selectedId = "writer";
+      settingsAgentSelection.state.scopeId = "writer";
+      notifySelection();
+      await vi.waitFor(() => expect(page.view.props.credentialAgentLabel).toBe("Writer"));
+      page.view.props.onOpenKeyEditor("anthropic");
+      page.view.props.onKeyDraftChange("writer-agent-unsaved-key");
+      gate.resolve();
+      await runtimeConfig.runExternalMutation.mock.results[0]?.value;
 
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("models.authSetApiKey");
-    expect(page.view.props.keyEditorProvider).toBe("anthropic");
-    expect(page.view.props.keyDraft).toBe("writer-agent-unsaved-key");
-    expect(page.view.props.messages.openai).toBeUndefined();
-  });
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("models.authSetApiKey");
+      expect(page.view.props.keyEditorProvider).toBe("anthropic");
+      expect(page.view.props.keyDraft).toBe("writer-agent-unsaved-key");
+      expect(page.view.props.messages.openai).toBeUndefined();
+    },
+  );
 
   it("keeps a replacement agent's matching add-provider draft after a saved key response", async () => {
     const { settingsAgentSelection, context, notifySelection, runtimeConfig, request } =

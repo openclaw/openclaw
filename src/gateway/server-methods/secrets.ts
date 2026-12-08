@@ -12,6 +12,7 @@ import {
   validateSecretsStoreAllowedHostsParams,
   validateSecretsStoreListParams,
   validateSecretsStoreListResult,
+  validateSecretsStoreReferencesResult,
   validateSecretsStoreMutationResult,
   validateSecretsStoreSetParams,
   type SecretStoreEntry,
@@ -19,6 +20,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { formatErrorMessage as errorMessage } from "../../infra/errors.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
+import { resolveDefaultSecretProviderAlias } from "../../secrets/ref-contract.js";
 import type { resolveCommandSecretsFromActiveRuntimeSnapshot } from "../../secrets/runtime-command-secrets.js";
 import { collectSecretStoreRefKeysInSnapshot } from "../../secrets/runtime-source-contract.js";
 import { getActiveSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
@@ -253,6 +255,42 @@ export function createSecretsHandlers(params: {
       }
     })();
   };
+  // Both views share the listing owner's admission; only their disclosure differs.
+  const listStore = async (
+    options: Omit<GatewayRequestHandlerOptions, "params">,
+    references: boolean,
+  ) => {
+    const { respond, context } = options;
+    const { assertCurrent } = readGatewayRequestMutationAuthority(options);
+    const method = references ? "secrets.store.references" : "secrets.store.list";
+    try {
+      const entries = await listSecretStoreEntries({ scope: teamScope, assertCurrent });
+      const result = references
+        ? {
+            provider: resolveDefaultSecretProviderAlias(context.getRuntimeConfig(), "store", {
+              preferFirstProviderForSource: true,
+            }),
+            entries: entries.map(({ name, kind }) => ({ name, kind })),
+          }
+        : { entries: entries.map(toProtocolStoreEntry) };
+      assertCurrent();
+      if (
+        !(references
+          ? validateSecretsStoreReferencesResult(result)
+          : validateSecretsStoreListResult(result))
+      ) {
+        throw new Error(`${method} returned invalid payload.`);
+      }
+      respond(true, result);
+    } catch (error) {
+      params.log?.warn?.(`${method} failed: ${errorMessage(error)}`);
+      respondError(
+        respond,
+        ErrorCodes.UNAVAILABLE,
+        references ? "Could not list saved secret references." : "secrets.store.list failed",
+      );
+    }
+  };
   return {
     "secrets.reload": async ({ respond }) => {
       try {
@@ -341,28 +379,15 @@ export function createSecretsHandlers(params: {
         respondError(respond, ErrorCodes.UNAVAILABLE, "secrets.resolve failed");
       }
     },
+    "secrets.store.references": defineValidatedGatewayHandler(
+      "secrets.store.references",
+      validateSecretsStoreListParams,
+      (options) => listStore(options, true),
+    ),
     "secrets.store.list": defineValidatedGatewayHandler(
       "secrets.store.list",
       validateSecretsStoreListParams,
-      async (options) => {
-        const { respond } = options;
-        const { assertCurrent } = readGatewayRequestMutationAuthority(options);
-        try {
-          const result = {
-            entries: (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
-              toProtocolStoreEntry,
-            ),
-          };
-          assertCurrent();
-          if (!validateSecretsStoreListResult(result)) {
-            throw new Error("secrets.store.list returned invalid payload.");
-          }
-          respond(true, result);
-        } catch (error) {
-          params.log?.warn?.(`secrets.store.list failed: ${errorMessage(error)}`);
-          respondError(respond, ErrorCodes.UNAVAILABLE, "secrets.store.list failed");
-        }
-      },
+      (options) => listStore(options, false),
     ),
     "secrets.store.set": defineValidatedGatewayHandler(
       "secrets.store.set",
@@ -373,6 +398,7 @@ export function createSecretsHandlers(params: {
             name: requestParams.name,
             value: requestParams.value,
             kind: requestParams.kind,
+            ifAbsent: requestParams.ifAbsent,
             inheritExistingKind: requestParams.inheritExistingKind,
             valueSource: requestParams.valueSource,
             ...(requestParams.allowedHosts !== undefined

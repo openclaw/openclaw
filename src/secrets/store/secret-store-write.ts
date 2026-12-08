@@ -40,6 +40,8 @@ export type SecretStoreWriteEntry = {
   name: string;
   value: string;
   kind: SecretStoreKind;
+  /** Setup may create a shared entry, never replace one another account already uses. */
+  ifAbsent?: boolean;
   /** Literal command-line values may only be committed as env entries. */
   valueSource?: "argv";
   /** Replace only the matching value during repair, preserving the current kind and host policy. */
@@ -80,7 +82,7 @@ export function writeSecretStoreEntriesInDatabase(
       const resolved = params.entries.map((entry) => {
         const repair = entry.expectedValue !== undefined;
         const previous =
-          capturePrevious || inheritExistingKind || repair
+          capturePrevious || inheritExistingKind || repair || entry.ifAbsent
             ? executeSqliteQueryTakeFirstSync(
                 sqlite,
                 db
@@ -92,6 +94,12 @@ export function writeSecretStoreEntriesInDatabase(
                   .where("deleted_at_ms", "is", null),
               )
             : undefined;
+        if (entry.ifAbsent && previous) {
+          throw new SecretStoreValidationError(
+            "SECRET_STORE_ALREADY_EXISTS",
+            `Secret store entry "${entry.name}" already exists. Use the saved entry or choose another name.`,
+          );
+        }
         if (repair && previous?.value !== entry.expectedValue) {
           throw new SecretStoreValidationError(
             "SECRET_STORE_VALUE_CHANGED",
@@ -114,8 +122,8 @@ export function writeSecretStoreEntriesInDatabase(
           assertSecretStoreWriteShape(entry.value, kind, entry.name, entry.allowedHosts);
         }
         const allowedHosts =
-          kind === "secret" && entry.allowedHosts !== undefined
-            ? normalizeSecretAllowedHosts(entry.allowedHosts)
+          kind === "secret" && (entry.allowedHosts !== undefined || entry.ifAbsent)
+            ? normalizeSecretAllowedHosts(entry.allowedHosts ?? [])
             : undefined;
         return { entry, previous, kind, allowedHosts, repair };
       });

@@ -9,7 +9,7 @@ import {
   SYSTEM_AGENT_SETTING_SEGMENT_MAX_CHARS,
 } from "../system-agent-context.js";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
+import { NonEmptyString, StoreSecretRefSchema } from "./primitives.js";
 import {
   SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
@@ -304,6 +304,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
       modelTarget: Type.Optional(Type.Literal("utility")),
       /** Canonical provider identity for clients with bundled brand artwork. */
       brandId: Type.Optional(NonEmptyString),
+      secretNames: Type.Optional(withSince("2026.12", Type.Array(NonEmptyString))),
       /** Provider family shown above the specific credential method. */
       groupLabel: Type.Optional(NonEmptyString),
       label: NonEmptyString,
@@ -411,6 +412,8 @@ export const SystemAgentSetupActivateParamsSchema = closedObject({
   modelRef: Type.Optional(NonEmptyString),
   /** Manual step only: opaque provider-auth choice returned by detection. */
   authChoice: Type.Optional(Type.String()),
+  /** Manual step only: an explicitly selected shared-store reference. */
+  apiKeyRef: Type.Optional(withSince("2026.12", StoreSecretRefSchema)),
   /** Manual step only: the pasted API key or token; masked by clients, never echoed. */
   apiKey: Type.Optional(Type.String()),
   workspace: Type.Optional(Type.String()),

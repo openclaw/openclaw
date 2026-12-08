@@ -142,9 +142,25 @@ function ConfigMapRow(
                 setRenameError(t("configForm.renameRejected", { reason: error }));
                 return;
               }
-              const nextValue = { ...props.params.value, [nextKey]: props.params.value[key()] };
-              delete nextValue[key()];
-              if (props.params.onPatch(props.params.path, nextValue) === false) {
+              const staticNextValue = {
+                ...props.params.value,
+                [nextKey]: props.params.value[key()],
+              };
+              delete staticNextValue[key()];
+              const commit = () =>
+                props.params.onPatch(props.params.path, staticNextValue) !== false;
+              const accepted =
+                props.params.secretFields?.remapChildren?.(
+                  props.params.path,
+                  new Map(
+                    Object.keys(props.params.value).map((current) => [
+                      current,
+                      current === key() ? nextKey : current,
+                    ]),
+                  ),
+                  commit,
+                ) ?? commit();
+              if (!accepted) {
                 target.value = key();
                 setRenameError(
                   t("configForm.renameRejected", { reason: t("configForm.renameChangeRejected") }),
@@ -164,7 +180,14 @@ function ConfigMapRow(
             remove={() => {
               const nextValue = { ...props.params.value };
               delete nextValue[key()];
-              return props.params.onPatch(props.params.path, nextValue) !== false;
+              const commit = () => props.params.onPatch(props.params.path, nextValue) !== false;
+              return (
+                props.params.secretFields?.remapChildren?.(
+                  props.params.path,
+                  new Map(Object.keys(nextValue).map((current) => [current, current])),
+                  commit,
+                ) ?? commit()
+              );
             }}
           />
         </div>

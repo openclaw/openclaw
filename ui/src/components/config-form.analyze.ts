@@ -35,6 +35,7 @@ const META_KEYS = new Set([
   "readOnly",
   "tags",
   "writeOnly",
+  "secretInput",
   "x-tags",
 ]);
 const SUPPORTED_CONSTRAINT_ONLY_KEYS = new Set([
@@ -529,12 +530,12 @@ function normalizeUnion(
   nullable = nullable && schemaAllowsNull(schema);
 
   // Config secrets accept either a raw key string or a structured secret ref object.
-  // The form only supports editing the string path for now.
+  // Keep the reference capability while normalizing the scalar editor schema.
+  const secretBranch = secretInputStringVariant(remaining);
   const singleBranch =
-    secretInputStringVariant(remaining) ??
-    (literals.length === 0 && remaining.length === 1 ? remaining[0] : undefined);
+    secretBranch ?? (literals.length === 0 && remaining.length === 1 ? remaining[0] : undefined);
   if (singleBranch) {
-    return normalizeSchemaNode(
+    const normalized = normalizeSchemaNode(
       {
         ...schema,
         ...singleBranch,
@@ -545,6 +546,10 @@ function normalizeUnion(
       },
       path,
     );
+    if (secretBranch && normalized.schema) {
+      normalized.schema = { ...schema, secretInput: true };
+    }
+    return normalized;
   }
 
   // An exact boolean branch is finite, except oneOf cannot absorb boolean literals

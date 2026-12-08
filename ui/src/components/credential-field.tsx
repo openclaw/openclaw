@@ -1,0 +1,314 @@
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  Errored,
+  For,
+  Loading,
+  refresh,
+  Show,
+} from "solid-js";
+import type { SecretsStoreReferencesResult } from "../../../packages/gateway-protocol/src/index.ts";
+import { isSecretRef } from "../../../src/config/types.secrets.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { hasOperatorAdminAccess } from "../app/operator-access.ts";
+import { formatUiError } from "../lib/format-error.ts";
+import { useOptionalApplication } from "../lib/reactive/context.ts";
+import { t } from "../lib/reactive/i18n.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
+import {
+  isNewStoredCredential,
+  type CredentialDraft,
+} from "../lib/secrets-store/credential-draft.ts";
+import { secretInputProps } from "./config-form.secret-field.tsx";
+import { Icon } from "./solid/icon.tsx";
+import { Popover, type PopoverHandle } from "./solid/popover.tsx";
+import "./credential-field.css";
+
+/** Edits local intent only. The surrounding form owns creation and connection. */
+export function CredentialField(props: {
+  client?: Pick<GatewayBrowserClient, "request"> | null;
+  value: CredentialDraft;
+  label: string;
+  secretNames?: readonly string[];
+  disabled?: boolean;
+  readonly?: boolean;
+  readonlyReferenceName?: string;
+  placeholder?: string;
+  inputRef?: (input: HTMLInputElement) => void;
+  onInput: (value: CredentialDraft) => void;
+}) {
+  const app = useOptionalApplication();
+  const gateway = app ? projectOwner(app.gateway, (owner) => owner.snapshot) : undefined;
+  const client = createMemo(() => {
+    if (props.client !== undefined) {
+      return props.client;
+    }
+    const snapshot = gateway?.read();
+    return snapshot?.phase === "connected" && hasOperatorAdminAccess(snapshot.hello?.auth ?? null)
+      ? snapshot.client
+      : null;
+  });
+  const catalog = createMemo(
+    () =>
+      client()?.request<SecretsStoreReferencesResult>("secrets.store.references", {}) ?? {
+        provider: "default",
+        entries: [],
+      },
+  );
+  const [query, setQuery] = createSignal("");
+  const [revealed, setRevealed] = createSignal(false);
+  const id = createUniqueId();
+  const secretProps = secretInputProps(() => true);
+  let popover: PopoverHandle | undefined;
+  const reference = () => (isSecretRef(props.value) ? props.value : undefined);
+  const referenceName = () => reference()?.id ?? props.readonlyReferenceName;
+  const draft = () => (isNewStoredCredential(props.value) ? props.value : undefined);
+  const text = () => (typeof props.value === "string" ? props.value : (draft()?.value ?? ""));
+  const disabled = () => props.disabled || props.readonly;
+  const choose = (value: CredentialDraft) => {
+    setRevealed(false);
+    props.onInput(value);
+    popover?.hide();
+  };
+  const matches = (data: SecretsStoreReferencesResult) => {
+    const filter = query().trim().toLowerCase();
+    const suggested = new Set(props.secretNames ?? []);
+    return data.entries
+      .filter((entry) => entry.name.toLowerCase().includes(filter))
+      .toSorted(
+        (a, b) =>
+          Number(suggested.has(b.name)) - Number(suggested.has(a.name)) ||
+          a.name.localeCompare(b.name),
+      );
+  };
+  const reloadCatalog = () => {
+    // Errored presents the read failure; consume the refresh command's rejection too.
+    void refresh(catalog).catch(() => undefined);
+  };
+  const failed = (error: () => unknown, retry: () => void) => (
+    <div class="credential-field__message" role="alert">
+      {formatUiError(error())}
+      <button
+        type="button"
+        class="btn btn--sm"
+        onClick={() => {
+          reloadCatalog();
+          retry();
+        }}
+      >
+        {t("common.retry")}
+      </button>
+    </div>
+  );
+  return (
+    <div class="credential-field">
+      <div class="credential-field__control">
+        <Show
+          when={referenceName()}
+          fallback={
+            <input
+              class="input settings-input"
+              id={`credential-input-${id}`}
+              type={revealed() ? "text" : "password"}
+              {...secretProps}
+              aria-label={props.label}
+              placeholder={props.placeholder}
+              readonly={props.readonly}
+              disabled={props.disabled}
+              ref={(element) => props.inputRef?.(element)}
+              value={text()}
+              onInput={(event) => {
+                if (!text() || !event.currentTarget.value) {
+                  setRevealed(false);
+                }
+                props.onInput(
+                  draft()
+                    ? { ...draft()!, value: event.currentTarget.value }
+                    : event.currentTarget.value,
+                );
+              }}
+            />
+          }
+        >
+          {(ref) => (
+            <output class="credential-field__reference" aria-label={props.label}>
+              <Icon name="key" />
+              <code>{ref()}</code>
+            </output>
+          )}
+        </Show>
+        <Show when={!reference() && text() && !props.readonly}>
+          <button
+            type="button"
+            class="btn btn--sm credential-field__reveal"
+            aria-label={t(revealed() ? "configForm.hideValue" : "configForm.revealValue")}
+            aria-controls={`credential-input-${id}`}
+            aria-pressed={revealed() ? "true" : "false"}
+            disabled={props.disabled}
+            onClick={() => setRevealed((value) => !value)}
+          >
+            <Icon name={revealed() ? "eyeOff" : "eye"} />
+          </button>
+        </Show>
+        <Show when={client()}>
+          <Popover
+            id={`credential-${id}`}
+            label={t("secretsStore.credential.choose")}
+            triggerClass="btn btn--sm credential-field__picker"
+            disabled={disabled()}
+            ref={(handle) => {
+              popover = handle;
+            }}
+            onOpenChange={(open) => {
+              if (open) {
+                reloadCatalog();
+              }
+            }}
+            trigger={
+              <>
+                <Icon name="key" />
+                <span>{t("secretsStore.credential.saved")}</span>
+                <Icon name="chevronDown" />
+              </>
+            }
+            class="credential-field__popover"
+          >
+            <label class="field">
+              <span>{t("secretsStore.credential.search")}</span>
+              <input
+                class="input"
+                type="search"
+                aria-label={t("secretsStore.credential.search")}
+                value={query()}
+                onInput={(event) => setQuery(event.currentTarget.value)}
+              />
+            </label>
+            <Errored fallback={failed}>
+              <Loading fallback={<p role="status">{t("common.loading")}</p>}>
+                <Show when={catalog()}>
+                  {(data) => (
+                    <div class="credential-field__entries">
+                      <For
+                        each={matches(data())}
+                        keyed={(entry) => entry.name}
+                        fallback={<p>{t("secretsStore.credential.noMatch")}</p>}
+                      >
+                        {(entry) => (
+                          <button
+                            type="button"
+                            class="credential-field__entry"
+                            onClick={() =>
+                              choose({
+                                source: "store",
+                                provider: data().provider,
+                                id: entry().name,
+                              })
+                            }
+                          >
+                            <code>{entry().name}</code>
+                            <Show when={props.secretNames?.includes(entry().name)}>
+                              <small>{t("secretsStore.credential.exactMatch")}</small>
+                            </Show>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </Show>
+              </Loading>
+            </Errored>
+            <button type="button" class="btn btn--sm" onClick={() => choose("")}>
+              {t("secretsStore.credential.manual")}
+            </button>
+            <p class="credential-field__hint">{t("secretsStore.credential.namesOnly")}</p>
+          </Popover>
+        </Show>
+      </div>
+      <Show when={client() && !reference() && !props.readonly}>
+        <div class="credential-field__storage">
+          <Errored
+            fallback={() => (
+              <p class="credential-field__hint" role="status">
+                {t("secretsStore.credential.unavailable")}
+              </p>
+            )}
+          >
+            <Loading fallback={<span class="credential-field__hint">{t("common.loading")}</span>}>
+              <Show when={catalog()}>
+                {(data) => (
+                  <div class="credential-field__save">
+                    <label class="credential-field__opt-in">
+                      <input
+                        type="checkbox"
+                        disabled={props.disabled}
+                        checked={Boolean(draft())}
+                        onChange={(event) =>
+                          props.onInput(
+                            event.currentTarget.checked
+                              ? {
+                                  value: text(),
+                                  saveAs: {
+                                    source: "store",
+                                    provider: data().provider,
+                                    id: props.secretNames?.[0] ?? "",
+                                  },
+                                }
+                              : text(),
+                          )
+                        }
+                      />
+                      <span>{t("secretsStore.credential.save")}</span>
+                    </label>
+                    <Show when={draft()}>
+                      {(value) => (
+                        <>
+                          <label class="field">
+                            <span>{t("secretsStore.credential.name")}</span>
+                            <input
+                              class="input"
+                              aria-label={t("secretsStore.credential.name")}
+                              value={value().saveAs.id}
+                              disabled={props.disabled}
+                              pattern="[A-Z][A-Z0-9_]{0,127}"
+                              onInput={(event) =>
+                                props.onInput({
+                                  ...value(),
+                                  saveAs: { ...value().saveAs, id: event.currentTarget.value },
+                                })
+                              }
+                            />
+                          </label>
+                          <p class="credential-field__hint">
+                            {t("secretsStore.credential.destination")}
+                          </p>
+                          <Show
+                            when={data().entries.some((entry) => entry.name === value().saveAs.id)}
+                          >
+                            <div class="credential-field__message" role="alert">
+                              {t("secretsStore.credential.exists")}
+                              <button
+                                type="button"
+                                class="btn btn--sm"
+                                onClick={() => props.onInput(value().saveAs)}
+                              >
+                                {t("secretsStore.credential.useExisting")}
+                              </button>
+                            </div>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </Show>
+            </Loading>
+          </Errored>
+        </div>
+      </Show>
+      <Show when={reference()}>
+        <p class="credential-field__hint">{t("secretsStore.credential.reference")}</p>
+      </Show>
+    </div>
+  );
+}

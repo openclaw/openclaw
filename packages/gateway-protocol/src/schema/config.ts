@@ -2,6 +2,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
+import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 import { UpdateRunRecordSchema } from "./update-runs.js";
 
@@ -359,6 +360,7 @@ const ConfigUiHintSchema = closedObject({
   order: Type.Optional(Type.Integer()),
   advanced: Type.Optional(Type.Boolean()),
   sensitive: Type.Optional(Type.Boolean()),
+  secretNames: Type.Optional(withSince("2026.12", Type.Array(NonEmptyString))),
   placeholder: Type.Optional(Type.String()),
   multiline: Type.Optional(Type.Boolean()),
   // The placeholder describes an inherited default, not an example input.

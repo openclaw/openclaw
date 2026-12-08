@@ -1,7 +1,7 @@
 import { formatInternationalPhoneNumberForDisplay } from "@openclaw/normalization-core/phone-presentation";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { i18n } from "../i18n/index.ts";
 import { isEnvPlaceholder, REDACTED_SENTINEL } from "../lib/config-form-utils.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
@@ -12,6 +12,7 @@ import {
   normalizeNumericValue,
   numericInputConstraints,
 } from "./config-form.constraints.ts";
+import { ConfigCredentialField } from "./config-form.credential-field.tsx";
 import {
   configEnumOptionLabel,
   formatConfigValueText,
@@ -131,7 +132,19 @@ function resolveNumericInputState(
 export function TextInput(props: {
   params: ConfigNodeRenderParams & { inputType: "text" | "number" };
 }): JSX.Element {
-  return <ScalarInput params={props.params} inputType={props.params.inputType} stepped={false} />;
+  return (
+    <Show
+      when={
+        props.params.schema.secretInput &&
+        (props.params.secretFields !== undefined || props.params.replaceStoredSecrets !== undefined)
+      }
+      fallback={
+        <ScalarInput params={props.params} inputType={props.params.inputType} stepped={false} />
+      }
+    >
+      <ConfigCredentialField params={props.params} />
+    </Show>
+  );
 }
 
 export function NumberInput(props: { params: ConfigNodeRenderParams }): JSX.Element {

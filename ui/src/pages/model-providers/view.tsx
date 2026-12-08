@@ -24,6 +24,7 @@ import {
   useProviderDisplayLabel,
 } from "../../lib/reactive/provider-presentation.tsx";
 import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
+import { credentialDraftHasValue } from "../../lib/secrets-store/credential-draft.ts";
 import type { JSX } from "../../types/solid-elements.js";
 import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
@@ -83,6 +84,7 @@ function AddProvider(props: ModelProvidersViewProps) {
             <Show when={!props.addStartChat}>
               <ApiKeyInput
                 value={props.addProviderKey}
+                secretNames={props.credentialNames?.[props.addProviderId]}
                 disabled={disabled()}
                 labelOnly
                 onInput={props.onAddProviderKeyChange}
@@ -99,7 +101,11 @@ function AddProvider(props: ModelProvidersViewProps) {
               fallback={
                 <button
                   class="btn primary"
-                  disabled={disabled() || !props.addProviderId || !props.addProviderKey.trim()}
+                  disabled={
+                    disabled() ||
+                    !props.addProviderId ||
+                    !credentialDraftHasValue(props.addProviderKey)
+                  }
                   // With no usable model yet, saving also makes this key the agent's model.
                   onClick={() => props.onAddProvider(props.modelRequired)}
                 >

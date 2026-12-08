@@ -1427,6 +1427,8 @@ function installControlUiMockGateway(
       return sessionResponse;
     }
     switch (method) {
+      case "secrets.store.references":
+        return { provider: "default", entries: [] };
       case "users.prefs.get":
       case "users.prefs.set":
         return preferenceFixtures.usesDefault(method) ? { status: "ok" } : {};

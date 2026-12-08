@@ -7,6 +7,7 @@ import type {
   WizardStep,
 } from "../../api/types.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import type { CredentialDraft } from "../../lib/secrets-store/credential-draft.ts";
 
 export const MODEL_SETUP_DETECT_TIMEOUT_MS = 40_000;
 // Match native setup: the Gateway's 90-second inference probe also needs startup allowance.
@@ -108,7 +109,8 @@ export type ModelSetupState = {
   wizardMode: "auth" | "prepare" | "activate";
   wizardDraft: ModelSetupWizardDraft;
   manualProviderId: string;
-  manualApiKey: string;
+  manualApiKey: CredentialDraft;
+  manualSecretNotice?: string;
   manualError: string | null;
   moreSignInOpen: boolean;
   iconUrls: Record<string, string>;

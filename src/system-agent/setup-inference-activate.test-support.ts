@@ -160,6 +160,7 @@ export async function fixture(
     fresh?: boolean;
     surface?: "cli" | "gateway";
     secretRef?: boolean;
+    storeRef?: string;
     signal?: AbortSignal;
     codex?: boolean;
     nativeCatalogEnabled?: boolean;
@@ -356,9 +357,11 @@ export async function fixture(
           value.type === "oauth" &&
           value.access === "fixture-subscription-access") ||
         (value.type === "api_key" &&
-          (options.secretRef
-            ? value.keyRef?.id === "SETUP_ACTIVATION_FIXTURE_KEY"
-            : value.key === credential.key)),
+          (options.storeRef
+            ? value.keyRef?.source === "store" && value.keyRef.id === options.storeRef
+            : options.secretRef
+              ? value.keyRef?.id === "SETUP_ACTIVATION_FIXTURE_KEY"
+              : value.key === credential.key)),
     );
   const reply = async (params: RunParams) => {
     const stored = readProfile();
@@ -444,6 +447,7 @@ export async function fixture(
       ActivateSetupInferenceParams,
       | "agentId"
       | "apiKey"
+      | "apiKeyRef"
       | "signal"
       | "onActivationCompletion"
       | "modelTarget"

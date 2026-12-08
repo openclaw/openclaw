@@ -24,6 +24,7 @@ type SetupActivation = Pick<
   | "modelTarget"
   | "authChoice"
   | "apiKey"
+  | "apiKeyRef"
   | "workspace"
   | "nativeSessionCatalogsEnabled"
   | "selectModel"

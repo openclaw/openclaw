@@ -24,6 +24,7 @@ export type PluginConfigUiHint = Pick<
   | "tags"
   | "advanced"
   | "sensitive"
+  | "secretNames"
   | "placeholder"
   | "presentation"
   | "multiline"

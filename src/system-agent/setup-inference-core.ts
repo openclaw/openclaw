@@ -221,6 +221,7 @@ export type ActivateSetupInferenceParams = {
   authChoice?: string;
   /** Manual step only: the pasted API key or token. Never logged. */
   apiKey?: string;
+  apiKeyRef?: import("../config/types.secrets.js").SecretRef;
   workspace?: string;
   surface: "cli" | "gateway";
   /** Whether interactive provider secrets would be entered away from the Gateway host. */

@@ -11,6 +11,10 @@ import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import {
+  prepareCredentialDraft,
+  type CredentialDraft,
+} from "../../lib/secrets-store/credential-draft.ts";
+import {
   captureModelSetupConnection,
   modelSetupAgentSelection,
   modelSetupOwnerChanges,
@@ -364,16 +368,37 @@ export function createModelSetup(
     return actionsDisabled() || firstRun.unresolved;
   }
 
-  async function activate(params: SystemAgentSetupActivateParams, targetId: string): Promise<void> {
+  async function activate(
+    params: SystemAgentSetupActivateParams,
+    targetId: string,
+    credential?: CredentialDraft,
+  ): Promise<void> {
     const client = context.gateway.snapshot.client;
     if (!canUseSetup(client) || activationBlocked()) {
       return;
     }
+    const agentId = agentSelection().state.selectedId;
     state.manualError = null;
     state.activationState = { phase: "testing", targetId };
     pendingPrepareOption = null;
     state.wizardMode = "activate";
-    await runWizardMutation(() => wizard.activate(params, targetId));
+    await runWizardMutation(async () => {
+      if (credential !== undefined) {
+        await prepareCredentialDraft(client, credential, (reference) => {
+          if (context.gateway.snapshot.client === client && state.manualApiKey === credential) {
+            state.manualApiKey = reference;
+            state.manualSecretNotice = t("secretsStore.credential.created", { name: reference.id });
+          }
+        });
+      }
+      if (
+        context.gateway.snapshot.client !== client ||
+        agentSelection().state.selectedId !== agentId
+      ) {
+        throw new Error(t("secretsStore.credential.targetChanged"));
+      }
+      return wizard.activate(params, targetId);
+    });
   }
 
   function connectManual(): void {
@@ -386,7 +411,7 @@ export function createModelSetup(
       state.manualError = t("modelSetup.manual.required");
       return;
     }
-    void activate(activation, `manual:${state.manualProviderId}`);
+    void activate(activation, `manual:${state.manualProviderId}`, state.manualApiKey);
   }
 
   function selectManualProvider(providerId: string): void {
@@ -394,6 +419,7 @@ export function createModelSetup(
       state.manualApiKey = "";
     }
     state.manualProviderId = providerId;
+    state.manualSecretNotice = undefined;
     state.manualError = null;
   }
 
@@ -578,6 +604,7 @@ export function createModelSetup(
       actionsDisabled: actionsDisabled(),
       manualProviderId: state.manualProviderId,
       manualApiKey: state.manualApiKey,
+      manualSecretNotice: state.manualSecretNotice,
       manualError: state.manualError,
       moreSignInOpen: state.moreSignInOpen,
       firstRun: routeData()?.firstRun === true,
@@ -607,7 +634,8 @@ export function createModelSetup(
         void runWizardMutation(() => wizard.start(option.id, "openclaw.setup.prepare.start"));
       },
       onManualProviderChange: selectManualProvider,
-      onManualApiKeyChange: (apiKey: string) => {
+      onManualApiKeyChange: (apiKey: CredentialDraft) => {
+        state.manualSecretNotice = undefined;
         state.manualApiKey = apiKey;
         state.manualError = null;
       },

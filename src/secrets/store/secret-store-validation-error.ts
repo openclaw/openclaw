@@ -5,6 +5,7 @@ type SecretStoreValidationCode =
   | "SECRET_STORE_VALUE_IN_ARGV"
   | "SECRET_STORE_VALUE_REDACTED"
   | "SECRET_STORE_VALUE_CHANGED"
+  | "SECRET_STORE_ALREADY_EXISTS"
   | "SECRET_STORE_VALUE_EMPTY";
 
 export class SecretStoreValidationError extends Error {
