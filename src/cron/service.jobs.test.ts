@@ -453,3 +453,10 @@ it("keeps the explicit topic only for the same Telegram chat", ({ onTestFinished
   applyJobPatch(current, { delivery: { to: "tg:-100999" } });
   expect(current.delivery?.threadId).toBeUndefined();
 });
+
+it("drops the previous topic when giving an implicit recipient an explicit destination", () => {
+  const current = agentJob({ mode: "announce", channel: "telegram", threadId: 42 });
+  applyJobPatch(current, { delivery: { to: "-100999" } });
+  expect(current.delivery?.to).toBe("-100999");
+  expect(current.delivery?.threadId).toBeUndefined();
+});
