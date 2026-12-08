@@ -331,7 +331,7 @@ describe("buildAttemptSystemPrompt", () => {
               runId: `prefix-${kind}-run`,
               childSessionKey,
               childAgentId: "main",
-              spawnMode: "session", // sessions_send registers every follow-up this way
+              spawnMode: "session",
               endedAt: 2,
             });
           }
