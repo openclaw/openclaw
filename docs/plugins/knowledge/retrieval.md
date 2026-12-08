@@ -45,8 +45,14 @@ does not reach a composed accented word in other scripts. English inflections
 match through the FTS5 Porter stemmer, which the index and the query share:
 `deploying` finds `deployed`, `deploys`, and `deploy`. The stemmer runs on every
 word, so in other languages it can occasionally join unrelated words that end
-in English suffixes. There is no prefix search or language-specific
-segmentation, so unsegmented CJK substrings may not match.
+in English suffixes. In `all` and `any` modes, a query word of two or more
+Hangul syllables also matches stored words that start with it, after one common
+trailing particle (`은`, `를`, `으로`, `에서`, …) is removed when at least two
+syllables remain: `결정` and `결정을` both find `결정했다`. This can also reach
+longer words that share the start, such as `결정권은`. One-syllable Hangul words,
+words that mix Hangul with other letters, and phrase mode stay exact. There is
+no other prefix search or language-specific segmentation, so unsegmented CJK
+substrings, including a Korean noun inside a compound word, may not match.
 Canonically equivalent Unicode spellings (composed NFC and decomposed NFD, e.g.
 Greek `άλφα`) retrieve the same records: in `all` and `any` modes each word
 matches its original spelling plus both canonical forms, so a partially
