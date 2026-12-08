@@ -285,6 +285,126 @@ describe("typed Goal operation persistence", () => {
     expect(loadSessionEntry(scope())?.lifecycleRevision).toBe("successor");
   });
 
+  const seedCompletedGoal = async () => {
+    const goal = {
+      id: "completed-goal",
+      objective: "Previous objective",
+      status: "complete" as const,
+      createdAt: now - 100,
+      updatedAt: now - 10,
+      completedAt: now - 10,
+      tokenStart: 100,
+      tokenStartFresh: true,
+      tokensUsed: 700,
+      tokenBudget: 800,
+      continuationTurns: 4,
+    };
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: now,
+      status: "done",
+      totalTokens: 900,
+      totalTokensFresh: true,
+      goal,
+    });
+    return goal;
+  };
+
+  it("atomically starts a fresh confirmed completion and replays the original turn", async () => {
+    const previous = await seedCompletedGoal();
+    const operation = {
+      ...startOperation(),
+      expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+    };
+    const first = await admit(operation);
+    const fresh = loadSessionEntry(scope())?.goal;
+    expect(fresh).toMatchObject({
+      objective: operation.objective,
+      status: "active",
+      tokenStart: 900,
+      tokenStartFresh: true,
+      tokensUsed: 0,
+      continuationTurns: 0,
+    });
+    expect(fresh?.id).not.toBe(previous.id);
+    expect(fresh?.completedAt).toBeUndefined();
+    expect(fresh?.tokenBudget).toBeUndefined();
+    const events = await loadTranscriptEvents(scope());
+    expect(events.filter((event) => event.type === "message")).toHaveLength(1);
+    expect(await lookupReceipt(operation)).toMatchObject({ goal: fresh, runId: "run-1" });
+    const replay = await admit(operation);
+    expect(replay.sessionTurnMutationResult).toMatchObject({
+      replayed: true,
+      result: first.sessionTurnMutationResult?.result,
+    });
+    expect(loadSessionEntry(scope())?.goal).toEqual(fresh);
+    expect(await loadTranscriptEvents(scope())).toEqual(events);
+    for (const conflict of [
+      { ...operation, objective: "Different objective" },
+      { ...operation, expectedCompletedGoal: { ...operation.expectedCompletedGoal, id: "other" } },
+      {
+        ...operation,
+        expectedCompletedGoal: { ...operation.expectedCompletedGoal, updatedAt: now },
+      },
+      startOperation(),
+    ]) {
+      await rejectsCode(admit(conflict), "operation-conflict");
+    }
+  });
+
+  it.each(["id", "revision", "status", "missing"] as const)(
+    "rejects a stale completed-goal %s without a turn or receipt",
+    async (change) => {
+      const previous = await seedCompletedGoal();
+      const operation = {
+        ...startOperation(),
+        expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+      };
+      const current =
+        change === "missing"
+          ? undefined
+          : {
+              ...previous,
+              ...(change === "id" ? { id: "successor" } : {}),
+              ...(change === "revision" ? { updatedAt: now } : {}),
+              ...(change === "status" ? { status: "paused" as const } : {}),
+            };
+      await upsertSessionEntryCore(scope(), { sessionId, updatedAt: now, goal: current });
+      await rejectsCode(admit(operation), "goal-rebound");
+      expect(loadSessionEntry(scope())?.goal).toEqual(current);
+      expect(await loadTranscriptEvents(scope())).toEqual([]);
+      expect(receipts()).toHaveLength(0);
+    },
+  );
+
+  it("keeps the completed goal when turn admission refuses the confirmed start", async () => {
+    const previous = await seedCompletedGoal();
+    await expect(
+      admit(
+        {
+          ...startOperation(),
+          expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+        },
+        { shouldAppend: () => false },
+      ),
+    ).rejects.toThrow("Goal admission requires a new transcript turn in the same transaction.");
+    expect(loadSessionEntry(scope())?.goal).toEqual(previous);
+    expect(await loadTranscriptEvents(scope())).toEqual([]);
+    expect(receipts()).toHaveLength(0);
+  });
+
+  it.each(["active", "paused"] as const)(
+    "does not let an ordinary start replace an existing %s goal",
+    async (status) => {
+      const previous = { ...(await seedCompletedGoal()), status };
+      await upsertSessionEntryCore(scope(), { sessionId, updatedAt: now, goal: previous });
+      await expect(admit()).rejects.toThrow(/already exists/i);
+      expect(loadSessionEntry(scope())?.goal).toEqual(previous);
+      expect(await loadTranscriptEvents(scope())).toEqual([]);
+      expect(receipts()).toHaveLength(0);
+    },
+  );
+
   it.each(["not json", JSON.stringify({ status: "started" })])(
     "rejects a corrupt receipt without reapplying the operation (%s)",
     async (corrupt) => {

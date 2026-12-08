@@ -129,7 +129,7 @@ export async function handleSendChat(
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
-  const intent = opts?.intent;
+  let intent = opts?.intent;
   const rawMessage = messageOverride ?? host.chatMessage;
   const draftMentions = messageOverride == null ? previousMentions : opts?.mentionsOverride;
   const attachmentsToSend = snapshotChatAttachments(
@@ -139,7 +139,7 @@ export async function handleSendChat(
   // so commands, recipients and delivery treat the paste exactly like typed text.
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
-  const userMessage = intent ? draft.text : submitted.text;
+  let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
@@ -202,7 +202,7 @@ export async function handleSendChat(
   // Classify the operator's raw row draft before browser annotation context is
   // prepended. Otherwise annotation text can hide /stop, /compact, or a stop
   // alias from the inline-edit command fence.
-  const rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   if (
     submitted.mentions?.length &&
     (rawParsedCommand || /^\/(?:btw|side)(?::|\s|$)/i.test(userMessage))
@@ -218,15 +218,19 @@ export async function handleSendChat(
     return undefined;
   }
 
-  const goalObjective =
-    intent?.kind === "session-goal-start"
-      ? userMessage
-      : !intent
-        ? chatGoalCreationObjective(userMessage)
-        : undefined;
+  const goalObjective = intent ? userMessage : chatGoalCreationObjective(userMessage);
   if (goalObjective) {
     const replaced = await replaceExistingChatGoal(host, goalObjective);
-    if (replaced !== undefined) {
+    if (typeof replaced === "object") {
+      intent = {
+        kind: "session-goal-start",
+        version: 1,
+        issuedAtMs: intent?.issuedAtMs ?? Date.now(),
+        expectedCompletedGoal: replaced,
+      };
+      userMessage = goalObjective;
+      rawParsedCommand = null;
+    } else if (replaced !== undefined) {
       if (
         replaced &&
         submitGuardOptions.isCurrent() &&
