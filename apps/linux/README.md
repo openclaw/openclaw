@@ -21,7 +21,8 @@ Quick Chat places the latest reply above a single bottom composer. Its disclosur
 button collapses the reply while retaining streamed text, widget contents, and
 the next draft. Return sends; Shift-Return adds a newline. The next draft remains
 editable while a reply streams, and sending becomes available when that turn
-finishes. **Open dashboard** opens the Primary Gateway's full interface.
+finishes. `/btw` and `/side` answers appear in this same temporary reply area without
+entering conversation history. **Open dashboard** opens the Primary Gateway's full interface.
 
 During remote setup or in Connection Settings, choose token or password under
 **Authentication**. **Show credential** reveals only what you entered; changing

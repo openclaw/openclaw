@@ -70,6 +70,7 @@ type ShellParserParityFixtureCase = {
   id: string;
   command: string;
   ok: boolean;
+  gatewayOk?: boolean;
   executables: string[];
 };
 

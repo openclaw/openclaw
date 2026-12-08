@@ -31,7 +31,7 @@ export type ChatRealtimeState = {
   /** Makes an accepted Talk consult run the chat's active run so Stop response can cancel it. */
   adoptTalkConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   resetRealtimeTalkConversation: () => void;
-  toggleRealtimeTalk: () => Promise<void>;
+  toggleRealtimeTalk: (playback?: GatewaySpeechPlayback) => Promise<void>;
   toggleRealtimeTalkCamera: () => Promise<void>;
   switchRealtimeTalkCamera: () => Promise<void>;
 };
@@ -180,6 +180,7 @@ function attachChatRealtimeActions(
   const startRealtimeTalk = async (
     useSystemDefault = false,
     voiceChange?: TalkVoiceChangeEvent,
+    preparedPlayback?: GatewaySpeechPlayback,
   ): Promise<RealtimeTalkSession | undefined> => {
     state.realtimeTalk.update({
       realtimeTalkUseSystemDefault: null,
@@ -202,7 +203,7 @@ function attachChatRealtimeActions(
     const voiceController = voiceChange
       ? state.realtimeTalk.snapshot.realtimeTalkVoiceController
       : null;
-    const playback = new GatewaySpeechPlayback();
+    const playback = preparedPlayback ?? new GatewaySpeechPlayback();
     const onSuperseded = () => {
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
         stopChatRealtimeTalk(state);
@@ -348,7 +349,7 @@ function attachChatRealtimeActions(
       stopRealtimeTalk: stopChatRealtimeTalk,
     });
   };
-  state.toggleRealtimeTalk = async () => {
+  state.toggleRealtimeTalk = async (playback) => {
     if (
       state.realtimeTalk.snapshot.realtimeTalkSession ||
       state.realtimeTalk.snapshot.realtimeTalkActive
@@ -356,7 +357,7 @@ function attachChatRealtimeActions(
       stopChatRealtimeTalk(state, { userStopped: true });
       return;
     }
-    await startRealtimeTalk();
+    await startRealtimeTalk(false, undefined, playback);
   };
   // A call cannot exist before startup loads the runtime. Keep camera dispatch
   // synchronous afterward so disabling it retires the saved intent immediately.
