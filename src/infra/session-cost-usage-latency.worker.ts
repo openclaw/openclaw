@@ -144,8 +144,17 @@ function readP95(
   if (params.sample !== undefined && params.startMs !== undefined) {
     candidates = candidates.where("w.transcript_updated_at", ">=", params.startMs);
   }
-  // Materializing this narrow field object makes its single decode reusable by the timestamp,
-  // duration, and rewrite predicate without returning the decoded event body to SQLite.
+  if (params.sample !== undefined) {
+    candidates = candidates.orderBy("w.updated_at", "desc").orderBy("event.seq", "desc");
+  }
+  // Keep the grouped projection as a non-flattened candidate stream; range filters and the
+  // sample limit consume it in order instead of materializing every eligible event first.
+  const candidateEvents = candidates
+    .limit(engineUnboundedRowLimit(db))
+    .offset(0)
+    .as("candidate_events");
+  // Reuse the narrow field object for timestamp, duration, and rewrite checks without returning
+  // the decoded event body to SQLite.
   const field = <T>(name: string) =>
     jsonPathValue<T>(db, sql.ref("candidate_events.payload_fields"), sql.val(`$.${name}`));
   const candidateExpression = expressionBuilder<
@@ -157,7 +166,7 @@ function readP95(
     candidateExpression.ref("candidate_events.created_at"),
   );
   let query = kysely
-    .selectFrom("candidate_events")
+    .selectFrom(candidateEvents)
     .select((eb) => {
       const previousUser = eb
         .selectFrom("transcript_events as parent")
@@ -214,10 +223,6 @@ function readP95(
     executeSqliteQueryTakeFirstSync(
       db,
       kysely
-        .with(
-          (cte) => cte("candidate_events").materialized(),
-          () => candidates,
-        )
         .with(
           (cte) => cte("sample").materialized(),
           () => valid,
