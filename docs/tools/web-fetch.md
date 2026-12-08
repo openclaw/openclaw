@@ -164,7 +164,7 @@ existing HTML limits; its late result is discarded.
         },
         ssrfPolicy: {
           dangerouslyAllowPrivateNetwork: false, // broad private-network opt-in; keep false by default
-          allowedHostnames: ["internal.example"], // narrow exact host exception
+          allowedHostnames: ["intranet.corp.internal"], // narrow exact private-host exception
           allowRfc2544BenchmarkRange: true, // opt-in for trusted fake-IP proxies using 198.18.0.0/15
           allowIpv6UniqueLocalRange: true, // opt-in for trusted fake-IP proxies using fc00::/7
         },
@@ -345,7 +345,7 @@ path. An unsuccessful save is not cached.
 - Response body is capped at `maxResponseBytes` (default `750000`, clamped to
   32000-10000000) before parsing; oversized responses are truncated with a warning
 - Private/internal hostnames are blocked
-- `tools.web.fetch.ssrfPolicy.allowedHostnames` allows exact trusted hosts while leaving other private/internal targets blocked
+- `tools.web.fetch.ssrfPolicy.allowedHostnames` allows exact private/special-use names (such as `localhost`, `intranet.corp.internal`, or a private IP literal) while leaving other private/internal targets blocked. Public hostname entries still undergo private-network checks on their DNS answers; see the [recognized private-host forms](/tools/browser/configuration#ssrf-policy).
 - `tools.web.fetch.ssrfPolicy.blockedHostnames` denies exact hosts and wildcard subdomains before DNS and allow rules, including on redirects and with private-network access enabled. For example, `["tracker.example.com", "*.ads.example.com"]` blocks those hosts without requiring a full allowlist. Wildcards do not match the apex; add `ads.example.com` separately to block it. Matching ignores case and trailing dots; use ASCII/Punycode for internationalized domains. Empty or unset adds no denials. The same deny list also applies when OpenClaw downloads remote media to send to a channel, including `message` tool attachments and sends and channel reply media; the other `ssrfPolicy` settings do not
 - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork` broadly permits private-network targets; enable it only when model-selected URLs are trusted in this deployment
 - `tools.web.fetch.ssrfPolicy.allowRfc2544BenchmarkRange` and

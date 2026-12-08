@@ -105,6 +105,15 @@ describe("SSRF policy and pinning", () => {
       ...trusted,
     });
   });
+  it("distinguishes resolved origin trust from a plain hostname policy", () => {
+    const policy = { allowedOrigins: [baseOrigin], allowedHostnames: [host] };
+    const resolved = resolveSsrFPolicyForUrl(new URL(baseOrigin), policy);
+    expect(isSameSsrFPolicy(resolved, policy)).toBe(false);
+    expect(isSameSsrFPolicy(resolved, resolveSsrFPolicyForUrl(new URL(baseOrigin), policy))).toBe(
+      true,
+    );
+  });
+
   it("blocks reserved hostname with repeated trailing dots", () => {
     expect(() => assertHostnameAllowedWithPolicy("db.internal...")).toThrow(/blocked/i);
   });
@@ -208,6 +217,13 @@ describe("SSRF policy and pinning", () => {
   it.each<[string, DnsAnswers, SsrFPolicy | undefined, number]>([
     ["example.com", [ipv4, { address: "fd00::1", family: 6 }], undefined, 1],
     ["example.com", [{ address: "2620:4f:8000::1", family: 6 }], undefined, 1],
+    ["example.com", [{ address: "10.0.0.5", family: 4 }], { allowedHostnames: ["example.com"] }, 1],
+    [
+      "example.com",
+      [ipv4, { address: "fd00::1", family: 6 }],
+      { allowedHostnames: ["example.com"] },
+      1,
+    ],
     ["8.8.2056", [ipv4], undefined, 0],
     ["localhost", [{ address: "0.0.0.0", family: 4 }], { allowedHostnames: ["localhost"] }, 1],
   ])("rejects unsafe DNS or literals for %s", async (hostname, answers, policy, calls) => {
@@ -216,6 +232,22 @@ describe("SSRF policy and pinning", () => {
       SsrFBlockedError,
     );
     expect(lookupFn).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([
+    ["localhost", "127.0.0.1"],
+    ["localhost.localdomain", "127.0.0.1"],
+    ["app.localhost", "127.0.0.1"],
+    ["printer.local", "10.0.0.5"],
+    ["intranet.corp.internal", "10.0.0.5"],
+    ["10.0.0.5", "10.0.0.5"],
+    ["fd00::1", "fd00::1"],
+  ])("preserves exact private-host access for %s", async (hostname, address) => {
+    const result = await resolvePinnedHostnameWithPolicy(hostname, {
+      lookupFn: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
+      policy: { allowedHostnames: [` ${hostname.toUpperCase()}... `] },
+    });
+    expect(result.addresses).toEqual([address]);
   });
 
   it("fails loud when a pinned lookup is created without any addresses", () => {

@@ -243,6 +243,37 @@ describe("guarded fetch policy", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["model.lan", "comfyui"])(
+    "preserves configured origin access to private DNS host %s",
+    async (hostname) => {
+      const origin = `http://${hostname}:11434`;
+      const fetchImpl = fetchStub();
+      const result = await guardedRequest(fetchImpl, {
+        url: `${origin}/v1/models`,
+        lookupFn: lookup("10.0.0.5"),
+        policy: { allowedOrigins: [origin] },
+      });
+      try {
+        expect(await result.response.text()).toBe("ok");
+        expect(fetchImpl).toHaveBeenCalledOnce();
+      } finally {
+        await result.release();
+      }
+    },
+  );
+
+  it("does not carry private DNS origin trust across a redirect to another port", async () => {
+    const fetchImpl = redirectFetch("http://model.lan:11435/");
+    await expect(
+      guardedRequest(fetchImpl, {
+        url: "http://model.lan:11434/v1/models",
+        lookupFn: lookup("10.0.0.5"),
+        policy: { allowedOrigins: ["http://model.lan:11434"] },
+      }),
+    ).rejects.toThrow(/private|internal|blocked/i);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it("does not carry exact-origin trust across a redirect to another private port", async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(redirectResponse("http://127.0.0.1:11435/"));
     await expect(
