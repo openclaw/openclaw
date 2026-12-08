@@ -17,7 +17,6 @@ import {
   assertSqliteTranscriptDigestUnchanged,
   extendSqliteTranscriptDigest,
   isSqliteTranscriptDigestUnchanged,
-  readTranscriptEventRowsDigest,
   readTranscriptSnapshot,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
@@ -282,9 +281,14 @@ async function runNativeTranscriptWriteLock<T>(
                   expectedDigest,
                 );
               }
-              replaceSqliteTranscriptEventsInTransaction(writeDatabase, resolved, events);
+              const replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+                writeDatabase,
+                resolved,
+                events,
+                { captureSnapshotDigest: true },
+              );
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              return readTranscriptEventRowsDigest(writeDatabase, resolved.sessionId);
+              return replacementDigest;
             },
             databaseOptions,
             { operationLabel: "session.transcript.locked-replace" },

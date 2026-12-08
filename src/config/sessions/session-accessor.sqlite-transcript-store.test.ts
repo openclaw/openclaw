@@ -124,6 +124,35 @@ it("captures the replacement's stored rows after media normalization and duplica
   });
 });
 
+it("returns a replacement digest without rereading stored transcript payloads", async () => {
+  await withOpenClawTestState({ label: "replacement-digest-work" }, async (state) => {
+    const { scope, owner, db, write } = createTranscriptFixture(state, "replacement-digest-work");
+    const events = [
+      messageEvent("digest-user", null, { role: "user", content: "question" }),
+      messageEvent("digest-assistant", "digest-user", { role: "assistant", content: "answer" }),
+    ];
+    using reads = observeSql(db, ["payload"], (sql) =>
+      /^select .*"event_json".* from "transcript_events" /i.test(sql) ? "payload" : null,
+    );
+    const digest = write((database) =>
+      replaceSqliteTranscriptEventsInTransaction(database, scope, events, {
+        captureSnapshotDigest: true,
+      }),
+    );
+    expect(reads.textBytes.payload).toBe(0);
+    expect(reads.blobBytes.payload).toBe(0);
+    reads.restore();
+    expect(digest).toEqual(readTranscriptEventRowsDigest(owner, scope.sessionId));
+
+    const emptyDigest = write((database) =>
+      replaceSqliteTranscriptEventsInTransaction(database, scope, [], {
+        captureSnapshotDigest: true,
+      }),
+    );
+    expect(emptyDigest).toEqual(readTranscriptEventRowsDigest(owner, scope.sessionId));
+  });
+});
+
 it("canonicalizes assistant media at the generic transcript append owner", async () => {
   await withOpenClawTestState({ label: "media-persistence-append" }, async (state) => {
     const { scope, owner: database, db, append } = createTranscriptFixture(state, "append-session");

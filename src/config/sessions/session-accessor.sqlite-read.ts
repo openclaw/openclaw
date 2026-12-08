@@ -421,7 +421,11 @@ const emptyTranscriptSnapshotDigest: SqliteTranscriptSnapshotDigest = {
   sha256: createHash("sha256").update("openclaw-transcript-snapshot-v1").digest("hex"),
 };
 
-function appendTranscriptSnapshotDigestRow(
+export function createEmptySqliteTranscriptSnapshotDigest(): SqliteTranscriptSnapshotDigest {
+  return { ...emptyTranscriptSnapshotDigest };
+}
+
+export function appendSqliteTranscriptSnapshotDigestRow(
   digest: SqliteTranscriptSnapshotDigest,
   row: SqliteTranscriptSnapshotRow,
 ): SqliteTranscriptSnapshotDigest {
@@ -440,9 +444,9 @@ export function readTranscriptEventRowsDigest(
   sessionId: string,
   visit?: (row: SqliteTranscriptSnapshotRow) => void,
 ): SqliteTranscriptSnapshotDigest {
-  let digest = emptyTranscriptSnapshotDigest;
+  let digest = createEmptySqliteTranscriptSnapshotDigest();
   visitTranscriptEventRows(database, sessionId, (row) => {
-    digest = appendTranscriptSnapshotDigestRow(digest, row);
+    digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
     visit?.(row);
   });
   return digest;
@@ -459,7 +463,7 @@ export function extendSqliteTranscriptDigest(
     database,
     sessionId,
     (row) => {
-      digest = appendTranscriptSnapshotDigestRow(digest, row);
+      digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
     },
     previous.lastSeq ?? undefined,
   );
