@@ -54,9 +54,22 @@ extension OpenClawChatViewModel {
     }
 
     private func loadOlderHistoryPage(cursor: String, session: SessionSnapshot) async -> OlderHistoryPage {
+        let cursorGeneration = self.historyCursorGeneration
         do {
             let payload = try await self.transport.requestHistory(sessionKey: session.key, cursor: cursor)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            if payload.windowReset == true {
+                guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
+                self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+                let request = self.beginHistoryRequest(for: session)
+                let refresh = await self.refreshHistoryAfterRun(historyRequest: request)
+                if !refresh.applied, !Task.isCancelled, self.canApplyHistory(request),
+                   self.ownsOlderHistoryBoundary(cursor, session: session)
+                {
+                    self.olderHistoryLoadFailed = true
+                }
+                return .stopped
+            }
             let next = payload.hasMore == false ? nil : payload.olderCursor
             if next == cursor {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
