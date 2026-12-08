@@ -444,7 +444,7 @@ that is cut short.
      Never change the coverage yourself.
    - Problem `filter-dropped`, or in a `created` listing a notice saying a
      filter was left out or that no search was run: stop with
-     `Scribe status: failed — Notion left out a search filter, so the pages could not be listed`.
+     `Scribe status: failed — Notion left out a search filter, so the pages could not be listed; nothing was lost: run the scribe again later (Run now, or Start again… for a once scribe); if the filter is still unsupported, ask Notion support about this connection’s search filters`.
    - A notice that says no results matched is what Notion adds to every
      window without pages. It is not a stop.
    - Problem `temporary`: wait (`retry_after_seconds` when given, otherwise
