@@ -11,8 +11,7 @@ export function listCatalogAugmentPluginIds(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   providerIds: readonly string[];
-  retainedCatalogPluginIds?: ReadonlySet<string>;
-}): string[] {
+}): { withInput: string[]; withoutInput: string[] } {
   const { metadata, config } = params;
   const inputProviders = new Set(
     [
@@ -22,33 +21,33 @@ export function listCatalogAugmentPluginIds(params: {
     ].map(normalizeProviderId),
   );
   const normalizedConfig = normalizePluginsConfig(config.plugins);
-  return metadata.plugins
-    .filter((plugin) => {
-      if (
-        !manifestPluginResolvesRuntimeModelCatalogAugment(plugin) ||
-        !isManifestPluginAvailableForControlPlane({
-          snapshot: metadata,
-          plugin,
-          config,
-          normalizedConfig,
-          ...(params.env ? { env: params.env } : {}),
-        })
-      ) {
-        return false;
-      }
-      const catalog = plugin.modelCatalog;
-      const catalogProviders = Object.keys(catalog?.providers ?? {});
-      return (
-        params.retainedCatalogPluginIds?.has(plugin.id) === true ||
-        catalogProviders.some((provider) => {
-          const discovery = catalog?.discovery?.[provider];
-          return discovery !== "runtime" && discovery !== "refreshable";
-        }) ||
-        [...plugin.providers, ...catalogProviders, ...Object.keys(catalog?.aliases ?? {})].some(
-          (provider) => inputProviders.has(normalizeProviderId(provider)),
-        )
+  const withInput: string[] = [];
+  const withoutInput: string[] = [];
+  for (const plugin of metadata.plugins) {
+    if (
+      !manifestPluginResolvesRuntimeModelCatalogAugment(plugin) ||
+      !isManifestPluginAvailableForControlPlane({
+        snapshot: metadata,
+        plugin,
+        config,
+        normalizedConfig,
+        ...(params.env ? { env: params.env } : {}),
+      })
+    ) {
+      continue;
+    }
+    const catalog = plugin.modelCatalog;
+    const catalogProviders = Object.keys(catalog?.providers ?? {});
+    const hasInput =
+      catalogProviders.some((provider) => {
+        const discovery = catalog?.discovery?.[provider];
+        return discovery !== "runtime" && discovery !== "refreshable";
+      }) ||
+      [...plugin.providers, ...catalogProviders, ...Object.keys(catalog?.aliases ?? {})].some(
+        (provider) => inputProviders.has(normalizeProviderId(provider)),
       );
-    })
-    .map((plugin) => plugin.id)
-    .toSorted((left, right) => left.localeCompare(right));
+    (hasInput ? withInput : withoutInput).push(plugin.id);
+  }
+  const byId = (left: string, right: string) => left.localeCompare(right);
+  return { withInput: withInput.toSorted(byId), withoutInput: withoutInput.toSorted(byId) };
 }

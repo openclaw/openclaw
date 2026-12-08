@@ -31,7 +31,6 @@ import {
 } from "../plugins/provider-manifest-defaults.js";
 import type { ProfileDefaultSource } from "../plugins/provider-manifest-defaults.types.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
-import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -150,7 +149,7 @@ async function prepareWorkerGeneration(
       config: config.runtime,
       env: value.input.env,
       providerIds: value.providerIds,
-    });
+    }).withInput;
   await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   // A remote refresh changes derived catalogs, not the registered module's state.
   // Retain the same registry before retiring the predecessor's catalog generation.
@@ -412,25 +411,26 @@ async function runCatalogRequest(
       );
       runtimePluginIds.push(...oauthOwners);
     }
-    const idleAugmentPluginIds = pluginMetadataSnapshot.plugins.flatMap((plugin) =>
-      manifestPluginResolvesRuntimeModelCatalogAugment(plugin) &&
-      !registeredPluginIds.has(plugin.id)
-        ? [plugin.id]
-        : [],
+    const augmenters = listCatalogAugmentPluginIds({
+      metadata: pluginMetadataSnapshot,
+      config,
+      env,
+      providerIds: discoveryIds,
+    });
+    runtimePluginIds.push(...augmenters.withInput);
+    const idleAugmentPluginIds = augmenters.withoutInput.filter(
+      (id) => !registeredPluginIds.has(id),
     );
     if (idleAugmentPluginIds.length > 0) {
       const { loadPersistedPluginModelCatalogs } =
         await import("./plugin-model-catalog-execution.js");
-      const retained = await loadPersistedPluginModelCatalogs(agentDir, idleAugmentPluginIds, env);
-      runtimePluginIds.push(
-        ...listCatalogAugmentPluginIds({
-          metadata: pluginMetadataSnapshot,
-          config,
-          env,
-          providerIds: discoveryIds,
-          retainedCatalogPluginIds: new Set(retained.map(({ pluginId }) => pluginId)),
-        }),
-      );
+      for (const { pluginId } of await loadPersistedPluginModelCatalogs(
+        agentDir,
+        idleAugmentPluginIds,
+        env,
+      )) {
+        runtimePluginIds.push(pluginId);
+      }
     }
     let catalogGeneration = prepared.pluginGeneration;
     // Grow only for newly required owners; retain registrations and recorded load failures.

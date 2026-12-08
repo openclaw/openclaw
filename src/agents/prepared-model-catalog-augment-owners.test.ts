@@ -7,23 +7,25 @@ import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-ow
 
 const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-augment-owners-state" };
 
-function augmenters(
-  config: OpenClawConfig,
-  providerIds: readonly string[] = [],
-  retainedCatalogPluginIds?: ReadonlySet<string>,
-) {
+function listAugmenters(config: OpenClawConfig, providerIds: readonly string[] = []) {
   return listCatalogAugmentPluginIds({
     metadata: loadPluginMetadataSnapshot({ config, env, workspaceDir: "/tmp/openclaw-augment" }),
     config,
     env,
     providerIds,
-    retainedCatalogPluginIds,
   });
+}
+
+function augmenters(config: OpenClawConfig, providerIds: readonly string[] = []) {
+  return listAugmenters(config, providerIds).withInput;
 }
 
 describe("catalog augment owners", () => {
   it("loads no bundled augmenter without input", () => {
-    expect(augmenters({})).toEqual([]);
+    expect(listAugmenters({})).toEqual({
+      withInput: [],
+      withoutInput: ["clawrouter", "ollama", "rerank"],
+    });
   });
 
   it("loads rerank for a configured reranker row", () => {
@@ -61,10 +63,6 @@ describe("catalog augment owners", () => {
     expect(augmenters({}, ["clawrouter"])).toEqual(["clawrouter"]);
   });
 
-  it("loads an owner whose retained catalog can still reach augmentation", () => {
-    expect(augmenters({}, [], new Set(["ollama"]))).toEqual(["ollama"]);
-  });
-
   it("loads a third-party owner whose static manifest rows publish without input", () => {
     const catalog = (discovery?: "static" | "runtime") => ({
       providers: { [`${discovery}-rows`]: { models: [{ id: "row" }] } },
@@ -78,15 +76,17 @@ describe("catalog augment owners", () => {
         modelCatalog: catalog(discovery),
       })),
     });
-    expect(listCatalogAugmentPluginIds({ metadata, config: {}, providerIds: [] })).toEqual([
-      "static-rows",
-      "undefined-rows",
-    ]);
+    expect(listCatalogAugmentPluginIds({ metadata, config: {}, providerIds: [] })).toEqual({
+      withInput: ["static-rows", "undefined-rows"],
+      withoutInput: ["runtime-rows"],
+    });
   });
 
-  it("keeps a disabled owner unloaded", () => {
-    expect(
-      augmenters({ plugins: { entries: { ollama: { enabled: false } } } }, ["ollama"]),
-    ).toEqual([]);
+  it("keeps a disabled owner unloaded and out of the idle set", () => {
+    const listed = listAugmenters({ plugins: { entries: { ollama: { enabled: false } } } }, [
+      "ollama",
+    ]);
+    expect(listed.withInput).toEqual([]);
+    expect(listed.withoutInput).not.toContain("ollama");
   });
 });

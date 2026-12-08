@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { apiKey, authStore } from "./model-catalog-fixtures.test-support.js";
+import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { stubCatalogEnv } from "./prepared-model-catalog-worker.shared.test-support.js";
 import {
   createCatalogFixture,
@@ -14,11 +15,29 @@ import {
 import { publishPreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 import {
   loadCompletedFullCatalog,
+  seedFixturePluginModelCatalog,
   usePreparedCatalogWorkerFixtures,
 } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
 const { makeTempDir, readCatalogWorkers } = usePreparedCatalogWorkerFixtures();
 const AUGMENT_ID = "augment-fixture";
+
+const configuredRows = {
+  providers: {
+    [AUGMENT_ID]: {
+      baseUrl: "https://augment-fixture.invalid/v1",
+      api: "openai-completions" as const,
+      models: [modelDefinition("configured-row")],
+    },
+  },
+};
+
+function fixtureRowIds(catalog: ModelCatalogSnapshot) {
+  return catalog.entries
+    .filter((entry) => entry.provider === AUGMENT_ID)
+    .map((entry) => entry.id)
+    .toSorted();
+}
 
 async function createAugmentFixture(
   configure: (config: OpenClawConfig) => OpenClawConfig = (config) => config,
@@ -71,17 +90,18 @@ async function createAugmentFixture(
     },
   });
   stubCatalogEnv(fixture.env);
-  const publish = (agentId: string) => {
+  const publish = (agentId: string, override?: (config: OpenClawConfig) => OpenClawConfig) => {
     const agentDir = agentDirOf(agentId);
     fs.mkdirSync(agentDir, { recursive: true });
     return {
       agentDir,
+      env: fixture.env,
       snapshot: () =>
         publishPreparedModelRuntimeSnapshot(
           {
             agentId,
             agentDir,
-            config,
+            config: override ? override(config) : config,
             workspaceDir: fixture.workspaceDir,
             allowGatewaySubagentBinding: true,
           },
@@ -120,23 +140,32 @@ describe("prepared model catalog worker augmentation scope", () => {
   it("loads a third-party augmenter for configured rows and keeps its augmented rows", async () => {
     const { publish, workerRegistrations } = await createAugmentFixture((config) => ({
       ...config,
-      models: {
-        providers: {
-          [AUGMENT_ID]: {
-            baseUrl: "https://augment-fixture.invalid/v1",
-            api: "openai-completions",
-            models: [modelDefinition("configured-row")],
-          },
-        },
-      },
+      models: configuredRows,
     }));
     const catalog = await loadCompletedFullCatalog(await publish("agent-a").snapshot());
     expect(workerRegistrations()).toHaveLength(1);
-    expect(catalog.entries).toContainEqual(
-      expect.objectContaining({
-        provider: AUGMENT_ID,
-        id: "augmented-configured-row",
-      }),
+    expect(fixtureRowIds(catalog)).toEqual(["augmented-configured-row", "configured-row"]);
+  });
+
+  it("loads a skipped augmenter in the same worker after a config change adds its rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture();
+    await loadCompletedFullCatalog(await publish("agent-a").snapshot());
+    expect(workerRegistrations()).toEqual([]);
+    const idleWorkers = readCatalogWorkers().map((worker) => worker.threadId);
+
+    const configured = await loadCompletedFullCatalog(
+      await publish("agent-a", (config) => ({ ...config, models: configuredRows })).snapshot(),
     );
+    expect(workerRegistrations()).toEqual(idleWorkers);
+    expect(fixtureRowIds(configured)).toEqual(["augmented-configured-row", "configured-row"]);
+  });
+
+  it("loads an otherwise idle augmenter whose saved catalog still publishes rows", async () => {
+    const { publish, workerRegistrations } = await createAugmentFixture();
+    const agent = publish("agent-a");
+    await seedFixturePluginModelCatalog(agent.agentDir, agent.env, AUGMENT_ID, AUGMENT_ID);
+    const catalog = await loadCompletedFullCatalog(await agent.snapshot());
+    expect(workerRegistrations()).toHaveLength(1);
+    expect(fixtureRowIds(catalog)).toEqual(["augmented-sqlite-model", "sqlite-model"]);
   });
 });
