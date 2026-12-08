@@ -93,7 +93,6 @@ export function registerCodexSteeringConfirmationCases({
         }
         expect(queue.confirmConsumed(confirmedId())).toBe(outcome === "consume");
         expect(settled).toHaveBeenCalledOnce();
-        // Only a native consumption receipt reports consumption; cancellation never does.
         expect(consumed).toHaveBeenCalledTimes(outcome === "consume" ? 1 : 0);
         queue.cancel();
         await tick(1_000);

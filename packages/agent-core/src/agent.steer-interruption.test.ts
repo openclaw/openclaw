@@ -1,4 +1,3 @@
-// Agent Core tests cover which steered input ends a run's running tool waits.
 import { expect, it } from "vitest";
 import { model } from "./agent-loop.test-support.js";
 import { Agent } from "./agent.js";

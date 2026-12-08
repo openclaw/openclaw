@@ -468,13 +468,6 @@ async function settleOwedExecWake(
   }
 }
 
-/**
- * Steers the stored exit result into the run that started the command when that run is still
- * the chat's active turn (#196732): otherwise its queued wake would start a second turn after
- * the answer. The run's consumption hides the stored row and retires the wake: a confirmed
- * steer, or the runtime's consumption receipt after its confirmation deadline. A refused or
- * never-consumed steer leaves the wake to deliver the result in its FIFO place.
- */
 async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: () => void) {
   const { agentId, storePath, sessionKey } = owed.to;
   const operation = getSessionControllerOperation(
@@ -485,18 +478,19 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
     return;
   }
   const sessionId = operation.sessionId;
+  const keepWake = (error: unknown) =>
+    logWarn(
+      `exec: completion ${owed.id} stays queued for its own turn (${sessionKind(sessionKey)} session; ${formatErrorMessage(error)}).`,
+    );
   let consumed: Promise<void> | undefined;
-  // The run's input now carries the result: hide the stored row, then drop the wake.
-  // A concurrent restage of the row can refuse one settlement; the second reads the new owner.
   const settleConsumed = () =>
     (consumed ??= withhold(owed, "failed", "interrupted")
       .catch(() => withhold(owed, "failed", "interrupted"))
-      .then(retireWake));
+      .then(retireWake, keepWake));
   try {
     const steer = await steerSessionControllerOperation({
       operation,
       text: owed.text,
-      // A completion must never abort the run that started its command.
       abortOnUnconfirmedTranscript: false,
       options: {
         steeringMode: "all",
@@ -523,7 +517,6 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
           },
           errorContext: "exec completion steered into its starting run",
         }),
-        // Codex can consume after its confirmation deadline; only that receipt settles late.
         onQueueConsumed: () => void settleConsumed(),
       },
     });
@@ -531,9 +524,7 @@ async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: (
       await settleConsumed();
     }
   } catch (error) {
-    logWarn(
-      `exec: completion ${owed.id} stays queued for its own turn (${sessionKind(sessionKey)} session; ${formatErrorMessage(error)}).`,
-    );
+    keepWake(error);
   }
 }
 
@@ -647,9 +638,6 @@ async function notifyOnExit(
             },
             stored ? 1 : undefined,
           ).finally(() => release?.());
-          // The queued wake keeps the result's FIFO place; it retires only once the run that
-          // started the command has the result in its own input. A run that yielded on this
-          // command resumes through that wake, so it is never steered.
           if (stored && session.startedByRunId && !session.resumesYieldedRun) {
             void deliverExitToStartingRun(owed, session.startedByRunId, () => retireWake?.());
           }

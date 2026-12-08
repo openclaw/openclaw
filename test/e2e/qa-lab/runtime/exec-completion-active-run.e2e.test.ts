@@ -1,6 +1,3 @@
-// Replay of a production chat (#196732): a background command finished while the run that
-// started it was still working. Its completion waited behind that run and then started a second
-// turn, which sent the user the same report again. Names, figures and output are synthetic.
 import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -20,14 +17,11 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../../..");
 const MODEL = "mock-openai/gpt-5.6-luna";
 const CONVERSATION = { id: "exec-completion-active-run", kind: "direct" as const };
 const PROMPT = "Please update the overdue-days report and tell me when it is verified.";
-// Production: a schema fetch the run never read, 8,571 chars of unrelated JSON after 26 s.
 const SCHEMA_FETCH =
   'sleep 1; for i in $(seq 60); do printf \'"cache_ttl_%s": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},\\n\' $i; done';
-// Production: the run kept verifying for about 2.5 minutes after the schema fetch exited.
 const verify = (seconds: number) =>
   `sleep ${seconds}; echo 'Saved report verified against all 333 candidate rows.'`;
 const REPORT = "Overdue-days report updated and verified: 9 customer rows changed.";
-// Production: the completion turn re-ran its checks and sent a reworded copy 32 s later.
 const RESENT_REPORT = "Overdue-days report updated and verified (rechecked): 9 rows changed.";
 const EXIT_NOTICE = "Exec completed";
 
@@ -73,7 +67,6 @@ const textOf = (item: Input) =>
       ? item.content
       : JSON.stringify(item.content ?? "");
 
-/** Scripted from the production run's tool calls; the last turn repeats what that model did. */
 async function startReplayProvider(verifySeconds: number) {
   const requests: Recorded[] = [];
   const server = createServer((request, response) => {
@@ -85,7 +78,6 @@ async function startReplayProvider(verifySeconds: number) {
       }
       const raw = await readRequestText(request);
       const body = JSON.parse(raw) as { input?: Input[]; tools?: Array<{ name?: string }> };
-      // The Codex runtime exposes OpenClaw's host exec as gateway_exec, as in production.
       const execTool = body.tools?.some((tool) => tool.name === "gateway_exec")
         ? "gateway_exec"
         : "exec";
@@ -110,7 +102,6 @@ async function startReplayProvider(verifySeconds: number) {
           .some((item) => item.role === "user" && textOf(item).includes(EXIT_NOTICE));
       let reply: Recorded["reply"];
       if (exitAfterAnswer) {
-        // The drained completion turn after the answer was already sent.
         reply = "resend";
         writeSse(response, assistant(RESENT_REPORT));
       } else if (outputs.length === 0) {
@@ -145,7 +136,6 @@ afterEach(async () => {
 it.each([
   { runtime: "embedded", verifySeconds: 4 },
   { runtime: "codex", verifySeconds: 4 },
-  // Codex confirms a steer within 60 s; this run consumes the exit only after that deadline.
   { runtime: "codex", verifySeconds: 65 },
 ] as const)(
   "gives a command's exit to the run that started it instead of a second turn ($runtime, $verifySeconds s run)",
@@ -170,7 +160,6 @@ it.each([
       transportBaseUrl: bus.baseUrl,
       controlUiEnabled: false,
       ...(runtime === "codex" ? { forcedRuntime: "codex" as const } : {}),
-      // Plain function tools; tools.exec.notifyOnExit keeps its default (on).
       mutateConfig: (config: OpenClawConfig) => {
         config.tools = { ...config.tools, codeMode: false, toolSearch: false };
         return config;
@@ -199,7 +188,6 @@ it.each([
       textIncludes: REPORT,
       timeoutMs: 90_000,
     });
-    // On the defect the queued completion starts its turn about a second after the answer.
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline && reports().length < 2) {
       await sleep(200);
@@ -210,7 +198,6 @@ it.each([
       provider.requests.map((r) => r.reply),
       evidence(),
     ).not.toContain("resend");
-    // The starting run read the exit result before it answered.
     expect(provider.requests.find((r) => r.reply === "report")?.sawExit, evidence()).toBe(true);
   },
 );

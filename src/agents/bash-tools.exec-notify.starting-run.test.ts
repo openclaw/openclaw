@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import { logWarn } from "../logger.js";
 import { withhold } from "../sessions/owed.js";
 import type { ReplyMessageInjectionOptions } from "../sessions/session-controller.contracts.js";
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
@@ -16,9 +17,12 @@ vi.mock("../auto-reply/reply/session-event-batch.js", async (importOriginal) => 
   ...(await importOriginal<typeof import("../auto-reply/reply/session-event-batch.js")>()),
   enqueueBatchedSessionEventForHost: vi.fn(() => ({
     cancel: wake.cancel,
-    // The wake stays queued behind the starting run for the whole test.
     settled: new Promise<never>(() => {}),
   })),
+}));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn: vi.fn(),
 }));
 vi.mock("../sessions/owed.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/owed.js")>()),
@@ -56,7 +60,6 @@ afterEach(() => {
   resetProcessRegistryForTests();
 });
 
-/** Codex's unconfirmed steer: it persists the input at the deadline, then reports `outcome`. */
 async function exitWhileStartingRunWaits(
   outcome: "consumed" | "cancelled",
   extra: { resumesYieldedRun?: true } = {},
@@ -64,7 +67,6 @@ async function exitWhileStartingRunWaits(
   let options: ReplyMessageInjectionOptions | undefined;
   vi.mocked(steerSessionControllerOperation).mockImplementation(async (params) => {
     options = params.options;
-    // Codex writes the accepted input at its confirmation deadline whether or not it consumed it.
     const recorder = vi.mocked(createUserTurnTranscriptRecorder).mock.calls[0]?.[0];
     await recorder?.onMessagePersisted?.({ role: "user", content: "", timestamp: 0 } as never);
     return { status: "indeterminate", errorMessage: "steer unconfirmed" };
@@ -117,5 +119,16 @@ it("leaves a run that yielded on the command to its queued completion", async ()
   await Promise.resolve();
   expect(steerSessionControllerOperation).not.toHaveBeenCalled();
   expect(withhold).not.toHaveBeenCalled();
+  expect(wake.cancel).not.toHaveBeenCalled();
+});
+
+it("keeps the queued completion when hiding a late-consumed result fails", async () => {
+  const full = new Error("database or disk is full");
+  vi.mocked(withhold).mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+  await exitWhileStartingRunWaits("consumed");
+  await vi.waitFor(() => expect(withhold).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() =>
+    expect(logWarn).toHaveBeenCalledWith(expect.stringContaining("stays queued for its own turn")),
+  );
   expect(wake.cancel).not.toHaveBeenCalled();
 });
