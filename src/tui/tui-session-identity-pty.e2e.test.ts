@@ -2,6 +2,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { buildTuiLastSessionScopeKey, writeTuiLastSessionKey } from "./tui-last-session.js";
 import {
   disposeActiveTuiFixtures,
@@ -89,6 +90,7 @@ async function seedRememberedSession(
     sessionKey,
     stateDir,
   });
+  await closeOpenClawStateDatabaseByPathAsync(path.join(stateDir, "state", "openclaw.sqlite"));
 }
 async function waitForLogCount(
   fixture: Fixture,
@@ -309,7 +311,7 @@ it("keeps an explicit launch session authoritative over remembered state", async
     expect(markerSends(entries, marker)).toHaveLength(1);
   });
 }, 65_000);
-it("clears the provisional label after a remembered lookup error and retries on reconnect", async ({
+it("clears the provisional label after a remembered lookup error and retries without reseeding", async ({
   signal,
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-restore-failure-");
@@ -340,9 +342,6 @@ it("clears the provisional label after a remembered lookup error and retries on 
     await fixture.output(`PTY_RESPONSE: ${marker}`);
     await fixture.write("/btw picker focus proof\r");
     await fixture.containing("PTY_SIDE_OK");
-    // Another TUI can replace the scoped pointer after fallback. A transient
-    // validation error must leave the next connection eligible to restore it.
-    await seedRememberedSession(stateDir);
     await fixture.write("/gateway-status\r");
     await fixture.call("disconnect", signal);
     const draft = "only for the main chat";
@@ -367,6 +366,37 @@ it("clears the provisional label after a remembered lookup error and retries on 
     });
   });
 }, 65_000);
+it.for([
+  { choice: "the remembered chat on exit", command: "", remembered: REMEMBERED_SESSION_KEY },
+  { choice: "an explicit Home selection", command: "session main", remembered: "main" },
+  { choice: "an explicit reset", command: "reset", remembered: "main" },
+])(
+  "persists $choice after a failed remembered-session lookup",
+  { timeout: 65_000 },
+  async ({ command, remembered }) => {
+    const stateDir = tempDirs.make("openclaw-tui-fallback-choice-");
+    await seedRememberedSession(stateDir);
+    const fixture = await sessionFixture(stateDir, {
+      OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_RETURN_STATE_KEY: `tui.lastSession.${SESSION_SCOPE_KEY}`,
+    });
+    await withFixture(fixture, async () => {
+      await fixture.containing("local ready", "session main");
+      if (command) {
+        await fixture.write(`/${command}\r`);
+      }
+      if (command === "reset") {
+        await fixture.output("session main reset");
+      }
+      await fixture.write("\u0004");
+      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
+      const returned = (await readFixtureLog(fixture.logPath)).find(
+        (entry) => entry.method === "returned",
+      );
+      expect(returned?.payload).toEqual({ rememberedSessionKey: remembered });
+    });
+  },
+);
 it.for([
   { choice: "different", selectedKey: "agent:main:mode-target", steps: ["agent:main:mode-target"] },
   {
