@@ -10,9 +10,16 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
-import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  prepareSystemAgentRunAdmission,
+} from "../../admitted-run-context.js";
+import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.js";
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
+import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
+import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import type { AnyAgentTool } from "../../tools/common.js";
@@ -147,11 +154,18 @@ async function prepareTools(
     : undefined;
   // Execute every listed tool through the direct, preparer and dispatch paths.
   const refusals = await Promise.all(
-    tools.map(async (tool) => [tool.name, await refusedVia(tool)] as const),
+    tools.map(
+      async (tool) =>
+        [
+          tool.name,
+          await refusedVia(tool, Boolean(readRunOperatorAuthority(attempt)?.participationCeiling)),
+        ] as const,
+    ),
   );
   return {
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
+    catalogNames: [...catalog.toolSearchRunPlan.liveAllowedToolNames].toSorted(),
     listed: tools.map((tool) => tool.name).toSorted(),
     callable: (
       await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
@@ -168,6 +182,7 @@ async function prepareTools(
           .toSorted()
       : undefined,
     tools,
+    catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
   };
 }
 
@@ -252,12 +267,14 @@ async function executes(tool: AnyAgentTool): Promise<boolean> {
   return started && !refused;
 }
 
-async function refusedVia(tool: AnyAgentTool) {
-  const direct = isGated(await settle(() => tool.execute("direct", {}, aborted)));
+async function refusedVia(tool: AnyAgentTool, validArgs = false) {
+  const args = validArgs ? placeholderArgs(tool.parameters) : {};
+  const signal = validArgs ? undefined : aborted;
+  const direct = isGated(await settle(() => tool.execute("direct", args, signal)));
   const preparer = getInternalToolExecutionPreparer(tool);
   const prepared = preparer
     ? await settle(async () => {
-        const step = await preparer({ toolCallId: "prepared", args: {}, signal: aborted });
+        const step = await preparer({ toolCallId: "prepared", args, signal });
         try {
           return step.kind === "ready" ? await step.execute() : step;
         } finally {
@@ -269,7 +286,7 @@ async function refusedVia(tool: AnyAgentTool) {
     ? isGated(prepared) || isGated((prepared as { result?: unknown } | undefined)?.result)
     : direct;
   const dispatch = isGated(
-    await settle(() => rewrapToolWithBeforeToolCallHook(tool).execute("dispatch", {}, aborted)),
+    await settle(() => rewrapToolWithBeforeToolCallHook(tool).execute("dispatch", args, signal)),
   );
   return { direct, preparer: viaPreparer, dispatch };
 }
@@ -512,15 +529,13 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     expect(run.cronCreator ?? []).not.toContain(name);
   }
 });
-
-it("keeps removing a host ring-zero tool the run allowlist does not name", async () => {
-  // Ring-zero tools join after agent policy. Their harness runs without Tool Search, so
-  // the allowlist still narrows the list there, as on main.
+it("lists a host ring-zero tool the run allowlist does not name and refuses its calls", async () => {
+  // Ring-zero tools join after agent policy; the session still lists one set.
   const run = await runWithAgentRingZeroTools([createStubTool("host_probe")], () =>
     prepareTools({ ...scheduled, runId: "ring" }),
   );
-  expect(run.listed).not.toContain("tool_search");
-  expect(run.listed).not.toContain("host_probe");
+  expect(run.listed).toContain("host_probe");
+  expect(run.callable).not.toContain("host_probe");
 });
 
 it("keeps a sender's optional-plugin grant when building the fixed listing", async () => {
@@ -569,3 +584,68 @@ it("narrows an isolated cron session to its allowlist and keeps a shared session
   expect(shared.listed).toContain("exec");
   expect(shared.callable).toEqual(isolated.callable);
 });
+
+it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list", "web_fetch"] }])(
+  "enforces default or configured participation tools $tools through assembly and deferred dispatch",
+  async ({ tools }) => {
+    const config = tools
+      ? { ...baseConfig, agents: { entries: { main: { tools: { deny: ["web_fetch"] } } } } }
+      : { ...baseConfig, tools: { ...baseConfig.tools, alsoAllow: ["*"] } };
+    const run = await prepareTools(
+      {
+        runId: "participant",
+        trigger: "user",
+        senderIsOwner: true,
+        admittedRunContext: await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "guest",
+          sessionKey,
+          tools,
+        }).preparedRunAdmission.admit("embedded"),
+        approvalReviewerDeviceId: "guest-device",
+      },
+      config,
+      "world__calendar_list",
+    );
+    expect(run.listed).toEqual(run.callable);
+    expect(run.dispatched).toBeUndefined();
+    if (tools) {
+      expect(run.callable).toEqual(tools.filter((name) => name !== "web_fetch").toSorted());
+      expect(run.catalogNames).toEqual(run.callable);
+    } else {
+      expect(run.callable.length).toBeGreaterThan(0);
+      expect(run.callable.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(true);
+      expect(run.catalogNames.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(
+        true,
+      );
+      const ordinary = await prepareTools(
+        { runId: "ordinary", trigger: "user", senderIsOwner: true },
+        config,
+      );
+      expect(ordinary.listed).toEqual(
+        expect.arrayContaining(["message", "sessions_spawn", "world__calendar_list"]),
+      );
+    }
+  },
+);
+
+it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
+  "catalog reuses the hook wrappers the run already bound (%s)",
+  async (runSessionKey) => {
+    const run = await prepareTools({
+      runId: "reuse",
+      trigger: "user",
+      senderIsOwner: true,
+      sessionKey: runSessionKey,
+    });
+    const listed = new Map(run.tools.map((tool) => [tool.name, tool]));
+    const bound = run.catalogEntries.filter((entry) => {
+      const tool = listed.get(entry.name);
+      return tool && getBeforeToolCallSourceTool(tool) && !getAgentToolAvailabilityBinding(tool);
+    });
+    expect(bound.map((entry) => entry.name)).toEqual(expect.arrayContaining(["read", "write"]));
+    for (const entry of bound) {
+      expect(entry.tool, entry.name).toBe(listed.get(entry.name));
+    }
+  },
+);

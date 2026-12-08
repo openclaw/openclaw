@@ -217,16 +217,30 @@ when its manifest declares `contracts.conversationAccess: ["read"]`, or set with
 bundled plugins). The caller must also have the target session's `sessions.get`
 read access. That authority, the Gateway binding and conversation access remain
 live through the run and its settlement. Tool policy is checked as the anchored
-turn's requester: the sender, owner flag, group and channel that the turn's
-stored user message recorded. Plugins cannot supply requester facts.
+turn's requester: the sender, group and channel that the turn's stored user
+message recorded. The owner flag is the caller's admitted authority, never the
+turn's. Plugins cannot supply requester facts.
 
 A session whose model runs on a subscription login that a CLI backend owns (for
 example `claude-cli` with a Claude login or Claude subscription token) forks
-through that CLI, so the fork stays within the plan. The CLI starts a fresh
-session with the conversation as context, so the session's prompt cache is not
-reused, and only the fork's own tools are available to it. A fork that grants
-the plugin's own tools or sets `maxTokens` cannot run on the CLI and uses the
-direct provider route instead. API-key sessions keep the request replay above.
+through that CLI, so the fork stays within the plan. When the fork reads through
+a reply of the session's own CLI session and the backend can branch a session
+(`claude-cli` can), the fork resumes that native session as a branch at that
+reply (`--resume <id> --fork-session --resume-session-at <reply>`) with the
+session's own tool list, so it reads the session's prompt cache like a normal
+turn. The session's native session is never written. As on the built-in
+runtime, every session tool stays listed and only the fork's own tools run; a
+call to any other tool, including the CLI's native tools, returns a normal
+result such as `exec is not available in this background run.` If Claude cannot
+find the native conversation or rejects the saved checkpoint, the fork can retry
+in a fresh CLI session on the same account using its copy of the conversation
+through the requested reply, within the original timeout.
+When a native fork is unavailable at startup, the CLI starts a fresh session
+with the conversation as context. That session lists only the fork's own tools
+and does not reuse the session's prompt cache. A fork
+that grants the plugin's own tools or sets `maxTokens` cannot run on the CLI and
+uses the direct provider route instead. API-key sessions keep the request
+replay above.
 
 Sandboxed managed-worktree forks prepare the same private workspace and selected
 working directory as an ordinary turn of the source session. The durable project
@@ -289,10 +303,22 @@ if (result.status === "refused") {
   a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any
   model call. `read`, `ls` and `exec` are never added to that policy: the session
   must already allow them. Pass `[]` for a tool-free fork.
-- `exec` runs only when the anchored turn came from the owner. A fork never asks
-  for approval: a command the agent's exec approvals would ask about is denied,
-  and nothing is queued for approval. Allowlist entries and full-permission exec
-  apply as they do for the session's own turns.
+- Called from a Gateway method that declares
+  [`sessionAccess`](/plugins/sdk-runtime/gateway-and-nodes#session-resource-methods),
+  the fork runs as a run of the session that request admitted, so a caller
+  with only `operator.sessions.write` can fork their own session. `sessionKey`
+  must name that same session. Without `sessionAccess`, the fork needs the
+  caller's permission to run the agent.
+- A request for `exec` returns `{ status: "refused", reason: "tool_policy" }`
+  unless the caller holds owner authority (the `operator.admin` scope), decided
+  once when the fork starts. Who sent the anchored turn does not matter: an
+  owner may fork a turn whose latest input is an internal wake, such as a
+  subagent or exec completion. A fork with no admitted operator caller, such as
+  background work no Gateway request started, never gets `exec`; request only
+  `read` and `ls` there. A fork never asks for approval: a command the agent's
+  exec approvals would ask about is denied, and nothing is queued for approval.
+  Allowlist entries and full-permission exec apply as they do for the session's
+  own turns.
 - A manifest's `contracts.tools` may claim a core catalog id only when the
   catalog marks it plugin-built (as `browser` and `skill_workshop`); claiming
   `exec`, `read` or another core-built tool grants nothing.
@@ -961,6 +987,18 @@ managers or prevent concurrent manager acquisition.
 
 ## Browser meeting transport builders
 
+Use `MeetingPlatformAdapter.defineBrowserMeetingPlugin` from
+`openclaw/plugin-sdk/meeting-runtime` for browser-only meeting plugins. A plugin
+that also supports dial-in can extend `MeetingSessionRuntime` and delegate its
+`releaseBrowserTab` callback to the protected `releaseTrackedBrowserTab` method.
+Supply the platform's leave operation and operator messages. The runtime checks
+for another active session on the same tab. After a confirmed leave, status reports
+the final audio state without searching for a replacement tab.
+
+Official plugins with a custom meeting entry can use `registerMeetingPluginRuntime`
+from `openclaw/plugin-sdk/meeting-plugin-entry`. Gateway handlers and the registered
+live-caption source share one runtime and wait for its initial transcript policy.
+
 `MeetingPlatformAdapter.createBrowserAdapterOptions` builds the `browser` and
 `parsing` options for `MeetingPlatformAdapter.create` from platform page scripts,
 permission origins, display names, manual-action prefixes, and retry policy.
@@ -1274,6 +1312,12 @@ attempt-scoped snapshot or cold-start facts. Environment status and session
 placement expose these facts as `startStatus`; the host closes the callback when
 the attempt finishes or loses authority. Report capture progress only when capture
 is claimed. These display facts do not change allocation or enrollment ownership.
+
+Use the optional `startupPhase` field for observed `allocating`, `booting`,
+`preparing-repository`, `enrolling`, `starting`, or `saving` progress. Keep the
+existing `mode`, cold-start `reason`, and `phase` values so clients without detailed
+phase support can still display startup. Emit a phase when its lifecycle owner
+starts that work or observes its provider state, rather than estimating progress.
 
 ## Runtime schema validation
 

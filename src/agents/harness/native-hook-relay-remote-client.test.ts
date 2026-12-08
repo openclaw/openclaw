@@ -66,6 +66,7 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
   const originalCAs = tls.getCACertificates("default");
   let received = 0;
   const requests: Promise<void>[] = [];
+  const stalledRequest = new AbortController();
   let mode = "ok";
   const server = createServer({ key, cert }, (req, res) => {
     const request = (async () => {
@@ -79,6 +80,7 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
         relayId: "relay",
       });
       if (mode === "hang") {
+        stalledRequest.abort();
         return;
       }
       res.writeHead(mode === "redirect" ? 302 : 200, {
@@ -118,7 +120,8 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
     mode = "large";
     await expect(invoke()).rejects.toThrow("response too large");
     mode = "hang";
-    await expect(invoke(AbortSignal.timeout(30))).rejects.toThrow("connection failed");
+    await expect(invoke(stalledRequest.signal)).rejects.toThrow("connection failed");
+    expect(stalledRequest.signal.aborted).toBe(true);
     await save(url.replace("https:", "http:"));
     await expect(invoke()).rejects.toThrow("requires an HTTPS URL");
     await save(url + "?token=untrusted");

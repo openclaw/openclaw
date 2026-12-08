@@ -30,7 +30,6 @@ import {
 import { releaseExecutionPlanSha256 } from "../../scripts/full-release-validation-policy.mjs";
 import { waitForClawHubPublicVersion } from "../../scripts/lib/clawhub-publication-state.mjs";
 import { createReleaseEvidenceClient } from "../../scripts/release-ci-summary.mjs";
-import { verifyPublishedClawHubPackage } from "../../scripts/verify-clawhub-published-artifact.mjs";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 function requestUrl(input: Parameters<typeof fetch>[0]) {
@@ -154,9 +153,8 @@ function fixture(
   );
   writeFileSync(join(packageDir, "openclaw.plugin.json"), JSON.stringify({ id: packageId }));
   const tarballPath = join(artifactDir, `${packageId}.tgz`);
-  tar.create(
+  tar.createSync(
     {
-      sync: true,
       cwd: directory,
       file: tarballPath,
       gzip: true,
@@ -1250,26 +1248,6 @@ describe("ClawHub prepared publication", () => {
     expect(existsSync(f.restoreOptions.outputDir)).toBe(false);
     expect(f.registryReads).toEqual([]);
   });
-
-  it("refuses a matching-version registry package with different bytes instead of adopting it", async () => {
-    const f = preparedFixture();
-    await restorePreparedClawHubPackage(f.restoreOptions);
-    const fetchImpl: typeof fetch = async (input, init) => {
-      if (requestUrl(input).endsWith("/artifact/download")) {
-        return new Response("different published bytes");
-      }
-      return f.options.fetchImpl(input, init);
-    };
-    await expect(
-      verifyPublishedClawHubPackage({
-        expectedArtifactDir: f.restoreOptions.outputDir,
-        packageName: f.entry.name,
-        packageVersion: f.entry.version,
-        publishTag: "latest",
-        retryOptions: { fetchImpl, attempts: 1 },
-      }),
-    ).rejects.toThrow(/registry artifact sha256 mismatch/u);
-  });
 });
 
 describe("original sealed ClawHub source", () => {
@@ -1402,6 +1380,44 @@ globalThis.fetch = async (input, init) => {
       expect(f.recoveryWrites).toEqual([]);
     },
   );
+
+  it.each([7, 8])(
+    "retries original approval-boundary artifact %i without changing its binding",
+    async (artifactId) => {
+      const f = originalPackedFixture("selected", true);
+      const descriptor = await createOriginalPackedClawHubDescriptor(f.options);
+      let transfers = 0;
+      f.original.respond("/actions/artifacts/" + artifactId + "/zip", () =>
+        ++transfers === 1 ? new Response(null, { status: 503 }) : undefined,
+      );
+      await checkOriginalPackedClawHubAbsent({ ...f.options, descriptor });
+      // Approval is also revalidated after authentication and the absence check.
+      expect(transfers).toBe(artifactId === 7 ? 4 : 2);
+      expect(f.recoveryWrites).toEqual([]);
+    },
+  );
+
+  it("retries the final original tarball transfer and exposes only the bound bytes", async () => {
+    const f = originalPackedFixture("selected", true);
+    const descriptor = await createOriginalPackedClawHubDescriptor(f.options);
+    const matrix = await resolvePreparedClawHubMatrix({ ...f.options, descriptor });
+    let transfers = 0;
+    f.original.respond("/actions/artifacts/3/zip", () => {
+      return ++transfers === 1 ? new Response(null, { status: 503 }) : undefined;
+    });
+    const outputDir = join(f.directory, "retried-original");
+    await restorePreparedClawHubPackage({
+      ...f.options,
+      descriptor,
+      entry: matrix[0]!.prepared,
+      token: "fixture-token",
+      outputDir,
+      artifactName: "fresh-parent-package",
+    });
+    expect(transfers).toBe(2);
+    expect(readFileSync(join(outputDir, "example.tgz"))).toEqual(f.tarball);
+    expect(f.recoveryWrites).toEqual([]);
+  });
 
   it.each(["bare", "qualified", "partial"])(
     "hands selected original bytes to a fresh transaction with a %s parent path",

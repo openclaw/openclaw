@@ -62,7 +62,7 @@ export async function fetchSessionLineage(params: {
   client: GatewayBrowserClient;
   sessions: Pick<SessionCapability, "describe">;
   sessionKey: string;
-  knownRows: Map<string, GatewaySessionRow>;
+  knownRows: () => Map<string, GatewaySessionRow>;
   isCurrent: () => boolean;
   captureReconcile: SessionCapability["captureReconcile"];
   publishSelected?: (
@@ -83,6 +83,8 @@ export async function fetchSessionLineage(params: {
   let lookupFailed = false;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
+  let knownRows: Map<string, GatewaySessionRow> | undefined;
+  const known = () => (knownRows ??= params.knownRows());
   try {
     // Session ancestry is untrusted persisted state. Bound traversal so a
     // malformed cycle cannot leave direct child routes spinning forever.
@@ -95,7 +97,7 @@ export async function fetchSessionLineage(params: {
       const observedSelected = depth === 0 && params.readSelected;
       let row = observedSelected
         ? await observedSelected()
-        : [...params.knownRows.values()].find((candidate) =>
+        : [...known().values()].find((candidate) =>
             matchesExistingSession(candidate, currentKey, currentAgentId),
           );
       if (!params.isCurrent()) {
@@ -139,7 +141,7 @@ export async function fetchSessionLineage(params: {
             }
           }
         }
-        params.knownRows.set(lineageRowCacheKey(row), row);
+        known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
       const parentKey = resolveUiSessionNavigationParentKey(row);
@@ -165,20 +167,21 @@ export async function fetchSessionLineage(params: {
 function mergeChildSessionRows(
   current: Readonly<Record<string, readonly GatewaySessionRow[]>>,
   additions: Readonly<Record<string, readonly GatewaySessionRow[]>>,
-): Record<string, GatewaySessionRow[]> {
-  const merged = Object.fromEntries(
-    Object.entries(current).map(([parentKey, rows]) => [parentKey, [...rows]]),
-  );
+): Readonly<Record<string, readonly GatewaySessionRow[]>> {
+  let merged: Record<string, readonly GatewaySessionRow[]> | undefined;
   for (const [parentKey, rows] of Object.entries(additions)) {
-    const children = merged[parentKey] ?? [];
+    const existing = current[parentKey] ?? [];
+    let children: GatewaySessionRow[] | undefined;
     for (const row of rows) {
-      if (!children.some((candidate) => candidate.key === row.key)) {
-        children.push(row);
+      if (!(children ?? existing).some((candidate) => candidate.key === row.key)) {
+        (children ??= [...existing]).push(row);
       }
     }
-    merged[parentKey] = children;
+    if (children) {
+      (merged ??= { ...current })[parentKey] = children;
+    }
   }
-  return merged;
+  return merged ?? current;
 }
 
 /** Retain only the routed ancestry when a refreshed child list omits it (archived or filtered). */
@@ -216,50 +219,69 @@ function mergeRefreshedChildSessionRows(
   };
 }
 
+export type SidebarChildSessionScope = {
+  pendingParents: Set<string>;
+  cancelQueued?: () => void;
+};
+
 export function scheduleSidebarChildSessions(
   owner: {
     readonly context: ApplicationContext | undefined;
-    readonly childSessionScope: object;
+    readonly childSessionScope: SidebarChildSessionScope;
     readonly isSessionDataHostConnected: boolean;
+    readonly sessionLineageVisible: boolean;
     retireStaleChildSessions(revalidating: ReadonlySet<string>): void;
     needsChildSessionLoad(parentKey: string): boolean;
     loadChildSessions(parentKey: string): Promise<void>;
-    requestSessionDataUpdate(): void;
   },
   readParents: () => Set<string>,
 ): void {
-  const revalidating = readParents();
-  owner.retireStaleChildSessions(revalidating);
+  const parents = readParents();
+  owner.retireStaleChildSessions(parents);
+  const scope = owner.childSessionScope;
+  scope.pendingParents.clear();
+  for (const parentKey of parents) {
+    if (owner.needsChildSessionLoad(parentKey)) {
+      scope.pendingParents.add(parentKey);
+    }
+  }
+  if (!scope.pendingParents.size) {
+    scope.cancelQueued?.();
+    return;
+  }
   const context = owner.context;
   const client = context?.gateway.snapshot.client;
-  const scope = owner.childSessionScope;
-  if (context && client && [...revalidating].some((key) => owner.needsChildSessionLoad(key))) {
-    const isCurrent = () =>
-      owner.context === context &&
-      owner.childSessionScope === scope &&
-      context.gateway.snapshot.client === client &&
-      owner.isSessionDataHostConnected;
-    let admittedParents: Set<string> | undefined;
-    void context.connectionBootstrap
-      .run(
-        scope,
-        async () => {
-          if (isCurrent()) {
-            // Expansion can change while queued; only the current presentation owns these reads.
-            admittedParents = readParents();
-            await Promise.all([...admittedParents].map((key) => owner.loadChildSessions(key)));
-          }
-        },
-        { background: true },
-      )
-      .then(() => {
-        // Completion-driven renders can run before the scheduler releases the batch key.
-        const completed = admittedParents;
-        if (completed && isCurrent() && [...readParents()].some((key) => !completed.has(key))) {
-          owner.requestSessionDataUpdate();
-        }
-      });
+  if (!context || !client || scope.cancelQueued) {
+    return;
   }
+  const isCurrent = () =>
+    owner.context === context &&
+    owner.childSessionScope === scope &&
+    context.gateway.snapshot.client === client &&
+    owner.isSessionDataHostConnected &&
+    owner.sessionLineageVisible;
+  const loadNext = async () => {
+    const [parentKey] = scope.pendingParents;
+    if (parentKey === undefined || !isCurrent()) {
+      return;
+    }
+    scope.pendingParents.delete(parentKey);
+    if (owner.needsChildSessionLoad(parentKey)) {
+      await owner.loadChildSessions(parentKey);
+    }
+  };
+  const enqueueNext = () => {
+    if (!scope.pendingParents.size || !isCurrent()) {
+      return;
+    }
+    // One child window leaves room for other reads. Each successor rejoins the queue.
+    scope.cancelQueued = () => context.connectionBootstrap.cancelQueued(scope);
+    void context.connectionBootstrap.run(scope, loadNext, { background: true }).then(() => {
+      scope.cancelQueued = undefined;
+      enqueueNext();
+    });
+  };
+  enqueueNext();
 }
 
 /** Admit the observed child window before publishing its sidebar presentation. */
@@ -384,9 +406,11 @@ export function finishSidebarChildSessionLoad(
     queries.get(parentKey)?.observation?.dispose();
     queries.delete(parentKey);
   }
-  const next = new Set(owner.loadingChildSessionKeys);
-  next.delete(parentKey);
-  owner.loadingChildSessionKeys = next;
+  if (owner.loadingChildSessionKeys.has(parentKey)) {
+    const next = new Set(owner.loadingChildSessionKeys);
+    next.delete(parentKey);
+    owner.loadingChildSessionKeys = next;
+  }
   owner.requestSessionDataUpdate();
 }
 

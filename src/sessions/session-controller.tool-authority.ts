@@ -68,12 +68,7 @@ export function createReplyTurnParticipants(
         if (closed) {
           throw new Error("This turn has ended; ask again in a new turn.");
         }
-        try {
-          if (retentionFailed) {
-            throw new Error("Participant authority could not be retained");
-          }
-          authority.assertCurrent();
-        } catch {
+        if (retentionFailed) {
           throw new Error(`${name}'s access changed; ask them again`);
         }
       },
@@ -161,6 +156,7 @@ type OperationToolAuthority = Pick<
   | "setAutomaticFallbackRoute"
   | "personalToolParticipants"
   | "requesterPrincipalKey"
+  | "questionAnswerPrincipalKey"
 > & {
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
@@ -308,6 +304,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
   const result: OperationToolAuthority = {
     get requesterPrincipalKey() {
       return snapshot?.requesterPrincipalKey;
+    },
+    get questionAnswerPrincipalKey() {
+      return snapshot?.questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return participants;

@@ -1,6 +1,5 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { bindIngressLifecycleToReplyOptions } from "../../channels/message/ingress-drain-lifecycle.js";
 import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
 import {
@@ -29,13 +28,11 @@ const state = vi.hoisted(() => ({
   buildPreflightFailureText: vi.fn(),
   loadEntry: vi.fn(),
   queueDepth: vi.fn(() => 0),
-  preflight: vi.fn(),
   recheckFallbackProbe: vi.fn(),
   refreshGoal: vi.fn(),
   resolveConfig: vi.fn(),
   resolveSendPolicy: vi.fn(),
   sendPolicy: "allow" as "allow" | "deny",
-  shouldNotifyCompaction: false,
 }));
 
 // mock-isolation: Claim selection is independent of the preparation contracts below.
@@ -49,11 +46,6 @@ vi.mock("../../sessions/session-controller.mailbox.js", () => ({
 vi.mock("./agent-runner-auto-fallback.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-auto-fallback.js")>()),
   resolveRunAfterAutoFallbackPrimaryProbeRecheck: state.recheckFallbackProbe,
-}));
-
-vi.mock("./agent-runner-memory.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./agent-runner-memory.js")>()),
-  runSessionCompactionIfNeeded: state.preflight,
 }));
 
 vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
@@ -86,12 +78,6 @@ vi.mock("./inbound-meta.js", async (importOriginal) => ({
   refreshActiveGoalContext: state.refreshGoal,
 }));
 
-vi.mock("./compaction-notice.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./compaction-notice.js")>()),
-  createCompactionNoticePayload: ({ phase }: { phase: string }) => ({ text: phase }),
-  shouldNotifyUserAboutCompaction: () => state.shouldNotifyCompaction,
-}));
-
 vi.mock("./agent-runner-failure-reply.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-failure-reply.js")>()),
   buildPreflightCompactionFailureText: state.buildPreflightFailureText,
@@ -106,11 +92,9 @@ beforeEach(() => {
   admit(operation);
   state.queueDepth.mockReturnValue(0);
   state.sendPolicy = "allow";
-  state.shouldNotifyCompaction = false;
   state.resolveSendPolicy.mockImplementation(() => state.sendPolicy);
   state.resolveConfig.mockImplementation(async (config) => config);
   state.buildPreflightFailureText.mockReturnValue("preflight failed");
-  state.preflight.mockImplementation(async ({ sessionEntry }) => sessionEntry);
   state.recheckFallbackProbe.mockImplementation(({ run }) => run);
   state.refreshGoal.mockImplementation((context) => context);
 });
@@ -201,40 +185,6 @@ function sessionFixture(
   };
 }
 
-function compactionFixture(stored = false) {
-  const session = sessionFixture(makeEntry(stored ? { lifecycleRevision: "initial" } : {}));
-  const rotatedEntry = makeEntry({
-    sessionId: "compacted-session",
-    lifecycleRevision: "compacted",
-    updatedAt: 2,
-  });
-  const onCompactionNotice = vi.fn(async () => {});
-  state.shouldNotifyCompaction = true;
-  return {
-    ...session,
-    rotatedEntry,
-    onCompactionNotice,
-    start: (defaults: Parameters<typeof prepare>[1] = {}) =>
-      session.start(
-        { sessionStore: stored ? session.sessionStore : undefined, ...defaults },
-        createRun(),
-        { onCompactionNotice },
-      ),
-  };
-}
-
-function emitNotices(entry: SessionEntry, phases = ["end"], failure?: Error) {
-  state.preflight.mockImplementation(async ({ onCompactionNotice }) => {
-    for (const phase of phases) {
-      await onCompactionNotice?.(phase);
-    }
-    if (failure) {
-      throw failure;
-    }
-    return entry;
-  });
-}
-
 function createActiveGoalEntry(): SessionEntry {
   return {
     sessionId: "queued-session",
@@ -242,14 +192,6 @@ function createActiveGoalEntry(): SessionEntry {
     goal: createSessionGoalFixture("goal", "Finish"),
   };
 }
-
-it("retains an undefined preflight rejection as an executable failure", async () => {
-  state.preflight.mockRejectedValueOnce(undefined);
-
-  const { preflightError } = await admitted(prepare());
-  expect(preflightError).toBeInstanceOf(Error);
-  expect(preflightError).toMatchObject({ message: "Reply preparation failed", cause: undefined });
-});
 
 it("reports a queued event's admission refusal to its source before consuming it", async () => {
   const error = new SessionWorkStartError("archived", "Restore this session before retrying.");
@@ -263,7 +205,6 @@ it("reports a queued event's admission refusal to its source before consuming it
     reason: "lifecycle-invalidated",
   });
   expect(onFailed).toHaveBeenCalledExactlyOnceWith(error);
-  expect(state.preflight).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -386,7 +327,6 @@ it("preserves operator precedence for the admitted operator", async () => {
   queued.operatorAuthority = createTestOperatorAuthority({
     profileId: "alice-profile",
     scopes: ["operator.admin"],
-    assertCurrent: () => {},
   });
   queued.run.requesterOrigin = {
     sessionKey: "agent:original:telegram:direct:alice",
@@ -413,31 +353,21 @@ it.each([
   "replaced",
   "cleared",
   "new input",
-  "paused during preflight",
 ] as const)("drops an automatic Goal nudge when admission observes %s", async (change) => {
   const original = createActiveGoalEntry();
   const onQueuedFollowupAdmitted = vi.fn(async () => {});
   const onQueuedFollowupSettled = vi.fn(async () => {});
-  let current = change === "paused during preflight" ? original : structuredClone(original);
+  const current = structuredClone(original);
   if (change === "replaced") {
     current.goal!.id = "replacement";
   } else if (change === "cleared") {
     current.goal = undefined;
   } else if (change === "new input") {
     state.queueDepth.mockReturnValue(1);
-  } else if (change === "paused during preflight") {
-    state.preflight.mockImplementation(async () => {
-      current = {
-        ...original,
-        updatedAt: 2,
-        goal: { ...original.goal!, status: "paused", updatedAt: 2 },
-      };
-      return original;
-    });
   } else {
     current.goal!.status = change;
   }
-  admit(operation, change === "paused during preflight" ? original : current);
+  admit(operation, current);
   state.loadEntry.mockImplementation(() => current);
   const result = await prepare(
     createRun({ goalContinuation: { sessionId: "queued-session", goalId: "goal" } }),
@@ -451,8 +381,34 @@ it.each([
   expect(onQueuedFollowupAdmitted).toHaveBeenCalledOnce();
   expect(onQueuedFollowupSettled).toHaveBeenCalledOnce();
   expect(operation.complete).not.toHaveBeenCalled();
-  expect(state.preflight).toHaveBeenCalledTimes(change === "paused during preflight" ? 1 : 0);
 });
+it.each(["Stop", "session reset", "new input"] as const)(
+  "drops an automatic plan follow-up when admission observes %s",
+  async (change) => {
+    const original: SessionEntry = {
+      sessionId: "queued-session",
+      lifecycleRevision: "revision-1",
+      updatedAt: 1,
+    };
+    const current = structuredClone(original);
+    if (change === "Stop") {
+      current.abortedLastRun = true;
+    } else if (change === "session reset") {
+      current.lifecycleRevision = "revision-2";
+    } else {
+      state.queueDepth.mockReturnValue(1);
+    }
+    admit(operation, current);
+    state.loadEntry.mockImplementation(() => current);
+    const result = await prepare(
+      createRun({
+        planFollowup: { sessionId: "queued-session", lifecycleRevision: "revision-1" },
+      }),
+      { sessionEntry: original, storePath: "/fixture/sessions.json" },
+    );
+    expect(result).toMatchObject({ kind: "skipped", reason: "goal-inactive", operation });
+  },
+);
 
 it("preserves the admitted legacy transcript target", async () => {
   const queued = createRun();
@@ -489,7 +445,6 @@ it("stops when reply admission aborts the queued source", async () => {
     reason: "aborted",
     operation,
   });
-  expect(state.preflight).not.toHaveBeenCalled();
 });
 
 it("keeps ingress retryable when queued preparation fails before input acceptance", async () => {
@@ -583,12 +538,6 @@ it("does not pass stale enqueue-time state into a rotated session generation", a
   state.loadEntry.mockReturnValue(undefined);
   const turn = await start();
   expect(turn.queued.run.modelSelectionLocked).toBe(false);
-  expect(state.preflight).toHaveBeenCalledWith(
-    expect.objectContaining({ sessionEntry: undefined }),
-  );
-  const preflightParams: { sessionStore?: Record<string, SessionEntry> } =
-    state.preflight.mock.calls[0]?.[0];
-  expect(preflightParams.sessionStore?.main).toBeUndefined();
   expect(state.refreshGoal).toHaveBeenCalledWith(undefined, undefined);
 });
 
@@ -757,128 +706,4 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
   expect(run.scheduledAutomation?.job).toBe(enqueued.job);
   expect(run.scheduledAutomation?.assertCurrent).toBe(enqueued.assertCurrent);
   expect((await admitted(prepare(ordinary))).queued.run.scheduledAutomation).toBeUndefined();
-});
-
-it("refreshes send policy and goal context after preflight rotates the generation", async () => {
-  const { initialEntry, start } = sessionFixture();
-  const rotatedEntry = makeEntry({ sessionId: "compacted-session", updatedAt: 2 });
-  state.loadEntry.mockReturnValue(initialEntry);
-  state.refreshGoal.mockImplementation((_context, entry) => ({ text: entry?.sessionId }));
-  state.preflight.mockImplementation(async () => {
-    state.sendPolicy = "deny";
-    return rotatedEntry;
-  });
-
-  const turn = await start({}, createRun({ currentInboundContext: { text: "stale" } }));
-  expect(turn).toMatchObject({
-    sendPolicy: "deny",
-    queued: { currentInboundContext: { text: "compacted-session" } },
-  });
-});
-
-it("rechecks send policy before an in-preflight compaction notice", async () => {
-  const { initialEntry, onCompactionNotice, start } = compactionFixture();
-  const deniedEntry: SessionEntry = { ...initialEntry, updatedAt: 2 };
-  state.loadEntry.mockReturnValue(deniedEntry);
-  state.resolveSendPolicy.mockImplementation(({ entry }) =>
-    entry === deniedEntry ? "deny" : "allow",
-  );
-  emitNotices(deniedEntry);
-
-  await start({ storePath: "/tmp/sessions.json" });
-
-  expect(onCompactionNotice).not.toHaveBeenCalled();
-  expect(state.resolveSendPolicy).toHaveBeenLastCalledWith(
-    expect.objectContaining({ entry: deniedEntry }),
-  );
-});
-
-it.each([false, true])(
-  "adopts a preflight rotation before completion, failure=%s",
-  async (fails) => {
-    const { rotatedEntry, sessionStore, onCompactionNotice, start } = compactionFixture(true);
-    state.preflight.mockImplementation(
-      async ({ onCompactionNotice: emitCompactionNotice, sessionStore: ownedStore }) => {
-        if (fails) {
-          ownedStore.main = rotatedEntry;
-          throw new Error("preflight failed after rotation");
-        }
-        sessionStore.main = rotatedEntry;
-        await emitCompactionNotice?.("end");
-        return rotatedEntry;
-      },
-    );
-    const turn = await start();
-    if (fails) {
-      expect(turn).toMatchObject({
-        queued: { run: { sessionId: "compacted-session" } },
-        preflightFailurePayload: {},
-      });
-      expect(operation.updateSessionId).toHaveBeenCalledWith("compacted-session");
-    } else {
-      const noticeTurn = {
-        sendPolicy: "allow",
-        queued: { run: { sessionId: "compacted-session" } },
-      };
-      expect(onCompactionNotice.mock.calls[0]).toMatchObject(["end", undefined, noticeTurn]);
-    }
-  },
-);
-
-it("releases the admitted operation when deferred terminal notice delivery fails", async () => {
-  const { initialEntry, onCompactionNotice, start } = compactionFixture();
-  const failure = new Error("notice delivery failed");
-  emitNotices(initialEntry);
-  onCompactionNotice.mockRejectedValue(failure);
-
-  await expect(start()).rejects.toBe(failure);
-  expect(operation.complete).toHaveBeenCalledOnce();
-});
-
-it("delivers an incomplete terminal notice after ordinary preflight failure", async () => {
-  const { initialEntry, onCompactionNotice, start } = compactionFixture();
-  emitNotices(initialEntry, ["start", "incomplete"], new Error("preflight failed"));
-
-  const turn = await start();
-  expect(turn).toMatchObject({ preflightFailurePayload: {} });
-  expect(onCompactionNotice.mock.calls).toEqual([
-    ["start", undefined, expect.anything()],
-    ["incomplete", undefined, expect.anything()],
-  ]);
-});
-
-it("keeps preflight failure cancellation live while refreshing send policy", async () => {
-  const upstreamAbort = new AbortController();
-  const replyOperation = createReplyOperation({
-    sessionKey: "agent:main:queued-preflight-cancel",
-    sessionId: "queued-session",
-    resetTriggered: false,
-    upstreamAbortSignal: upstreamAbort.signal,
-  });
-  const { start } = sessionFixture(makeEntry(), undefined, replyOperation);
-  state.preflight.mockImplementation(async () => {
-    state.sendPolicy = "deny";
-    throw new Error("preflight failed");
-  });
-
-  try {
-    const turn = await start();
-    expect(turn).toMatchObject({
-      sendPolicy: "deny",
-      preflightFailurePayload: { text: "preflight failed" },
-    });
-    upstreamAbort.abort(new Error("source canceled before input acceptance"));
-    expect(replyOperation.abortSignal.aborted).toBe(true);
-  } finally {
-    replyOperation.complete();
-  }
-});
-
-it("retains the preflight owner's public recovery guidance for a queued turn", async () => {
-  const userMessage = "The saved history exceeds its limit. Use /new, then resend your message.";
-  state.preflight.mockRejectedValue(
-    new AgentHarnessPreflightError("private diagnostic", { userMessage }),
-  );
-  const turn = await admitted(prepare());
-  expect(turn).toMatchObject({ preflightFailurePayload: { text: userMessage } });
 });

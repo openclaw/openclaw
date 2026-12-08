@@ -65,7 +65,7 @@ it("loads attempt entries and adopts successors without SQLite on the calling th
       };
       await normalizeEmbeddedRunAttempt(
         makeNormalizationInput(
-          makeAttempt(undefined, {
+          makeAttempt({
             sessionIdUsed: "session-after",
             sessionFileUsed: kind === "marker" ? nextMarker : target.sessionKey,
           }),

@@ -10,10 +10,7 @@ title: "Agent"
 
 Run one agent turn through the Gateway. The explicit `--local` flag and `agent exec` are the embedded execution paths.
 
-Gateway-backed turns are operator input. An agent's `exec` subprocess carrying
-`OPENCLAW_SHELL=exec` cannot use this command to report back to another session;
-use its attributed session tool or normal subagent completion instead. This
-does not change operator terminal use or the separate embedded execution paths.
+When a `--local` error points you to logs, the terminal names the local log file or tells you if file logging is off or unavailable. `openclaw logs --follow` follows the Gateway instead.
 
 Pass at least one session selector: `--to`, `--session-key`, `--session-id`, or `--agent`. Explicitly blank or whitespace-only selector values are rejected before local or Gateway dispatch, even when another selector supplies a valid target. Omit an unused selector instead of passing an empty value.
 
@@ -25,7 +22,11 @@ Configured idle and daily resets append a reset boundary while preserving the du
 
 For Gateway-backed turns, the Gateway resolves `--session-id`, including when it runs on the same machine as the CLI. The CLI does not read session metadata before sending the request. If the ID does not exist, the Gateway creates a resumable session under the selected agent. This requires a Gateway advertising named-session creation support; update and restart an older Gateway before using this CLI's `--session-id`. The CLI checks support before sending the turn.
 
-A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. A received `SIGINT` or `SIGTERM` instead preserves the signal-specific exit status described below.
+A session created this way has no chat type, so it gets no [memory audience](/plugins/sdk-overview/memory-and-context#memory-audience) for owner-private or conversation memory. For new work on the same Gateway, create a standalone session as an operator with `openclaw gateway call sessions.create --params '{"agentId":"<agent-id>"}'`. Pass the returned `key` to `openclaw agent --session-key`. By contrast, `openclaw agent exec` starts a separate local session with temporary state by default.
+
+A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. When the CLI stops waiting for a yielded turn's subagents while they keep running (an explicit `--timeout` or a dropped connection), it exits `75`: the work was not lost, and its result will be added to the session. A received `SIGINT` or `SIGTERM` instead preserves the signal-specific exit status described below.
+
+The CLI prints Gateway warnings for the accepted run to stderr, so `--json` keeps stdout machine-readable. A tool can fail even when the turn completes.
 
 An earlier tool-failure warning does not hide a later provider failure. Existing usage-limit and reset details appear before the tool warning.
 
@@ -97,9 +98,9 @@ openclaw agent exec "Inspect this repository" \
   --json
 ```
 
-`--code-mode direct` disables Code Mode, `auto` uses model capability metadata, and `code` forces the generic Code Mode surface for tool-capable runs. `--local-model-lean` removes high-latency and channel-dependent tools and enables the bounded Tool Search defaults for the isolated run. Its Tool Search directory lists names and owners without descriptions; full descriptions remain searchable. The flag keeps ordinary system instructions, skills, and workspace context.
+`--code-mode direct` disables Code Mode, `auto` uses model capability metadata, and `code` forces the generic Code Mode surface for tool-capable runs. `--local-model-lean` removes high-latency and channel-dependent tools and enables the bounded Tool Search defaults for the isolated run. The flag keeps ordinary system instructions, skills, and workspace context.
 
-The timeout defaults to 600 seconds per model attempt for `agent exec`, with a fresh budget for each configured fallback; this does not change the existing embedded `agent --local` default. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
+The timeout defaults to `agents.defaults.timeoutSeconds` (48 hours unless configured) per model attempt, the same deadline as `agent --local`, Gateway turns, and cron, with a fresh budget for each configured fallback. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
 
 A tool-free recovery summary after a non-visible output-limit stop still exits `1`: the summary and warning remain visible, but `meta.error.kind` is `incomplete_turn` and the recorded stop reason remains `length`. Summary recovery after a normally completed turn remains successful.
 
@@ -113,7 +114,7 @@ Uncertain runtime cleanup preserves temporary state for inspection and keeps any
 acquired state lock until this process exits. Inspect the reported cleanup failure
 before retrying a run against retained state.
 
-Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `--json` reserves stdout for this stable envelope:
+Plain output writes only the final assistant text to stdout. Diagnostics use stderr. `agent exec --json` reserves stdout for this stable envelope:
 
 ```json
 {
@@ -141,9 +142,11 @@ Run-stat fields are additive and may be absent:
 - `codeModeEngaged`: `true` only when [code mode](/tools/code-mode) actually owned the model tool surface for the run. `tools.codeMode.enabled=true` alone does not guarantee engagement, and harnesses that own their native tool surface always read `false` because OpenClaw code mode never owns their tools.
 - `assistantTurns`: completed assistant/provider round trips in the run; omitted when none completed.
 - `bridgeCalls`: inner tool-search/code-mode bridge call counts (`search`/`describe`/`call`). These are not provider requests and can overlap the nested activity in `toolSummary`; do not add the counters together.
-- `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime includes both outer and nested tool terminals, not only model-visible calls; this is not a physical-work or provider-request total.
+- `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime counts across retries within the selected model attempt and includes both outer and nested tool terminals, not only model-visible calls. This is not a physical-work or provider-request total.
 
-The agent run-stat fields appear on `meta.agentMeta` in the `openclaw agent --json` response; the tool summary remains at `meta.toolSummary`.
+The agent run-stat fields appear on `agentMeta` in the `openclaw agent --json` response: `result.meta.agentMeta` for Gateway runs and top-level `meta.agentMeta` for `--local` runs. The tool summary is beside it, at `toolSummary` in the same `meta` object. That response is not the `agent exec` envelope.
+
+`agentMeta.sessionFile` in that response is a legacy opaque identifier, not a file path, and is not part of any stable envelope. Transcripts are stored in the agent database, not in per-session files. To export a session's history as a redacted trajectory bundle, run [`openclaw sessions export-trajectory --session-key <key> --json`](/cli/sessions#export-a-trajectory-bundle).
 
 ### Code Mode model matrix
 
@@ -377,7 +380,7 @@ These are observations, not statistical speed guarantees.
 - `--fallback <provider/model>`: ordered fallback model; repeatable and requires `--model`
 - `--auth-env-only`: use only environment provider keys; skips stored credentials, external CLI credentials, and config entirely
 - `--no-auth-env-only`: allow stored and external CLI credentials (default)
-- `--timeout <seconds>`: deadline in seconds (default `600`; `0` disables it)
+- `--timeout <seconds>`: deadline in seconds (default `agents.defaults.timeoutSeconds`, 48 hours unless configured; `0` disables it)
 - `--json`: emit the stable JSON envelope
 
 ## Options
@@ -397,7 +400,7 @@ These are observations, not statistical speed guarantees.
 - `--reply-account <id>`: delivery account override
 - `--local`: run the embedded agent directly (after plugin registry preload)
 - `--deliver`: send the reply back to the selected channel/target
-- `--timeout <seconds>`: override the execution budget for each model attempt (default 600, or `agents.defaults.timeoutSeconds`); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. The Gateway client waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. The 600-second default belongs to this CLI command, not ordinary Gateway turns, whose default is 48 hours per attempt.
+- `--timeout <seconds>`: override the execution budget for each model attempt (default `agents.defaults.timeoutSeconds`, 48 hours unless configured); each configured fallback gets a fresh budget, and `0` disables the attempt deadline. Without `--timeout`, the run gets the same default as every other turn: the Gateway's config on the Gateway route, the local config with `--local`; a turn into a registered subagent session keeps that subagent's own timeout. The CLI waits for the run's terminal result across fallback attempts, with cancellation and connection failures still applying. If the CLI is killed with `SIGKILL` or its connection drops, the accepted run continues and its result is added to the session.
 - `--json`: output JSON
 
 Model switches preserve the session's requested thinking level. If the selected
@@ -441,10 +444,21 @@ openclaw agent --agent ops --message "Run locally" --local
 - With `--agent`, `--channel` and `--to` together, session routing follows the channel's resolved recipient and `session.dmScope`. Channels with a stable outbound-only recipient identity use a provider-owned session isolated from the agent's main session. `--reply-channel` and `--reply-account` affect delivery only.
 - `--session-key` selects an explicit session key. Agent-prefixed keys must use `agent:<agent-id>:<session-key>`, and `--agent` must match the key's agent id when both are given. Bare non-sentinel keys scope to `--agent` when supplied, or to the configured default agent otherwise; for example `--agent ops --session-key incident-42` routes to `agent:ops:incident-42`. The literal keys `global` and `unknown` stay unscoped only when no `--agent` is supplied.
 - `--json` reserves stdout for the JSON response; Gateway, plugin, and `--local` diagnostics go to stderr so scripts can parse stdout directly.
+- When the agent hands work to subagents and yields (`sessions_yield`), the command keeps waiting until the session resumes and the follow-up turn settles, on the Gateway route and with `--local`. On the Gateway route, plain output prints the yielding turn's acknowledgment, then the follow-up's reply. `--json` writes one document after the follow-up settles: the yielding turn's response (`result.meta.yielded: true` on the Gateway route, `meta.yielded: true` with `--local`) plus the follow-up's final payloads in [`followUpPayloads`](#json-follow-up-payloads). If the follow-up fails or is aborted, the command exits `1`. If the wait ends early (an explicit `--timeout` on the Gateway route, or a dropped connection), it exits `75` because the subagents keep running. Both name the session on stderr, and `--json` writes the [failure envelope](#json-failures) instead. `SIGINT`/`SIGTERM` during the wait exit with the signal status described below, like any interrupted run. Stopping only the CLI wait does not stop the subagents. In contrast, stopping the yielded parent session cancels its pending follow-up. The waiting Gateway CLI then exits `1` and reports that no follow-up reply will arrive.
+- Without `--timeout`, the wait for a yielded turn's subagents has no CLI deadline: each subagent follows its own `runTimeoutSeconds` (default `agents.defaults.subagents.runTimeoutSeconds`, `0` = no deadline), and only the follow-up turn gets the run's default budget once it starts. On the Gateway route, `--timeout <seconds>` ends the wait that many seconds after the yield. CI and other unattended callers should pass `--timeout`.
 - If a queued input reaches `--timeout` before its turn starts, the Gateway withdraws it. A confirmed withdrawal returns `reason: "input_withdrawn_before_turn"` and `pendingInputId` with a nonzero exit status. The input was not delivered; raise `--timeout` and retry. This differs from a transport timeout, whose outcome remains unknown.
 - After transient handshake retries are exhausted, a Gateway timeout or closed connection fails the command; the CLI never silently reruns the turn embedded. Transport loss is ambiguous — the Gateway may have accepted and may still finish the turn — so the stderr hint says to check `openclaw gateway status` and the session transcript before retrying or rerunning with `--local`, to avoid executing the turn twice. When the Gateway accepted the run before the transport error, the hint names the accepted run ID, and `--json` failures keep the standard `ok: false` envelope with `runId` and `origin: "gateway"` fields alongside `error.type`/`error.message`.
 - `SIGTERM`/`SIGINT` interrupt a waiting Gateway-backed request; if the Gateway already accepted the run, the CLI also sends `chat.abort` for that run id before exiting. `--local` runs receive the same signal but do not send `chat.abort`. On Unix, startup wrappers preserve the runtime child's actual termination signal, including `SIGKILL` after shutdown escalation; shells report `SIGINT` and `SIGTERM` as statuses 130 and 143. Explicit numeric returns stay numeric, including a handled shutdown returning `0`. Windows retains its numeric termination behavior. If the internal run-dedup key already has an active run for this session, the response reports `status: "in_flight"` and the non-JSON CLI prints a stderr diagnostic instead of an empty reply. For external cron/systemd wrappers, keep a hard-kill backstop such as `timeout -k 60 600 openclaw agent ...` so the supervisor can reap the process if shutdown cannot drain.
 - When this command triggers `models.json` regeneration, SecretRef-managed provider credentials are persisted as non-secret markers (for example env var names, `secretref-env:ENV_VAR_NAME`, or `secretref-managed`), never resolved secret plaintext. Marker writes come from the active source config snapshot, not from resolved runtime secret values.
+
+## JSON follow-up payloads
+
+When the agent hands work to subagents and yields, `openclaw agent --json` adds one top-level field, `followUpPayloads`: the final payloads of the follow-up turn that settles the session, in the same shape as `result.payloads`. It has the same name, place and shape on the Gateway route and with `--local`. Every other field is unchanged and still describes the yielding turn.
+
+- A turn that does not yield has no `followUpPayloads`; its document is unchanged.
+- `followUpPayloads` is absent when the follow-up fails, is aborted or times out: the command prints the [failure envelope](#json-failures) and exits `1`.
+- If the follow-up completes but its payloads can no longer be read from the Gateway, the document has no `followUpPayloads`, the command exits `0`, and stderr says the reply is in the session.
+- Known limit: the CLI takes the first turn that starts in the session after a subagent ends as the follow-up. A heartbeat or an inbound message that starts a turn in that gap is taken for the follow-up.
 
 ## JSON failures
 

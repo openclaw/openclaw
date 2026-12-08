@@ -13,6 +13,7 @@ extension OpenClawChatViewModel {
         var saveTimer: Task<Void, Never>?
         /// A send captured before its draft loaded owns that text until it settles.
         var send: Task<Void, Never>?
+        var replacementComposer: (@MainActor () -> OpenClawChatViewModel?)?
         var savedRevision: UInt64?
         /// Switch-away saves still in flight or failed; their text stays in `draftsBySession`.
         var unsavedDraftRevisions: [String: UInt64] = [:]
@@ -20,6 +21,17 @@ extension OpenClawChatViewModel {
         var replacesStoredDraftKey: String?
         var insertingAttachmentIDs: Set<OpenClawPendingAttachment.ID> = []
         var isApplying = false
+    }
+
+    /// The presenter has kept the same editor across a transport replacement. Both late keystrokes
+    /// and a send that gives back its in-memory draft belong to that editor.
+    public func handOffComposerDraft(
+        to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
+    {
+        replacement.input = self.input
+        let resolve = replacement.composerModelResolver()
+        self.composerDraftSync.replacementComposer = resolve
+        return resolve
     }
 
     /// Owns the visible composer's revision and recall state. A bound draft
@@ -83,6 +95,8 @@ extension OpenClawChatViewModel {
         self.composerDraftAttachmentPositions = [:]
         self.composerDraftSync.insertingAttachmentIDs = []
         self.composerDraftKey = nil
+        // A tile still preparing or failed belongs to the chat being left; its read is dropped.
+        self.preparingAttachments = []
         self.applyComposerDraft(text: "", attachments: [])
     }
 
@@ -226,6 +240,16 @@ extension OpenClawChatViewModel {
                 }
                 self.composerDraftSync.insertingAttachmentIDs.subtract(movedIDs)
                 if case let .moved(stored) = result {
+                    if let replyToId = command.replyToId {
+                        if let original = self.messages.first(where: { $0.transcriptMessageID == replyToId }) {
+                            self.setReplyTarget(original, assistantName: self.selectedAgent?.displayName)
+                        } else {
+                            // The original is outside the loaded history; keep the link under a generic label.
+                            let label = String(localized: "an earlier message")
+                            self.setReplyTarget(
+                                messageID: UUID(), text: label, senderLabel: label, sourceMessageID: replyToId)
+                        }
+                    }
                     for (attachment, row) in zip(moved, stored) {
                         if self.attachments.contains(where: { $0.id == attachment.id }) {
                             self.composerDraftAttachmentPositions[attachment.id] = row.position
@@ -319,7 +343,7 @@ extension OpenClawChatViewModel {
                 guard self.attachments.contains(where: { $0.id == id }) else { return }
                 self.errorText = String(
                     format: String(
-                        localized: "Could not save %@ with this draft. Send or remove it before switching chats."),
+                        localized: "Couldn’t save %@ with this draft. Send or remove it before switching chats."),
                     stored.fileName)
             }
         }
@@ -356,18 +380,18 @@ extension OpenClawChatViewModel {
         let typed = history.draftForSessionSwitch(currentDraft: self.input)
         let replacesStoredText = self.composerDraftSync.replacesStoredDraftKey == key
         self.composerDraftSync.replacesStoredDraftKey = nil
-        let text = if replacesStoredText {
+        let text = if replacesStoredText || typed == draft.text {
             typed
-        } else if typed.isEmpty || typed == draft.text {
+        } else if typed.isEmpty {
             draft.text
         } else {
             draft.text.isEmpty ? typed : draft.text + "\n\n" + typed
         }
         // Seeding from the row keeps a detached or recreated model's late
         // clear from deleting text saved after it.
-        var revision = max(self.composerRevisionsBySession[key, default: 0], draft.revision)
-        if text != draft.text { revision &+= 1 }
-        self.composerRevisionsBySession[key] = revision
+        let revision = max(self.composerRevisionsBySession[key, default: 0], draft.revision)
+        let textChanged = !text.utf8.elementsEqual(draft.text.utf8)
+        self.composerRevisionsBySession[key] = textChanged ? revision &+ 1 : revision
         self.composerDraftSync.savedRevision = draft.revision
         var positions: [OpenClawPendingAttachment.ID: Int] = [:]
         let loaded = draft.attachments.map { stored in
@@ -388,7 +412,7 @@ extension OpenClawChatViewModel {
         for attachment in typedAttachments {
             self.persistComposerDraftAttachment(attachment, key: key)
         }
-        if text != draft.text {
+        if textChanged {
             self.flushComposerDraftText()
         }
         self.applyDeferredExternalStateIfReady()

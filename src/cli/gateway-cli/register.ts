@@ -31,7 +31,7 @@ import { normalizeStabilityBundleTarget } from "./stability-bundle-target.js";
 import { formatStabilityBytes, formatStabilityEvent } from "./stability-format.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
-type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
+type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1] & { admin?: boolean };
 
 const loadWideAreaDnsModule = createLazyPromise(() => import("../../infra/widearea-dns.js"));
 const loadCostUsageRenderer = createLazyPromise(() => import("./usage-cost-renderer.js"));
@@ -54,6 +54,7 @@ async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, para
   return await callGatewayFromCliWithTransport(method, opts, params, {
     defaultTimeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
     sharedStateMode: "read-only",
+    ...(opts.admin ? { scopes: ["operator.admin"] } : {}),
   });
 }
 
@@ -265,6 +266,11 @@ export function registerGatewayCli(program: Command) {
         "Fail if the resolved Gateway URL differs; preserves configured authentication",
       )
       .option("--params <json>", "JSON object string for params", "{}")
+      .option(
+        "--admin",
+        "Request admin access (operator.admin), subject to Gateway approval",
+        false,
+      )
       .action(
         gatewayAction(async (method, opts, command) => {
           // Setup detection owns a 30s worker deadline; its transport must

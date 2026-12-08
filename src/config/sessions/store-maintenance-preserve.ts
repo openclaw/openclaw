@@ -6,6 +6,7 @@ import {
   collectSessionControllerTargets,
   collectSessionMutationIdentities,
 } from "../../sessions/session-controller.lifecycle.js";
+import { prepareUnfinishedGitHubPublicationKeys } from "../../state/github-publication-session-lifecycles.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -28,6 +29,7 @@ type PreparedSessionMaintenancePreserveKeys = {
 
 type PrepareSessionMaintenancePreserveKeys = (options: {
   native?: boolean;
+  env?: NodeJS.ProcessEnv;
 }) => Promise<PreparedSessionMaintenancePreserveKeys>;
 
 export type PreparedSessionMaintenancePreservation = {
@@ -55,6 +57,20 @@ export function registerSessionMaintenancePreserveKeysProvider(
   };
 }
 
+// Read durable receipts for both Gateway maintenance and offline sessions cleanup.
+registerSessionMaintenancePreserveKeysProvider(async ({ env }) => {
+  const publication = await prepareUnfinishedGitHubPublicationKeys(env);
+  return {
+    capture() {
+      if (!publication.isCurrent()) {
+        throw new SqliteSessionMutationConflictError("unfinished GitHub publications changed");
+      }
+      return publication.sessionKeys;
+    },
+    dispose() {},
+  };
+});
+
 /** Resolves store keys owned by active work, including aliases sharing a backing session id. */
 export function collectActiveSessionWorkAdmissionKeys(params: {
   storePath: string;
@@ -70,9 +86,11 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
   options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
+  storePaths: Iterable<string> = [storePath],
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
-  const personalPins = await preparePersonalSessionPins({ env: target?.env ?? options.env });
+  const env = target?.env ?? options.env;
+  const personalPins = await preparePersonalSessionPins({ env });
   const registrations = [...preserveKeysProviders];
   const prepared: PreparedSessionMaintenancePreserveKeys[] = [];
   let disposed = false;
@@ -98,7 +116,7 @@ export async function prepareSessionMaintenancePreservation(
   };
   try {
     for (const registration of registrations) {
-      prepared.push(await registration.prepare(options));
+      prepared.push(await registration.prepare({ ...options, env }));
       assertProvidersCurrent();
     }
     const capture = (
@@ -127,12 +145,20 @@ export async function prepareSessionMaintenancePreservation(
         addSessionMaintenancePreserveKeys(keys, values);
       }
       assertProvidersCurrent();
+      const work = new Set<string>();
+      const lifecycle = new Set<string>();
+      for (const scope of storePaths) {
+        for (const id of collectSessionControllerTargets(undefined, scope).get(scope) ?? []) {
+          work.add(id);
+        }
+        for (const id of collectSessionMutationIdentities(scope)) {
+          lifecycle.add(id);
+        }
+      }
       return {
         providerKeys: [...keys].toSorted(),
-        workIdentities: [
-          ...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? []),
-        ].toSorted(),
-        lifecycleIdentities: collectSessionMutationIdentities(storePath),
+        workIdentities: [...work].toSorted(),
+        lifecycleIdentities: [...lifecycle].toSorted(),
         ...(archivingDeferred ? { archivingDeferred: true as const } : {}),
       };
     };

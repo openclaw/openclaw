@@ -2,6 +2,7 @@ import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/
 import type {
   SessionCatalogHost,
   SessionCatalogProfileRelation,
+  SessionsCatalogReadResult,
   SessionCatalogSession,
   SessionSharingRole,
   MessageReactionSummary,
@@ -50,13 +51,15 @@ import {
 import { createMobileSheetScrollFades } from "./chat-mobile-scroll-fades.ts";
 import { createChatPaneDiscussionState } from "./chat-pane-discussion-state.ts";
 import { createChatPanePresence } from "./chat-pane-presence.ts";
+import type { ContinueInTerminalDialogState } from "./chat-pane-session-menu-contract.ts";
 import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle.ts";
-import type { ChatPaneConnectionScope, PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import type { SubagentReaderHeader } from "./chat-subagent-reader-header.tsx";
 import type {
   ChatTypingActorState,
   ChatTypingActorView,
@@ -101,7 +104,6 @@ export abstract class ChatPaneStateOwner {
   awaitDomCommit = (): Promise<boolean> => this.updateComplete;
   isConnected = false;
   headerElement: HTMLElement | null = null;
-  historySentinel: HTMLElement | null = null;
   transcriptAnnouncement: HTMLElement | null = null;
   composerShell: HTMLElement | null = null;
   composerFloat: HTMLElement | null = null;
@@ -114,12 +116,7 @@ export abstract class ChatPaneStateOwner {
     this.transcript.syncViewportGeometry();
   };
   private registerPaneElement(
-    key:
-      | "headerElement"
-      | "historySentinel"
-      | "transcriptAnnouncement"
-      | "composerShell"
-      | "composerFloat",
+    key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
   ) {
     return (element: HTMLElement) => {
       this[key] = element;
@@ -137,7 +134,6 @@ export abstract class ChatPaneStateOwner {
     };
   }
   protected readonly registerHeaderElement = this.registerPaneElement("headerElement");
-  protected readonly registerHistorySentinel = this.registerPaneElement("historySentinel");
   protected readonly registerTranscriptAnnouncement =
     this.registerPaneElement("transcriptAnnouncement");
   protected readonly registerComposerShell = this.registerPaneElement("composerShell");
@@ -236,8 +232,10 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  onBackToSubagents?: () => void = undefined;
+  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
+  /** Staged once per supplied object as a removable composer attachment. */
+  workContextAttachment?: ChatWorkContext = undefined;
   // Route ownership settles after retained-pane preview; dashboard activity follows
   // the pane the user can already see so its warmed runtime paints immediately.
   private conversationVisible = false;
@@ -381,12 +379,17 @@ export abstract class ChatPaneStateOwner {
     replacementSessionKey: string,
     preserveDraft?: boolean,
   ) => void = undefined;
-  narrow = false;
-  mergedChrome = false;
-  navDrawerOpen = false;
-  gatewayStatus: GatewayStatusProps | null = null;
+  viewport?: {
+    readonly narrow?: boolean;
+    readonly mergedChrome?: boolean;
+    readonly onOpenSplitView?: () => void;
+    readonly navDrawerOpen?: boolean;
+    readonly gatewayStatus?: GatewayStatusProps | null;
+  } = undefined;
+  get mergedChrome(): boolean {
+    return this.viewport?.mergedChrome === true;
+  }
   onboarding = false;
-  onOpenSplitView?: () => void = undefined;
   onSplitDown?: (paneId: string) => void = undefined;
   onSplitRight?: (paneId: string) => void = undefined;
   onClosePane?: (paneId: string) => void = undefined;
@@ -553,12 +556,7 @@ export abstract class ChatPaneStateOwner {
     renameSession: Pick<GatewaySessionRow, "key" | "sessionId" | "label"> | null;
     platform: string | null;
     copiedAction: ChatPaneHeaderAction | null;
-    continueInTerminalDialog: {
-      qualifiedSessionKey: string;
-      selectedGatewayUrl: string;
-      clientGatewayUrl: string;
-      scope: ChatPaneConnectionScope;
-    } | null;
+    continueInTerminalDialog: ContinueInTerminalDialogState | null;
     placementMovingKey: string | null;
     placementReclaimingKey: string | null;
     placementRestartingKey: string | null;
@@ -589,8 +587,9 @@ export abstract class ChatPaneStateOwner {
   readonly collaboration: {
     sharingStates: Map<string, ChatSessionSharingState>;
     suggestions: SessionSuggestion[];
+    liveResolutions: Map<string, boolean>;
     role: SessionSharingRole | undefined;
-    busyIds: Set<string>;
+    resolutions: Map<string, { hideRow: boolean }>;
     addOperation: symbol | undefined;
     editOperation: symbol | undefined;
     typingViews: ChatTypingActorView[];
@@ -599,8 +598,9 @@ export abstract class ChatPaneStateOwner {
   } = {
     sharingStates: new Map(),
     suggestions: [],
+    liveResolutions: new Map(),
     role: undefined,
-    busyIds: new Set(),
+    resolutions: new Map(),
     addOperation: undefined,
     editOperation: undefined,
     typingViews: [],
@@ -671,14 +671,16 @@ export abstract class ChatPaneStateOwner {
   readonly publication: { binding: GitHubPublicationBinding | null } = { binding: null };
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
+    catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
-    olderError: string | null;
+    olderError: { message: string; retryMessage?: boolean } | null;
     catalogCursor: string | undefined;
     catalogSession: SessionCatalogSession | null;
     catalogHost: SessionCatalogHost | null;
   }>({
+    catalogPreviewImage: undefined,
     catalogMessages: [],
     catalogLoading: false,
     loadingOlder: false,
@@ -690,9 +692,7 @@ export abstract class ChatPaneStateOwner {
   protected catalogLoadGeneration = 0;
   protected catalogRequestedSessionKey: string | null = null;
   protected olderLoadGeneration = 0;
-  protected historyObserver: IntersectionObserver | null = null;
-  protected historyObserverSentinel: HTMLElement | null = null;
-  protected historyObserverArmed = false;
+  protected historyReaderIntent = false;
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;
   protected transcriptScrollTop: number | null = null;
@@ -741,7 +741,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract reconcileWaitingApprovalSnapshot(
     approvalQueue?: ApplicationContext["overlays"]["snapshot"]["approvalQueue"],
   ): boolean;
-  protected abstract publishHeaderError(error: unknown, owner?: string): void;
+  protected abstract publishHeaderError(error: unknown, owner?: string, expected?: boolean): void;
   protected abstract probeSessionDiscussion(sessionKey: string): Promise<void>;
   protected abstract initialProgressCardTarget():
     | ReturnType<typeof resolveUiConversationIdentity>

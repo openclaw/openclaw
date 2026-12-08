@@ -70,7 +70,6 @@ beforeEach(() => {
     getActiveMcpLoopbackRuntime: () => ({
       port: 31783,
       ownerToken: "fixture-owner",
-      nonOwnerToken: "fixture-reader",
     }),
     mintMcpLoopbackClientGrant: (grant: { context: McpLoopbackRequestContext }) => {
       grantContexts.push(grant.context);
@@ -164,6 +163,6 @@ it.each([
     expect(tools(compaction?.argv ?? [])).toBe(tools(turn?.args ?? []));
     expect(turn?.args).toContain("--disable-slash-commands");
     expect(compaction?.argv).not.toContain("--disable-slash-commands");
-    expect(grantContexts.map((context) => context.toolCallsRefused)).toEqual([undefined, true]);
+    expect(grantContexts.map((context) => context.toolExecutionAllow)).toEqual([undefined, []]);
   },
 );

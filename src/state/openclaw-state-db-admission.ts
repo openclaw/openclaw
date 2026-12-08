@@ -8,6 +8,7 @@ import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   hasPendingSqliteDatabaseSchemaMutation,
+  peekSqliteDatabaseAdmissionForPath,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
@@ -35,7 +36,11 @@ export function isStateSchemaVersionAtLeast(database: EngineConnection, version:
   );
 }
 
-export type StateSchemaVersionFacts = { userVersion: number; contentVersion: number };
+export type StateSchemaVersionFacts = {
+  userVersion: number;
+  contentVersion: number;
+  minReader?: number;
+};
 
 const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
   name: "state.schema-version",
@@ -48,9 +53,16 @@ const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
       "userVersion" in value &&
       typeof value.userVersion === "number" &&
       "contentVersion" in value &&
-      typeof value.contentVersion === "number"
+      typeof value.contentVersion === "number" &&
+      (!("minReader" in value) || typeof value.minReader === "number")
     ) {
-      return { userVersion: value.userVersion, contentVersion: value.contentVersion };
+      return {
+        userVersion: value.userVersion,
+        contentVersion: value.contentVersion,
+        ...("minReader" in value && typeof value.minReader === "number"
+          ? { minReader: value.minReader }
+          : {}),
+      };
     }
     return undefined;
   },
@@ -86,6 +98,11 @@ export function createStateSchemaAdmission<Value>(
     },
   };
   return {
+    peek(pathname: string): Value | undefined {
+      const admitted = peekSqliteDatabaseAdmissionForPath(pathname, key);
+      const schema = peekSqliteDatabaseAdmissionForPath(pathname, schemaAdmission);
+      return admitted?.admissionId === schema?.admissionId ? admitted?.value : undefined;
+    },
     get(database: EngineConnection): Value | undefined {
       if (hasPendingSqliteDatabaseSchemaMutation(database)) {
         return undefined;
@@ -246,6 +263,11 @@ export function adoptPeerPublishedStateSchemaVersion(
 /** Runtime shape and integrity are physical-file facts, independent of live write authority. */
 export function getStateRuntimeSchemaAdmission(database: EngineConnection) {
   return runtimeAdmission.get(database);
+}
+
+/** Read the owner's published readiness without opening or checking the pathname again. */
+export function isStateRuntimeSchemaReadyAtPath(pathname: string): boolean {
+  return runtimeAdmission.peek(pathname)?.startupReady === true;
 }
 
 export function publishStateRuntimeSchemaAdmission(

@@ -54,7 +54,6 @@ vi.mock("../../auto-reply/reply/queue/delivery-context.js", async (importOrigina
   };
   return {
     ...(await importOriginal<typeof import("../../auto-reply/reply/queue/delivery-context.js")>()),
-    createOverflowSummaryRetrySource: unexpectedOverflow,
     resolveFollowupAuthorizationKey: unexpectedOverflow,
     resolveFollowupDeliveryStorageKey: unexpectedOverflow,
   };
@@ -247,6 +246,7 @@ function clearQueuedSessionWork(target: SessionTarget | undefined): void {
   if (target) {
     cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ targets: [target], includeActive: false }),
+      { cause: "rpc" },
     );
   }
 }
@@ -682,6 +682,42 @@ describe("upstream session message-cut methods", () => {
         nativeWrites();
       }).toThrow("Session initialization source is closed");
       expect(nativeWrites).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forks while other sessions are created during upstream preparation", async () => {
+    installUpstreamForkHarness();
+    mocks.upstreamFork.mockImplementation(
+      async ({ assertCurrent }: { assertCurrent: () => void }) => {
+        for (let index = 0; index < 129; index++) {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: `agent:main:other-${index}` },
+            { sessionId: `other-${index}`, updatedAt: 1 },
+          );
+        }
+        assertCurrent();
+        return { status: "created", key: "agent:main:dashboard:forked", editorText: "edit me" };
+      },
+    );
+    expectCutReply(await invoke("sessions.fork"), {
+      sessionKey: "agent:main:dashboard:forked",
+      editorText: "edit me",
+    });
+    expect(await readEntry()).toMatchObject({ sessionId: sourceSessionId });
+  });
+
+  it.each([{ sessionId: "replacement" }, { lifecycleRevision: "replacement" }])(
+    "rejects source replacement %j during upstream preparation",
+    async (replacement) => {
+      installUpstreamForkHarness();
+      mocks.upstreamFork.mockImplementation(
+        async ({ assertCurrent }: { assertCurrent: () => void }) => {
+          await patchSessionEntryCore(sourceScope, () => replacement);
+          assertCurrent();
+          return { status: "created", key: "agent:main:dashboard:forked" };
+        },
+      );
+      await expect(invoke("sessions.fork")).rejects.toThrow("changed during fork initialization");
     },
   );
 

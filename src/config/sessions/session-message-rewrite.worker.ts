@@ -507,7 +507,9 @@ export function applySessionTranscriptCorrection(
     }
     return { ...row, seq: identity.seq };
   });
-  const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows);
+  const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows, {
+    previousGeneration: current.generation,
+  });
   assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
   candidate.generation = generation ?? current.generation;
   return candidate;
@@ -531,7 +533,7 @@ function assertMessageRewriteAllowed(
   input: SessionMessageRewriteSelection,
   database: OpenClawAgentDatabase,
   facts: SessionActorRewriteFacts | undefined,
-): void {
+): string | undefined {
   const { scope, target, expectedEntry } = input;
   if (!facts) {
     assertSessionTranscriptHot(database.db, scope.sessionId);
@@ -565,7 +567,9 @@ function assertMessageRewriteAllowed(
     ) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
+    return active?.generation;
   }
+  return facts?.generation;
 }
 
 function prepareMessageRewrite(
@@ -653,7 +657,7 @@ export function applySessionMessageRewrite<T>(
         input.scope,
         input.target.kind === "anchor" ? input.target.anchor.entryId : undefined,
       );
-      assertMessageRewriteAllowed(input, database, facts);
+      const checkedGeneration = assertMessageRewriteAllowed(input, database, facts);
       const current = "expected" in input ? input.expected : prepareMessageRewrite(input, database);
       if (!current) {
         return publish(database, { kind: "session-message-rewrite", result: null }, null);
@@ -676,7 +680,11 @@ export function applySessionMessageRewrite<T>(
                 seq: current.seq,
               },
             ],
-            { projectionCurrent: facts !== undefined, touchMutation: options.touchMutation },
+            {
+              projectionCurrent: facts !== undefined,
+              touchMutation: options.touchMutation,
+              previousGeneration: checkedGeneration,
+            },
           );
         } catch (error) {
           if (error instanceof SqliteTranscriptMutationConflictError) {
@@ -685,9 +693,8 @@ export function applySessionMessageRewrite<T>(
           throw error;
         }
       }
-      generation ??= facts
-        ? facts.generation
-        : readTranscriptGenerationInTransaction(database, input.scope.sessionId);
+      generation ??=
+        checkedGeneration ?? readTranscriptGenerationInTransaction(database, input.scope.sessionId);
       const candidate: SessionMessageRewriteCommitted = {
         kind: "session-message-rewrite",
         result:

@@ -63,6 +63,63 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         importLegacyDatabases(registeredGatewayIDs: exactRegisteredGatewayIDs)
     }
 
+    public struct GatewayCacheUsage: Sendable {
+        public let bytes: Int64
+        public let conversations: Int
+        public let hasCachedData: Bool
+    }
+
+    public func gatewayCacheUsage() async throws -> GatewayCacheUsage {
+        try await self.cacheQueue.read { db in
+            try self.gatewayCacheUsage(in: db)
+        }
+    }
+
+    public func clearGatewayCache() async throws -> GatewayCacheUsage {
+        try await self.cacheQueue.writeWithoutTransaction { db in
+            try db.inTransaction {
+                // The two child tables cascade from these roster/transcript owners.
+                try db.execute(sql: """
+                DELETE FROM cached_sessions;
+                DELETE FROM cached_session_rosters;
+                DELETE FROM cached_transcripts;
+                DELETE FROM cached_agent_identities;
+                DELETE FROM cached_settings_accounts;
+                """)
+                return .commit
+            }
+            // Deletion committed even if a full disk prevents compaction.
+            do {
+                try db.execute(sql: "VACUUM")
+            } catch {
+                databaseLogger.warning("could not compact the cleared gateway cache")
+            }
+            _ = try db.checkpoint(.truncate)
+            return try self.gatewayCacheUsage(in: db)
+        }
+    }
+
+    private func gatewayCacheUsage(in db: Database) throws -> GatewayCacheUsage {
+        let conversations = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts") ?? 0
+        let hasSessionList = try Bool.fetchOne(db, sql: """
+        SELECT EXISTS (SELECT 1 FROM cached_sessions)
+            OR EXISTS (SELECT 1 FROM cached_agent_sessions)
+            OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM cached_settings_accounts)
+        """) ?? false
+        let filename = Self.gatewayCacheFilename
+        let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
+            let url = self.directoryURL.appendingPathComponent(name, isDirectory: false)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            let values = try url.resourceValues(forKeys: [.fileAllocatedSizeKey, .fileSizeKey])
+            total += Int64(values.fileAllocatedSize ?? values.fileSize ?? 0)
+        }
+        return GatewayCacheUsage(
+            bytes: bytes,
+            conversations: conversations,
+            hasCachedData: hasSessionList || conversations > 0)
+    }
+
     public func store(gatewayID: String) -> OpenClawChatSQLiteTranscriptCache {
         OpenClawChatSQLiteTranscriptCache(databases: self, gatewayID: gatewayID)
     }
@@ -200,6 +257,10 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_sessions WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_transcripts WHERE gateway_id = ?", arguments: [gatewayID])
+            try db.execute(
+                sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
+                arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
@@ -444,6 +505,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -488,6 +550,15 @@ extension OpenClawClientDatabases {
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
+            );
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,
                 session_key TEXT NOT NULL,
@@ -524,6 +595,20 @@ extension OpenClawClientDatabases {
                 VALUES (1, \(self.gatewayCacheFormatVersion));
             """)
             try self.ensureAgentSessionCacheSchema(db)
+            if try !db.columns(in: "cached_session_rosters").contains(where: { $0.name == "sidebar_json" }) {
+                try db.execute(sql: "ALTER TABLE cached_session_rosters ADD COLUMN sidebar_json TEXT")
+            }
+            // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
+            // in the same transaction, including when they replace the roster with an empty list.
+            try db.execute(sql: """
+            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
+            AFTER UPDATE OF last_used_at ON cached_session_rosters
+            WHEN OLD.sidebar_json IS NOT NULL
+            BEGIN
+                UPDATE cached_session_rosters SET sidebar_json = NULL
+                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
+            END;
+            """)
         }
     }
 
@@ -549,6 +634,14 @@ extension OpenClawClientDatabases {
         );
         CREATE INDEX IF NOT EXISTS cached_agent_sessions_order
             ON cached_agent_sessions(gateway_id, agent_id, position);
+        CREATE TABLE IF NOT EXISTS cached_agent_identities(
+            gateway_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            avatar BLOB,
+            PRIMARY KEY(gateway_id, agent_id)
+        );
         """)
     }
 }

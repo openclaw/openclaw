@@ -90,7 +90,7 @@ export function formatMattermostFinalDeliveryOutcomeLog(params: {
     return `delivered reply to ${params.to}`;
   }
   if (params.outcome === "empty") {
-    // Detect dropped substantive payloads even when the agent run succeeded (#80501).
+    // Detect dropped substantive payloads even when the agent run succeeded.
     const finalText = params.payload.text?.trim() ?? "";
     const mediaUrlCount = countOutboundMedia(params.payload);
     if (finalText.length > 0 || mediaUrlCount > 0) {

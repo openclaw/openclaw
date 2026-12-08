@@ -14,6 +14,33 @@ beforeEach(() => {
   projection = new SidebarSessionProjection();
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("reuses the held Home lookup across routed lineage changes", () => {
+  const key = vi.fn(() => " AGENT:MAIN:MAIN ");
+  const home = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+    updatedAt: 1,
+  };
+  const rows = [home];
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  key.mockClear();
+  expect(
+    projection.mainSessionRow("main", rows, {
+      key: "agent:main:other",
+      kind: "direct",
+      updatedAt: 1,
+    }),
+  ).toBe(home);
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  expect(key).not.toHaveBeenCalled();
+  const successor = { key: "agent:main:main", kind: "direct" as const, updatedAt: 2 };
+  expect(projection.mainSessionRow("main", [successor], null)).toBe(successor);
+  expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
+  expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
+});
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
@@ -48,6 +75,7 @@ function projectionInput(
     collapsedSections: new Set(),
     emptyGroupsMode: "filtering",
     showEmptyOther: false,
+    draggingPinToOther: false,
     ownerFilter: null,
     visibleSessionLimits: new Map(),
     sortMode: "created",
@@ -237,28 +265,30 @@ it("preserves Show more as background children change", () => {
   expect(projection.children.isFullyShown(parent.key)).toBe(true);
 });
 
-it("preserves restored expansion through the live handoff but clears it on a later connection", () => {
+it("keeps explicit disclosure through the live handoff without restoring ambiguous old opens", () => {
   const rows = [
     sessionRow("expanded"),
     sessionRow("fully-shown"),
     sessionRow("collapsed", { containsActiveDescendant: true }),
-    sessionRow("untouched", { containsActiveDescendant: true }),
+    sessionRow("old-open", { containsActiveDescendant: true }),
   ];
   project([]);
+  projection.children.toggle("expanded");
   projection.children.restore([
-    { key: "expanded", childrenDisplayMode: "expanded" },
+    { key: "expanded", childrenDisplayMode: projection.children.capture("expanded") },
     { key: "fully-shown", childrenDisplayMode: "expanded-fully" },
     { key: "collapsed", childrenDisplayMode: "collapsed-by-user" },
-    { key: "untouched", childrenDisplayMode: projection.children.capture("untouched") },
+    { key: "old-open", childrenDisplayMode: "expanded" },
   ]);
   expect(projection.children.isExpanded("expanded")).toBe(true);
   expect(projection.children.isFullyShown("fully-shown")).toBe(true);
+  expect(projection.children.isExpanded("old-open")).toBe(false);
   const liveConnection = {};
   project(rows, { connectionIdentity: liveConnection, listSource: {} });
   expect(projection.children.isExpanded("expanded")).toBe(true);
   expect(projection.children.isFullyShown("fully-shown")).toBe(true);
   expect(projection.children.capture("collapsed")).toBe("collapsed-by-user");
-  expect(projection.children.isExpanded("untouched")).toBe(false);
+  expect(projection.children.isExpanded("old-open")).toBe(false);
   project(rows, { connectionIdentity: {} });
   expect(projection.children.isExpanded("expanded")).toBe(false);
   expect(projection.children.isFullyShown("fully-shown")).toBe(false);

@@ -202,6 +202,82 @@ describe("ActivityPage gateway lifecycle", () => {
     },
   );
 
+  it.each([5, 50, 100])(
+    "keeps unaffected Current Work rows out of a no-op sort (%i held)",
+    async (size) => {
+      const { gateway, current } = activityGateway();
+      let clocks = 0;
+      let keys = 0;
+      const rows: GatewaySessionRow[] = Array.from({ length: size }, (_, index) => ({
+        get key() {
+          if (index > 1) {
+            keys++;
+          }
+          return `agent:work:task-${index}`;
+        },
+        agentId: "work",
+        sessionId: `task-${index}`,
+        kind: "direct",
+        label: `Task ${index}`,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [`run-${index}`],
+        get updatedAt() {
+          if (index !== 1) {
+            clocks++;
+          }
+          return 1_000 - index;
+        },
+        snapshotAt: 1_000,
+      }));
+      const target = { ...rows[1]! };
+      current().request.mockImplementation(async (method, params) =>
+        method === "sessions.list" && asOptionalRecord(params)?.activeOnly
+          ? activityRoster(rows)
+          : activityResponse(method, params),
+      );
+      const page = await bindActivity(gateway);
+      const tiles = () => [...page.container.querySelectorAll(".activity-current-work__row")];
+      const before = tiles();
+      expect(before).toHaveLength(size);
+      const emit = (session: GatewaySessionRow) => {
+        current().testOptions.onEvent?.(
+          createGatewayEvent("sessions.changed", {
+            agentId: "work",
+            session,
+            ancestorSessions: [],
+          }),
+        );
+        flush();
+      };
+      clocks = keys = 0;
+      emit(target);
+      const equal = { clocks, keys };
+      clocks = keys = 0;
+      emit({ ...target, updatedAt: 998, snapshotAt: 999 });
+      const older = { clocks, keys };
+      expect(tiles()).toEqual(before);
+      emit({ ...target, updatedAt: 2_000, snapshotAt: 2_000, label: "Newest task" });
+      expect(tiles()[0]).toBe(before[1]);
+      expect(tiles()[0]?.textContent).toContain("Newest task");
+      emit({
+        ...target,
+        updatedAt: 2_001,
+        snapshotAt: 2_001,
+        status: "done",
+        hasActiveRun: false,
+        activeRunIds: [],
+      });
+      expect(tiles()).toEqual(before.filter((_, index) => index !== 1));
+      page.dispose();
+      clocks = keys = 0;
+      emit(target);
+      expect({ clocks, keys }).toEqual({ clocks: 0, keys: 0 });
+      expect(equal).toEqual({ clocks: 0, keys: 0 });
+      expect(older).toEqual({ clocks: 0, keys: 0 });
+    },
+  );
+
   it("waits for route data before querying sessions on the first Gateway bind", () => {
     const { gateway: source, current } = activityGateway();
     const request = current().request.mockResolvedValue({
