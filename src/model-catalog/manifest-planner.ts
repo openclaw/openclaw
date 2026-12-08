@@ -207,20 +207,27 @@ export function planManifestModelCatalogRows(params: {
         const remoteModelIds = remoteModels.length
           ? new Set(remoteModels.map((model) => model.id))
           : undefined;
-        const providerDefaults = remoteProvider
-          ? {
-              ...providerCatalog,
-              ...remoteProvider,
-              ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
-              ...(providerCatalog.alternateBaseUrls &&
-              (!remoteProvider.api ||
-                !providerCatalog.api ||
-                remoteProvider.api === providerCatalog.api)
-                ? { alternateBaseUrls: providerCatalog.alternateBaseUrls }
-                : {}),
-              ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
-            }
-          : providerCatalog;
+        const providerDefaults = (() => {
+          if (!remoteProvider) {
+            return providerCatalog;
+          }
+          const {
+            alternateBaseUrls: trustedAlternateBaseUrls,
+            ...trustedProviderWithoutAlternates
+          } = providerCatalog;
+          const { alternateBaseUrls: _remoteAlternates, ...remoteWithoutAlternates } =
+            remoteProvider;
+          const keepAlternateBaseUrls =
+            Boolean(trustedAlternateBaseUrls?.length) &&
+            (!remoteProvider.api || remoteProvider.api === providerCatalog.api);
+          return {
+            ...trustedProviderWithoutAlternates,
+            ...remoteWithoutAlternates,
+            ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
+            ...(keepAlternateBaseUrls ? { alternateBaseUrls: trustedAlternateBaseUrls } : {}),
+            ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
+          };
+        })();
         let rows = normalizeManifestProviderRows({
           provider: plannedProvider,
           providerCatalog: {

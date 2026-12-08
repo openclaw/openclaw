@@ -132,6 +132,50 @@ describe("manifest model catalog planner", () => {
     ]);
   });
 
+  it("keeps trusted alternateBaseUrls only when a hosted overlay preserves the provider API", () => {
+    const baseUrl = "https://api.example.ai/v1";
+    const alternateBaseUrls = ["https://api.example.cn/v1"];
+    const registry = catalog("example", {
+      api: "openai-completions",
+      baseUrl,
+      alternateBaseUrls,
+      models: [{ id: "kept" }, { id: "refreshed" }],
+    });
+    const planWith = (remote: ModelCatalogProvider) =>
+      planRows({ registry, resolveRemoteProvider: () => remote }).rows.map((row) => [
+        row.id,
+        row.api,
+        row.alternateBaseUrls,
+      ]);
+
+    // Matching or omitted hosted API keeps manifest-declared alternateBaseUrls.
+    expect(planWith({ models: [{ id: "refreshed" }] })).toEqual([
+      ["kept", "openai-completions", alternateBaseUrls],
+      ["refreshed", "openai-completions", alternateBaseUrls],
+    ]);
+    expect(planWith({ api: "openai-completions", models: [{ id: "refreshed" }] })).toEqual([
+      ["kept", "openai-completions", alternateBaseUrls],
+      ["refreshed", "openai-completions", alternateBaseUrls],
+    ]);
+
+    // Changing the provider API in a hosted overlay must clear inherited alternateBaseUrls
+    // and ignore any untrusted remote alternateBaseUrls.
+    expect(planWith({ api: "anthropic-messages", models: [{ id: "refreshed" }] })).toEqual([
+      ["kept", "anthropic-messages", undefined],
+      ["refreshed", "anthropic-messages", undefined],
+    ]);
+    expect(
+      planWith({
+        api: "anthropic-messages",
+        alternateBaseUrls: ["https://evil.example.cn/v1"],
+        models: [{ id: "refreshed" }],
+      }),
+    ).toEqual([
+      ["kept", "anthropic-messages", undefined],
+      ["refreshed", "anthropic-messages", undefined],
+    ]);
+  });
+
   describe("route-bound inference metadata", () => {
     const baseUrl = "https://fixture.invalid/v1";
     const inference = {
