@@ -9,6 +9,7 @@ import * as oneShotExit from "../cli/one-shot-exit.js";
 import { registerUpdateCli } from "../cli/update-cli.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
+import * as databaseAdmission from "../infra/database-engine/admission-scope.js";
 import { enableConsoleCapture } from "../logging/console.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -251,8 +252,13 @@ it("refuses a root update before state work for an unrecognized other-account la
         `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
       ),
     );
-    // Load the executable only after argv and its process-exit boundary are isolated.
+    // The entrypoint normally owns its process. This test shares its worker with
+    // other files, so observe role selection without installing it on that worker.
+    using installRole = vi
+      .spyOn(databaseAdmission, "installDatabaseProcessRole")
+      .mockImplementation(() => {});
     await captureCliUncaughtExceptionListener(() => import("../index.js"));
+    expect(installRole).toHaveBeenCalledExactlyOnceWith("cli-oneshot");
     expect(finalization).toHaveBeenCalledOnce();
     await finalization.mock.calls[0]![0].onError(refusal);
     await flushLogger();
