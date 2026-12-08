@@ -521,7 +521,11 @@ describe("browser server-context ensureBrowserAvailable", () => {
       "ws://browserless:3001",
       state.resolved.remoteCdpTimeoutMs,
       state.resolved.remoteCdpHandshakeTimeoutMs,
-      { allowPrivateNetwork: true, allowedHostnames: ["browserless"] },
+      {
+        allowPrivateNetwork: true,
+        allowedHostnames: ["browserless"],
+        allowedOrigins: ["http://browserless:3001"],
+      },
       { signal: expect.any(AbortSignal) },
     ];
     expect(chrome.ready.mock.calls).toEqual([probeArgs, probeArgs]);

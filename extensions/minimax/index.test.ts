@@ -13,6 +13,7 @@ import type {
   ModelProviderConfig,
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import minimaxPlugin from "./index.js";
@@ -128,6 +129,7 @@ function captureFastModel(
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   clearLiveCatalogCacheForTests();
@@ -143,6 +145,45 @@ describe("minimax provider hooks", () => {
       vi.fn(async () => Response.json({ data: [{ id: "MiniMax-M3" }] })),
     );
   });
+
+  it.each([
+    { providerId: "minimax", override: "config" },
+    { providerId: "minimax", override: "env" },
+    { providerId: "minimax-portal", override: "config" },
+    { providerId: "minimax-portal", override: "env" },
+  ])(
+    "trusts private DNS only for an explicit $providerId catalog endpoint ($override)",
+    async ({ providerId, override }) => {
+      const provider = providerId === "minimax" ? apiProvider : portalProvider;
+      const actualGuard = ssrf.fetchWithSsrFGuard;
+      vi.spyOn(ssrf, "fetchWithSsrFGuard").mockImplementation((params) =>
+        actualGuard({
+          ...params,
+          fetchImpl: fetch,
+          lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+        }),
+      );
+      const run = (baseUrl?: string) =>
+        runCatalog(provider, {
+          config: baseUrl && override === "config" ? modelConfig(baseUrl, providerId) : {},
+          env: override === "env" ? { MINIMAX_API_HOST: baseUrl ?? "not-a-url" } : {},
+          resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+        });
+      await expect(run()).resolves.toMatchObject({
+        outcomes: [expect.objectContaining({ status: "unavailable" })],
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(run("https://catalog.lan/anthropic")).resolves.toMatchObject({
+        provider: { models: [expect.objectContaining({ id: "MiniMax-M3" })] },
+        outcomes: [expect.objectContaining({ status: "ready" })],
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        "https://catalog.lan/anthropic/v1/models",
+        expect.objectContaining({ headers: expect.any(Headers) }),
+      );
+      expectCatalogHeaders("synthetic-key", null);
+    },
+  );
 
   it.each(["minimax", "minimax-portal"])(
     "uses the accepted account row on %s",

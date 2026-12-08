@@ -28,6 +28,7 @@ import {
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchMinimaxUsage } from "openclaw/plugin-sdk/provider-usage";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -190,13 +191,17 @@ async function resolveApiCatalog(ctx: ProviderCatalogContext): Promise<ProviderC
     };
   }
   const defaults = buildMinimaxProvider(ctx.env);
+  const explicitBaseUrl = getProviderBaseUrl(ctx.config, API_PROVIDER_ID);
   const providerConfig = {
     ...defaults,
-    baseUrl: getProviderBaseUrl(ctx.config, API_PROVIDER_ID) ?? defaults.baseUrl,
+    baseUrl: explicitBaseUrl ?? defaults.baseUrl,
     api: ctx.config.models?.providers?.[API_PROVIDER_ID]?.api ?? defaults.api,
   };
   return await buildOpenAICompatibleLiveProviderCatalog({
     discoveryMode: "strict",
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(
+      explicitBaseUrl ?? ctx.env.MINIMAX_API_HOST ?? "",
+    ),
     providerId: API_PROVIDER_ID,
     providerConfig,
     apiKey: auth.apiKey,
@@ -259,6 +264,9 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
   };
   return await buildOpenAICompatibleLiveProviderCatalog({
     discoveryMode: "strict",
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(
+      explicitBaseUrl ?? ctx.env.MINIMAX_API_HOST ?? "",
+    ),
     providerId: PORTAL_PROVIDER_ID,
     providerConfig,
     apiKey,

@@ -4,6 +4,7 @@ import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/pr
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { createProviderConnectionPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -172,6 +173,9 @@ export default definePluginEntry({
             const providerConfig = provider.buildProvider(baseUrl);
             return await buildOpenAICompatibleLiveProviderCatalog({
               discoveryMode: "strict",
+              policy: explicitBaseUrl
+                ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(explicitBaseUrl)
+                : undefined,
               providerId: provider.providerId,
               providerConfig,
               apiKey,

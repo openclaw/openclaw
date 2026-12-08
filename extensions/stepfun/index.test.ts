@@ -1,14 +1,57 @@
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import * as plugins from "openclaw/plugin-sdk/plugin-test-runtime";
+import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { assert, describe, expect, it } from "vitest";
+import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../test-support/runtime-spies.js";
 import stepfunPlugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const registerStepFun = () =>
   plugins.registerProviderPlugin({ plugin: stepfunPlugin, id: "stepfun", name: "StepFun" });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearLiveCatalogCacheForTests();
+});
+
+it.each(["stepfun", "stepfun-plan"])(
+  "trusts private DNS only for an explicit %s catalog endpoint",
+  async (providerId) => {
+    const { providers } = await registerStepFun();
+    const provider = plugins.requireRegisteredProvider(providers, providerId);
+    const fetchImpl = vi.fn(async () => Response.json({ data: [{ id: "step-3.5-flash" }] }));
+    const actualGuard = ssrf.fetchWithSsrFGuard;
+    vi.spyOn(ssrf, "fetchWithSsrFGuard").mockImplementation((params) =>
+      actualGuard({
+        ...params,
+        fetchImpl,
+        lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+      }),
+    );
+    const run = (baseUrl?: string) =>
+      provider.catalog?.run({
+        config: baseUrl ? { models: { providers: { [providerId]: { baseUrl, models: [] } } } } : {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+        resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      });
+    await expect(run()).resolves.toMatchObject({
+      outcomes: [expect.objectContaining({ status: "unavailable" })],
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(run("https://catalog.lan/v1")).resolves.toMatchObject({
+      provider: { models: [expect.objectContaining({ id: "step-3.5-flash" })] },
+      outcomes: [expect.objectContaining({ status: "ready" })],
+    });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://catalog.lan/v1/models",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
+  },
+);
 
 async function applyConfig(providerId: string, methodId: string, config: OpenClawConfig) {
   const { providers } = await registerStepFun();

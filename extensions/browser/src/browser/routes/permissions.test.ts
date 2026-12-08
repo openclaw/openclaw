@@ -191,7 +191,11 @@ describe("browser permission routes", () => {
     expect(cdpMocks.getChromeWebSocketEndpoint).toHaveBeenCalledWith(
       "https://browser.example:9222",
       5000,
-      { allowPrivateNetwork: true, allowedHostnames: ["browser.example"] },
+      {
+        allowPrivateNetwork: true,
+        allowedHostnames: ["browser.example"],
+        allowedOrigins: ["https://browser.example:9222"],
+      },
     );
   });
 });
