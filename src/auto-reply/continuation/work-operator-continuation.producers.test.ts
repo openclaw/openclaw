@@ -17,6 +17,7 @@ import { createContinueWorkTool } from "../../agents/tools/continue-work-tool.js
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { withRecovery } from "../../gateway/operator-run-recovery.test-support.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
@@ -83,8 +84,8 @@ afterEach(() => {
 
 const ADMIN: OperatorScope[] = ["operator.admin"];
 const MEMBER: OperatorScope[] = ["operator.read", "operator.write"];
-// The generic refusal upstream's admission raises for a changed identity or credential.
-const AUTHORITY_CHANGED = "Restart recovery operator authority changed; start a new user turn.";
+// Upstream #205337: admission refusals read their sentence from the operator-refusal owner.
+const ACCESS_ENDED = operatorRefusalText("access-ended");
 
 type Expected = { dispatched: readonly string[] } | { refused: string };
 
@@ -180,8 +181,8 @@ it.for([
   { source: "saved", change: "authorized", expected: { dispatched: ADMIN } },
   // Every profile authority change clears its saved channel authorizations, and an unlinked
   // identity has none: the saved source resolves no linked identity, so its start is refused.
-  { source: "saved", change: "role demoted", expected: { refused: AUTHORITY_CHANGED } },
-  { source: "saved", change: "identity unlinked", expected: { refused: AUTHORITY_CHANGED } },
+  { source: "saved", change: "role demoted", expected: { refused: ACCESS_ENDED } },
+  { source: "saved", change: "identity unlinked", expected: { refused: ACCESS_ENDED } },
   { source: "live", change: "authorized", expected: { dispatched: ADMIN } },
   // A live profile-backed source re-reads its current role: member scopes, never admin.
   { source: "live", change: "role demoted", expected: { dispatched: MEMBER } },
@@ -192,20 +193,17 @@ it.for([
   {
     source: "live",
     change: "agent excluded",
-    expected: { refused: 'Your operator role cannot create sessions for agent "main".' },
+    expected: { refused: operatorRefusalText("role-denies", 'start a session for agent "main"') },
   },
   {
     source: "live",
     change: "role without scopes",
-    expected: {
-      refused:
-        "Gateway access is not active for this requester; ask an administrator to restore access.",
-    },
+    expected: { refused: operatorRefusalText("role-denies") },
   },
   {
     source: "live",
     change: "profile merged away",
-    expected: { refused: "user profile not found" },
+    expected: { refused: ACCESS_ENDED },
   },
 ] as const)(
   "a channel operator's continue_work wake admits the $source source at start ($change)",
@@ -284,7 +282,7 @@ it.for([
   { change: "authorized", expected: { dispatched: ADMIN } },
   // No role is configured, so the new assignment restricts nothing and the device keeps admin.
   { change: "role changed", expected: { dispatched: ADMIN } },
-  { change: "device removed", expected: { refused: AUTHORITY_CHANGED } },
+  { change: "device removed", expected: { refused: operatorRefusalText("sign-in-ended") } },
 ] as const)(
   "a scheduled operator's continue_work wake admits the restored source at start ($change)",
   ({ change, expected }) =>
