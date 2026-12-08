@@ -184,11 +184,12 @@ class OnboardingCliTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": str(self.home)}), patch("gateway_switch.start_private_vault"):
             fixture.start()
 
-        before = self.snapshot()
-        self.assertNotIn(str(self.launcher.relative_to(self.home)), before)
+        with self.assertRaises(FileNotFoundError):
+            self.launcher.lstat()
         self.assertFalse((self.home / ".openclaw/openclaw.json").exists())
         self.assertIsNone(fixture.config_hash)
         self.assertTrue((self.home / "fixture-cli.py").is_file())
+        before = self.snapshot()
         url = "http://127.0.0.1:41837/fixture/"
         self.assertEqual(self.succeeds("dashboard", "--json", "--no-open"), {
             "ok": True, "url": url, "browserUrl": url, "wsUrl": "ws://127.0.0.1:41837/fixture/",
