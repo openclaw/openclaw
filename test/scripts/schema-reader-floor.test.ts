@@ -442,7 +442,7 @@ function simulate(policy?: { strict: number; fresh: number }): string[] {
        const base = policy ? {
          ...agent,
          agentReaderFloor: (previous, target) => previous?.version >= 43
-           ? agent.agentReaderFloor!(previous, target)
+           ? agent.agentReaderFloor(previous, target)
            : Math.min(target, Math.max(policy.strict, policy.fresh))
        } : agent;
        const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
