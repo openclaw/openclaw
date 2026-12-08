@@ -29,6 +29,16 @@ it.each(["keep", "export", "discard"] as const)(
       await settleRetiredDreamingOutput(workspace, store, choice);
       expect(await fs.readdir(workspace)).toEqual([]);
       expect(receipts.size).toBe(0);
+      const diary = path.join(workspace, "DREAMS.md");
+      const annotatedDiary =
+        "# Dream Diary\n<!-- openclaw:dreaming:diary:start -->\n" +
+        "## 2026-12-08\nGenerated entry.\n\nMy personal annotation must remain.\n" +
+        "<!-- openclaw:dreaming:diary:end -->\n";
+      await fs.writeFile(diary, annotatedDiary);
+      expect((await inspectRetiredDreamingOutput(workspace, store)).outputs).toEqual([]);
+      await settleRetiredDreamingOutput(workspace, store, choice);
+      expect(receipts.size).toBe(0);
+      expect(await fs.readFile(diary, "utf8")).toBe(annotatedDiary);
       await fs.mkdir(path.join(workspace, "memory"));
       const report = path.join(workspace, "memory", "dreaming", "light", "2026-12-08.md");
       await fs.mkdir(path.dirname(report), { recursive: true });
@@ -64,6 +74,7 @@ it.each(["keep", "export", "discard"] as const)(
         ).toBe(generated);
       }
       expect(await fs.readFile(report, "utf8")).toBe(annotatedReport);
+      expect(await fs.readFile(diary, "utf8")).toBe(annotatedDiary);
       expect((await inspectRetiredDreamingOutput(workspace, store)).outputs).toEqual([]);
       await settleRetiredDreamingOutput(workspace, store, choice);
       expect(receipts.size).toBe(1);

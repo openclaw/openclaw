@@ -42,10 +42,12 @@ you choose. Unaffected workspaces create no export. A completed choice is record
 in existing plugin state; later Doctor runs and upgrades do not create another
 archive or ask again.
 
-Cleanup preserves text outside Dreaming's markers, backfill diary sections,
-original transcripts, and `MEMORY.md`. Unmarked phase reports stay in place because they can contain user additions;
-a generated-looking heading does not prove that an entire file is disposable. Interrupted exports reuse the same destination; a conflicting
-existing export is reported rather than overwritten.
+Cleanup preserves text outside phase markers, entire diary sections, original
+transcripts, and `MEMORY.md`. Diary fences surround editable entries, so they do
+not prove ownership of annotations inside them. Unmarked phase reports also stay
+in place because they can contain user additions; a generated-looking heading
+does not make an entire file disposable. Interrupted exports reuse the same
+destination; a conflicting existing export is reported rather than overwritten.
 
 ## What remains
 

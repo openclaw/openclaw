@@ -63,7 +63,7 @@ async function runMemoryRecallHealth(
               "Bundled Dreaming has been removed. Your transcripts, notes, backfill data, and promoted memories are unchanged.",
               `Marked generated sections: ${output.outputs.map((entry) => entry.path).join(", ")}`,
               `Export moves marked generated sections to ${output.exportPath}; it does not expire.`,
-              "Unmarked reports and text, including your additions, and backfill diary sections stay in place.",
+              "Diaries and unmarked reports stay in place, including your annotations and backfill entries.",
             ].join("\n"),
           );
           const choice = await prompter?.selectRuntimeRepair<"keep" | "export" | "discard">(

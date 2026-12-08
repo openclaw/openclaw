@@ -63,7 +63,8 @@ function extractOutput(original: string) {
   const remaining = original.replace(
     /<!-- openclaw:dreaming:(light|rem|deep|diary):start -->[\s\S]*?<!-- openclaw:dreaming:\1:end -->/g,
     (section: string, phase: string) => {
-      if (phase === "diary" && section.includes("openclaw:dreaming:backfill-entry")) {
+      // Diary fences surround editable entries, not exclusively generated content.
+      if (phase === "diary") {
         return section;
       }
       sections.push(section);

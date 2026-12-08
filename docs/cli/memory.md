@@ -519,8 +519,8 @@ successful apply followed immediately by preview therefore reports zero new
 candidates. A retry reuses corpus lines that were written before an interruption
 and finishes importing the remaining messages. It writes only the session corpus under `memory/.dreams/`, short-term
 staging state, and reversible diary entries in `DREAMS.md`. It never writes
-`MEMORY.md` or `USER.md`; durable promotion remains a separate `memory promote`
-or background inference. `--rem` and `--apply` are mutually exclusive.
+`MEMORY.md` or `USER.md`, and it does not promote staged candidates automatically.
+`--rem` and `--apply` are mutually exclusive.
 
 Backfill groups eligible lines from a SQLite session and its retained archives
 by session, entry ID, and rendered content. Distinct turns can have the same
@@ -537,10 +537,10 @@ apply failure does not leave untraceable diary quotations. REM keeps only the
 diary and its origin bookkeeping: it does not retain a session corpus, stage
 candidates, advance ingestion cursors, or call a model.
 
-Backfill rollback is intentionally shared with `memory rem-backfill`: both
-commands use the same grounded-only staging class and diary markers. Run
-`session-backfill --rollback` only when you intend to clear both commands'
-grounded backfill artifacts from that workspace. Rollback also removes the
+Backfill rollback also clears artifacts from the retired `memory rem-backfill`
+command, which used the same grounded-only staging class and diary markers. Run
+`session-backfill --rollback` only when you intend to clear all grounded backfill
+artifacts from that workspace. Rollback also removes the
 tracked hashes added by session backfill and rewinds the affected transcript
 cursors, so surviving eligible candidates can be previewed and applied again.
 Rollback does not remove forgotten-session records or readmit purged sessions.
