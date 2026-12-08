@@ -627,6 +627,10 @@ async function checkRetryHistory(requested: boolean) {
   const { input, agent, messages, assertActive } = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const [previous] = messages;
+  messages.unshift(
+    { role: "user", content: "Older request", timestamp: 0 },
+    { role: "user", content: "Another older request", timestamp: 0 },
+  );
   const user = {
     role: "user" as const,
     content: "Read the file. ".repeat(220),
@@ -637,7 +641,13 @@ async function checkRetryHistory(requested: boolean) {
   call.content = [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }];
   call.stopReason = "toolUse";
   const result = makeTextToolResult("read-1", "read", "file contents", false, 2);
-  messages.push(user, call, result);
+  const steer = { role: "user" as const, content: "Read the second file too.", timestamp: 3 };
+  const secondCall = {
+    ...call,
+    content: [{ type: "toolCall" as const, id: "read-2", name: "read", arguments: {} }],
+  };
+  const secondResult = makeTextToolResult("read-2", "read", "second file", false, 4);
+  messages.push(user, call, result, steer, secondCall, secondResult);
   const summary = {
     role: "user" as const,
     content: "Recent history. ".repeat(100),
@@ -664,6 +674,8 @@ async function checkRetryHistory(requested: boolean) {
   });
   Object.assign(input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
   Object.assign(input.attempt, {
+    sandboxSessionKey: "agent:main:telegram:direct:reader",
+    config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: 1 } } },
     contextTokenBudget: 64_000,
     afterEngineCompaction: requested ? true : undefined,
     replayCurrentTranscript: true,
@@ -673,11 +685,10 @@ async function checkRetryHistory(requested: boolean) {
     },
   });
   await prepareEmbeddedAttemptHistory(input, assertActive);
-  expect(assemble.mock.calls[0]?.[0].messages).toEqual(
-    requested ? [previous] : [previous, user, call, expect.objectContaining(result)],
-  );
+  const steered = [steer, secondCall, expect.objectContaining(secondResult)];
+  expect(assemble.mock.calls[0]?.[0].messages).toEqual(requested ? [previous] : steered);
   expect(agent.state.messages).toEqual(
-    requested ? [summary, user, call, expect.objectContaining(result)] : [user],
+    requested ? [summary, user, call, expect.objectContaining(result), ...steered] : [user],
   );
   const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
   expect(runtimeContext).toMatchObject({

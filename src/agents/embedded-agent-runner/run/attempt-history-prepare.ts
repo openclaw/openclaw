@@ -88,6 +88,7 @@ export async function prepareEmbeddedAttemptHistory(
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   let explicitChatFork = false;
+  let turnStart = -1;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -242,24 +243,43 @@ export async function prepareEmbeddedAttemptHistory(
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
+      // On the engine-requested retry, accepted steering still belongs to the admitted turn.
+      const admittedKey =
+        attempt.afterEngineCompaction &&
+        (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
+        attempt.onContextEngineTurnCandidate &&
+        activeContextEngine?.info.transcriptSemantics?.currentTurnFence ===
+          "before-current-turn-entry-v1"
+          ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey
+          : undefined;
+      turnStart = findPersistedUserMessageIndex(heartbeatFiltered, admittedKey);
+      // A fork keeps its source conversation's window. Only earlier turns spend it on this retry.
+      const historyLimit = getHistoryLimitFromSessionKey(
+        attempt.sandboxSessionKey ?? attempt.sessionKey,
+        attempt.config,
+        {
+          accountId: attempt.agentAccountId,
+          peerId: attempt.conversationRoutePeerId,
+          chatType: attempt.chatType,
+        },
+      );
+      const pending =
+        turnStart >= 0 && historyLimit !== undefined && historyLimit > 0
+          ? heartbeatFiltered.slice(turnStart)
+          : undefined;
       limited = limitHistoryTurns(
-        heartbeatFiltered,
-        // A fork runs under its own key but keeps its source conversation's history window.
-        getHistoryLimitFromSessionKey(
-          attempt.sandboxSessionKey ?? attempt.sessionKey,
-          attempt.config,
-          {
-            accountId: attempt.agentAccountId,
-            peerId: attempt.conversationRoutePeerId,
-            chatType: attempt.chatType,
-          },
-        ),
+        pending ? heartbeatFiltered.slice(0, turnStart) : heartbeatFiltered,
+        historyLimit,
         {
           groupConsecutiveUserTurns:
             transcriptPolicy.validateAnthropicTurns &&
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+      if (pending) {
+        turnStart = limited.length;
+        limited = limited.concat(pending);
+      }
     }
     input.setup.prepStages.mark("history-window");
     cacheTrace?.recordStage("session:limited", { messages: limited });
@@ -269,17 +289,6 @@ export async function prepareEmbeddedAttemptHistory(
   }
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
-  const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
-  // A retry can restore the uncommitted turn from the transcript before the engine assembles.
-  const admittedKey =
-    attempt.afterEngineCompaction &&
-    (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
-    attempt.onContextEngineTurnCandidate &&
-    activeContextEngine?.info.transcriptSemantics?.currentTurnFence ===
-      "before-current-turn-entry-v1"
-      ? admission?.idempotencyKey
-      : undefined;
-  const turnStart = findPersistedUserMessageIndex(activeSession.messages, admittedKey);
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     ...attempt,
     contextEngine: activeContextEngine,
@@ -313,7 +322,7 @@ export async function prepareEmbeddedAttemptHistory(
       : {}),
     contextEngineHostSupport: OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
     providerId: attempt.provider,
-    transcriptReadFence: admission,
+    transcriptReadFence: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
     ...(attempt.prompt !== undefined ? { prompt } : {}),
     repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
     isOpenAIResponsesApi,
