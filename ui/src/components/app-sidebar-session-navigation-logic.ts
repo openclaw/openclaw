@@ -629,22 +629,43 @@ export function selectSidebarSessionRows(
   return changed ? selected : rows;
 }
 
+const sidebarRowsByKey = new WeakMap<
+  readonly GatewaySessionRow[],
+  ReadonlyMap<string, GatewaySessionRow>
+>();
+
+function sidebarRowByKey(rows: readonly GatewaySessionRow[], key: string) {
+  let indexed = sidebarRowsByKey.get(rows);
+  if (!indexed) {
+    const next = new Map<string, GatewaySessionRow>();
+    for (const row of rows) {
+      if (!next.has(row.key)) {
+        next.set(row.key, row);
+      }
+    }
+    indexed = next;
+    sidebarRowsByKey.set(rows, indexed);
+  }
+  return indexed.get(key);
+}
+
 export function findSidebarSessionRow(input: {
   sessionKey: string;
-  navigationState: SidebarSessionNavigationState;
+  navigationState: Pick<SidebarSessionNavigationState, "visibleSessionRows" | "routeOnlyRow">;
   sessionResultsByAgent: Readonly<Record<string, SessionsListResult>>;
   backingOnly?: boolean;
 }): GatewaySessionRow | undefined {
-  const active = input.navigationState.visibleSessionRows.find(
-    (candidate) =>
-      candidate.key === input.sessionKey &&
-      (!input.backingOnly || candidate !== input.navigationState.routeOnlyRow),
-  );
+  let active = sidebarRowByKey(input.navigationState.visibleSessionRows, input.sessionKey);
+  if (active && input.backingOnly && active === input.navigationState.routeOnlyRow) {
+    active = input.navigationState.visibleSessionRows.find(
+      (row) => row.key === input.sessionKey && row !== input.navigationState.routeOnlyRow,
+    );
+  }
   if (active) {
     return active;
   }
   for (const result of Object.values(input.sessionResultsByAgent)) {
-    const row = result.sessions.find((candidate) => candidate.key === input.sessionKey);
+    const row = sidebarRowByKey(result.sessions, input.sessionKey);
     if (row) {
       return row;
     }
@@ -653,7 +674,9 @@ export function findSidebarSessionRow(input: {
 }
 
 export function findProjectedSidebarSession(
-  input: Parameters<typeof findSidebarSessionRow>[0],
+  input: Parameters<typeof findSidebarSessionRow>[0] & {
+    navigationState: SidebarSessionNavigationState;
+  },
 ): SidebarRecentSession | undefined {
   const row = findSidebarSessionRow(input);
   return row ? input.navigationState.toSidebarSession(row) : undefined;

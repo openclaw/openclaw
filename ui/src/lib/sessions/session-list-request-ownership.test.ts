@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { SessionsListResult } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
   createSubscriptionHydrationHarness,
@@ -25,6 +25,21 @@ const query = {
 } as const satisfies SessionListScope;
 const row = { key: "agent:main:example", sessionId: "example", kind: "direct" } as const;
 
+it("retires an obsolete generation from another held query when a read admits its successor", async () => {
+  let current: GatewaySessionRow = row;
+  const { sessions, watch } = rosterReadFixture(() => sessionsResult([current]));
+  const other = { ...query, search: "example" };
+  watch(query);
+  watch(other);
+  await sessions.refresh({ agentId: "main", force: true });
+  await sessions.refreshList(query);
+  await sessions.refreshList(other);
+  current = { ...row, sessionId: "successor" };
+  await sessions.refresh({ agentId: "main", force: true });
+  expect(sessions.state.result?.sessions).toEqual([current]);
+  expect(sessions.listSnapshot(other).result?.sessions).toEqual([]);
+});
+
 it("retains an explicit query result until its last subscriber leaves", async () => {
   const result = sessionsResult([row]);
   const request = vi.fn().mockResolvedValue(result);
@@ -39,31 +54,34 @@ it("retains an explicit query result until its last subscriber leaves", async ()
   expect(sessions.listSnapshot(scope).result).toBeNull();
 });
 
-it("does not reprocess another held window when a child read becomes empty", async () => {
-  const childQuery = { ...query, spawnedBy: "agent:main:parent" };
-  let children = [
-    { ...row, key: "agent:main:child", sessionId: "child", spawnedBy: childQuery.spawnedBy },
-  ];
-  const { sessions, watch } = rosterReadFixture((params) =>
-    sessionsResult(params.spawnedBy ? children : [row]),
-  );
-  watch(query);
-  watch(childQuery);
-  await sessions.refreshList(query);
-  await sessions.refreshList(childQuery);
-  expect(sessions.listSnapshot(childQuery).result?.sessions).toHaveLength(1);
-  const held = sessions.listSnapshot(query).result;
-  const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
-  children = [];
-  try {
-    await sessions.refreshList({ ...childQuery, force: true });
-    expect(sessions.listSnapshot(childQuery).result?.sessions).toEqual([]);
-    expect(identify.mock.calls.filter(([, key]) => key === row.key)).toHaveLength(0);
-    expect(sessions.listSnapshot(query).result).toBe(held);
-  } finally {
-    identify.mockRestore();
-  }
-});
+it.each([false, true])(
+  "does not reprocess an unrelated held row on a child read (empty: %s)",
+  async (empty) => {
+    const childQuery = { ...query, spawnedBy: "agent:main:parent" };
+    let children: GatewaySessionRow[] = [
+      { ...row, key: "agent:main:child", sessionId: "child", spawnedBy: childQuery.spawnedBy },
+    ];
+    const { sessions, watch } = rosterReadFixture((params) =>
+      sessionsResult(params.spawnedBy ? children : [row]),
+    );
+    watch(query);
+    watch(childQuery);
+    await sessions.refreshList(query);
+    await sessions.refreshList(childQuery);
+    expect(sessions.listSnapshot(childQuery).result?.sessions).toHaveLength(1);
+    const held = sessions.listSnapshot(query).result;
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    children = empty ? [] : [{ ...children[0]!, displayName: "Updated child" }];
+    try {
+      await sessions.refreshList({ ...childQuery, force: true });
+      expect(sessions.listSnapshot(childQuery).result?.sessions).toEqual(children);
+      expect(identify.mock.calls.filter(([, key]) => key === row.key)).toHaveLength(0);
+      expect(sessions.listSnapshot(query).result).toBe(held);
+    } finally {
+      identify.mockRestore();
+    }
+  },
+);
 
 it.each([
   { name: "primary first", observedFirst: false, scope: {}, reads: 1 },
