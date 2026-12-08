@@ -209,6 +209,7 @@ export async function resolveProviderExecutionAuth(params: {
   workspaceDir?: string;
   providerId: string;
   provider?: MediaUnderstandingProvider;
+  transport?: ReturnType<typeof resolveProviderRequestContext>;
 }): Promise<ProviderExecutionAuth> {
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
@@ -250,6 +251,19 @@ export async function resolveProviderExecutionAuth(params: {
       !isProviderAuthError(err, "missing-api-key")
     ) {
       throw err;
+    }
+    if (
+      params.capability === "audio" &&
+      params.providerId === "deepgram" &&
+      !params.entry.profile
+    ) {
+      const { request } =
+        params.transport ??
+        resolveProviderRequestContext({ ...params, config: params.cfg.tools?.media?.audio });
+      // The Deepgram adapter replaces its Token header with this bearer at dispatch.
+      if (request?.auth?.mode === "authorization-bearer") {
+        return { kind: "none", source: "request.auth" };
+      }
     }
     const context = {
       config: params.cfg,

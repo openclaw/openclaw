@@ -1,6 +1,5 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { ok } from "@openclaw/normalization-core/result";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
@@ -158,14 +157,15 @@ it("authenticates the default image model without requiring an unused model's se
     );
   }));
 
-it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
+it("transcribes through the pinned Deepgram model's proxy bearer SecretRef without a provider key", async () =>
   withOpenClawTestState(
-    { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined } },
+    { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined, DEEPGRAM_API_KEY: undefined } },
     async (state) => {
       const audioModel = (name: string, id: string) => ({
-        provider: "openai",
+        provider: "deepgram",
         model: name,
         capabilities: ["audio" as const],
+        baseUrl: "https://proxy.example/v1",
         request: {
           auth: {
             mode: "authorization-bearer" as const,
@@ -177,10 +177,7 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
         tools: {
           media: {
-            models: [
-              audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
-              audioModel("whisper-1", envKey),
-            ],
+            models: [audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"), audioModel("nova-3", envKey)],
           },
         },
       };
@@ -191,13 +188,13 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
       vi.spyOn(mediaRunner, "buildProviderRegistry").mockReturnValue(
         new Map([
           [
-            "openai",
+            "deepgram",
             {
-              id: "openai",
-              transcribeAudioWithContext: async ({ model, request }) => {
-                expect(model).toBe("whisper-1");
+              id: "deepgram",
+              transcribeAudio: async ({ model, request }) => {
+                expect(model).toBe("nova-3");
                 expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
-                return ok({ text: "fixture transcript", model });
+                return { text: "fixture transcript", model };
               },
             },
           ],
@@ -211,7 +208,7 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
         "--file",
         file,
         "--model",
-        "openai/whisper-1",
+        "deepgram/nova-3",
       ]);
       expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
         expect.objectContaining({

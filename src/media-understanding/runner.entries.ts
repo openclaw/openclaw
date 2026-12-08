@@ -410,6 +410,7 @@ export async function runProviderEntry(params: {
         ...params,
         providerId,
         provider,
+        transport,
       });
       result = await withGuardedFetchRequestAuthority(
         () => {
