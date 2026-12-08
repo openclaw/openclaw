@@ -33,7 +33,6 @@ import { sanitizeSurrogates } from "./utils/sanitize-unicode.js";
 import {
   prepareSystemPrompt,
   stripSystemPromptRelocatableBoundary,
-  stripAttemptSystemPromptMarkers,
 } from "./utils/system-prompt-cache-boundary.js";
 
 type ChatCompletionContentPartVideo = {
@@ -97,7 +96,7 @@ export function convertMessages(
         ? ""
         : sanitizeSurrogates(
             compat.cacheControlSharedSystem
-              ? stripAttemptSystemPromptMarkers(context.systemPrompt)
+              ? context.systemPrompt
               : stripSystemPromptRelocatableBoundary(context.systemPrompt),
           ),
     };

@@ -17,6 +17,7 @@ import {
   resolveTextChunksWithFallback,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
@@ -299,8 +300,10 @@ export async function deliverDiscordInteractionReply(params: {
   if (chunks.length === 0) {
     chunks.push("");
   }
-  for (const [index, chunk] of chunks.entries()) {
-    const chunkFiles = index === 0 && files.length > 0 ? files : undefined;
+  const fileChunks = chunkItems(files, 10);
+  for (let index = 0; index < Math.max(chunks.length, fileChunks.length); index += 1) {
+    const chunk = chunks[index] ?? "";
+    const chunkFiles = fileChunks[index];
     if (!chunk.trim() && !chunkFiles && (payloadDelivered || !hasFirstMessageParts)) {
       continue;
     }

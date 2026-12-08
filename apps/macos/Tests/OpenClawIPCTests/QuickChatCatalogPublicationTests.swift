@@ -39,17 +39,7 @@ struct QuickChatCatalogPublicationTests {
                 {"type":"event","event":"\(event)","payload":\(payload),"seq":\(seq)}
                 """.utf8)
         }
-        let session = GatewayTestWebSocketSession(taskFactory: {
-            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
-                guard sendIndex > 0 else { return }
-                #expect(GatewayWebSocketTestSupport.requestMethod(from: message) == "health")
-                let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
-                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
-            })
-        })
-        let gateway = GatewayConnection(
-            configProvider: { (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil) },
-            sessionBox: WebSocketSessionBox(session: session))
+        let (gateway, session) = self.makeGateway()
         _ = try await gateway.acquireServerLease()
         let socket = try #require(session.latestTask())
         let publishedName = LockIsolated("Original choice")
@@ -150,6 +140,92 @@ struct QuickChatCatalogPublicationTests {
         }
     }
 
+    @Test func `a model change after reconnect uses the open draft's conversation`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let (gateway, session) = self.makeGateway()
+        let reconnected = AsyncTestGate()
+        let lookupStarted = AsyncTestGate()
+        let finishLookup = AsyncTestGate()
+        var holdNextLookup = false
+        var rosterRecovered = false
+        var defaultID: String? = "alpha"
+        var writes: [String] = []
+        let model = QuickChatModel(
+            gatewayID: { "test" },
+            draftStore: { databases.store(gatewayID: $0) },
+            sessionKeyProvider: { "main" },
+            agentsProvider: {
+                if holdNextLookup {
+                    holdNextLookup = false
+                    lookupStarted.open()
+                    await finishLookup.wait()
+                    throw URLError(.networkConnectionLost)
+                }
+                guard let defaultID else { throw URLError(.notConnectedToInternet) }
+                if defaultID == "beta", !rosterRecovered {
+                    reconnected.open()
+                    throw URLError(.networkConnectionLost)
+                }
+                return AgentsListResult(
+                    defaultid: defaultID,
+                    mainkey: "main",
+                    scope: AnyCodable("per-agent"),
+                    agents: ["alpha", "beta"].map { AgentSummary(id: $0, name: $0.capitalized) })
+            },
+            agentIdentityProvider: { _ in throw URLError(.notConnectedToInternet) },
+            permissionStatusProvider: { _ in [:] },
+            connectionGateProvider: { defaultID == nil ? .disconnected : .available },
+            modelControlsProvider: { _ in
+                guard let defaultID else { throw URLError(.notConnectedToInternet) }
+                if defaultID == "beta" { reconnected.open() }
+                return QuickChatModelControlSnapshot(
+                    models: [],
+                    currentModelSelectionID: "fixture/\(defaultID)",
+                    currentThinkingLevel: nil,
+                    thinkingOptions: [],
+                    defaultProvider: "fixture")
+            },
+            modelCatalogEventsProvider: { await gateway.subscribe() },
+            settingsPatchProvider: { target, _ in
+                writes.append(target.sessionKey)
+                return nil
+            })
+        defer { model.endPresentation() }
+        await model.refreshForPresentation(id: model.beginPresentation())
+        model.text = "Draft for Alpha"
+        model.endPresentation()
+        await model.persistDrafts()
+        defaultID = nil
+        await model.refreshForPresentation(id: model.beginPresentation())
+        try await TestWait.observed("restored offline draft") { model.text == "Draft for Alpha" }
+
+        defaultID = "beta"
+        holdNextLookup = true
+        let id = try #require(model.activePresentationID)
+        let overlappingRefresh = Task { await model.refreshForPresentation(id: id) }
+        defer { finishLookup.open() }
+        await lookupStarted.wait()
+        _ = try await gateway.acquireServerLease()
+        await reconnected.wait()
+        #expect(!model.canCaptureWindow)
+        rosterRecovered = true
+        let socket = try #require(session.latestTask())
+        socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.eventData(event: "tick", seq: 1)))
+        try await TestWait.observed("reconnected catalog") {
+            model.currentSessionModelSelectionID == "fixture/beta" && !model.isLoadingModelControls
+        }
+        finishLookup.open()
+        await overlappingRefresh.value
+        model.selectModel(OpenClawChatViewModel.defaultModelSelectionID)
+        try await TestWait.observed("model choice settled") { !model.isUpdatingModel }
+        #expect(writes == ["agent:alpha:main"])
+        #expect(model.text == "Draft for Alpha")
+        await gateway.shutdown()
+    }
+
     @Test func `a late catalog read cannot replace the reopened presentation`() async throws {
         func snapshot(_ name: String) -> QuickChatModelControlSnapshot {
             QuickChatModelControlSnapshot(
@@ -205,5 +281,20 @@ struct QuickChatCatalogPublicationTests {
         #expect(model.text == "New presentation draft")
         print(
             "Quick Chat late read: choices=\(model.modelChoices.map(\.name)), draft=\(model.text), currentPresentation=\(model.activePresentationID == reopened)")
+    }
+
+    private func makeGateway() -> (GatewayConnection, GatewayTestWebSocketSession) {
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                #expect(GatewayWebSocketTestSupport.requestMethod(from: message) == "health")
+                let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            })
+        })
+        let gateway = GatewayConnection(
+            configProvider: { (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil) },
+            sessionBox: WebSocketSessionBox(session: session))
+        return (gateway, session)
     }
 }
