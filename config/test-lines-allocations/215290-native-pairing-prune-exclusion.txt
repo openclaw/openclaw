@@ -1,0 +1,2 @@
+# Exact net test-line growth for issue #215290 (native desktop app silent-prune exclusion) that left main over the ceiling.
+5

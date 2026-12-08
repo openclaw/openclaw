@@ -237,15 +237,17 @@ export function removePairedDeviceInWorker(
   return { deviceId: normalized };
 }
 
-// Browser UI clients persist their device keypair per browser profile
-// (localStorage), so each profile keeps a stable deviceId across reconnects.
-// Distinct profiles are distinct devices per the pairing docs: remembered
-// until revoked or explicitly removed. Exclude them from cluster dedup as
-// both anchor and victim so pairing one profile never prunes another.
-const PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS = new Set<string>([
+// Persistent-identity UI clients keep a stable deviceId across reconnects —
+// browser profiles via localStorage, native desktop apps via the OS keychain —
+// so each install or profile is a distinct device per the pairing docs:
+// remembered until revoked or explicitly removed. Exclude them from cluster
+// dedup as both anchor and victim so pairing one never prunes another.
+const PERSISTENT_UI_IDENTITY_CLIENT_IDS = new Set<string>([
   GATEWAY_CLIENT_IDS.CONTROL_UI,
   GATEWAY_CLIENT_IDS.WEBCHAT_UI,
   GATEWAY_CLIENT_IDS.BROWSER_COPILOT,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.LINUX_APP,
 ]);
 
 // Silent pairings from the same client software on the same host mint a fresh
@@ -254,9 +256,7 @@ const PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS = new Set<string>([
 function silentPairingClusterKey(
   device: Pick<PairedDevice, "clientId" | "clientMode" | "displayName">,
 ): string | null {
-  if (
-    PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")
-  ) {
+  if (PERSISTENT_UI_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")) {
     return null;
   }
   const clientId = device.clientId?.trim().toLowerCase() ?? "";
