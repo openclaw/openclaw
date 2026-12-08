@@ -51,9 +51,7 @@ const { values } = parseArgs({
     "cpu-throttle": { type: "string", default: "1" },
     "built-gateway": { type: "boolean", default: false },
     "serial-gateways": { type: "boolean", default: false },
-    "backend-repeat": { type: "boolean", default: false },
     "settle-ms": { type: "string", default: "0" },
-    "session-key": { type: "string", default: "agent:main:wire-fixture-a" },
     profile: { type: "string", default: "local" },
     auth: { type: "string", default: "none" },
     "history-format": { type: "string", default: "plain" },
@@ -93,8 +91,7 @@ if (
   (pairs !== 1 ||
     values["compare-source-dir"] ||
     values["controlled-worker"] ||
-    values["extended-flows"] ||
-    values["backend-repeat"])
+    values["extended-flows"])
 ) {
   throw new Error("cold-only requires one standalone cold-load sample");
 }
@@ -103,9 +100,6 @@ const cpuThrottle = Number(values["cpu-throttle"]);
 const settleMs = Number(values["settle-ms"]);
 if (!Number.isInteger(settleMs) || settleMs < 0 || settleMs > 60_000) {
   throw new Error("settle-ms must be an integer between zero and 60000");
-}
-if (values["backend-repeat"] && (!values["serial-gateways"] || !values["compare-source-dir"])) {
-  throw new Error("backend-repeat requires a serial source comparison");
 }
 if (
   !Number.isInteger(messageCount) ||
@@ -140,7 +134,7 @@ const networkProfile =
       ? { roundTripMs: 250, megabitsPerSecond: 3, latencyMs: 125 }
       : { roundTripMs: 100, megabitsPerSecond: 10, latencyMs: 50 };
 const SYNTHETIC_GATEWAY_TOKEN = "synthetic-wire-benchmark-gateway-token";
-const sessionKeys = [values["session-key"], "agent:main:wire-fixture-b"];
+const sessionKeys = ["agent:main:wire-fixture-a", "agent:main:wire-fixture-b"];
 const workerMessagePrefix = "OPENCLAW_WIRE_WORKER ";
 type WireFrame = {
   direction: "sent" | "received";
@@ -658,7 +652,6 @@ async function startBuiltGateway(port: number) {
       cwd: source,
       env: { ...process.env, TSX_TSCONFIG_PATH: undefined },
       stdio: ["ignore", "pipe", "pipe"],
-      detached: process.platform !== "win32",
     },
   );
   let startupOutput = "";
@@ -703,12 +696,19 @@ async function startBuiltGateway(port: number) {
         setTimeout(resolve, 100);
       });
     }
-    const processCpu = () =>
-      process.platform === "linux"
-        ? execFileSync("ps", ["-eo", "pgid=,pid=,cputimes=,pcpu=,comm="], { encoding: "utf8" })
-            .split("\n")
-            .filter((line) => line.trim().split(/\s+/)[0] === String(child.pid))
-        : null;
+    const processCpu = () => {
+      if (process.platform !== "linux") {
+        return null;
+      }
+      const lines = execFileSync("ps", ["-eo", "pgid=,pid=,cputimes=,pcpu=,comm="], {
+        encoding: "utf8",
+      }).split("\n");
+      const group = lines
+        .find((line) => line.trim().split(/\s+/)[1] === String(child.pid))
+        ?.trim()
+        .split(/\s+/)[0];
+      return lines.filter((line) => group !== undefined && line.trim().split(/\s+/)[0] === group);
+    };
     const before = { at: new Date().toISOString(), hostLoad: loadavg(), processCpu: processCpu() };
     await new Promise((resolve) => {
       setTimeout(resolve, settleMs);
@@ -2330,8 +2330,6 @@ if (values.worker) {
       values["cpu-throttle"],
       "--settle-ms",
       values["settle-ms"],
-      "--session-key",
-      values["session-key"],
       "--reconnect-trigger",
       values["reconnect-trigger"],
       "--output",
@@ -2540,7 +2538,7 @@ if (values.worker) {
         source,
         directory,
         path.join(output, `${String(pairOffset + 1).padStart(2, "0")}-${label}`),
-        workerPairs + (values["backend-repeat"] ? 1 : 0),
+        workerPairs,
         false,
         pairOffset === 0,
       );
@@ -2548,14 +2546,6 @@ if (values.worker) {
         await worker.wait();
         for (let pair = 0; pair < workerPairs; pair++) {
           await recordSample(worker.workerOutput, label, pair + 1, pairOffset + pair + 1);
-        }
-        if (values["backend-repeat"]) {
-          await recordSample(
-            worker.workerOutput,
-            `${label}-backend-warm`,
-            workerPairs + 1,
-            pairOffset + 1,
-          );
         }
       } finally {
         await worker.close();
