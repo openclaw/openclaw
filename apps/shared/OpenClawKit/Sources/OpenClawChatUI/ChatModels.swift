@@ -1297,7 +1297,7 @@ public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
 public struct OpenClawChatEditorAttachment: Codable, Sendable {
     public let mimeType: String
     public let data: String
-    public var fileName: String? = nil
+    public var fileName: String?
 }
 
 public struct OpenClawChatRewindResponse: Codable, Sendable {

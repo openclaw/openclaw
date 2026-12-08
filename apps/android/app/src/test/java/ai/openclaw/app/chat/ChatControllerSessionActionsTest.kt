@@ -731,10 +731,11 @@ class ChatControllerSessionActionsTest {
         SessionForkResult(
           sessionKey = "agent:main:forked",
           editorText = "continue here",
-          editorAttachments = listOf(
-            SessionEditorAttachment(mimeType = "image/webp", data = "Zm9yaw=="),
-            SessionEditorAttachment(mimeType = "application/pdf", data = "JVBERi0=", fileName = "report.pdf"),
-          ),
+          editorAttachments =
+            listOf(
+              SessionEditorAttachment(mimeType = "image/webp", data = "Zm9yaw=="),
+              SessionEditorAttachment(mimeType = "application/pdf", data = "JVBERi0=", fileName = "report.pdf"),
+            ),
         ),
         controller.forkSessionAtEntry("main", "entry-user"),
       )
