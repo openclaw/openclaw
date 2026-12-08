@@ -23,8 +23,10 @@ describe("Buzz secret contract", () => {
     expect(secretTargetRegistryEntries.map((entry) => entry.id)).toEqual([
       "channels.buzz.accounts.*.privateKey",
       "channels.buzz.accounts.*.authTag",
+      "channels.buzz.accounts.*.agentGrant",
       "channels.buzz.privateKey",
       "channels.buzz.authTag",
+      "channels.buzz.agentGrant",
     ]);
   });
 
@@ -83,10 +85,12 @@ describe("Buzz secret contract", () => {
   it("collects configured Buzz SecretRefs", () => {
     const privateKey = { source: "file" as const, provider: "vault", id: "/buzz/private-key" };
     const authTag = { source: "exec" as const, provider: "vault", id: "buzz-auth-tag" };
-    const { context } = collect({ privateKey, authTag });
+    const agentGrant = envRef("BUZZ_AGENT_GRANT");
+    const { context } = collect({ privateKey, authTag, agentGrant });
     expect(context.assignments.map(({ path, ref }) => [path, ref])).toEqual([
       ["channels.buzz.privateKey", privateKey],
       ["channels.buzz.authTag", authTag],
+      ["channels.buzz.agentGrant", agentGrant],
     ]);
     expect(context.warnings).toStrictEqual([]);
   });

@@ -134,6 +134,7 @@ export async function sendBuzzTextOneShot(params: {
   relayUrl: string;
   privateKey: string;
   authTag?: string;
+  agentGrant?: string;
   channelId: string;
   text: string;
   threadId?: string;
@@ -149,6 +150,7 @@ export async function sendBuzzTextOneShot(params: {
     relayUrl: params.relayUrl,
     secretKey,
     authTag: parseBuzzAuthTag(params.authTag ?? ""),
+    agentGrant: params.agentGrant,
   };
   const session = needsDirectory
     ? await connectAuthenticatedBuzzRelaySession({ ...connection, signal })
@@ -201,6 +203,7 @@ export async function startBuzzBus(options: {
   relayUrl: string;
   privateKey: string;
   authTag?: string;
+  agentGrant?: string;
   channelIds: string[];
   since?: (channelId: string) => number;
   onMessage: (
@@ -259,6 +262,7 @@ export async function startBuzzBus(options: {
     relayUrl: options.relayUrl,
     secretKey,
     authTag,
+    agentGrant: options.agentGrant,
     signal,
   });
   const dispatchQueue = createBuzzReplayDispatchQueue({

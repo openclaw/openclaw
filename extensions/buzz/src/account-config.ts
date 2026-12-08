@@ -45,7 +45,9 @@ export function resolveBuzzAccountConfig(params: {
     accountConfig: account,
     omitKeys: [
       "defaultAccount",
-      ...(allowEnv ? [] : ["name", "relayUrl", "privateKey", "authTag", "groups", "defaultTo"]),
+      ...(allowEnv
+        ? []
+        : ["name", "relayUrl", "privateKey", "authTag", "agentGrant", "groups", "defaultTo"]),
     ],
   });
   return {

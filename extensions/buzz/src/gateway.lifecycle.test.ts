@@ -33,6 +33,7 @@ vi.mock("./inbound.js", () => ({
 }));
 
 import { BuzzDirectoryState } from "./directory-state.js";
+import { BuzzFederatedIdentityDeniedError } from "./federated-identity.js";
 import {
   buzzOutboundAdapter,
   getActiveBuzzBus,
@@ -271,16 +272,39 @@ describe("Buzz gateway lifecycle", () => {
   });
 
   it("routes a named default send with only that account's credentials", async () => {
-    const cfg = namedConfig({}, { defaultAccount: "ada", authTag: "root-auth" });
+    const cfg = namedConfig(
+      { agentGrant: "ada-grant-fixture" },
+      { defaultAccount: "ada", authTag: "root-auth", agentGrant: "root-grant-fixture" },
+    );
     await sendText(cfg, "Ada says hello", { to: CHANNEL_ID });
     expect(gatewayMocks.sendBuzzTextOneShot).toHaveBeenCalledWith(
       expect.objectContaining({
         relayUrl: "wss://ada.example.com",
         privateKey: "22".repeat(32),
         authTag: "",
+        agentGrant: "ada-grant-fixture",
         text: "Ada says hello",
       }),
     );
+  });
+
+  it("reports a refused agent grant as blocked without reconnecting", async () => {
+    const error = new BuzzFederatedIdentityDeniedError("Renew the bot's grant.");
+    gatewayMocks.startBuzzBus.mockRejectedValueOnce(error);
+    const { lifecycle, setStatus } = startTestGateway({
+      cfg: createBuzzConfig({ agentGrant: "refused-grant-fixture" }),
+    });
+    await expect(lifecycle).resolves.toBeUndefined();
+    expect(gatewayMocks.startBuzzBus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agentGrant: "refused-grant-fixture" }),
+    );
+    expect(setStatus).toHaveBeenCalledWith({
+      accountId: "default",
+      running: false,
+      lifecycle: "blocked",
+      terminalDisconnect: true,
+      lastError: error.message,
+    });
   });
 
   it("blocks direct sends before opening a relay when an auth-tag SecretRef is unavailable", async () => {

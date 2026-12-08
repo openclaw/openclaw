@@ -9,6 +9,7 @@ import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env"
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBuzzAccountConfig } from "./account-config.js";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
+import { BuzzFederatedIdentityDeniedError } from "./federated-identity.js";
 import { handleBuzzInbound } from "./inbound.js";
 import { openBuzzRecoveryWatermarkStore, resolveBuzzRecoverySince } from "./recovery-watermark.js";
 import { getBuzzRuntime } from "./runtime.js";
@@ -107,6 +108,7 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
         relayUrl: account.relayUrl,
         privateKey: account.privateKey,
         authTag: account.authTag,
+        agentGrant: account.agentGrant,
         profileName,
         channelIds,
         since: (channelId) => sinceByRoom.get(channelId) ?? nowSeconds,
@@ -193,11 +195,21 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
       ctx.setStatus({
         accountId: account.accountId,
         running: false,
-        ...(cycleError ? { lifecycle: "recovering" as const } : {}),
-        ...(cycleError ? { lastError: cycleError.message } : {}),
+        ...(cycleError
+          ? {
+              lastError: cycleError.message,
+              ...(cycleError instanceof BuzzFederatedIdentityDeniedError
+                ? { lifecycle: "blocked" as const, terminalDisconnect: true }
+                : { lifecycle: "recovering" as const }),
+            }
+          : {}),
       });
     }
     if (!cycleError || ctx.abortSignal.aborted) {
+      return;
+    }
+    if (cycleError instanceof BuzzFederatedIdentityDeniedError) {
+      ctx.log?.error?.(`[${account.accountId}] ${cycleError.message}`);
       return;
     }
     if (connectedAt !== undefined && Date.now() - connectedAt >= RECONNECT_STABLE_MS) {
@@ -274,6 +286,7 @@ export const buzzOutboundAdapter = {
           relayUrl: account.relayUrl,
           privateKey: account.privateKey,
           authTag: account.authTag,
+          agentGrant: account.agentGrant,
           ...outboundMessage,
         });
     return attachChannelToResult("buzz", { to: channelId, messageId });

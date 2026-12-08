@@ -43,7 +43,7 @@ function isRemoteInsecureRelayUrl(value: string): boolean {
 async function resolveSetupCredential(params: {
   cfg: OpenClawConfig;
   accountId: string;
-  field: "privateKey" | "authTag";
+  field: "privateKey" | "authTag" | "agentGrant";
 }): Promise<string | undefined> {
   const { config, configPath, allowEnv } = resolveBuzzAccountConfig(params);
   // Setup receives authored config, not the Gateway's materialized secret snapshot.
@@ -56,10 +56,11 @@ async function resolveSetupCredential(params: {
     value: config[params.field],
     path: `${configPath}.${params.field}`,
     unresolvedReasonStyle: "detailed",
-    readFallback: allowEnv
-      ? () =>
-          params.field === "privateKey" ? process.env.BUZZ_PRIVATE_KEY : process.env.BUZZ_AUTH_TAG
-      : undefined,
+    readFallback:
+      allowEnv && params.field !== "agentGrant"
+        ? () =>
+            params.field === "privateKey" ? process.env.BUZZ_PRIVATE_KEY : process.env.BUZZ_AUTH_TAG
+        : undefined,
   });
   if (resolved.unresolvedRefReason) {
     throw new Error(
@@ -165,7 +166,7 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
         cfg: next,
         accountId,
         patch: { enabled: true, privateKey: generatedPrivateKey },
-        clearFields: ["authTag"],
+        clearFields: ["authTag", "agentGrant"],
       });
       privateKey = generatedPrivateKey;
     } else {
@@ -188,14 +189,14 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
             cfg: secretConfig,
             accountId,
             patch: { enabled: true },
-            clearFields: ["privateKey", "authTag"],
+            clearFields: ["privateKey", "authTag", "agentGrant"],
           }),
         applySet: (secretConfig, value: SecretInput) =>
           patchBuzzAccountConfig({
             cfg: secretConfig,
             accountId,
             patch: { enabled: true, privateKey: value },
-            clearFields: ["authTag"],
+            clearFields: ["authTag", "agentGrant"],
           }),
       });
       const resolvedPrivateKey = secretStep.resolvedValue;
@@ -213,13 +214,16 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
     let discoveredRooms: BuzzDiscoveredRoom[] = [];
     let discoveryError: string | undefined;
     const authTag = await resolveSetupCredential({ cfg: next, accountId, field: "authTag" });
+    const agentGrant = await resolveSetupCredential({ cfg: next, accountId, field: "agentGrant" });
+    const connection = {
+      relayUrl,
+      privateKey,
+      ...(authTag ? { authTag } : {}),
+      ...(agentGrant ? { agentGrant } : {}),
+    };
     const discoverAuthorizedRooms = async (): Promise<BuzzDiscoveredRoom[]> => {
       try {
-        const rooms = await discoverBuzzRooms({
-          relayUrl,
-          privateKey,
-          ...(authTag ? { authTag } : {}),
-        });
+        const rooms = await discoverBuzzRooms(connection);
         discoveryError =
           rooms.length === 0 ? "No authorized rooms were returned for this bot." : undefined;
         return rooms;
@@ -250,11 +254,7 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
       );
       const progress = prompter.progress("Waiting for Buzz room access...");
       try {
-        discoveredRooms = await waitForBuzzRoomAccess({
-          relayUrl,
-          privateKey,
-          ...(authTag ? { authTag } : {}),
-        });
+        discoveredRooms = await waitForBuzzRoomAccess(connection);
         progress.stop(
           discoveredRooms.length > 0
             ? "Buzz room access confirmed"

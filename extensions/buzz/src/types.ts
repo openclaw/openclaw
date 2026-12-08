@@ -14,6 +14,7 @@ export interface ResolvedBuzzAccount {
   relayUrl: string;
   privateKey: string;
   authTag: string;
+  agentGrant?: string;
   publicKey: string;
   tokenStatus?: "available" | "configured_unavailable" | "missing";
   config: BuzzConfig;
@@ -42,7 +43,7 @@ export function resolveBuzzAccount(params: {
   const { accountId, config, configPath, allowEnv } = resolveBuzzAccountConfig(params);
   const relayUrl =
     config.relayUrl?.trim() || (allowEnv ? process.env.BUZZ_RELAY_URL?.trim() : "") || "";
-  const resolveCredential = (field: "privateKey" | "authTag") =>
+  const resolveCredential = (field: "privateKey" | "authTag" | "agentGrant") =>
     resolveSecretInputString({
       value: config[field],
       path: `${configPath}.${field}`,
@@ -50,6 +51,7 @@ export function resolveBuzzAccount(params: {
     });
   const privateKeyResolution = resolveCredential("privateKey");
   const authTagResolution = resolveCredential("authTag");
+  const agentGrantResolution = resolveCredential("agentGrant");
   const privateKey =
     privateKeyResolution.value ??
     (allowEnv && privateKeyResolution.status === "missing"
@@ -76,9 +78,10 @@ export function resolveBuzzAccount(params: {
     relayUrl,
     privateKey,
     authTag,
+    ...(agentGrantResolution.value ? { agentGrant: agentGrantResolution.value } : {}),
     publicKey,
     tokenStatus:
-      privateKeyResolution.ref || authTagResolution.ref
+      privateKeyResolution.ref || authTagResolution.ref || agentGrantResolution.ref
         ? "configured_unavailable"
         : privateKey
           ? "available"

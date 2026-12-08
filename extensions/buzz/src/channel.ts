@@ -87,6 +87,7 @@ async function loadBuzzDirectoryState(
     relayUrl: account.relayUrl,
     secretKey: decodeBuzzPrivateKey(account.privateKey),
     authTag: parseBuzzAuthTag(account.authTag),
+    agentGrant: account.agentGrant,
     signal: timeoutSignal,
   });
   try {
@@ -248,6 +249,7 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
             relayUrl: account.relayUrl,
             privateKey: account.privateKey,
             authTag: account.authTag,
+            agentGrant: account.agentGrant,
             timeoutMs,
           });
           return {

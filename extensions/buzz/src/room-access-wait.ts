@@ -19,6 +19,7 @@ export async function waitForBuzzRoomAccess(params: {
   relayUrl: string;
   privateKey: string;
   authTag?: string;
+  agentGrant?: string;
 }): Promise<BuzzDiscoveredRoom[]> {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const publicKey = resolveBuzzPublicKey(params.privateKey);
@@ -27,6 +28,7 @@ export async function waitForBuzzRoomAccess(params: {
     relayUrl: params.relayUrl,
     secretKey,
     authTag: parseBuzzAuthTag(params.authTag ?? ""),
+    agentGrant: params.agentGrant,
     signal,
   });
 

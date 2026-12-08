@@ -1,10 +1,19 @@
-import { type EventTemplate, finalizeEvent, Relay, type VerifiedEvent } from "nostr-tools";
+import {
+  type EventTemplate,
+  finalizeEvent,
+  Relay,
+  verifyEvent,
+  type VerifiedEvent,
+} from "nostr-tools";
+import { AbstractRelay } from "nostr-tools/abstract-relay";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { requestBuzzFederatedAssertion } from "./federated-identity.js";
 
 const AUTH_CHALLENGE_TIMEOUT_MS = 20_000;
 const AUTH_CHALLENGE_POLL_MS = 25;
@@ -93,14 +102,47 @@ async function connectAndAuthenticateBuzzRelay(params: {
   params.relay.onauth = signAuth;
 }
 
-export async function connectAuthenticatedBuzzRelay(params: {
+type BuzzRelayConnection = {
   relayUrl: string;
   secretKey: Uint8Array;
   authTag?: string[];
+  agentGrant?: string;
   signal?: AbortSignal;
-}): Promise<Relay> {
-  const relay = new Relay(params.relayUrl, { enableReconnect: false });
+};
+
+async function createBuzzRelay(params: BuzzRelayConnection): Promise<Relay> {
+  if (!params.agentGrant) {
+    return new Relay(params.relayUrl, { enableReconnect: false });
+  }
+  const { relayUrl, token } = await requestBuzzFederatedAssertion({
+    ...params,
+    agentGrant: params.agentGrant,
+  });
+  params.signal?.throwIfAborted();
+  class BuzzFederatedWebSocket extends WebSocket {
+    constructor(url: string | URL) {
+      if (new URL(url).href !== `${relayUrl}/`) {
+        throw new Error("Buzz assertion cannot be sent to another relay.");
+      }
+      super(url, {
+        followRedirects: false,
+        handshakeTimeout: RELAY_SESSION_SETUP_TIMEOUT_MS,
+        headers: { "Nostr-Federated-Identity": `Bearer ${token}` },
+      });
+    }
+  }
+  return new AbstractRelay(relayUrl, {
+    verifyEvent,
+    enableReconnect: false,
+    // @ts-expect-error nostr-tools uses the event handlers, send, and close supported by ws. Its DOM type also requires dispatchEvent.
+    websocketImplementation: BuzzFederatedWebSocket,
+  });
+}
+
+export async function connectAuthenticatedBuzzRelay(params: BuzzRelayConnection): Promise<Relay> {
+  const relay = await createBuzzRelay(params);
   try {
+    params.signal?.throwIfAborted();
     await connectAndAuthenticateBuzzRelay({ ...params, relay });
     return relay;
   } catch (error) {
@@ -109,16 +151,10 @@ export async function connectAuthenticatedBuzzRelay(params: {
   }
 }
 
-export async function connectAuthenticatedBuzzRelaySession(params: {
-  relayUrl: string;
-  secretKey: Uint8Array;
-  authTag?: string[];
-  signal?: AbortSignal;
-}): Promise<{
+export async function connectAuthenticatedBuzzRelaySession(params: BuzzRelayConnection): Promise<{
   relay: Relay;
   relayPublicKey: string;
 }> {
-  const relay = new Relay(params.relayUrl, { enableReconnect: false });
   const setupAbort = new AbortController();
   const signal = params.signal
     ? AbortSignal.any([params.signal, setupAbort.signal])
@@ -128,18 +164,20 @@ export async function connectAuthenticatedBuzzRelaySession(params: {
     setupTimedOut = true;
     setupAbort.abort(new Error("Timed out setting up Buzz relay session"));
   }, RELAY_SESSION_SETUP_TIMEOUT_MS);
-  const authPromise = connectAndAuthenticateBuzzRelay({ ...params, relay, signal });
+  const authPromise = connectAuthenticatedBuzzRelay({ ...params, signal });
   const relayIdentityPromise = resolveBuzzRelayPublicKey({
     relayUrl: params.relayUrl,
     signal,
   });
   try {
-    const [, relayPublicKey] = await Promise.all([authPromise, relayIdentityPromise]);
+    const [relay, relayPublicKey] = await Promise.all([authPromise, relayIdentityPromise]);
     return { relay, relayPublicKey };
   } catch (error) {
     setupAbort.abort(error);
-    relay.close();
-    await Promise.allSettled([authPromise, relayIdentityPromise]);
+    const [connection] = await Promise.allSettled([authPromise, relayIdentityPromise]);
+    if (connection.status === "fulfilled") {
+      connection.value.close();
+    }
     if (setupTimedOut && !params.signal?.aborted) {
       throw new Error("Timed out setting up Buzz relay session", { cause: error });
     }
