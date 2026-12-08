@@ -56,7 +56,7 @@ async function runToolContinuity(
     previousCode = code;
     send(alternate.outbound ?? replyText);
     if (alternate.laterText) {
-      send(alternate.laterText);
+      send(`${alternate.laterText} ${primaryCode} ${code}`);
     }
     return {
       started: { runId },
@@ -149,12 +149,12 @@ describe("model-switch tool continuity terminal evidence", () => {
     await expect(runToolContinuity({ rerouted: true })).rejects.toThrow(readError);
   });
 
-  it("rejects unrelated later continuity text when the alternate reply lacks it", async () => {
+  it("does not borrow the previous code from a later outbound reply", async () => {
     await expect(
       runToolContinuity({
-        reply: "the alternate tool run completed",
+        lostPreviousCode: true,
         laterText: continuity,
       }),
-    ).rejects.toThrow("alternate-model terminal reply missed kickoff continuity");
+    ).rejects.toThrow("alternate-model terminal reply lost the previous answer's read code");
   });
 });

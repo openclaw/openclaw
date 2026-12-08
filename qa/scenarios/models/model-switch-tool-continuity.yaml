@@ -14,7 +14,7 @@ scenario:
     - Alternate model is actually requested.
     - A tool call still happens after the model switch.
     - The alternate model recalls the previous answer's read code, which the rewritten file no longer contains.
-    - Final answer acknowledges the handoff and reread QA mission.
+    - Final answer reports both read codes in a concise reply.
   docsRefs:
     - docs/help/testing.md
     - docs/concepts/model-failover.md
@@ -105,8 +105,8 @@ flow:
             expr: "alternateRun.waited.terminalReply.text.includes(primaryCode)"
             message: alternate-model terminal reply lost the previous answer's read code
         - assert:
-            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchContinuitySignal(alternateRun.waited.terminalReply.text)"
-            message: alternate-model terminal reply missed kickoff continuity
+            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchReplyShape(alternateRun.waited.terminalReply.text)"
+            message: alternate-model terminal reply exceeded the concise reply format
         - assert:
             expr: "alternateRun?.waited?.terminalDelivery?.status === 'sent' && typeof alternateRun.waited.terminalDelivery.resultCount === 'number' && alternateRun.waited.terminalDelivery.resultCount > 0"
             message: alternate-model run did not return owned sent delivery evidence
