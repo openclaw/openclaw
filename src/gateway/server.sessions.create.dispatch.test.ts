@@ -260,9 +260,9 @@ test("chat.send names its session before startup or progress", async ({ signal }
   }
 });
 
-test.each([false, true])(
+test.for([false, true])(
   "chat.send names a first-turn iOS session (runtime approval: %s)",
-  async (gated) => {
+  async (gated, { signal }) => {
     using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
     approval.mockReturnValue(gated);
     const { storePath } = await createSessionStoreDir();
@@ -278,6 +278,8 @@ test.each([false, true])(
       { storePath, agentId: "main", sessionKey: "agent:main:main" },
       sessionStoreEntry("main-session"),
     );
+    const titlePersisted = createDeferredCore();
+    onTestFinished(observeTitle(storePath, scope.sessionKey, titlePersisted));
     const prepared = createDeferredCore();
     dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
       try {
@@ -296,7 +298,7 @@ test.each([false, true])(
         if (!recorder) {
           throw new Error("Missing first-turn recorder");
         }
-        expect(sessionTitleRequests.get(scope)).toBeUndefined();
+        expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
         await recorder.persistApproved();
         prepared.resolve();
       } catch (error) {
@@ -307,7 +309,7 @@ test.each([false, true])(
     });
     await sendTitleTurn(ws, scope.sessionKey, `ios-first-send-${gated}`);
     await prepared.promise;
-    await sessionTitleRequests.get(scope);
+    await withinTest(titlePersisted.promise, signal);
     expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
   },
 );
