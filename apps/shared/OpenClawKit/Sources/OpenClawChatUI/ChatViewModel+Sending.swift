@@ -954,6 +954,7 @@ extension OpenClawChatViewModel {
     }
 
     private func restoreDraftAfterLiveSendFailure(_ attempt: LiveSendAttempt) {
+        _ = self.cancelInputRecall()
         input = OpenClawChatComposerDraft.appending(input, to: attempt.draft.input)
         if !attempt.encodedAttachments.isEmpty {
             let currentAttachmentIDs = Set(attachments.map(\.id))

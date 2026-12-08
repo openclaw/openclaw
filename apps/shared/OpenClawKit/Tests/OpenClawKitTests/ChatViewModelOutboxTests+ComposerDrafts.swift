@@ -74,7 +74,9 @@ private actor ReconnectingDraftTransport: OpenClawChatTransport {
 }
 
 extension ChatViewModelOutboxTests {
-    @Test @MainActor func `rejected live send preserves concurrent draft`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor
+    func `rejected live send preserves concurrent draft`(recalling: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = OutboxTestTransport(healthy: true)
@@ -93,6 +95,11 @@ extension ChatViewModelOutboxTests {
         let send = try #require(vm.send())
         await gate.waitUntilStarted()
         vm.input = "next draft"
+        if recalling {
+            vm.recordSuccessfulInput("older message", sessionKey: vm.visibleComposerKey)
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "older message")
+        }
         await gate.release()
         await send.value
 
