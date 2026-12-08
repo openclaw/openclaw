@@ -193,7 +193,9 @@ it.for([
   {
     source: "live",
     change: "agent excluded",
-    expected: { refused: operatorRefusalText("role-denies", 'start a session for agent "main"') },
+    expected: {
+      refused: operatorRefusalText("agent-not-in-role", 'start a session for agent "main"'),
+    },
   },
   {
     source: "live",
