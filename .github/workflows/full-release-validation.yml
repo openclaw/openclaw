@@ -985,6 +985,19 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check previous stable patch carry
+        if: steps.publication_request.outputs.required == 'true'
+        working-directory: workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLICATION_TARGET_ROOT: ${{ github.workspace }}/target
+          PUBLICATION_TARGET_SHA: ${{ steps.resolve.outputs.sha }}
+          RELEASE_TAG: ${{ steps.release_inputs.outputs.release_tag }}
+        run: |
+          node scripts/check-release-stable-carry.mts --qualify \
+            "$RUNNER_TEMP/publication-admission.json" "$RELEASE_TAG" \
+            "$PUBLICATION_TARGET_SHA" "$PUBLICATION_TARGET_ROOT"
+
   plugin_compatibility_readiness:
     name: Check release source readiness
     if: inputs.rerun_group != 'build-only'
