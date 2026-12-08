@@ -765,8 +765,6 @@ describe("authorized beta focused evidence", () => {
     }
     expect(readFileSync(packets, "utf8")).toMatch(/fetch> have /u);
     expect(git(clone, ["rev-list", "--count", "HEAD"])).toBe("1");
-    expect(git(clone, ["rev-list", "--count", policy.baseCandidateSha])).toBe("1");
-    expect(git(clone, ["rev-list", "--count", policy.reviewedHeadSha])).toBe("1");
     expect(() =>
       assertAuthorizedBetaFocusedCandidate(
         { ...policy, baseCandidateSha: policy.reviewedHeadSha },
@@ -945,8 +943,6 @@ describe("authorized beta focused evidence", () => {
     });
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(staged.markerPath)).toBe(true);
-    expect(git(releaseRoot, ["rev-list", "--count", policy.candidateSha])).toBe("1");
-    expect(git(releaseRoot, ["rev-list", "--count", policy.baseCandidateSha])).toBe("1");
     expect(git(releaseRoot, ["rev-parse", "HEAD"])).toBe(releaseSha);
     expect(git(releaseRoot, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
   });

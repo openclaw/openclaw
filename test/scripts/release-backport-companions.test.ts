@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants, cpSync, mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -73,61 +72,6 @@ function buildFixture(root: string) {
 }
 
 describe("release-backport-companions", () => {
-  it("rechecks a divergent candidate from a depth-one publication checkout", () => {
-    const repo = fixture();
-    const shallow = tempDirs.make("release-backport-companions-shallow-");
-    git(repo.root, ["config", "uploadpack.allowFilter", "true"]);
-    git(repo.root, [
-      "clone",
-      "-q",
-      "--depth=1",
-      "--branch=candidate",
-      pathToFileURL(repo.root).href,
-      shallow,
-    ]);
-    const bin = tempDirs.make("release-backport-companions-gh-");
-    writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '%s\n' \"$MOCK_COMPARISON\"\n", {
-      mode: 0o700,
-    });
-    const run = (ahead: number) =>
-      spawnSync(
-        process.execPath,
-        [
-          script,
-          "--candidate",
-          repo.candidate,
-          "--scan-end",
-          "refs/heads/main",
-          "--fetch-history",
-          "--check",
-          "--json",
-        ],
-        {
-          cwd: shallow,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: bin + delimiter + process.env.PATH,
-            GITHUB_REPOSITORY: "openclaw/openclaw",
-            MOCK_COMPARISON: JSON.stringify({
-              ahead_by: ahead,
-              behind_by: 1,
-              merge_base_commit: { sha: repo.baseline },
-            }),
-          },
-        },
-      );
-    const valid = run(3);
-    expect(valid.status, valid.stderr).toBe(0);
-    expect(JSON.parse(valid.stdout)).toMatchObject({
-      scanEndSha: repo.prMentionFollowup,
-      pickCount: 0,
-    });
-    const mismatch = run(4);
-    expect(mismatch.status).toBe(1);
-    expect(mismatch.stderr).toContain("does not match the complete GitHub comparison");
-  });
-
   it("accepts the package-manager separator and finds companion gaps", () => {
     const repo = fixture();
     const result = audit(

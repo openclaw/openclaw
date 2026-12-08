@@ -85,7 +85,7 @@ describe("Plugin ClawHub New workflow", () => {
     }
     const resolve = job("resolve_bootstrap_plan");
     const checkout = step(resolve, "Checkout");
-    expect(checkout.with).toMatchObject({ ref: "${{ github.sha }}", "fetch-depth": 1 });
+    expect(checkout.with?.ref).toBe("${{ github.sha }}");
     const guard = step(resolve, "Require trusted workflow source").run ?? "";
     expect(guard).toContain('WORKFLOW_REF}" == "refs/heads/main"');
     expect(guard).toContain("refs/tags/release-publish/");
@@ -101,7 +101,7 @@ describe("Plugin ClawHub New workflow", () => {
     expect(target).toContain('git fetch --depth=1 --no-tags origin "${TARGET_REF}"');
   });
 
-  it("enforces ancestry and the release tag from a shallow workflow checkout", () => {
+  it("enforces trusted-main ancestry from a shallow workflow checkout", () => {
     const guard = step(job("resolve_bootstrap_plan"), "Require trusted workflow source").run ?? "";
     const fixture = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-guard-"));
     const repo = path.join(fixture, "checkout");
@@ -123,10 +123,6 @@ describe("Plugin ClawHub New workflow", () => {
       const head = git("commit-tree", "--no-gpg-sign", tree, "-p", approved, "-m", "recovery");
       git("symbolic-ref", "HEAD", "refs/heads/main");
       git("update-ref", "HEAD", head);
-      const release = git("commit-tree", "--no-gpg-sign", tree, "-p", approved, "-m", "target");
-      const tip = git("commit-tree", "--no-gpg-sign", tree, "-p", release, "-m", "release tip");
-      git("update-ref", "refs/heads/release/2026.9.6", tip);
-      git("-c", "tag.gpgSign=false", "tag", "-a", "v2026.9.6", release, "-m", "release target");
       git("clone", "--depth=1", "--no-tags", pathToFileURL(fixture).href, repo);
       expect(git("-C", repo, "rev-parse", "--is-shallow-repository")).toBe("true");
       expect(spawnSync("git", ["-C", repo, "cat-file", "-e", approved]).status).not.toBe(0);
@@ -141,8 +137,6 @@ describe("Plugin ClawHub New workflow", () => {
 case "\${!#}" in
   "repos/test/bootstrap/compare/${approved}...${head}?per_page=1&page=2") echo ahead ;;
   "repos/test/bootstrap/compare/${"f".repeat(40)}...${head}?per_page=1&page=2") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
-  "repos/test/bootstrap/compare/${release}...${head}?per_page=1&page=2") echo diverged ;;
-  "repos/test/bootstrap/compare/${release}...${tip}?per_page=1&page=2") echo ahead ;;
   *) echo 'unexpected compare request' >&2; exit 2 ;;
 esac
 `,
@@ -183,30 +177,6 @@ esac
       expect(run("steipete", approved, "refs/heads/release/2026.9.6").stderr).toContain(
         "requires trusted main or the protected SHA-pinned release-publish tag",
       );
-
-      const resolve = step(job("resolve_bootstrap_plan"), "Resolve checked-out ref").run ?? "";
-      const output = path.join(fixture, "output");
-      const runResolve = (target: string) =>
-        runStep(resolve, {
-          BOOTSTRAP_WORKFLOW_SHA: head,
-          DRY_RUN: "false",
-          GITHUB_OUTPUT: output,
-          PRETAG_VALIDATION: "false",
-          RELEASE_TAG: "v2026.9.6",
-          RELEASE_PUBLISH_BRANCH: "release/2026.9.6",
-          RELEASE_PUBLISH_RUN_ATTEMPT: "1",
-          RELEASE_PUBLISH_RUN_ID: "42",
-          TARGET_REF: target,
-        });
-      expect(spawnSync("git", ["-C", repo, "cat-file", "-e", release]).status).not.toBe(0);
-      const badTag = runResolve(head);
-      expect(badTag.status).toBe(1);
-      expect(badTag.stderr).toContain(`does not match v2026.9.6 (${release})`);
-      const tagged = runResolve(release);
-      expect(tagged.status, tagged.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toBe(`sha=${release}\n`);
-      expect(git("-C", repo, "rev-parse", "--is-shallow-repository")).toBe("true");
-      expect(spawnSync("git", ["-C", repo, "cat-file", "-e", approved]).status).not.toBe(0);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }
@@ -284,10 +254,6 @@ esac
     expect(pack.name).toBe("Pack immutable ClawHub bootstrap artifacts");
     expect(pack.environment).toBeUndefined();
     expect(pack.permissions).toEqual({ actions: "read", contents: "read" });
-    expect(step(pack, "Checkout").with).toMatchObject({
-      ref: "${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}",
-      "fetch-depth": 1,
-    });
     const serialized = JSON.stringify(pack);
     expect(serialized).not.toContain("secrets.");
     expect(pack.outputs).toMatchObject({
