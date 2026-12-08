@@ -673,7 +673,7 @@ final class NodeAppModel {
     let talkMode: TalkModeManager
     private(set) var locationAuthorizationSnapshot = LocationAuthorizationSnapshot.undetermined
     /// Observed by gateway registration; refreshed on activation because these statuses post no changes.
-    private(set) var mediaAuthorizationSnapshot = MediaAuthorizationSnapshot.current()
+    private(set) var mediaAuthorizationSnapshot: MediaAuthorizationSnapshot
     @ObservationIgnored private let mediaAuthorizationProvider: @MainActor () -> MediaAuthorizationSnapshot
     private let locationService: any LocationServicing
     private let deviceStatusService: any DeviceStatusServicing

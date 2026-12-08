@@ -3617,6 +3617,37 @@ private func pendingHandoffDiagnostic(
                 permissions: ["screen": true]))
     }
 
+    @Test @MainActor func `media authorization provider seeds initial registration`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            let snapshot = MediaAuthorizationSnapshot(
+                camera: .authorized,
+                microphone: .denied,
+                speechRecognition: .restricted)
+            var providerReads = 0
+            let appModel = NodeAppModel(
+                locationService: MockLocationService(authorizationStatus: .denied),
+                mediaAuthorizationProvider: {
+                    providerReads += 1
+                    return snapshot
+                })
+            defer { appModel.disconnectGateway() }
+            #expect(providerReads == 1)
+            #expect(appModel.mediaAuthorizationSnapshot == snapshot)
+
+            let controller = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+            let options = await controller.makeConnectOptions(
+                deviceAuthGatewayID: nil,
+                allowStoredDeviceAuth: false)
+            #expect(providerReads == 1)
+            for (permission, allowed) in snapshot.permissions {
+                #expect(options.permissions[permission] == allowed)
+            }
+            withExtendedLifetime(controller) {}
+        }
+    }
+
     @Test @MainActor func `media authorization from an in-app prompt refreshes the registration`() async throws {
         let isolation = await GatewayRegistryTestIsolation()
         defer { isolation.restore() }
