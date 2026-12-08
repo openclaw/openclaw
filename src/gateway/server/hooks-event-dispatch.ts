@@ -103,36 +103,40 @@ export function createHookWakeDispatcher(
         throw changedConfig;
       }
     };
-    const captureTarget = async () => {
-      const captured = await captureSessionEventTargetForHost(
-        target.agentId,
-        target.eventSessionKey,
-        {
-          assertCaptureCurrent: assertAcceptanceCurrent,
-        },
-      );
-      assertAcceptanceCurrent();
-      return captured;
-    };
     let expectedTarget: SessionEventTarget;
     try {
       assertAcceptanceCurrent();
+      expectedTarget = await captureSessionEventTargetForHost(
+        target.agentId,
+        target.eventSessionKey,
+        { assertCaptureCurrent: assertAcceptanceCurrent },
+      );
+      assertAcceptanceCurrent();
       if (value.mode === "next-heartbeat") {
-        const main =
-          !value.sessionKey ||
-          target.eventSessionKey ===
-            resolveHookEventTarget({ cfg, resolvedAgentId: agentId }).eventSessionKey;
+        const defaultMain =
+          !expectedTarget.sessionId &&
+          (!value.sessionKey ||
+            target.eventSessionKey ===
+              resolveHookEventTarget({ cfg, resolvedAgentId: agentId }).eventSessionKey);
         return await deferHookEvent(deferHookWake, {
           text: value.text,
           agentId: target.agentId,
-          ...(main
-            ? { deferredSessionKey: target.eventSessionKey }
-            : { expectedTarget: await captureTarget() }),
+          expectedTarget: defaultMain ? undefined : expectedTarget,
           createIfMissing: true,
-          commitGuard: assertAcceptanceCurrent,
+          commitGuard: () => {
+            assertAcceptanceCurrent();
+            const current = getRuntimeConfig();
+            if (
+              defaultMain &&
+              current !== cfg &&
+              resolveHookEventTarget({ cfg: current, resolvedAgentId: agentId }).eventSessionKey !==
+                target.eventSessionKey
+            ) {
+              throw changedConfig;
+            }
+          },
         });
       }
-      expectedTarget = await captureTarget();
     } catch (error) {
       if (error === changedConfig) {
         return null;

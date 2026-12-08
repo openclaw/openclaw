@@ -224,10 +224,7 @@ export type CronServiceDeps = {
   deferSessionEvent?: (
     text: string,
     job: CronJob,
-    expectedTarget:
-      | SessionEventTarget
-      | ((agentId: string, sessionKey: string) => Promise<SessionEventTarget>)
-      | undefined,
+    expectedTarget: SessionEventTarget | undefined,
     assertCurrent: () => void,
     notBeforeRunAtMs: number,
     coalescing?: {

@@ -222,11 +222,21 @@ describe("dispatchAgentHook trust handling", () => {
     expect(deferHookWakeMock).toHaveBeenCalledExactlyOnceWith({
       text: "Mapped wake",
       agentId: "hooks",
-      deferredSessionKey: "global",
+      expectedTarget: {
+        agentId: "hooks",
+        sessionKey: "global",
+        sessionId: "captured-session",
+        generation: "captured-generation",
+      },
       createIfMissing: true,
       commitGuard: expect.any(Function),
     });
     expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+    expect(captureSessionEventTargetMock).toHaveBeenCalledExactlyOnceWith(
+      "hooks",
+      "global",
+      expect.objectContaining({ assertCaptureCurrent: expect.any(Function) }),
+    );
   });
 
   it("keeps the resolved owner when a deferred multi-agent wake omits agentId", async () => {
@@ -250,7 +260,7 @@ describe("dispatchAgentHook trust handling", () => {
       expect.objectContaining({
         text: "Mapped wake",
         agentId: "molty",
-        deferredSessionKey: "agent:molty:main",
+        expectedTarget: expect.objectContaining({ sessionKey: "agent:molty:main" }),
       }),
     );
     expect(enqueueSessionEventMock).not.toHaveBeenCalled();

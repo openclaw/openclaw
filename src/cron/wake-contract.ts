@@ -4,7 +4,6 @@ import type { SessionEventTarget } from "../auto-reply/reply/session-event-contr
 export type DeferredHookWake = (opts: {
   text: string;
   agentId: string;
-  deferredSessionKey?: string;
   expectedTarget?: SessionEventTarget;
   createIfMissing?: true;
   commitGuard: () => void;
